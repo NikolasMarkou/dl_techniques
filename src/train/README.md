@@ -866,7 +866,7 @@ python -m train beit_tokenizer out=results/beit_tok_c10 model=vq_vae_rotation/sm
   `energy_transformer` classifiers a pretrain run seeds through `init`, are in the code and their GPU gate has run (Phase 4h,
   plan 5c6cc105, with the gate under "Measured: the Phase 4h gate" below). `language_model_pretraining` and `text_classification`, the
   two language tasks, are in the code and their GPU gate has run (Phase 4i, with the gate under "Measured: the language gate" below). `beit_tokenizer`, the ninth task, trains
-  the tokenizer that `beit_mim` reads: it is in the code and its GPU gate has run (Phase 4j, plan fa94f59c, with the gate under "Measured: the tokenizer gate" below). `dino`, the tenth task, trains the DINOv1 self-supervised ViT and seeds a `vit` classifier: it is in the code and its GPU gate has run (Phase 4k, plan e3381378, with the gate under "Measured: the dino gate" below), and Phase 4l (plan e37ac803, branch `train-api/phase-4l`: code done, its second GPU gate has not run, numbers under "Measured: the dino gate at 60 epochs, on cifar10 and with the small variant" below) extends that gate to 60 epochs, to cifar10 and to the small variant. `load_model`, `export`, `list_models` and
+  the tokenizer that `beit_mim` reads: it is in the code and its GPU gate has run (Phase 4j, plan fa94f59c, with the gate under "Measured: the tokenizer gate" below). `dino`, the tenth task, trains the DINOv1 self-supervised ViT and seeds a `vit` classifier: it is in the code and its GPU gate has run (Phase 4k, plan e3381378, with the gate under "Measured: the dino gate" below), and Phase 4l (plan e37ac803, branch `train-api/phase-4l`: code done, its second GPU gate has not run, numbers under "Measured: the dino gate of Phase 4l" below) extends that gate to 60 epochs, to cifar10 and to the small variant. `load_model`, `export`, `list_models` and
   `list_tasks` were built in the earlier phases and stay on `train.api` (since plan 98c9aac5 `list_tasks` and `list_models` register the
   built-in tasks and families themselves, so they answer in a fresh process), and the repo map entry is `REPO_MAP.md`, section "Entry points".
 
@@ -1950,7 +1950,7 @@ result = train_dino(out="auto", model="dino_v1/tiny", data={"dataset": "imagenet
   EMA warmup alone gained 0.017). The best of up to 60 probes is optimistic by the best-of-N bias the margin already contains, and `last3_mean` is reported beside it. The bar judges
   features a k-NN reads; it says nothing about a linear probe or a fine-tune. No `train_step`, no `validation_data` and no `evaluate` touch a DINO model, and the legacy trainer (`train/dino/train_dino.py`) is unchanged: the one change to its probe (`train/dino/knn_eval.py`) is an opt-in switch that is off by default.
 
-A second block below this one, "Measured: the dino gate at 60 epochs, on cifar10 and with the small variant" (plan e37ac803: its second GPU gate has not run), extends it; this block is the 4k night's record and is not rewritten.
+A second block below this one, "Measured: the dino gate of Phase 4l" (plan e37ac803: its second GPU gate has not run), extends it; this block is the 4k night's record and is not rewritten.
 
 <!-- dino-gate:begin -->
 **Measured: the dino gate** (plan e3381378: `dino` on Imagenette with the tiny variant at the recipe, a control run of one epoch
@@ -2065,7 +2065,7 @@ above, and the best of the epochs is optimistic by the gap to the last three pri
 <!-- dino-gate:end -->
 
 <!-- dino-gate-4l:begin -->
-**Measured: the dino gate at 60 epochs, on cifar10 and with the small variant** (plan e37ac803: the second dino gate, whose numbers a script writes between these markers from the night's own files). Not run.
+**Measured: the dino gate of Phase 4l** (plan e37ac803: the second dino gate, whose numbers a script writes between these markers from the night's own files). Not run.
 <!-- dino-gate-4l:end -->
 
 **Keys**: `key=value` tokens; a dot reaches a group (`optim_args.lr=3e-4`, `data.dataset=cifar10`);

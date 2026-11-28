@@ -805,6 +805,16 @@ def test_the_dino_section_states_the_numbers_of_the_code(world):
         assert f"{dino_task.SD_MULTIPLE * 2 ** 0.5 * sd:.4f}" in section and f"{sd:.4f}" in section and f"{null:.4f}" in section, key
     clauses = [f"{margin:.3f} for {shown[dataset]} with `{variant}`" for (dataset, variant), margin in dino_task.MARGIN.items()]
     assert "The margin is " + ", ".join(clauses[:-1]) + f" and {clauses[-1]}" in section and len(clauses) == 3
+    # S7: the provenance clause of each row, whole: the figures of the code's rows are read from the code, the cifar10 re-measure (plan e37ac803 scratch_step2 P1, six seeds 0.00960 and a null p99 of 0.0441 over
+    # 60 draws on the shipped bank) is in no code, so its arithmetic is checked here and its figures are the test's constants
+    r_sd, r_null = 0.0096, 0.0441
+    r_margin, kept = dino_task.margin_of(r_sd, r_null), dino_task.MARGIN[("cifar10", "tiny")]
+    assert r_margin == 0.045 < kept
+    assert (f"plan e37ac803 measured it again on the shipped bank ({r_sd:.4f} over six seeds, a 99th percentile of {r_null:.4f} over 60 draws, which give {r_margin:.3f}), a null can raise "
+            f"a margin and never lower one, so the row stays {kept:.3f}") in section
+    small = ("imagenette", "small")
+    assert f"Imagenette with `small` from plan e37ac803 alone ({dino_task.CONTROL_SD[small]:.4f} over six seeds, {dino_task.NULL_P99[small]:.4f} over 60 draws, on the shipped bank)" in section
+    assert "Imagenette with `tiny` from the 4k plan (six seeds and a null of 60 draws, on the bank's first construction)" in section
     # R12: the ranges the bar's two terms were measured over (six seeds each, plan e37ac803 scratch_docs/derive_epoch_zero.py) are stated for EACH row that has a margin, not once for Imagenette's `tiny`
     ranges = {("imagenette", "tiny"): "0.0909 to 0.1110 and 0.2780 to 0.3055", ("imagenette", "small"): "0.0825 to 0.1152 and 0.2727 to 0.2960", ("cifar10", "tiny"): "0.0840 to 0.1045 and 0.2324 to 0.2578"}
     assert set(ranges) == set(dino_task.MARGIN) and all(text in section for text in ranges.values()), "a row with a margin has its baseline and epoch-zero ranges stated"
@@ -900,6 +910,16 @@ def test_the_dino_record_the_init_pair_and_the_pair_counts_are_the_codes(world):
             f"{len(plan.dropped)} (the projection head)") in text
     assert "`transformer_block_N` renamed `transformer_layer_N`" in text
     readme = " ".join(README.read_text().split())
+    # S12: the init roadmap states the counts of BOTH pairs; the small pair is planned here too, and the sentence says no more of it than the second block's night can keep true
+    init_text = " ".join((ROOT / "research" / "roadmap" / "20261117_train_api_init_from.md").read_text().split())
+    small_dino = recipes.build_model(registry.MODELS[da.FAMILY], "small", None, (size, size, 3), {"patch_size": patch, "n_local_crops": 4, "dino_out_dim": dm.RECIPE["model_args"]["dino_out_dim"]})
+    small_vit = recipes.build_model(registry.MODELS["vit"], "vit_small", 10, (size, size, 3), {"patch_size": patch})
+    if not small_vit.built:
+        small_vit.build((None, size, size, 3))
+    small_plan = init_from.plan_transfer(init_from.source_view(small_dino, relation), small_vit, recipes.VIT_TRANSFER, relation=relation, name="vit/vit_small")
+    init_from.check(small_plan)
+    counts = [(len(x.copied), len(x.reset), len(x.dropped)) for x in (plan, small_plan)]
+    assert counts[0] == counts[1] and f"it copies {counts[1][0]}, resets {counts[1][1]} and drops {counts[1][2]}, the counts of the tiny pair" in init_text, "the roadmap's counts are the library's plan's"
     assert (f"`dino_v1/tiny` into `vit/vit_tiny` at {size} px and patch {patch} copies {len(plan.copied)}, resets the {len(plan.reset)} weights of `classification_head` and drops "
             f"the {len(plan.dropped)} of `dino_projection_head`") in readme, "the init section's count of the pair (the count of declared pairs is the classification test's)"
     declared = init_from._declared_sources("image_classification", "vit", registry.MODELS["vit"].transfer)
@@ -973,6 +993,10 @@ def test_the_first_dino_block_is_the_4k_nights_record_byte_for_byte():
     assert hashlib.sha256(block.encode()).hexdigest() == DINO_GATE_1_SHA256
 
 
+#: S6 (review pass 2): a status said in other words is a status too ("pending", "still to come", "not yet run"): any window that says one holds the repository's one phrase.
+STATUS_WORDS = re.compile(r"\bgate (?:has|had|have) (?:not )?run\b|pending|still to come|to come\b|not yet (?:run|started|trained|measured)|yet to (?:run|come|be run)|awaits?|\bwill (?:run|be run)", re.I)
+
+
 def test_every_site_that_states_the_phase_4l_status_uses_the_one_phrase(world):
     """Plan e37ac803 step 4 (4k D-115): each document that states the status of the Phase 4l gate does so in one parenthesis that holds the one phrase of the state the
     repository is in, and not the phrase of the other; the second block's own heading is no status site."""
@@ -986,9 +1010,9 @@ def test_every_site_that_states_the_phase_4l_status_uses_the_one_phrase(world):
         assert len(found) >= (2 if name == "README" else 1), f"{name} states the Phase 4l status {len(found)} times"
         assert [s for s in found if PHASE_4L_STATUS not in s or other in s] == [], f"{name}: one phrase per state, {PHASE_4L_STATUS!r}"
         # R9: a status said OUTSIDE that parenthesis is read too: from every mention of the plan or of Phase 4l to the first ")" or ". ", a window that says a gate has (not) run holds the one phrase
-        for mention in re.finditer(r"e37ac803|[Pp]hase 4l", text):
+        for mention in re.finditer(r"e37ac803|[Pp]hase 4l|second (?:dino )?(?:gate )?block", text):
             window = text[mention.start():min(k for k in (text.find(")", mention.start()), text.find(". ", mention.start()), len(text)) if k >= 0) + 1]
-            if re.search(r"\bgate (?:has|had|have) (?:not )?run\b", window):
+            if STATUS_WORDS.search(window):
                 assert PHASE_4L_STATUS in window and other not in window, f"{name}: a Phase 4l status that is not the repository's one phrase: {window[:160]!r}"
 
 
@@ -1011,28 +1035,49 @@ def test_no_document_says_a_recipe_is_unmeasured_that_a_gate_has_measured_and_no
 
 #: The sentences of the documents that say a thing is unmeasured or not trained and stay true after any night (R9: a reworded stale sentence is no phrase of STALE_PHRASES, so the census reads
 #: the STEMS and every sentence they match must be one of these, each named by a fragment; a new such sentence stops the test until it is read and added here with its reason).
-UNMEASURED_STEMS = re.compile(r"unmeasured|not (?:yet )?measured|not gate-measured|(?:was|were|has|have|is|are) not (?:been )?trained|never (?:been )?trained|"
+UNMEASURED_STEMS = re.compile(r"unmeasured|not (?:yet )?(?:been )?measured|not gate-measured|(?:was|were|has|have|is|are) not (?:yet )?(?:been )?trained|never (?:yet )?(?:been )?trained|"
                               r"\bno [\w-]+(?: [\w-]+){0,3} runs? (?:existed|had existed|exists)", re.I)
 TRUE_UNMEASURED = (
     "`mixed_bfloat16` was not measured", "doubted, not measured, and `run.log` says so", "no ET or BEiT run existed to compare with", "a longer horizon would grade a frame the model was never trained in",
-    "do not list was not trained by a gate", "is not trained again", "`beit` and `energy_transformer` are not measured", "were not measured.", "It is not measured for the shipped `cliffordnet` recipe",
-    "no longer say a recipe is unmeasured", "Everything marked UNMEASURED was to be settled", "UNMEASURED:", "not measured here", "whose effect on transferred features is unmeasured",
+    "do not list was not trained by a gate", "the restore of the best weights), is not trained again", "`beit` and `energy_transformer` are not measured",
+    "(`vit_tiny` and up, `resnet101`, `convnext` above `tiny`) were not measured.", "It is not measured for the shipped `cliffordnet` recipe",
+    "no longer say a recipe is unmeasured", "Everything marked UNMEASURED was to be settled", "UNMEASURED:", "authors' statement, not measured here", "not measured here).", "whose effect on transferred features is unmeasured",
     "Fine-tune learning-rate defaults per family", "Recipe rates are adequate starting points for a fine-tune (unmeasured;")
+
+
+def paragraphs_outside_the_gate_blocks():
+    """``(document name, paragraph)`` of the five documents, whitespace-normalised, outside the two dino gate blocks (the gates' own records are written by a script)."""
+    paths = [README, AGENTS, ROOT / "REPO_MAP.md", ROOT / "research" / "roadmap" / "2026_train_scripts.md", ROOT / "research" / "roadmap" / "20261117_train_api_init_from.md"]
+    found = []
+    for path in paths:
+        text = path.read_text()
+        for begin, end in ((DINO_GATE_BEGIN, DINO_GATE_END), (DINO_GATE_2_BEGIN, DINO_GATE_2_END)):
+            while begin in text:
+                text = text[:text.index(begin)] + text[text.index(end) + len(end):]
+        found += [(path.name, " ".join(paragraph.split())) for paragraph in re.split(r"\n\s*\n", text) if paragraph.strip()]
+    return found
 
 
 def test_a_reworded_sentence_that_says_a_recipe_is_unmeasured_or_a_combination_untrained_is_found_by_its_stems():
     """R9: the census of the five documents outside the two gate blocks: every sentence the stems match is a known true one (the status sentences excepted: one test reads them)."""
-    paths = [README, AGENTS, ROOT / "REPO_MAP.md", ROOT / "research" / "roadmap" / "2026_train_scripts.md", ROOT / "research" / "roadmap" / "20261117_train_api_init_from.md"]
-    unknown = []
-    for path in paths:
-        text = " ".join(path.read_text().split())
-        for begin, end in ((DINO_GATE_BEGIN, DINO_GATE_END), (DINO_GATE_2_BEGIN, DINO_GATE_2_END)):
-            while begin in text:
-                text = text[:text.index(begin)] + text[text.index(end) + len(end):]
-        for sentence in re.split(r"(?<=[.;:])\s+", text):
-            if UNMEASURED_STEMS.search(sentence) and "GPU gate has" not in sentence and not any(known in sentence for known in TRUE_UNMEASURED):
-                unknown.append((path.name, sentence[:140]))
+    unknown = [(name, sentence[:140]) for name, paragraph in paragraphs_outside_the_gate_blocks() for sentence in re.split(r"(?<=[.;:])\s+", paragraph)
+               if UNMEASURED_STEMS.search(sentence) and "GPU gate has" not in sentence and not any(known in sentence for known in TRUE_UNMEASURED)]
     assert unknown == [], f"a sentence says something is unmeasured or untrained and no test has read it: {unknown}"
+
+
+def test_no_sentence_about_the_second_dino_gate_outside_its_block_states_a_result():
+    """S6 (review pass 2): a result sentence next to a mention of Phase 4l or of the second block (the pairs showed, the DINO start beats) is true or false by what a night measures; only the second
+    block says it. The sentence before and the sentence after a mention are read too: a sentence cut at a semicolon keeps its verb and its subject in two pieces."""
+    from .test_dino_families import RESULT_WORDS
+
+    about = re.compile(r"e37ac803|[Pp]hase 4l|\b4l\b|second (?:dino )?(?:gate )?block")
+    found = []
+    for name, paragraph in paragraphs_outside_the_gate_blocks():
+        sentences = re.split(r"(?<=[.;:])\s+", paragraph)
+        for number, sentence in enumerate(sentences):
+            near = " ".join(sentences[max(number - 1, 0):number + 2])
+            found += [(name, hit.group(0), sentence[:100]) for hit in re.finditer(RESULT_WORDS, sentence, re.I) if about.search(near)]
+    assert found == [], f"a result stated next to the second dino gate: {found}"
 
 
 def test_every_test_the_agents_bullet_of_the_dino_task_names_exists():
@@ -1068,7 +1113,8 @@ def test_the_init_roadmap_says_what_phase_4l_changed_and_the_scripts_roadmap_nam
     """Plan e37ac803 step 7.1 (R4): the two roadmap edits the plan promised: the init roadmap's paragraph for Phase 4l (no code of `init` changed) and the scripts roadmap's Phase 4m line."""
     init = " ".join((ROOT / "research" / "roadmap" / "20261117_train_api_init_from.md").read_text().split())
     scripts = " ".join((ROOT / "research" / "roadmap" / "2026_train_scripts.md").read_text().split())
-    assert "**Phase 4l, plan e37ac803 (D-NNN below are that plan's).** No code of `init` changed." in init and "it copies 150, resets 2 and drops 7, the counts of the tiny pair" in init
+    assert "**Phase 4l, plan e37ac803 (D-NNN below are that plan's).** No code of `init` changed." in init
+    assert "the gate has a wiring arm for `dino_v1/small` into `vit/vit_small`" in init and "Which arms ran and what they measured is in the second dino block" in init and "is wired once" not in init, "S12: no outcome of a night in the roadmap"
     assert "**Phase 4m: `object_detection`, the eleventh task. Named, not started.**" in scripts and "no code or test of the task exists" in scripts
     assert [name for name, text in (("init", init), ("scripts", scripts)) if "Phase 4m" in text and "Named, not started" not in text] == [], "Phase 4m is said by one phrase only"
 

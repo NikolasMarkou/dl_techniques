@@ -513,9 +513,13 @@ RECIPE: Dict[str, Any] = {
 # the rule "a combination the blocks do not list was not trained" stay true. A test reads every number of the notice against the recipe's and the geometry's.
 #: Where the first dino gate's numbers live: the block of ``src/train/README.md`` between the ``dino-gate`` markers.
 GATE_BLOCK = "the README block 'Measured: the dino gate' (src/train/README.md, between its dino-gate markers)"
-#: Where the second dino gate's numbers live (60 epochs, cifar10, the small variant): the block between the ``dino-gate-4l`` markers.
+# DECISION plan-2026-11-28T050502-e37ac803/D-068
+# The second block's heading promises no outcome: a night can cut a tier, and a heading that named "cifar10 and the small variant" or "60 epochs"
+# would then name measurements that do not exist, while changing it after the night is a `src/` change that forces the night again. Do NOT name a
+# dataset, a variant or an epoch count in this heading; the block's body says what ran and what did not.
+#: Where the second dino gate's numbers live (whichever of its tiers ran): the block between the ``dino-gate-4l`` markers.
 GATE_BLOCK_2 = (
-    "the README block 'Measured: the dino gate at 60 epochs, on cifar10 and with the small variant' "
+    "the README block 'Measured: the dino gate of Phase 4l' "
     "(src/train/README.md, between its dino-gate-4l markers)"
 )
 

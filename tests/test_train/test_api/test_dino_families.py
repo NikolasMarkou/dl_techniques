@@ -442,6 +442,9 @@ def test_the_teacher_ema_warmup_is_denominated_in_epochs_so_266_steps_an_epoch_i
 
 
 STALE_PHRASES = ("unmeasured", "first measurement", "no run in this repository", "was not trained by the gate", "trained neither", "not gate-measured")
+#: R10 and S6 (plan e37ac803): the inflected verbs of a result (a night can make a sentence with one of them false), the comparison words of a result, and the gate-did-X forms.
+RESULT_WORDS = (r"\b(?:beats?|beaten|reach(?:es|ed)?|gain(?:s|ed)?|scor(?:e|es|ed)|miss(?:es|ed)|show(?:s|ed|n)?|help(?:s|ed)?|hurts?|took|takes?|wins?|won|loses?|lost|outperform\w*|improv\w*|better|worse)\b"
+                r"|measured at|met the bar|found that|\b(?:the|this) \S+ gate (?:trained|measured|ran)")
 
 
 @pytest.mark.parametrize("dataset", DATASETS)
@@ -470,16 +473,19 @@ def test_the_recipe_notice_states_the_recipe_and_points_at_both_blocks_and_quote
     expected = recipe + (["10", str(side), str(patch), str(library_patch), str((side // library_patch) ** 2)] if dataset == "cifar10" else [])
     numbers = re.findall(r"\d[\d,.]*\d|\d", text.replace(dm.GATE_BLOCK_2, "").replace(dm.GATE_BLOCK, "").replace(da.FAMILY, ""))
     assert numbers == expected, f"a number that is not the recipe's or the geometry's, or one more or fewer: {numbers} against {expected}"
-    found = re.search(r"\b(?:beat|reached|gained|scored|missed|showed|took)\b|measured at|met the bar|found that|\b(?:the|this) \S+ gate (?:trained|measured|ran)", text, re.I)
+    found = re.search(RESULT_WORDS, text, re.I)
     assert found is None, f"a verb of a result in a notice a night can make false: {found and found.group(0)!r}"
 
 
 def test_the_two_gate_blocks_the_notice_names_are_the_two_readme_headings_and_the_first_is_unchanged():
     assert dm.GATE_BLOCK == "the README block 'Measured: the dino gate' (src/train/README.md, between its dino-gate markers)"
     assert dm.GATE_BLOCK_2 == (
-        "the README block 'Measured: the dino gate at 60 epochs, on cifar10 and with the small variant' "
+        "the README block 'Measured: the dino gate of Phase 4l' "
         "(src/train/README.md, between its dino-gate-4l markers)")
     assert dm.GATE_BLOCK not in dm.GATE_BLOCK_2 and dm.GATE_BLOCK_2 not in dm.GATE_BLOCK
+    # S12: the second heading promises no outcome (a cut tier would make it name a measurement that does not exist), so it names no dataset, variant or epoch count
+    heading = re.search(r"'Measured: ([^']+)'", dm.GATE_BLOCK_2).group(1).replace("Phase 4l", "")
+    assert not re.search(r"cifar10|imagenette|small|tiny|epoch|\d", heading), heading
 
 
 def test_the_cifar10_notice_points_at_the_blocks_for_what_was_trained_and_neither_notice_says_the_gate_did_not_train_it():
