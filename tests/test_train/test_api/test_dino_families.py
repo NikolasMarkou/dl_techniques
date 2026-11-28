@@ -460,14 +460,18 @@ def test_the_recipe_notice_states_the_recipe_and_points_at_both_blocks_and_quote
                   f"{optim['warmup_epochs']} warmup epochs", f"gradient clip of {optim['global_clipnorm']:g}",
                   f"patience {dm.PATIENCE}", f"{dm.EPOCHS} epochs"):
         assert words in text, words
-    # Every number of the notice is one of the RECIPE's or the geometry's: none is a gate's.
+    # R10 (plan e37ac803 step 7.1): every number of the notice is, IN ORDER, one of the RECIPE's or the geometry's (a set test let "the 4l gate trained cifar10" through, whose digits are the
+    # recipe's own 4 and the dataset's 10), and no verb of a result stands in it: what a night measured is the blocks' to say, so the notice cannot become false by one.
     out_dim = SPEC.defaults["model_args"]["dino_out_dim"]
-    own = {f"{optim['lr']:g}", str(SPEC.defaults["batch_size"]), f"{optim['weight_decay']:g}", str(optim["warmup_epochs"]),
-           f"{optim['global_clipnorm']:g}", str(dm.PATIENCE), str(dm.EPOCHS), str(SPEC.defaults["data"]["n_local_crops"]),
-           str(out_dim), f"{out_dim:,}"}
-    own |= {str(side) for size, patch in da.GEOMETRY.values() for side in (size, patch, size // patch)}
-    numbers = set(re.findall(r"\d[\d,.]*\d|\d", text.replace(dm.GATE_BLOCK_2, "").replace(dm.GATE_BLOCK, "").replace(da.FAMILY, "")))
-    assert numbers <= own, f"a number that is not the recipe's or the geometry's: {sorted(numbers - own)}"
+    recipe = [f"{optim['lr']:g}", str(SPEC.defaults["batch_size"]), f"{optim['weight_decay']:g}", str(optim["warmup_epochs"]), f"{optim['global_clipnorm']:g}", str(dm.EPOCHS), str(dm.PATIENCE),
+              f"{out_dim:,}", str(SPEC.defaults["data"]["n_local_crops"])]
+    side, patch = da.GEOMETRY["cifar10"]
+    library_patch = da.GEOMETRY["imagenette"][1]
+    expected = recipe + (["10", str(side), str(patch), str(library_patch), str((side // library_patch) ** 2)] if dataset == "cifar10" else [])
+    numbers = re.findall(r"\d[\d,.]*\d|\d", text.replace(dm.GATE_BLOCK_2, "").replace(dm.GATE_BLOCK, "").replace(da.FAMILY, ""))
+    assert numbers == expected, f"a number that is not the recipe's or the geometry's, or one more or fewer: {numbers} against {expected}"
+    found = re.search(r"\b(?:beat|reached|gained|scored|missed|showed|took)\b|measured at|met the bar|found that|\b(?:the|this) \S+ gate (?:trained|measured|ran)", text, re.I)
+    assert found is None, f"a verb of a result in a notice a night can make false: {found and found.group(0)!r}"
 
 
 def test_the_two_gate_blocks_the_notice_names_are_the_two_readme_headings_and_the_first_is_unchanged():

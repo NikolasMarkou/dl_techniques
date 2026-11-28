@@ -805,6 +805,10 @@ def test_the_dino_section_states_the_numbers_of_the_code(world):
         assert f"{dino_task.SD_MULTIPLE * 2 ** 0.5 * sd:.4f}" in section and f"{sd:.4f}" in section and f"{null:.4f}" in section, key
     clauses = [f"{margin:.3f} for {shown[dataset]} with `{variant}`" for (dataset, variant), margin in dino_task.MARGIN.items()]
     assert "The margin is " + ", ".join(clauses[:-1]) + f" and {clauses[-1]}" in section and len(clauses) == 3
+    # R12: the ranges the bar's two terms were measured over (six seeds each, plan e37ac803 scratch_docs/derive_epoch_zero.py) are stated for EACH row that has a margin, not once for Imagenette's `tiny`
+    ranges = {("imagenette", "tiny"): "0.0909 to 0.1110 and 0.2780 to 0.3055", ("imagenette", "small"): "0.0825 to 0.1152 and 0.2727 to 0.2960", ("cifar10", "tiny"): "0.0840 to 0.1045 and 0.2324 to 0.2578"}
+    assert set(ranges) == set(dino_task.MARGIN) and all(text in section for text in ranges.values()), "a row with a margin has its baseline and epoch-zero ranges stated"
+    assert "a smoke run of it is refused too (a smoke run applies no bar, but its summary and its verdict still read the margin of their row)" in section, "R7: the refusal sentence says smoke is refused"
     from types import SimpleNamespace
 
     from train.api.errors import ConfigError
@@ -927,6 +931,22 @@ def second_dino_block() -> str:
     return README.read_text().split(DINO_GATE_2_BEGIN)[1].split(DINO_GATE_2_END)[0]
 
 
+def second_block_is_filled(block: str) -> bool:
+    """True when the second block holds the night's record and no placeholder. Whitespace-normalised, because the record's paragraphs are wrapped ("Run\non the code HEAD"); the only
+    "Not run." allowed is the heading of the paragraph of NOT RUN sentences a night with an arm that did not run writes, each with its reason, never the placeholder's bare body (R5)."""
+    flat = " ".join(block.split())
+    return bool(re.search(r"\d", flat.split("(plan e37ac803:", 1)[1])) and "Run on the code HEAD" in flat and flat.count("Not run.") == flat.count("**Not run.** NOT RUN: `")
+
+
+def test_the_filled_state_of_the_second_block_reads_a_wrapped_record_and_a_not_run_paragraph_and_refuses_the_placeholder():
+    head = "**Measured: the dino gate x** (plan e37ac803: the gate). "
+    record = head + "Run\non the code HEAD `abc`, one job at a time, batch 32."
+    reason = " **Not run.** NOT RUN: `dino60_s45`: the n rule found that pair unnecessary at the spread of the scratch runs; no number of it is reported."
+    assert second_block_is_filled(record) and second_block_is_filled(record + reason), "R5: the wrap and the paragraph make make_record's own block fail the old reading"
+    assert not second_block_is_filled(head + "Not run.") and not second_block_is_filled(record + " Not run."), "the placeholder, alone or left in a record, is not a filled block"
+    assert not second_block_is_filled(head + "Run on the code HEAD, with no number"), "a record has numbers"
+
+
 def test_the_second_dino_block_exists_once_after_the_first_with_the_heading_the_notice_names(world):
     """Plan e37ac803 step 4: the notice names a second README block; it exists once, between the first block and ``**Keys**``, with the heading ``GATE_BLOCK_2`` quotes, and
     holds the placeholder until the night and the gate's own numbers and HEAD after it."""
@@ -940,9 +960,10 @@ def test_the_second_dino_block_exists_once_after_the_first_with_the_heading_the_
     heading = re.match(r"\s*\*\*(Measured: the dino gate[^*]+)\*\* \(plan e37ac803:", block)
     assert heading and f"'{heading.group(1)}'" in dm.GATE_BLOCK_2, "the heading the notice quotes"
     if NIGHT_4L_HAS_RUN:
-        assert "Not run." not in block and re.search(r"\d", block.split("(plan e37ac803:", 1)[1]) and "Run on the code HEAD" in block
+        assert second_block_is_filled(block), "the gate's own record: its numbers, the HEAD it ran on, no placeholder"
     else:
-        assert "Not run." in block and "Run on the code HEAD" not in block, "the placeholder until the night"
+        flat = " ".join(block.split())
+        assert flat.endswith(" Not run.") and "Run on the code HEAD" not in flat and not second_block_is_filled(block), "the placeholder until the night (read as the filled state is: wrapped lines)"
 
 
 def test_the_first_dino_block_is_the_4k_nights_record_byte_for_byte():
@@ -958,12 +979,17 @@ def test_every_site_that_states_the_phase_4l_status_uses_the_one_phrase(world):
     readme = " ".join(README.read_text().split())
     readme = readme[:readme.index(DINO_GATE_2_BEGIN)] + readme[readme.index(DINO_GATE_2_END):]
     texts = {"README": readme, "AGENTS": " ".join(AGENTS.read_text().split()), "scripts": " ".join((ROOT / "research" / "roadmap" / "2026_train_scripts.md").read_text().split()),
-             "repo map": " ".join((ROOT / "REPO_MAP.md").read_text().split())}
+             "repo map": " ".join((ROOT / "REPO_MAP.md").read_text().split()), "init roadmap": " ".join((ROOT / "research" / "roadmap" / "20261117_train_api_init_from.md").read_text().split())}
     other = "its second GPU gate has not run" if NIGHT_4L_HAS_RUN else "its GPU gate has run"
     for name, text in texts.items():
         found = re.findall(r"\(plan e37ac803[^)]*\)", text)
         assert len(found) >= (2 if name == "README" else 1), f"{name} states the Phase 4l status {len(found)} times"
         assert [s for s in found if PHASE_4L_STATUS not in s or other in s] == [], f"{name}: one phrase per state, {PHASE_4L_STATUS!r}"
+        # R9: a status said OUTSIDE that parenthesis is read too: from every mention of the plan or of Phase 4l to the first ")" or ". ", a window that says a gate has (not) run holds the one phrase
+        for mention in re.finditer(r"e37ac803|[Pp]hase 4l", text):
+            window = text[mention.start():min(k for k in (text.find(")", mention.start()), text.find(". ", mention.start()), len(text)) if k >= 0) + 1]
+            if re.search(r"\bgate (?:has|had|have) (?:not )?run\b", window):
+                assert PHASE_4L_STATUS in window and other not in window, f"{name}: a Phase 4l status that is not the repository's one phrase: {window[:160]!r}"
 
 
 STALE_PHRASES = (
@@ -975,12 +1001,38 @@ STALE_PHRASES = (
 def test_no_document_says_a_recipe_is_unmeasured_that_a_gate_has_measured_and_no_notice_is_said_to_be_stale():
     """Plan e37ac803 step 4: the sentences the 4l survey classified stale (the 4j notice that 'still says' the Imagenette recipe is unrun, the two language recipes 'unmeasured',
     the dino limits 'not gate-measured') were rewritten to point at the blocks that hold what a gate measured; a rewrite cannot come back."""
-    paths = [README, AGENTS, ROOT / "REPO_MAP.md", ROOT / "research" / "roadmap" / "2026_train_scripts.md"]
+    paths = [README, AGENTS, ROOT / "REPO_MAP.md", ROOT / "research" / "roadmap" / "2026_train_scripts.md", ROOT / "research" / "roadmap" / "20261117_train_api_init_from.md"]
     texts = {path.name: " ".join(path.read_text().split()) for path in paths}
     found = [(name, phrase) for name, text in texts.items() for phrase in STALE_PHRASES if phrase in text]
     assert found == [], f"a document says again what a gate made false: {found}"
     readme = texts["README.md"]
     assert readme.count('points at the block "Measured: the tokenizer gate"') == 1 and readme.count("until the language gate") == 2 and readme.count('"Measured: the language gate"') >= 4
+
+
+#: The sentences of the documents that say a thing is unmeasured or not trained and stay true after any night (R9: a reworded stale sentence is no phrase of STALE_PHRASES, so the census reads
+#: the STEMS and every sentence they match must be one of these, each named by a fragment; a new such sentence stops the test until it is read and added here with its reason).
+UNMEASURED_STEMS = re.compile(r"unmeasured|not (?:yet )?measured|not gate-measured|(?:was|were|has|have|is|are) not (?:been )?trained|never (?:been )?trained|"
+                              r"\bno [\w-]+(?: [\w-]+){0,3} runs? (?:existed|had existed|exists)", re.I)
+TRUE_UNMEASURED = (
+    "`mixed_bfloat16` was not measured", "doubted, not measured, and `run.log` says so", "no ET or BEiT run existed to compare with", "a longer horizon would grade a frame the model was never trained in",
+    "do not list was not trained by a gate", "is not trained again", "`beit` and `energy_transformer` are not measured", "were not measured.", "It is not measured for the shipped `cliffordnet` recipe",
+    "no longer say a recipe is unmeasured", "Everything marked UNMEASURED was to be settled", "UNMEASURED:", "not measured here", "whose effect on transferred features is unmeasured",
+    "Fine-tune learning-rate defaults per family", "Recipe rates are adequate starting points for a fine-tune (unmeasured;")
+
+
+def test_a_reworded_sentence_that_says_a_recipe_is_unmeasured_or_a_combination_untrained_is_found_by_its_stems():
+    """R9: the census of the five documents outside the two gate blocks: every sentence the stems match is a known true one (the status sentences excepted: one test reads them)."""
+    paths = [README, AGENTS, ROOT / "REPO_MAP.md", ROOT / "research" / "roadmap" / "2026_train_scripts.md", ROOT / "research" / "roadmap" / "20261117_train_api_init_from.md"]
+    unknown = []
+    for path in paths:
+        text = " ".join(path.read_text().split())
+        for begin, end in ((DINO_GATE_BEGIN, DINO_GATE_END), (DINO_GATE_2_BEGIN, DINO_GATE_2_END)):
+            while begin in text:
+                text = text[:text.index(begin)] + text[text.index(end) + len(end):]
+        for sentence in re.split(r"(?<=[.;:])\s+", text):
+            if UNMEASURED_STEMS.search(sentence) and "GPU gate has" not in sentence and not any(known in sentence for known in TRUE_UNMEASURED):
+                unknown.append((path.name, sentence[:140]))
+    assert unknown == [], f"a sentence says something is unmeasured or untrained and no test has read it: {unknown}"
 
 
 def test_every_test_the_agents_bullet_of_the_dino_task_names_exists():
@@ -1010,6 +1062,15 @@ def test_the_dino_status_lines_of_the_repo_map_and_the_roadmaps_say_the_code_is_
     sites = {"README init paragraph": readme[readme.index("`dino`, the tenth task, trains"):readme.index("`load_model`, `export`, `list_models`")], "scripts": scripts, "init": init,
              "AGENTS bullet": agents[agents.index("- **The `dino` task**"):agents.index("- **Per-task tables")], "repo map": repo_map[repo_map.index("The tenth task, `dino`"):]}
     assert [name for name, text in sites.items() if "its GPU gate has run" not in text] == [], "every status sentence uses the one phrase (D-115)"
+
+
+def test_the_init_roadmap_says_what_phase_4l_changed_and_the_scripts_roadmap_names_phase_4m_as_not_started():
+    """Plan e37ac803 step 7.1 (R4): the two roadmap edits the plan promised: the init roadmap's paragraph for Phase 4l (no code of `init` changed) and the scripts roadmap's Phase 4m line."""
+    init = " ".join((ROOT / "research" / "roadmap" / "20261117_train_api_init_from.md").read_text().split())
+    scripts = " ".join((ROOT / "research" / "roadmap" / "2026_train_scripts.md").read_text().split())
+    assert "**Phase 4l, plan e37ac803 (D-NNN below are that plan's).** No code of `init` changed." in init and "it copies 150, resets 2 and drops 7, the counts of the tiny pair" in init
+    assert "**Phase 4m: `object_detection`, the eleventh task. Named, not started.**" in scripts and "no code or test of the task exists" in scripts
+    assert [name for name, text in (("init", init), ("scripts", scripts)) if "Phase 4m" in text and "Named, not started" not in text] == [], "Phase 4m is said by one phrase only"
 
 
 def test_no_document_says_the_dino_gate_has_not_run():

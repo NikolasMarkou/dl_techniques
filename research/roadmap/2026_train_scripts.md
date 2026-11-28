@@ -277,6 +277,8 @@ reproduced. The GPU gate has run on the final code (its numbers are in `src/trai
 
 **Phase 4l: the dino gate again. Code done** (plan e37ac803, branch `train-api/phase-4l`: code done, its second GPU gate has not run; no task, family or record kind). The dino margin is one row per dataset and variant (`margin_row`: Imagenette with `tiny`, cifar10 with `tiny`, Imagenette with `small`, each a function of its two measured spreads) and a combination with no row is refused before the claim; the recipe notices of `dino`, `language_model_pretraining` and `text_classification` no longer say a recipe is unmeasured, they name the README blocks that hold what a gate measured. The second block of the `dino` section, "Measured: the dino gate at 60 epochs, on cifar10 and with the small variant", is written from the night's own files.
 
+**Phase 4m: `object_detection`, the eleventh task. Named, not started.** Its plan is the next one, after Phase 4l is merged: a draft with its twelve questions for the user (the model family, the dataset and its cache, the metric and the bar, the loss, the recipe, the export formats, the ceilings) was written beside the Phase 4l plan, and no code or test of the task exists.
+
 **Phase 5: `load_model`, `export`, `list_models`, `list_tasks`. Done** (plan 98c9aac5, branch `train-api/phase-5-6`):
 built inside Phases 1 to 4h (`api/predictor.py`, `api/exporting.py`, `api/registry.py`, `api/cli.py`), on `train.api`
 only, with one fix: `train.api.list_tasks` and `list_models` now register the built-in tasks and families themselves, so

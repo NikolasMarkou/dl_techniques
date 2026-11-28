@@ -292,14 +292,16 @@ def test_init_naming_any_run_is_refused_before_the_claim_with_the_reason(world, 
     assert "student and a teacher" in error and "evaluate" in error and "no `init` target" in error
 
 
-def test_a_variant_with_no_measured_margin_row_is_refused_before_the_claim_with_the_reason(world, tmp_path, capfd, monkeypatch):
-    """dino_v1/small on cifar10 has no random-init control and no null (D-002 of the 4l plan): the bar would have no margin."""
+@pytest.mark.parametrize("smoke", [False, True], ids=["bar run", "smoke run"])
+def test_a_variant_with_no_measured_margin_row_is_refused_before_the_claim_with_the_reason(world, tmp_path, capfd, monkeypatch, smoke):
+    """dino_v1/small on cifar10 has no random-init control and no null (D-002 of the 4l plan): the bar would have no margin. A SMOKE run is refused too (R7, D-054): it applies no bar, but
+    its summary still carries the margin block of its row (``applied`` false), so a combination with no row has nothing to put there and fails after the claim rather than before it."""
     def reached_the_data(*arguments, **keywords):
         raise AssertionError("the data was built: the refusal came after the claim")
 
     monkeypatch.setattr(DinoTrainer, "build_data", reached_the_data)
     out = tmp_path / "refused"
-    assert run_cli(out, model="dino_v1/small") == 2, "cifar10 is the toy request's dataset"        # N3: the refusal removed
+    assert run_cli(out, model="dino_v1/small", **({"debug_args.smoke": True, "epochs": "auto"} if smoke else {})) == 2, "cifar10 is the toy request's dataset"        # N3: the refusal removed
     assert not out.exists(), "a refusal is made BEFORE the run directory is claimed"
     error = capfd.readouterr().err
     for words in ("no random-init control and no null were measured for this variant on this dataset", "so the bar has no margin",
