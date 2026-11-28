@@ -178,7 +178,7 @@ def reporting_stub(tmp_path: Path, initial: Dict[str, float], baseline: Dict[str
     sidecar.write_text(json.dumps({"initial": {"metrics": initial}}))
     monkeypatch.setattr(dino_run, "constant_feature_baseline", lambda data: baseline)
     trainer = object.__new__(DinoTrainer)
-    trainer.config = SimpleNamespace(data=SimpleNamespace(dataset="cifar10"))
+    trainer.config = SimpleNamespace(model="dino_v1/tiny", data=SimpleNamespace(dataset="cifar10"))
     trainer._loss, trainer._baseline, trainer._epoch_zero, trainer._flags, trainer._first_epoch, trainer._trained_here = object(), None, None, None, 1, True
     config = SimpleNamespace(
         checkpoint_args=SimpleNamespace(save_best=False), analysis_args=SimpleNamespace(), metric_args=SimpleNamespace(watch_metric=WATCH, watch_mode="max"))
@@ -199,7 +199,7 @@ def test_the_bars_two_terms_are_read_from_the_k20_column_and_not_the_k10_one(tmp
         stub.run()
     assert stub.trainer._epoch_zero == 0.30, "the epoch-zero term is the sidecar's k20, not its k10 (0.10)"
     assert stub.trainer._baseline == 0.20, "the baseline term is the labels' k20, not their k10 (0.50)"
-    assert stub.trainer.success_threshold(stub.trainer.config) == pytest.approx(0.30 + task.MARGIN["cifar10"])
+    assert stub.trainer.success_threshold(stub.trainer.config) == pytest.approx(0.30 + task.MARGIN[("cifar10", "tiny")])
 
 
 @pytest.mark.parametrize("initial_value, baseline_value, named", [(math.nan, 0.2, "epoch zero"), (0.3, math.nan, "baseline"), (math.inf, 0.2, "epoch zero")])
@@ -299,7 +299,7 @@ def run_with(out: Path, extra: Any = None, **changes: Any) -> int:
     with pytest.MonkeyPatch.context() as patch:
         shallow_backbone(patch)
         patch.setattr(DinoTrainer, "_callbacks", callbacks)
-        patch.setitem(task.MARGIN, "cifar10", -0.5)
+        patch.setitem(task.MARGIN, ("cifar10", "tiny"), -0.5)
         return run_cli(out, **changes)
 
 

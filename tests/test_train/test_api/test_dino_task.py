@@ -31,9 +31,10 @@ import numpy as np
 import pytest
 
 from train.api import cli, registry
+from train.api.errors import ConfigError
 from train.api.tasks import BUILTIN_TASKS
 from train.api.tasks.dino import (
-    CENTRE_FILE, CONTROL_SD, MARGIN, NULL_P99, PROBE_KEYS, DinoTrainer, judge, margin_of,
+    CENTRE_FILE, CONTROL_SD, MARGIN, NULL_P99, PROBE_KEYS, DinoTrainer, judge, margin_of, margin_row,
 )
 from train.api.trainer import REQUIRED_HOOKS, TaskTrainer
 
@@ -51,16 +52,49 @@ WATCH = "dino_knn_top1_k20"
 # ---------------------------------------------------------------------
 
 
-def test_the_margin_is_a_function_of_the_two_measured_spreads_and_its_two_outputs_are_pinned():
-    assert MARGIN == {"imagenette": 0.05, "cifar10": 0.085}
-    assert CONTROL_SD == {"imagenette": 0.0103, "cifar10": 0.0198} and NULL_P99 == {"imagenette": 0.0487, "cifar10": 0.0416}
-    assert {name: margin_of(CONTROL_SD[name], NULL_P99[name]) for name in CONTROL_SD} == MARGIN
-    # The arithmetic: imagenette 3 sqrt(2) x 0.0103 = 0.0437 is under the null's 99th percentile 0.0487, which binds (ceil to 0.005 is 0.050);
-    # cifar10 3 sqrt(2) x 0.0198 = 0.0840 binds over 0.0416 (ceil is 0.085).
-    assert 3 * math.sqrt(2) * CONTROL_SD["imagenette"] < NULL_P99["imagenette"] < 0.05
-    assert NULL_P99["cifar10"] < 3 * math.sqrt(2) * CONTROL_SD["cifar10"] <= 0.085 < 0.09
+#: The three measured rows, typed here as what the module's table is pinned to: ``(control_sd, null_p99, margin)`` per ``(dataset, variant)``.
+ROWS = {
+    ("imagenette", "tiny"): (0.0103, 0.0487, 0.050),
+    ("cifar10", "tiny"): (0.0198, 0.0416, 0.085),
+    ("imagenette", "small"): (0.0082, 0.0433, 0.045),
+}
+
+
+def config_of(dataset: str, model: str) -> Any:
+    from types import SimpleNamespace
+
+    return SimpleNamespace(model=model, data=SimpleNamespace(dataset=dataset))
+
+
+def test_the_margin_table_has_the_three_measured_rows_and_each_is_the_function_of_its_two_spreads():
+    assert set(MARGIN) == set(CONTROL_SD) == set(NULL_P99) == set(ROWS)
+    for (dataset, variant), (sd, null, margin) in ROWS.items():
+        key = (dataset, variant)
+        assert (CONTROL_SD[key], NULL_P99[key], MARGIN[key]) == (sd, null, margin), key
+        assert margin_of(sd, null) == margin, key
+        assert margin_row(config_of(dataset, f"dino_v1/{variant}")) == (sd, null, margin), key
+    # The arithmetic. imagenette/tiny: 3 sqrt(2) x 0.0103 = 0.0437 is under the null's 99th percentile 0.0487, which binds (ceil to 0.005 is 0.050).
+    assert 3 * math.sqrt(2) * CONTROL_SD[("imagenette", "tiny")] < NULL_P99[("imagenette", "tiny")] < 0.05
+    # cifar10/tiny: 3 sqrt(2) x 0.0198 = 0.0840 binds over 0.0416 (ceil is 0.085); the plan's P1 measured 0.045 on the shipped bank and the rule
+    # keeps the larger row (a null can raise a margin and never lower one, D-019).
+    assert NULL_P99[("cifar10", "tiny")] < 3 * math.sqrt(2) * CONTROL_SD[("cifar10", "tiny")] <= 0.085 < 0.09
+    assert margin_of(0.009597, 0.04407) == 0.045 < MARGIN[("cifar10", "tiny")]
+    # imagenette/small: 3 sqrt(2) x 0.0082 = 0.0348 is under the null's 0.0433, which binds (ceil is 0.045); the constants are typed to four decimals,
+    # and the unrounded measurement (0.008227, 0.04334, D-020) gives the same margin, so the rounding moves nothing.
+    assert 3 * math.sqrt(2) * CONTROL_SD[("imagenette", "small")] < NULL_P99[("imagenette", "small")] <= 0.045
+    assert margin_of(0.008227, 0.04334) == margin_of(0.0082, 0.0433) == 0.045
     # Each term binds in its own case, and the ceiling is to the step of 0.005 (an exact multiple stays).
     assert margin_of(0.01, 0.0) == 0.045 and margin_of(0.0, 0.0412) == 0.045 and margin_of(0.0, 0.045) == 0.045 and margin_of(0.0, 0.0451) == 0.05
+
+
+def test_the_imagenette_tiny_margin_is_the_050_the_4k_gate_used():
+    assert MARGIN[("imagenette", "tiny")] == 0.05
+    assert margin_row(config_of("imagenette", "dino_v1/tiny"))[2] == 0.05
+
+
+def test_a_variant_reads_its_own_margin_row_and_never_the_tiny_one():
+    small, tiny = margin_row(config_of("imagenette", "dino_v1/small")), margin_row(config_of("imagenette", "dino_v1/tiny"))
+    assert small == (0.0082, 0.0433, 0.045) and tiny == (0.0103, 0.0487, 0.05) and small != tiny
 
 
 @pytest.mark.parametrize(
@@ -107,27 +141,28 @@ def test_a_run_that_meets_one_part_misses_and_the_text_names_the_other():
     assert not both.part1_met and not both.part2_met and "part 1 missed" in both.text and "part 2 missed" in both.text
 
 
-def bare_trainer(dataset="cifar10", **state) -> DinoTrainer:
+def bare_trainer(dataset="cifar10", variant="tiny", **state) -> DinoTrainer:
     """A trainer with no config and the state ``evaluate_and_report`` leaves (``object.__new__``: the constructor needs a config)."""
     trainer = object.__new__(DinoTrainer)
-    trainer.config = types_namespace(dataset)
+    trainer.config = types_namespace(dataset, variant)
     trainer._baseline, trainer._epoch_zero, trainer._flags, trainer._first_epoch = 0.1, 0.3, ([0.0, 0.0], [1.0, 1.0]), 1
     for key, value in state.items():
         setattr(trainer, key, value)
     return trainer
 
 
-def types_namespace(dataset: str) -> Any:
+def types_namespace(dataset: str, variant: str = "tiny") -> Any:
     from types import SimpleNamespace
 
-    return SimpleNamespace(data=SimpleNamespace(dataset=dataset), metric_args=SimpleNamespace(watch_metric=WATCH, watch_mode="max"))
+    return SimpleNamespace(
+        model=f"dino_v1/{variant}", data=SimpleNamespace(dataset=dataset), metric_args=SimpleNamespace(watch_metric=WATCH, watch_mode="max"))
 
 
 def test_the_threshold_is_cut_from_the_larger_term_and_the_dataset_margin_and_the_bar_reads_it():
-    for dataset in ("cifar10", "imagenette"):
-        trainer = bare_trainer(dataset)
+    for dataset, variant in ROWS:
+        trainer = bare_trainer(dataset, variant)
         threshold = trainer.success_threshold(trainer.config)
-        assert threshold == 0.3 + MARGIN[dataset]
+        assert threshold == 0.3 + MARGIN[(dataset, variant)]
         assert trainer.bar_is_met(trainer.config, threshold + 1e-6, threshold) is True      # M32: another dataset's margin moves this
         assert trainer.bar_is_met(trainer.config, threshold, threshold) is False
     with pytest.raises(RuntimeError, match="threshold"):
@@ -257,6 +292,23 @@ def test_init_naming_any_run_is_refused_before_the_claim_with_the_reason(world, 
     assert "student and a teacher" in error and "evaluate" in error and "no `init` target" in error
 
 
+def test_a_variant_with_no_measured_margin_row_is_refused_before_the_claim_with_the_reason(world, tmp_path, capfd, monkeypatch):
+    """dino_v1/small on cifar10 has no random-init control and no null (D-002 of the 4l plan): the bar would have no margin."""
+    def reached_the_data(*arguments, **keywords):
+        raise AssertionError("the data was built: the refusal came after the claim")
+
+    monkeypatch.setattr(DinoTrainer, "build_data", reached_the_data)
+    out = tmp_path / "refused"
+    assert run_cli(out, model="dino_v1/small") == 2, "cifar10 is the toy request's dataset"        # N3: the refusal removed
+    assert not out.exists(), "a refusal is made BEFORE the run directory is claimed"
+    error = capfd.readouterr().err
+    for words in ("no random-init control and no null were measured for this variant on this dataset", "so the bar has no margin",
+                  "dino_v1/small", "cifar10", "imagenette/small"):
+        assert words in error, words
+    with pytest.raises(ConfigError, match="no random-init control"):
+        margin_row(config_of("cifar10", "dino_v1/small"))
+
+
 def test_a_family_of_another_task_is_refused_under_dino_and_dino_v1_under_every_other_task(world, tmp_path):
     assert registry.MODELS["dino_v1"].tasks == ("dino",)
     for task in sorted(registry.TASKS):
@@ -334,7 +386,7 @@ def runs(world, cifar, tmp_path_factory):
         done["spy"].install(patch)
         patch.setattr("dl_techniques.losses.dino_loss.DINOLoss", CountingLoss)
         patch.setattr(DinoTrainer, "_callbacks", callbacks)
-        patch.setitem(task.MARGIN, "cifar10", -0.5)            # the margin patched to a value the toy reaches: ONLY in this run
+        patch.setitem(task.MARGIN, ("cifar10", "tiny"), -0.5)  # the margin patched to a value the toy reaches: ONLY in this run
         done["met_code"] = cli.main(["dino", *flatten_request(task_request(root / "met", **{"analysis_args.model_analysis": True}))])
         done["centres"]["end"] = keras.ops.convert_to_numpy(done["trainer"]._loss.center).copy()
     with pytest.MonkeyPatch.context() as patch:
@@ -359,8 +411,8 @@ def test_a_tiny_run_through_the_command_line_meets_both_parts_and_exits_zero(run
         max(summary["baseline"][WATCH], summary["epoch_zero"][WATCH]) - 0.5)
     for key in ("baseline", "epoch_zero", "margin", "best", "last3_mean", "collapse_max", "selection"):
         assert key in summary, key
-    assert summary["margin"]["value"] == MARGIN["cifar10"] or summary["margin"]["value"] == -0.5
-    assert summary["margin"]["control_sd"] == CONTROL_SD["cifar10"] and summary["margin"]["null_p99"] == NULL_P99["cifar10"]
+    assert summary["margin"]["value"] == -0.5, "the margin the run read is the patched row of cifar10 with the tiny variant"
+    assert summary["margin"]["control_sd"] == CONTROL_SD[("cifar10", "tiny")] and summary["margin"]["null_p99"] == NULL_P99[("cifar10", "tiny")]
     assert summary["collapse_max"] == 0.0 and summary["best"] == max(csv_column(runs["root"] / "met", WATCH))
     assert any("both are required" in note for note in summary["notes"])
 
@@ -370,6 +422,9 @@ def test_the_real_margin_is_not_reachable_by_a_toy_and_the_run_misses_with_exit_
     assert runs["miss_code"] == 1 and summary["success"] is False and summary["status"] == "ok"
     assert summary["bar"]["part1"]["met"] is False and "part 1 missed" in summary["bar"]["verdict"]
     assert summary["bar"]["part1"]["success_threshold"] == pytest.approx(max(summary["baseline"][WATCH], summary["epoch_zero"][WATCH]) + 0.085)
+    # A bare dino_v1/tiny run on cifar10 reads its own row (D-019 kept it at 0.085) in the threshold, the margin block and the notes.
+    assert (summary["margin"]["control_sd"], summary["margin"]["null_p99"], summary["margin"]["value"]) == (0.0198, 0.0416, 0.085)
+    assert any("max(`baseline`, `epoch_zero`) + 0.085" in note for note in summary["notes"])
     assert (runs["root"] / "miss" / "best_model.keras").is_file() and (runs["root"] / "miss" / "final_model.keras").is_file()
 
 
@@ -492,7 +547,7 @@ def controls(world, cifar):
     return out
 
 
-def verdict_of(controls, metrics, *, margin=MARGIN["cifar10"]):
+def verdict_of(controls, metrics, *, margin=MARGIN[("cifar10", "tiny")]):
     return judge(best=metrics[WATCH], baseline=controls["baseline"], epoch_zero=controls["zero"], margin=margin,
                  collapse_flags=[metrics["dino_collapse_flag"]], centred_flags=[metrics["dino_teacher_entropy_is_centered"]])
 

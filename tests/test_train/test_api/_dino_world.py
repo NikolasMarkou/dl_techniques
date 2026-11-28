@@ -240,7 +240,7 @@ def train_real_run(out: Any) -> int:
     from train.api.tasks import dino as task
 
     with pytest.MonkeyPatch.context() as patch:
-        patch.setitem(task.MARGIN, "cifar10", -0.5)
+        patch.setitem(task.MARGIN, ("cifar10", "tiny"), -0.5)
         # A warmup of one epoch is as long as a 1-epoch run, which the task refuses (D-100): half an epoch trains the teacher for the second half.
         return cli.main(["dino", *flatten_request(task_request(
             out, epochs=1, batch_size=16, model_args={"dino_out_dim": OUT_DIM, "ema_warmup_epochs": 0.5}))])

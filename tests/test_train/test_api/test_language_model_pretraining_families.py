@@ -19,6 +19,7 @@ Tests write only under ``tmp_path``.
 """
 
 import re
+from pathlib import Path
 
 import keras
 import pytest
@@ -173,11 +174,15 @@ def test_the_recipe_fills_every_auto_field_it_can_and_uses_only_known_keys(world
     assert recipe["metric_args"] == {"watch_metric": "val_loss"}
 
 
-def test_the_recipe_notice_names_every_number_it_asks_for_and_says_it_is_unmeasured():
+def test_the_recipe_notice_names_every_number_it_asks_for_and_points_at_the_language_gate_block():
     recipe = tm.RECIPES[GPT2_LM]
     optim, patience = recipe["optim_args"], recipe["checkpoint_args"]["early_stopping_patience"]
     (level, text), = tm.recipe_notices_of(GPT2_LM)
-    assert level == "info" and "unmeasured" in text and re.search(r"no language-model run", text)
+    assert level == "info" and "unmeasured" not in text.lower() and not re.search(r"no language-model run", text), "the 4i gate measured them"
+    assert tm.GATE_BLOCK in text and "Measured: the language gate" in text and "language-gate" in text and "src/train/README.md" in text
+    readme = (Path(tm.__file__).resolve().parents[1] / "README.md").read_text()
+    assert readme.count("**Measured: the language gate**") == 1, "the heading the notice names exists once"
+    assert readme.count("<!-- language-gate:begin -->") == 1 and readme.count("<!-- language-gate:end -->") == 1
     # each number is the recipe's own, so a changed recipe that forgets its notice fails here
     for words in (f"lr {optim['lr']:g}", f"batch {recipe['batch_size']}", f"weight decay {optim['weight_decay']:g}",
                   f"{recipe['epochs']} epochs", f"{optim['warmup_epochs']} warmup epoch",

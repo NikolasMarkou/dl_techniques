@@ -487,7 +487,7 @@ EPOCHS = 10
 BATCH_SIZE = 16
 PATIENCE = 5
 
-#: ``gpt2_lm``: common starting values for a small GPT-2, none measured (no language-model run existed before this task): AdamW at
+#: ``gpt2_lm``: common starting values for a small GPT-2, not a tuned recipe (what a run of them gave is in :data:`GATE_BLOCK`): AdamW at
 #: 3e-4 with decoupled decay 0.01, one warmup epoch and a cosine decay over all epochs, a global gradient clip of 1.0.
 LM_RECIPE: Dict[str, Any] = {
     "epochs": EPOCHS,
@@ -504,7 +504,7 @@ LM_RECIPE: Dict[str, Any] = {
 }
 
 #: ``bert`` and ``gpt2``: the same starting values for both, trained from scratch (the ``init`` arm of ``gpt2`` runs the same recipe),
-#: none measured (no text-classification run existed before this task): AdamW at 3e-4 with decoupled decay 0.01, one warmup epoch
+#: not tuned (what a run of them gave is in :data:`GATE_BLOCK`): AdamW at 3e-4 with decoupled decay 0.01, one warmup epoch
 #: and a cosine decay over all epochs, a global gradient clip of 1.0, batch 32, 8 epochs, patience 4. The metric is the accuracy of
 #: the selection split: the bar is a statement about it (the majority-class share plus a margin, D-076).
 CLASSIFIER_RECIPE: Dict[str, Any] = {
@@ -523,7 +523,7 @@ CLASSIFIER_RECIPE: Dict[str, Any] = {
 
 RECIPES: Dict[str, Dict[str, Any]] = {GPT2_LM: LM_RECIPE, BERT: CLASSIFIER_RECIPE, GPT2_CLASSIFIER: CLASSIFIER_RECIPE}
 
-#: What each family's notice says: the kind of run that did not exist before, the model the numbers are common starting values for,
+#: What each family's notice says: the kind of run its gate block holds, the model the numbers are common starting values for,
 #: and what the bar is (the notice must say that the run's result, not the bar, is what the numbers give).
 _CLASSIFIER_BAR = "the majority-class share of the selection split plus three binomial standard errors of it"
 _NOTICE_WORDS: Dict[str, Tuple[str, str, str]] = {
@@ -533,18 +533,26 @@ _NOTICE_WORDS: Dict[str, Tuple[str, str, str]] = {
 }
 
 
+# DECISION plan-2026-11-28T050502-e37ac803/D-026
+# The notice states the recipe's numbers and the bar, and POINTS at the block that holds what a run of them measured; it does not say they are
+# "unmeasured" (the 4i language gate measured them) and quotes no figure of the gate, so the next gate cannot make it false. Do NOT bring the sentence
+# back, and do NOT write a number of the gate here: the block is rewritten by later gates, the pointer stays true (a test reads the README for the heading).
+#: Where the language gate's numbers live: the block of ``src/train/README.md`` between the ``language-gate`` markers.
+GATE_BLOCK = "the README block 'Measured: the language gate' (src/train/README.md, between its language-gate markers)"
+
+
 def recipe_notices_of(family: str) -> List[Tuple[str, str]]:
-    """Return the ``(level, text)`` lines on the recipe's numbers; see the module contract."""
+    """Return the ``(level, text)`` lines on the recipe's numbers and where the language gate's results are; see the module contract."""
     recipe = RECIPES[family]
     optim = recipe["optim_args"]
     kind, starting_values_for, bar = _NOTICE_WORDS[family]
     return [(
         "info",
-        f"{family}: no {kind} run existed before this task, so every number of its recipe is unmeasured: AdamW, lr "
-        f"{optim['lr']:g}, batch {recipe['batch_size']}, weight decay {optim['weight_decay']:g}, {recipe['epochs']} epochs, "
+        f"{family}: the recipe is AdamW, lr {optim['lr']:g}, batch {recipe['batch_size']}, weight decay {optim['weight_decay']:g}, {recipe['epochs']} epochs, "
         f"{optim['warmup_epochs']} warmup epoch, a global gradient clip of {optim['global_clipnorm']:g}, patience "
         f"{recipe['checkpoint_args']['early_stopping_patience']}. They are common starting values for {starting_values_for}, not "
-        f"a tuned recipe: the run reports what they give, and the bar is {bar}, not a target for the numbers",
+        f"a tuned recipe: what a {kind} run of them measured is in {GATE_BLOCK}, the run reports what they give, and the bar is {bar}, not a "
+        "target for the numbers",
     )]
 
 

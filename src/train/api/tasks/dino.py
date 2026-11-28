@@ -10,12 +10,15 @@ temperature schedule and the centre file) and one k-NN probe that is the only va
 
 Interface contract
 ------------------
-``MARGIN`` / ``margin_of(control_sd, null_p99)`` / ``CONTROL_SD`` / ``NULL_P99``
-    The first part of the bar's margin per dataset, in k-NN accuracy units, and where it comes from. ``CONTROL_SD`` is the standard deviation of
-    ``dino_knn_top1_k20`` over six random-init models of one dataset (plan scratch ``p4a_baselines.json``) and ``NULL_P99`` the 99th percentile
-    of the best of 60 random-init draws minus the epoch-zero value (``p4b_null.json``, ``p4c_null.json``): the margin is
-    ``ceil_to_0.005(max(3 sqrt(2) x CONTROL_SD, NULL_P99))``, 0.050 for imagenette and 0.085 for cifar10 (a function of the two constants, so a
-    constant cannot move without its arithmetic).
+``MARGIN`` / ``margin_of(control_sd, null_p99)`` / ``CONTROL_SD`` / ``NULL_P99`` / ``margin_row(config)``
+    The first part of the bar's margin per ``(dataset, variant)``, in k-NN accuracy units, and where it comes from. ``CONTROL_SD`` is the standard
+    deviation of ``dino_knn_top1_k20`` over six random-init models of one dataset and variant and ``NULL_P99`` the 99th percentile of the best of
+    60 random-init draws minus the epoch-zero value: the margin is ``ceil_to_0.005(max(3 sqrt(2) x CONTROL_SD, NULL_P99))`` (a function of the two
+    constants, so a constant cannot move without its arithmetic). The rows are ``imagenette/tiny`` 0.050, ``cifar10/tiny`` 0.085 and
+    ``imagenette/small`` 0.045; every read of the three tables goes through ``margin_row``.
+    :param config: a config with ``model`` (``"dino_v1/<variant>"``) and ``data.dataset``.
+    :return: ``(control_sd, null_p99, margin)`` of that combination.
+    :raises ConfigError: for a combination with no row (no control and no null were measured for it): the bar would have no margin.
 
 ``judge(best, baseline, epoch_zero, margin, collapse_flags, centred_flags)`` and :class:`Verdict`
     The bar (D-004) as one pure function; ``bar_is_met``, the summary's ``bar`` block and the notes read it. :return: a :class:`Verdict` with the
@@ -41,9 +44,10 @@ Interface contract
     from a file written at each epoch end; it is NOT the unkilled run's trajectory (``resume_stream_exact`` stays false).
 
     The bar (D-004) has TWO parts and both are required. (1) The best ``dino_knn_top1_k20`` of the selection window is STRICTLY above
-    ``max(baseline, epoch_zero) + MARGIN[dataset]``: the baseline is the k-NN accuracy of constant features against the real labels, epoch zero the
-    untrained model's probe, in accuracy units. (2) The collapse flag is 0 and ``dino_teacher_entropy_is_centered`` is 1 at EVERY epoch of the
-    window (the flag has measured blind spots in both directions, and the entropy cannot say a teacher is collapsed if it is NaN). A model with
+    ``max(baseline, epoch_zero) + margin`` (the ``margin_row`` of the run's dataset and variant): the baseline is the k-NN accuracy of constant
+    features against the real labels, epoch zero the untrained model's probe, in accuracy units. (2) The collapse flag is 0 and
+    ``dino_teacher_entropy_is_centered`` is 1 at EVERY epoch of the window (the flag has measured blind spots in both directions, and the entropy
+    cannot say a teacher is collapsed if it is NaN). A model with
     exactly-zero features, a collapsed teacher, a bank with the wrong labels, an untrained model and a run that meets only one part each miss; the
     run is kept, exits 1 and its summary says which part. Under ``debug_args.smoke`` no bar is applied.
 
@@ -125,11 +129,13 @@ PROBE_KEYS: Tuple[str, ...] = (
     "dino_knn_top1_k10", WATCH_METRIC, "dino_feat_mean_cos", "dino_teacher_entropy", "dino_teacher_entropy_norm", IS_CENTERED, COLLAPSE_FLAG,
 )
 
-#: What a random-init model's k-NN accuracy varies by, per dataset: the standard deviation over six seeds, and the 99th percentile of the best of
-#: 60 draws above the epoch-zero value (the estimator the bar uses: the BEST epoch of a run). Plan-2026-11-26T224507-e3381378 scratch_step2:
-#: ``p4a_baselines.json`` (CONTROL_SD, six seeds each), ``p4b_null.json`` (imagenette NULL_P99) and ``p4c_null.json`` (cifar10 NULL_P99).
-CONTROL_SD: Dict[str, float] = {"imagenette": 0.0103, "cifar10": 0.0198}
-NULL_P99: Dict[str, float] = {"imagenette": 0.0487, "cifar10": 0.0416}
+#: What a random-init model's k-NN accuracy varies by, per ``(dataset, variant)``: the standard deviation over six seeds, and the 99th percentile of
+#: the best of 60 draws above the epoch-zero value (the estimator the bar uses: the BEST epoch of a run). The two tiny rows are plan
+#: e3381378's scratch_step2: ``p4a_baselines.json`` (CONTROL_SD, six seeds each), ``p4b_null.json`` (imagenette NULL_P99) and ``p4c_null.json``
+#: (cifar10 NULL_P99). The small row is plan e37ac803's scratch_step2 ``p2_controls.json`` (six seeds 0.008227, a null of 60 draws 0.04334, typed to
+#: four decimals as the others are; the rounding does not move the margin, a test pins it). cifar10 with ``small`` has no row.
+CONTROL_SD: Dict[Tuple[str, str], float] = {("imagenette", "tiny"): 0.0103, ("cifar10", "tiny"): 0.0198, ("imagenette", "small"): 0.0082}
+NULL_P99: Dict[Tuple[str, str], float] = {("imagenette", "tiny"): 0.0487, ("cifar10", "tiny"): 0.0416, ("imagenette", "small"): 0.0433}
 
 #: Standard deviations of the difference of two random-init draws that the margin clears: 3 of ``sqrt(2) x sd``.
 SD_MULTIPLE = 3.0
@@ -141,13 +147,33 @@ def margin_of(control_sd: float, null_p99: float) -> float:
     # DECISION plan-2026-11-26T224507-e3381378/D-026
     # The margin is a FUNCTION of the two measured spreads, and the function is pinned by a test with its arithmetic. The first form (3 sd of the
     # null delta, 0.045 for imagenette) was 14 percent too small once P4 measured the best of 60 draws (its 99th percentile, 0.0487, reached it),
-    # so the larger of the two binds. Do NOT type a margin: a number with no derivation moves without its reason. cifar10's stays at the same
-    # function's output, 0.085, and no cifar10 DINO run has been trained (D-032).
+    # so the larger of the two binds. Do NOT type a margin: a number with no derivation moves without its reason. cifar10's tiny row stays at the
+    # same function's output, 0.085 (D-032: a null can raise a margin and never lower one; the 4l probe measured 0.045 for it on the shipped bank
+    # and the row stayed, plan e37ac803 D-019).
     raw = max(SD_MULTIPLE * math.sqrt(2.0) * control_sd, null_p99)
     return round(math.ceil(round(raw / MARGIN_STEP, 9)) * MARGIN_STEP, 6)
 
 
-MARGIN: Dict[str, float] = {name: margin_of(CONTROL_SD[name], NULL_P99[name]) for name in CONTROL_SD}
+MARGIN: Dict[Tuple[str, str], float] = {key: margin_of(CONTROL_SD[key], NULL_P99[key]) for key in CONTROL_SD}
+
+
+def margin_row(config: Any) -> Tuple[float, float, float]:
+    """Return ``(control_sd, null_p99, margin)`` of ``config.model`` on ``config.data.dataset``; see the module contract."""
+    # DECISION plan-2026-11-28T050502-e37ac803/D-023
+    # The margin is a property of a dataset AND a variant: a larger model has its own random-init spread, and a tiny row read for the small variant
+    # (the 4k code did: `MARGIN[dataset]`) would be a margin nobody measured. Do NOT read `MARGIN`, `CONTROL_SD` or `NULL_P99` anywhere else, and do NOT
+    # fall back to another variant's row for a missing one: a combination with no row is refused (`check_model_args`, D-024). The variant is the second
+    # half of `config.model`, which the trainer validated with `parse_model_name` before any hook ran; `partition` and not `parse_model_name`, which
+    # needs a populated registry (the bar is judged by hooks that unit tests call on a bare config).
+    key = (config.data.dataset, config.model.partition("/")[2])
+    if key not in MARGIN:
+        rows = ", ".join(f"{dataset}/{variant}" for dataset, variant in sorted(MARGIN))
+        raise ConfigError(
+            f"Invalid value for 'model': {config.model} on {key[0]}: no random-init control and no null were measured for this variant on this "
+            f"dataset, so the bar has no margin (the combinations with a measured row are {rows}); a margin is measured for each, never carried "
+            "over from another variant or dataset"
+        )
+    return CONTROL_SD[key], NULL_P99[key], MARGIN[key]
 
 
 def non_finite_terms(baseline: float, epoch_zero: float) -> List[str]:
@@ -179,8 +205,8 @@ def judge(
     """Return the :class:`Verdict` of one run; the bar of the module contract.
 
     :param best: the best ``dino_knn_top1_k20`` of the selection window. :param baseline: the constant-feature k-NN accuracy. :param epoch_zero: the
-        untrained model's probe. :param margin: ``MARGIN[dataset]``. :param collapse_flags, centred_flags: the probe's flags at every epoch of the
-        window, in order. :param first_epoch: the 1-based epoch number of the first flag.
+        untrained model's probe. :param margin: the third term of ``margin_row``. :param collapse_flags, centred_flags: the probe's flags at every
+        epoch of the window, in order. :param first_epoch: the 1-based epoch number of the first flag.
     """
     # DECISION plan-2026-11-26T224507-e3381378/D-055
     # BOTH parts (D-004), each STRICT. Part 1 is `best > max(baseline, epoch_zero) + margin` on plain floats in accuracy units (a k-NN accuracy moves
@@ -388,6 +414,11 @@ class DinoTrainer(TaskTrainer):
         return {"model_args": recipes.serialize_model_args({**self._model_kwargs(config, context), **self._task_values(config, context)})}
 
     def check_model_args(self, config: DinoConfig, context: AutoContext) -> None:
+        # DECISION plan-2026-11-28T050502-e37ac803/D-024
+        # A (dataset, variant) with no margin row is refused HERE, before the claim (exit 2, `out` unclaimed): a run of it would train for hours and
+        # then judge itself against a margin nobody measured. Do NOT let the first read of the table (`success_threshold`, after the fit) be the
+        # refusal, and do NOT add a row without its control and its null (`margin_row`, D-023).
+        margin_row(config)
         # The family's own refusals first (every refused key at once), then the geometry of the views.
         self._model_kwargs(config, context)
         values = self._task_values(config, context)
@@ -527,7 +558,7 @@ class DinoTrainer(TaskTrainer):
         return float(np.nanmax(np.asarray(hist[self.success_metric][self.selection_start_epoch(self.config):], dtype=np.float64)))
 
     def success_threshold(self, config: DinoConfig) -> float:
-        """Return ``max(baseline, epoch_zero) + MARGIN[dataset]``; ``evaluate_and_report`` has read the two terms."""
+        """Return ``max(baseline, epoch_zero) + margin_row(config)[2]``; ``evaluate_and_report`` has read the two terms."""
         if self._baseline is None or self._epoch_zero is None:
             raise RuntimeError(
                 "success_threshold needs the constant-feature baseline and the epoch-zero probe value, which evaluate_and_report works out; it "
@@ -536,13 +567,13 @@ class DinoTrainer(TaskTrainer):
         broken = non_finite_terms(self._baseline, self._epoch_zero)
         if broken:
             raise RuntimeError(f"the bar has no threshold: the {' and the '.join(broken)} is not a finite number")
-        return float(max(self._baseline, self._epoch_zero) + MARGIN[config.data.dataset])
+        return float(max(self._baseline, self._epoch_zero) + margin_row(config)[2])
 
     def _verdict(self, config: DinoConfig, reached: float) -> Verdict:
         if self._flags is None or self._baseline is None or self._epoch_zero is None:
             raise RuntimeError("the verdict needs the baseline, the epoch-zero value and the window's flags, which evaluate_and_report works out")
         return judge(
-            best=reached, baseline=self._baseline, epoch_zero=self._epoch_zero, margin=MARGIN[config.data.dataset],
+            best=reached, baseline=self._baseline, epoch_zero=self._epoch_zero, margin=margin_row(config)[2],
             collapse_flags=self._flags[0], centred_flags=self._flags[1], first_epoch=self._first_epoch)
 
     def bar_is_met(self, config: DinoConfig, reached: float, threshold: float, loaded: Optional[float] = None) -> bool:
@@ -577,7 +608,7 @@ class DinoTrainer(TaskTrainer):
 
         checkpoint_cfg: CheckpointArgs = config.checkpoint_args
         analysis_cfg: AnalysisArgs = config.analysis_args
-        margin = MARGIN[config.data.dataset]
+        margin = margin_row(config)[2]
         notes = [
             f"initial loss {baseline['loss']:.6g} is {ratio:.3g}x ln(dino_out_dim): the loss of one multi-crop batch of the untrained model through "
             "a throwaway loss, never `model.evaluate` (which advances the loss's centre); see the `init_scale_warning` note",
@@ -685,14 +716,15 @@ class DinoTrainer(TaskTrainer):
         self._flags = ([float(v) for v in hist[COLLAPSE_FLAG][start:]], [float(v) for v in hist[IS_CENTERED][start:]])
         self._first_epoch = start + 1
         reached = self.success_value(hist)
+        control_sd, null_p99, margin = margin_row(config)
         verdict = self._verdict(config, reached)
         window = hist[WATCH_METRIC][start:]
         extras: Dict[str, Any] = {
             "baseline": {WATCH_METRIC: self._baseline, "kind": "constant features against the real labels of the bank and the queries"},
             "epoch_zero": {**{key: initial[key] for key in PROBE_KEYS if key in initial}, "loss": initial.get("loss"),
                            "binds": bool(self._epoch_zero > self._baseline)},
-            "margin": {"value": MARGIN[config.data.dataset], "control_sd": CONTROL_SD[config.data.dataset],
-                       "null_p99": NULL_P99[config.data.dataset], "rule": "ceil_to_0.005(max(3 sqrt(2) x control_sd, null_p99))"},
+            "margin": {"value": margin, "control_sd": control_sd, "null_p99": null_p99,
+                       "rule": "ceil_to_0.005(max(3 sqrt(2) x control_sd, null_p99))"},
             "best": reached,
             "last3_mean": float(np.mean(window[-3:])),
             "collapse_max": float(np.nanmax(self._flags[0])),

@@ -441,36 +441,50 @@ def test_the_teacher_ema_warmup_is_denominated_in_epochs_so_266_steps_an_epoch_i
             assert dm.ema_warmup_steps(epochs, steps) == legacy, (epochs, steps)
 
 
+STALE_PHRASES = ("unmeasured", "first measurement", "no run in this repository", "was not trained by the gate", "trained neither", "not gate-measured")
+
+
 @pytest.mark.parametrize("dataset", DATASETS)
-def test_the_recipe_notice_states_what_the_gate_covers_and_no_figure_of_it(dataset):
-    """plan e3381378 D-015: a sentence that says 'unmeasured' goes false the night the gate runs, and one that quotes the gate goes stale at the next."""
+def test_the_recipe_notice_states_the_recipe_and_points_at_both_blocks_and_quotes_no_figure_of_any_gate(dataset):
+    """plan e37ac803 D-023: true whatever a night measures. Which combinations a gate trained and what each measured is in the two blocks."""
     notices = dm.recipe_notices_of(dataset)
     assert notices and all(level == "info" and text for level, text in notices)
     text = " ".join(text for _, text in notices)
-    for stale in ("unmeasured", "first measurement", "no run in this repository"):
+    for stale in STALE_PHRASES:
         assert stale not in text.lower(), stale
-    assert "imagenette" in text and "tiny" in text and "gate" in text and "cifar10" in text and "small" in text, "what the gate covers and what it does not"
-    assert dm.GATE_BLOCK in text and "src/train/README.md" in text and "dino-gate" in text, "where the gate's numbers are"
+    assert "gate" in text and "dataset and variant" in text
+    assert dm.GATE_BLOCK in text and dm.GATE_BLOCK_2 in text and "src/train/README.md" in text and "dino-gate" in text, "where the gates' numbers are"
+    assert "do not list was not trained by a gate" in text, "a combination neither block lists was not trained"
     optim = SPEC.defaults["optim_args"]
     for words in (f"lr {optim['lr']:g}", f"batch {SPEC.defaults['batch_size']}", f"weight decay {optim['weight_decay']:g}",
                   f"{optim['warmup_epochs']} warmup epochs", f"gradient clip of {optim['global_clipnorm']:g}",
                   f"patience {dm.PATIENCE}", f"{dm.EPOCHS} epochs"):
         assert words in text, words
-    # Every number of the notice is one of the RECIPE's or the geometry's: none is the gate's.
+    # Every number of the notice is one of the RECIPE's or the geometry's: none is a gate's.
     out_dim = SPEC.defaults["model_args"]["dino_out_dim"]
     own = {f"{optim['lr']:g}", str(SPEC.defaults["batch_size"]), f"{optim['weight_decay']:g}", str(optim["warmup_epochs"]),
            f"{optim['global_clipnorm']:g}", str(dm.PATIENCE), str(dm.EPOCHS), str(SPEC.defaults["data"]["n_local_crops"]),
            str(out_dim), f"{out_dim:,}"}
     own |= {str(side) for size, patch in da.GEOMETRY.values() for side in (size, patch, size // patch)}
-    numbers = set(re.findall(r"\d[\d,.]*\d|\d", text.replace(dm.GATE_BLOCK, "").replace(da.FAMILY, "")))
+    numbers = set(re.findall(r"\d[\d,.]*\d|\d", text.replace(dm.GATE_BLOCK_2, "").replace(dm.GATE_BLOCK, "").replace(da.FAMILY, "")))
     assert numbers <= own, f"a number that is not the recipe's or the geometry's: {sorted(numbers - own)}"
 
 
-def test_the_cifar10_notice_says_no_dino_run_has_trained_it_and_the_imagenette_notice_does_not():
+def test_the_two_gate_blocks_the_notice_names_are_the_two_readme_headings_and_the_first_is_unchanged():
+    assert dm.GATE_BLOCK == "the README block 'Measured: the dino gate' (src/train/README.md, between its dino-gate markers)"
+    assert dm.GATE_BLOCK_2 == (
+        "the README block 'Measured: the dino gate at 60 epochs, on cifar10 and with the small variant' "
+        "(src/train/README.md, between its dino-gate-4l markers)")
+    assert dm.GATE_BLOCK not in dm.GATE_BLOCK_2 and dm.GATE_BLOCK_2 not in dm.GATE_BLOCK
+
+
+def test_the_cifar10_notice_points_at_the_blocks_for_what_was_trained_and_neither_notice_says_the_gate_did_not_train_it():
     cifar = " ".join(text for _, text in dm.recipe_notices_of("cifar10"))
     big = " ".join(text for _, text in dm.recipe_notices_of("imagenette"))
-    assert "cifar10" in cifar and "was not trained by the gate" in cifar
-    assert "was not trained by the gate" not in big
+    assert "cifar10" in cifar and dm.GATE_BLOCK in cifar and dm.GATE_BLOCK_2 in cifar, "the cifar10 sentence is the same pointer"
+    assert len(dm.recipe_notices_of("cifar10")) == 2 and len(dm.recipe_notices_of("imagenette")) == 1
+    for stale in STALE_PHRASES:
+        assert stale not in cifar.lower() and stale not in big.lower(), stale
 
 
 # ---------------------------------------------------------------------
