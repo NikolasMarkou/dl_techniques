@@ -866,7 +866,7 @@ python -m train beit_tokenizer out=results/beit_tok_c10 model=vq_vae_rotation/sm
   `energy_transformer` classifiers a pretrain run seeds through `init`, are in the code and their GPU gate has run (Phase 4h,
   plan 5c6cc105, with the gate under "Measured: the Phase 4h gate" below). `language_model_pretraining` and `text_classification`, the
   two language tasks, are in the code and their GPU gate has run (Phase 4i, with the gate under "Measured: the language gate" below). `beit_tokenizer`, the ninth task, trains
-  the tokenizer that `beit_mim` reads: it is in the code and its GPU gate has run (Phase 4j, plan fa94f59c, with the gate under "Measured: the tokenizer gate" below). `dino`, the tenth task, trains the DINOv1 self-supervised ViT and seeds a `vit` classifier: it is in the code and its GPU gate has run (Phase 4k, plan e3381378, with the gate under "Measured: the dino gate" below). `load_model`, `export`, `list_models` and
+  the tokenizer that `beit_mim` reads: it is in the code and its GPU gate has run (Phase 4j, plan fa94f59c, with the gate under "Measured: the tokenizer gate" below). `dino`, the tenth task, trains the DINOv1 self-supervised ViT and seeds a `vit` classifier: it is in the code and its GPU gate has run (Phase 4k, plan e3381378, with the gate under "Measured: the dino gate" below), and Phase 4l (plan e37ac803, branch `train-api/phase-4l`: code done, its second GPU gate has not run, numbers under "Measured: the dino gate at 60 epochs, on cifar10 and with the small variant" below) extends that gate to 60 epochs, to cifar10 and to the small variant. `load_model`, `export`, `list_models` and
   `list_tasks` were built in the earlier phases and stay on `train.api` (since plan 98c9aac5 `list_tasks` and `list_models` register the
   built-in tasks and families themselves, so they answer in a fresh process), and the repo map entry is `REPO_MAP.md`, section "Entry points".
 
@@ -1383,8 +1383,8 @@ result = train_language_model_pretraining(out="auto", model="gpt2_lm/tiny", data
   `train_step` and is not used, and `tests/test_train/test_api/test_language_model_pretraining_task.py` holds its loss equal to the compiled
   one. `vocab_size` is the tokenizer's, never the library's default of 100,277, and `model_args` cannot set it.
 * **Recipe** (`LM_RECIPE`): AdamW at 3e-4, weight decay 0.01, 1 warmup epoch, cosine decay over the whole run, a global gradient clip of 1.0,
-  batch 16, 10 epochs, patience 5. No language-model run existed before this task, so none of it is measured: `run.log` carries a recipe
-  notice that says so, and the gate below reports what the numbers give, with no tuning.
+  batch 16, 10 epochs, patience 5. No run measured the recipe until the language gate: its numbers are in "Measured: the language gate" below, `run.log` carries a recipe
+  notice that names that block and calls them starting values, not a tuned recipe, and the gate reported what they give, with no tuning.
 * **Keys of the task** (`python -m train language_model_pretraining` lists all, with their help; the shared groups and top-level keys mean
   what they mean for the other tasks). `data.dataset` is required: `synthetic` (an offline bank of seeded documents) or `imdb_reviews` (the
   local TFDS reviews, never downloaded). `transform_args` has no key (the token ids are the data) and there is no `loss_args` group.
@@ -1472,7 +1472,7 @@ result = train_language_model_pretraining(out="auto", model="gpt2_lm/tiny", data
 
 * **Limits.** The corpus lives in memory, so there is no Wikipedia-scale run through this command (`train.gpt2.pretrain` stays for that), and
   `data.max_samples` caps the test split too, so a capped run's test score is on fewer documents. Only the built-in corpora and the two
-  tokenizers are offered. The recipe is unmeasured. The equalities claimed here (the same `val_loss` across passes, epochs and a resume; the
+  tokenizers are offered. The recipe's numbers are starting values, not tuned: what they give is in "Measured: the language gate" below. The equalities claimed here (the same `val_loss` across passes, epochs and a resume; the
   batches of a resume) were measured on the CPU only.
 
 **`text_classification`** (plan 7806a290, Phase 4i, second half): trains a BERT or a GPT-2 as a classifier of labelled texts. `out`, `model` and
@@ -1509,8 +1509,8 @@ result = train_text_classification(out="auto", model="gpt2/tiny", data={"dataset
   `model_args` cannot set them, nor the head and its pooling (`include_top`, `task_config`, `head_config_overrides`), nor, for `gpt2`, the keys of a
   language-model head (`tie_word_embeddings`, `head_type`, ...): each is refused by name.
 * **Recipe** (`CLASSIFIER_RECIPE`, both families): AdamW at 3e-4, weight decay 0.01, 1 warmup epoch, cosine decay over the whole run, a global
-  gradient clip of 1.0, batch 32, 8 epochs, patience 4. No text-classification run existed before this task, so none of it is measured: `run.log`
-  carries a recipe notice that says so and what the bar is (the majority-class share of the selection split plus three binomial standard errors of it), and the gate below reports what the numbers give, with no tuning.
+  gradient clip of 1.0, batch 32, 8 epochs, patience 4. No run measured the recipe until the language gate: its numbers are in "Measured: the language gate" below, `run.log`
+  carries a recipe notice that names that block and says what the bar is (the majority-class share of the selection split plus three binomial standard errors of it), and the gate reported what the numbers give, with no tuning.
 * **Keys of the task** (`python -m train text_classification` lists all, with their help; the shared groups and top-level keys mean what they mean
   for the other tasks, and `data` is the language task's `TextData`). `data.dataset` is required: `synthetic` (an offline labelled bank: 60 percent
   class `neg`, each text with cue words of its class) or `imdb_reviews` (the local TFDS reviews, `neg` 0 and `pos` 1, never downloaded).
@@ -1579,8 +1579,8 @@ result = train_text_classification(out="auto", model="gpt2/tiny", data={"dataset
 
 * **Limits.** As the language task's (the corpus lives in memory, `data.max_samples` caps the test split too, only the built-in corpora and the two
   tokenizers are offered, the equalities were measured on the CPU only), and: two classes, `neg` and `pos`; `predict` has no `top_k` or `threshold`
-  (a Python caller slices the lists); the analysis is data-free, with no calibration, conformal or information-flow report; the recipe is
-  unmeasured.
+  (a Python caller slices the lists); the analysis is data-free, with no calibration, conformal or information-flow report; the recipe's numbers
+  are starting values, not tuned, and what they give is in "Measured: the language gate" below.
 
 <!-- language-gate:begin -->
 **Measured: the language gate** (plan 7806a290: `language_model_pretraining` on the IMDB reviews, then `text_classification`
@@ -1670,7 +1670,7 @@ result = train_beit_tokenizer(out="auto", model="vq_vae_rotation/small", data={"
   global gradient clip of 1.0, batch 32, 50 epochs, patience 15; the command above passes `epochs=5`, as the lost tokenizer below had. The geometry follows the dataset: `cifar10` is 32 px at patch 4 (grid 8 x 8,
   512 codes) and `imagenette` is 224 px at patch 16 (grid 14 x 14, 8,192 codes). The `cifar10` row is the pairing every `beit_mim` gate used, not the legacy command line's (a
   down-sample of 8, a 4 x 4 grid that `beit_mim` refuses at its patch of 4, and 8,192 codes); the `imagenette` row is the legacy default at its geometry, which no run in
-  this repository had trained before the gate below (the recipe notice in `run.log` still says so: the notice is part of the code the gate ran, which was frozen first). Whether
+  this repository had trained before the gate below (the recipe notice in `run.log` points at the block "Measured: the tokenizer gate", which holds what the 4j gate measured on Imagenette). Whether
   this recipe reaches the floor below with a linear decoder is what the gate block below measured, once on each dataset; the bar still says it, run by run.
 * **Keys of the task** (`python -m train beit_tokenizer` lists all, with their help; the shared groups and top-level keys mean what they mean for the other tasks). `data.dataset`
   is required (`cifar10` or `imagenette`); `transform_args` is the `pretrain` task's group (the image size and the augmentation of the TRAIN stream); there is no `loss_args` group.
@@ -1885,11 +1885,11 @@ result = train_dino(out="auto", model="dino_v1/tiny", data={"dataset": "imagenet
 * **The bar has two parts, and both are required.** (1) `success_value` is the best `dino_knn_top1_k20` of the selection window (the checkpoint's epoch, not the mean of the last
   three the legacy record used) and it is STRICTLY above `success_threshold`, `max(baseline, epoch zero) + margin`, in k-NN accuracy units, where `baseline` is the accuracy of
   constant features against the real labels (0.0909 to 0.1110 over six seeds on Imagenette's ten classes) and epoch zero is the untrained model's probe (0.2780 to 0.3055). No float32
-  tie band applies: an accuracy moves in steps of 1 over the queries (1/946 on Imagenette). The margin is 0.050 for Imagenette and 0.085 for cifar10, and it is a function of two
-  measured spreads of a random-init model's probe (`margin_of` in `train/api/tasks/dino.py`, so a constant cannot move without its arithmetic): three times the square root of
-  two times the standard deviation over six seeds (0.0103 on Imagenette, 0.0198 on cifar10, which is 0.0437 and 0.0840), and the 99th percentile of the best of 60 random-init
-  draws above the epoch-zero value (0.0487 and 0.0416; the bias of a best-of-60 is 0.0206 on average on Imagenette), rounded up to 0.005. On Imagenette the second binds, and the first
-  margin, 0.045, was raised to 0.050 for it; the record's two trained runs gained 0.1426 and 0.1693 on this probe over their zero-step control, about three times the margin.
+  tie band applies: an accuracy moves in steps of 1 over the queries (1/946 on Imagenette). The margin is 0.050 for Imagenette with `tiny`, 0.085 for cifar10 with `tiny` and 0.045 for Imagenette with `small` (one row per dataset and variant, read only through `margin_row`
+  in `train/api/tasks/dino.py`), and each is a function of two measured spreads of a random-init model's probe (`margin_of` in the same file, so a constant cannot move without its arithmetic):
+  three times the square root of two times the standard deviation over six seeds (0.0103, 0.0198 and 0.0082, which is 0.0437, 0.0840 and 0.0348), and the 99th percentile of the best of 60
+  random-init draws above the epoch-zero value (0.0487, 0.0416 and 0.0433; the bias of a best-of-60 is 0.0206 on average on Imagenette with `tiny`), rounded up to 0.005. On Imagenette the second
+  binds with both variants, and the first margin of `tiny`, 0.045, was raised to 0.050 for it, while the small variant's 0.0433 rounds up to 0.045; on cifar10 the first binds; the record's two trained runs gained 0.1426 and 0.1693 on this probe over their zero-step control, about three times the margin.
   (2) At every epoch of the selection window `dino_collapse_flag` is 0 and `dino_teacher_entropy_is_centered` is 1 (a NaN is an offence: the flag misses exactly-zero features and
   never trips on a NaN entropy). A random-init model, a constant-feature model, a collapsed teacher and a run that meets one part only each miss: exit 1, the run kept, and
   `results_summary.json` says which (`bar.part1` and `bar.part2`, with the first offending epoch and its reason, beside `baseline`, `epoch_zero`, `margin`, `best`, `last3_mean`,
@@ -1939,11 +1939,17 @@ result = train_dino(out="auto", model="dino_v1/tiny", data={"dataset": "imagenet
 | any `init` into a `dino` run (a `dino`, a `beit_mim`, a `vit`) | `` Invalid value for 'init': a dino run is no `init` target: its model holds a student and a teacher at the same weight paths, so a copy would need a teacher re-sync that this task does not do, and epoch zero under `init` would call `model.evaluate`, which advances the loss's centre; a dino run can seed a `vit` classification run of its own width and depth instead (model=vit/vit_tiny after dino_v1/tiny) `` |
 | `init` from a `dino` run into another classifier, for example `model=resnet/resnet18` | `Invalid value for 'init': dino_v1 (dino) cannot seed resnet (image_classification); resnet takes weights from resnet (image_classification)` |
 
-* **Limits.** **Not gate-measured:** `cifar10` (its recipe row, patch 4 at 32 px, is a configuration and its margin of 0.085 comes from a random-init null alone: no cifar10 DINO run has been trained) and the `small` variant; the gate trains
-  Imagenette with `tiny`. The improved arm's numbers in the record (the 0.1426 and 0.1693 above) were measured at the legacy data protocol and its 295 EMA steps; this code's recipe at the data protocol of
-  this repository is measured by the gate below only, and the first run at it is no repeat of the record's. The margin and the ranges of the bar's two terms were measured on the probe bank's first construction (the first pass of a shuffled stream); the shipped bank is the first rows of the split's seeded order, another uniform draw of the same rows, and a 30-draw random-init control on it has the same spread and a mean 0.0095 above the 60-draw null's, about 4 standard errors (the plan's record holds it), and the 60-draw null was not repeated on it. A run shortened below the record's length can miss a margin it nearly meets (the record: 8 epochs of
+* **Limits.** **Which combinations a gate trained:** the combinations a gate trained are those the two blocks below list (the first trained Imagenette with `tiny` at 30 epochs; the second says
+  which combinations the 4l night added), and a combination they do not list was not trained by a gate. **The margin rows** are one per dataset and variant, each from the random-init spreads measured for
+  it: Imagenette with `tiny` from the 4k plan (six seeds and a null of 60 draws, on the bank's first construction); cifar10 with `tiny` from the same plan, kept: plan e37ac803 measured it again on the shipped
+  bank (0.0096 over six seeds, a 99th percentile of 0.0441 over 60 draws, which give 0.045), a null can raise a margin and never lower one, so the row stays 0.085; Imagenette with `small` from plan e37ac803
+  alone (0.0082 over six seeds, 0.0433 over 60 draws, on the shipped bank). A combination with no row, `dino_v1/small` on cifar10, is refused before the claim, exit 2, with the reason "no random-init control and no null were measured for this variant on this dataset, so the bar has no margin",
+  and its row is never read from another variant's. The improved arm's numbers in the record (the 0.1426 and 0.1693 above) were measured at the legacy data protocol and its 295 EMA steps; this code's recipe at the data protocol of
+  this repository is measured by the gate below only, and the first run at it is no repeat of the record's. The margin and the ranges of the bar's two terms were measured on the probe bank's first construction (the first pass of a shuffled stream); the shipped bank is the first rows of the split's seeded order, another uniform draw of the same rows, and a 30-draw random-init control on it has the same spread and a mean 0.0095 above the 60-draw null's, about 4 standard errors (the plan's record holds it), and the 60-draw null of the Imagenette `tiny` row was not repeated on it. A run shortened below the record's length can miss a margin it nearly meets (the record: 8 epochs of
   EMA warmup alone gained 0.017). The best of up to 60 probes is optimistic by the best-of-N bias the margin already contains, and `last3_mean` is reported beside it. The bar judges
   features a k-NN reads; it says nothing about a linear probe or a fine-tune. No `train_step`, no `validation_data` and no `evaluate` touch a DINO model, and the legacy trainer (`train/dino/train_dino.py`) is unchanged: the one change to its probe (`train/dino/knn_eval.py`) is an opt-in switch that is off by default.
+
+A second block below this one, "Measured: the dino gate at 60 epochs, on cifar10 and with the small variant" (plan e37ac803: its second GPU gate has not run), extends it; this block is the 4k night's record and is not rewritten.
 
 <!-- dino-gate:begin -->
 **Measured: the dino gate** (plan e3381378: `dino` on Imagenette with the tiny variant at the recipe, a control run of one epoch
@@ -2056,6 +2062,10 @@ gate added only `p4k_gate_<arm>_41b07337` run directories to `results/`, and not
 run is shorter than the record's length, a k-NN probe says nothing about a linear probe or a fine-tune beyond the one `vit` pair
 above, and the best of the epochs is optimistic by the gap to the last three printed above.
 <!-- dino-gate:end -->
+
+<!-- dino-gate-4l:begin -->
+**Measured: the dino gate at 60 epochs, on cifar10 and with the small variant** (plan e37ac803: the second dino gate, whose numbers a script writes between these markers from the night's own files). Not run.
+<!-- dino-gate-4l:end -->
 
 **Keys**: `key=value` tokens; a dot reaches a group (`optim_args.lr=3e-4`, `data.dataset=cifar10`);
 `config=run.yaml` loads a file first and the command line wins over it. A value is read by

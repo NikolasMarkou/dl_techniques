@@ -8,6 +8,7 @@ until this test existed). Each claim below is DERIVED from the code and must app
 """
 
 import dataclasses
+import hashlib
 import math
 import re
 from pathlib import Path
@@ -730,6 +731,13 @@ def test_no_document_says_the_tokenizer_gate_has_not_run():
 
 DINO_HEAD = "**`dino`** (plan e3381378, Phase 4k)"
 DINO_GATE_BEGIN, DINO_GATE_END = "<!-- dino-gate:begin -->", "<!-- dino-gate:end -->"
+DINO_GATE_2_BEGIN, DINO_GATE_2_END = "<!-- dino-gate-4l:begin -->", "<!-- dino-gate-4l:end -->"
+#: The first dino block, marker to marker, is the 4k night's record: its sha256 as step 1 of plan e37ac803 saved it (a rewrite of it fails the test).
+DINO_GATE_1_SHA256 = "b74fa8dd01480458f86f6f4aa3934d1f3fab5e06fc1553e4b9776096cf53d4ba"
+#: Step 10 of plan e37ac803 sets this to True when the README holds the second block's numbers; it is the only edit the flip needs in this file.
+NIGHT_4L_HAS_RUN = False
+#: The one phrase every site that states the Phase 4l status uses (4k D-115): the placeholder until the night, the 4k phrase after it.
+PHASE_4L_STATUS = "its GPU gate has run" if NIGHT_4L_HAS_RUN else "its second GPU gate has not run"
 
 
 def dino_section() -> str:
@@ -790,11 +798,21 @@ def test_the_dino_section_states_the_numbers_of_the_code(world):
             f"warmed up over {values['ema_warmup_epochs']:g} epoch") in section
     assert " and ".join(f"`{name}` is {side} px at patch {cell} (grid {side // cell} x {side // cell})" for name, (side, cell) in da.GEOMETRY.items()) in section
     # the bar: both margins, and the two quantities each is the larger of (derived by `margin_of`, so the sentence cannot say another)
-    for name in ("imagenette", "cifar10"):
-        sd, null = dino_task.CONTROL_SD[name], dino_task.NULL_P99[name]
-        assert dino_task.MARGIN[name] == dino_task.margin_of(sd, null)
-        assert f"{dino_task.SD_MULTIPLE * 2 ** 0.5 * sd:.4f}" in section and f"{sd:.4f}" in section and f"{null:.4f}" in section, name
-    assert f"{dino_task.MARGIN['imagenette']:.3f} for Imagenette and {dino_task.MARGIN['cifar10']:.3f} for cifar10" in section
+    shown = {"imagenette": "Imagenette", "cifar10": "cifar10"}
+    for key, margin in dino_task.MARGIN.items():
+        sd, null = dino_task.CONTROL_SD[key], dino_task.NULL_P99[key]
+        assert margin == dino_task.margin_of(sd, null)
+        assert f"{dino_task.SD_MULTIPLE * 2 ** 0.5 * sd:.4f}" in section and f"{sd:.4f}" in section and f"{null:.4f}" in section, key
+    clauses = [f"{margin:.3f} for {shown[dataset]} with `{variant}`" for (dataset, variant), margin in dino_task.MARGIN.items()]
+    assert "The margin is " + ", ".join(clauses[:-1]) + f" and {clauses[-1]}" in section and len(clauses) == 3
+    from types import SimpleNamespace
+
+    from train.api.errors import ConfigError
+
+    with pytest.raises(ConfigError) as refused:
+        dino_task.margin_row(SimpleNamespace(model="dino_v1/small", data=SimpleNamespace(dataset="cifar10")))
+    reason = str(refused.value)[str(refused.value).index("no random-init control"):str(refused.value).index(" (the combinations")]
+    assert f'with the reason "{reason}"' in section and "the combinations a gate trained are those the two blocks below list" in section
     assert "ceil_to_0.005" not in section and "`margin_of`" in section
     # the probe: its estimator, its keys, its two values of k, the file the centre rides in
     assert (f"{dm.FIXED['knn_bank_batches']} bank batches and up to {dm.FIXED['knn_query_batches']} query batches" in section
@@ -836,7 +854,7 @@ def test_the_dino_section_states_the_numbers_of_the_code(world):
     with pytest.raises(ValueError, match="shuffle=False needs augment=False"):
         imagenette_examples("train", ImagenetteConfig(shuffle=False, augment=True))
     assert "refused with `augment`; `ImagenetteConfig.shuffle` likewise" in agents
-    assert "the 60-draw null was not repeated on it" in section and "measured on the probe bank's first construction" in section
+    assert "the 60-draw null of the Imagenette `tiny` row was not repeated on it" in section and "measured on the probe bank's first construction" in section
     assert "A diverged student is caught by its loss, not by the probe" in section and "ends the run as `diverged`, exit 1, with no bar applied" in section
     assert "The centre file carries no epoch stamp" in section and "A resume that only reports (training had finished) restores the centre from the file before it scores the test split" in section
     assert ", ".join(f"`{name}`" for name in CLAIM_LEAVES[:-1]) + f" and `{CLAIM_LEAVES[-1]}` only" in section and "`vit/vit_small` after `dino_v1/tiny`" in section
@@ -902,6 +920,67 @@ def test_the_dino_gate_block_the_notices_name_exists_once_and_holds_the_gates_nu
     assert readme.index(DINO_HEAD) < readme.index(DINO_GATE_BEGIN) < readme.index("**Keys**: `key=value` tokens"), "the block ends the section"
     section = dino_section()
     assert "**its GPU gate has run**" in section and "its GPU gate is not yet run" not in section
+
+
+def second_dino_block() -> str:
+    """The README text between the second dino block's markers (the 4l night's record, or its placeholder)."""
+    return README.read_text().split(DINO_GATE_2_BEGIN)[1].split(DINO_GATE_2_END)[0]
+
+
+def test_the_second_dino_block_exists_once_after_the_first_with_the_heading_the_notice_names(world):
+    """Plan e37ac803 step 4: the notice names a second README block; it exists once, between the first block and ``**Keys**``, with the heading ``GATE_BLOCK_2`` quotes, and
+    holds the placeholder until the night and the gate's own numbers and HEAD after it."""
+    from train.api import dino_models as dm
+
+    readme = README.read_text()
+    assert readme.count(DINO_GATE_2_BEGIN) == 1 and readme.count(DINO_GATE_2_END) == 1 and DINO_GATE_BEGIN not in DINO_GATE_2_BEGIN + DINO_GATE_2_END
+    assert readme.index(DINO_HEAD) < readme.index(DINO_GATE_END) < readme.index(DINO_GATE_2_BEGIN) < readme.index(DINO_GATE_2_END) < readme.index("**Keys**: `key=value` tokens")
+    assert "dino-gate-4l" in dm.GATE_BLOCK_2 and "src/train/README.md" in dm.GATE_BLOCK_2
+    block = second_dino_block()
+    heading = re.match(r"\s*\*\*(Measured: the dino gate[^*]+)\*\* \(plan e37ac803:", block)
+    assert heading and f"'{heading.group(1)}'" in dm.GATE_BLOCK_2, "the heading the notice quotes"
+    if NIGHT_4L_HAS_RUN:
+        assert "Not run." not in block and re.search(r"\d", block.split("(plan e37ac803:", 1)[1]) and "Run on the code HEAD" in block
+    else:
+        assert "Not run." in block and "Run on the code HEAD" not in block, "the placeholder until the night"
+
+
+def test_the_first_dino_block_is_the_4k_nights_record_byte_for_byte():
+    """Plan e37ac803 step 4: the second block extends the first and never rewrites it: the 4k night's text, marker to marker, has the sha256 step 1 saved."""
+    readme = README.read_text()
+    block = readme[readme.index(DINO_GATE_BEGIN):readme.index(DINO_GATE_END) + len(DINO_GATE_END)]
+    assert hashlib.sha256(block.encode()).hexdigest() == DINO_GATE_1_SHA256
+
+
+def test_every_site_that_states_the_phase_4l_status_uses_the_one_phrase(world):
+    """Plan e37ac803 step 4 (4k D-115): each document that states the status of the Phase 4l gate does so in one parenthesis that holds the one phrase of the state the
+    repository is in, and not the phrase of the other; the second block's own heading is no status site."""
+    readme = " ".join(README.read_text().split())
+    readme = readme[:readme.index(DINO_GATE_2_BEGIN)] + readme[readme.index(DINO_GATE_2_END):]
+    texts = {"README": readme, "AGENTS": " ".join(AGENTS.read_text().split()), "scripts": " ".join((ROOT / "research" / "roadmap" / "2026_train_scripts.md").read_text().split()),
+             "repo map": " ".join((ROOT / "REPO_MAP.md").read_text().split())}
+    other = "its second GPU gate has not run" if NIGHT_4L_HAS_RUN else "its GPU gate has run"
+    for name, text in texts.items():
+        found = re.findall(r"\(plan e37ac803[^)]*\)", text)
+        assert len(found) >= (2 if name == "README" else 1), f"{name} states the Phase 4l status {len(found)} times"
+        assert [s for s in found if PHASE_4L_STATUS not in s or other in s] == [], f"{name}: one phrase per state, {PHASE_4L_STATUS!r}"
+
+
+STALE_PHRASES = (
+    "notice in `run.log` still says so", "which was frozen first", "so none of it is measured", "trained neither", "No language-model run existed before this task",
+    "No text-classification run existed before this task", "The recipe is unmeasured", "the recipe is unmeasured", "Not gate-measured", "not gate-measured",
+    "no cifar10 DINO run has been trained")
+
+
+def test_no_document_says_a_recipe_is_unmeasured_that_a_gate_has_measured_and_no_notice_is_said_to_be_stale():
+    """Plan e37ac803 step 4: the sentences the 4l survey classified stale (the 4j notice that 'still says' the Imagenette recipe is unrun, the two language recipes 'unmeasured',
+    the dino limits 'not gate-measured') were rewritten to point at the blocks that hold what a gate measured; a rewrite cannot come back."""
+    paths = [README, AGENTS, ROOT / "REPO_MAP.md", ROOT / "research" / "roadmap" / "2026_train_scripts.md"]
+    texts = {path.name: " ".join(path.read_text().split()) for path in paths}
+    found = [(name, phrase) for name, text in texts.items() for phrase in STALE_PHRASES if phrase in text]
+    assert found == [], f"a document says again what a gate made false: {found}"
+    readme = texts["README.md"]
+    assert readme.count('points at the block "Measured: the tokenizer gate"') == 1 and readme.count("until the language gate") == 2 and readme.count('"Measured: the language gate"') >= 4
 
 
 def test_every_test_the_agents_bullet_of_the_dino_task_names_exists():
