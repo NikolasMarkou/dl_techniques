@@ -2069,28 +2069,29 @@ above, and the best of the epochs is optimistic by the gap to the last three pri
 Imagenette with the tiny variant at matched seeds, a `vit` classifier started from the student of each seed and the same
 classifier from scratch, cifar10 with the tiny variant and Imagenette with the small variant, each with a short control and a
 main run, the refusal of a dino run as an `init` target and `predict` and `export` on the CPU). Run on the code HEAD
-`c1f44020ae691f3f083d1c3bc28cb26e2f968b61` of the branch `train-api/phase-4l` (the commits after it change under `src/` only
+`c1f44020ae691f3f083d1c3bc28cb26e2f968b61` of the branch `train-api/phase-4l` (the two commits after it change under `src/` only
 `src/train/AGENTS.md` and `src/train/README.md`, and 1 file under `tests/`:
 `tests/test_train/test_api/test_the_forecasting_docs_state_the_numbers_of_the_code.py`), one job at a time, at the recipes'
 rates: no optimizer key and no batch key is on any command line, so the batch is 32 for dino and 128 for the vit arms. The test
 file `tests/test_train/test_api/test_the_forecasting_docs_state_the_numbers_of_the_code.py` differs only in that it holds the
 flag that says whether the second dino gate has run, which the block's own commit sets, and the status words of the documents
-that state it. The commits after the gate HEAD are documents only: they also changed `REPO_MAP.md`,
-`research/roadmap/20261117_train_api_init_from.md` and `research/roadmap/2026_train_scripts.md` outside `src/`. The runs ran on
-an NVIDIA GeForce RTX 4090 (`CUDA_VISIBLE_DEVICES=0`, no `--gpu`), the refusal, `predict` and `export` on the CPU. Each log
-names the HEAD and the worktree `src` as the origin of `dl_techniques` and `train`; the `best_model.keras` and the
-`final_model.keras` of every source run kept their sha256 through every job. With none of the new rows used nothing changed:
-three CPU reference runs (API classification, the legacy convnext trainer, API segmentation) reproduce the runs recorded before
-Phase 4g exactly (`GOLDEN: EXACT for api, convnext, seg`), the `checkpoint` key that Phase 4g renamed `init` aside. Before
-those, the same night ran this work's targeted tests on the CPU at that HEAD: 51 pytest commands, which overlap, so 3,164 test
-executions (3,161 passed, 0 failed, 3 skipped) of 3,148 distinct tests, of which 3,145 passed, 0 failed and 3 were skipped, and
-176 of 176 planted mutants made their tests fail (0 survived, 0 specs stale, not run), so the Phase A verdict was PASS. Of the
-gate's claims, 281 hold, one misses, named with its numbers in the paragraph of the tier it belongs to and none lacks data (4
-further checks, marked extra in `plans/plan-*-e37ac803/scratch_gate/gate_numbers.md`, hold too); those claims are the checks of
-the files and the code predictions only, and the result predictions are not among them (see the paragraph on the predictions
-below). Every number is read by script from the runs' own files and the night's logs. The script that writes this block stopped
-on every claim that missed; it was changed after the night, in this work's last step, to state the one miss of the night (the
-wiring run's) from the night's files and to go on stopping on any other miss, and nothing it reads was changed.
+that state it. The two commits after the gate HEAD change documents and, under `tests/`, only the one file named above: they
+also changed `REPO_MAP.md`, `research/roadmap/20261117_train_api_init_from.md` and `research/roadmap/2026_train_scripts.md`
+outside `src/`. The runs ran on an NVIDIA GeForce RTX 4090 (`CUDA_VISIBLE_DEVICES=0`, no `--gpu`), the refusal, `predict` and
+`export` on the CPU. Each log names the HEAD and the worktree `src` as the origin of `dl_techniques` and `train`; the
+`best_model.keras` and the `final_model.keras` of every source run kept their sha256 through every job. With none of the new
+rows used nothing changed: three CPU reference runs (API classification, the legacy convnext trainer, API segmentation)
+reproduce the runs recorded before Phase 4g exactly (`GOLDEN: EXACT for api, convnext, seg`), the `checkpoint` key that Phase 4g
+renamed `init` aside. Before those, the same night ran this work's targeted tests on the CPU at that HEAD: 51 pytest commands,
+which overlap, so 3,164 test executions (3,161 passed, 0 failed, 3 skipped) of 3,148 distinct tests, of which 3,145 passed, 0
+failed and 3 were skipped, and 176 of 176 planted mutants made their tests fail (0 survived, 0 specs stale, not run), so the
+Phase A verdict was PASS. Of the gate's claims, 281 hold, one misses, named with its numbers in the paragraph of the tier it
+belongs to and none lacks data (4 further checks, marked extra in `plans/plan-*-e37ac803/scratch_gate/gate_numbers.md`, hold
+too); those claims are the checks of the files and the code predictions only, and the result predictions are not among them (see
+the paragraph on the predictions below). Every number is read by script from the runs' own files and the night's logs. The
+script that writes this block stopped on every claim that missed; it was changed after the night, in this work's last step, to
+state the one miss of the night (the wiring run's) from the night's files and to go on stopping on any other miss, and nothing
+it reads was changed.
 
 **What this block supersedes.** It extends the block above, which is the Phase 4k night's record and is not rewritten, and it
 replaces three of that block's statements: the account of the wall rule (the 4k rule priced every epoch with the cold first
@@ -2136,9 +2137,9 @@ from the 60-epoch DINO student scored 0.1332 lower than the one trained from scr
 -0.1108). The prediction of at least 0.03 above missed, in the wrong direction. Nothing was retuned or re-run.
 
 **The 60-epoch runs.** The 60-epoch runs met the bar (best minus epoch zero 0.1628, 0.1860 and 0.2178 against the margin 0.050);
-the gain outside (MISSED) the range 0.1159 to 0.1960 written for 60 epochs; the spread over seeds is 0.0550 against at most 0.05
-(MISSED). A 60-epoch run took 1,792 to 1,810 s of wall against the 1,750 to 1,846 s the corrected rule projected from the 4k
-runs. The tier took 10,482 s of its ceiling of 18,000 s.
+the gain outside (MISSED) the range 0.1159 to 0.1960 written for 60 epochs (`dino60_s44` gained 0.2178 against an upper bound of
+0.1960); the spread over seeds is 0.0550 against at most 0.05 (MISSED). A 60-epoch run took 1,792 to 1,810 s of wall against the
+1,750 to 1,846 s the corrected rule projected from the 4k runs. The tier took 10,482 s of its ceiling of 18,000 s.
 
 The three predictions carried from the first dino block, with their numbers over the 60-epoch runs: the largest mean cosine of
 the features at any epoch was 0.3850 against a bound below 0.6, the smallest normalised entropy of the teacher 0.7385 against a
@@ -2220,7 +2221,11 @@ fine-tune is not measured, and nor is a linear probe, paper scale, mixed precisi
 variant was not run (the wiring run claims the transfer counts only), the cifar10 and the small variants were each trained at
 one data scale and at two seeds at most, the best of the epochs is optimistic by the gap to the last three printed above, and
 the margin of cifar10 is the 4k row (carried unchanged by the rule of a null that can raise a margin and never lower one: the
-measured figure on the shipped bank is in the README's limits paragraph).
+measured figure on the shipped bank is in the README's limits paragraph). Which runs the caveat touches: `c10_repeat` at epoch
+30 of 30 and `small_repeat` at epoch 60 of 60 reached the best at the last epoch of their runs and `dino60_s44` at epoch 59 of
+60 and `c10_main` at epoch 29 of 30 reached it one epoch before the last, so for those the schedule ended at the best epoch
+seen, and nothing here says where a longer run would stop; every other dino run of the gate (the short controls aside) peaked at
+an earlier epoch, so the epochs after their best did not score above it.
 <!-- dino-gate-4l:end -->
 
 **Keys**: `key=value` tokens; a dot reaches a group (`optim_args.lr=3e-4`, `data.dataset=cifar10`);
