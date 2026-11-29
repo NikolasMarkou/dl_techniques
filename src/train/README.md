@@ -2069,29 +2069,31 @@ above, and the best of the epochs is optimistic by the gap to the last three pri
 Imagenette with the tiny variant at matched seeds, a `vit` classifier started from the student of each seed and the same
 classifier from scratch, cifar10 with the tiny variant and Imagenette with the small variant, each with a short control and a
 main run, the refusal of a dino run as an `init` target and `predict` and `export` on the CPU). Run on the code HEAD
-`c1f44020ae691f3f083d1c3bc28cb26e2f968b61` of the branch `train-api/phase-4l` (the two commits after it change under `src/` only
-`src/train/AGENTS.md` and `src/train/README.md`, and 1 file under `tests/`:
+`c1f44020ae691f3f083d1c3bc28cb26e2f968b61` of the branch `train-api/phase-4l` (the three commits after it change under `src/`
+only `src/train/AGENTS.md` and `src/train/README.md`, and 1 file under `tests/`:
 `tests/test_train/test_api/test_the_forecasting_docs_state_the_numbers_of_the_code.py`), one job at a time, at the recipes'
 rates: no optimizer key and no batch key is on any command line, so the batch is 32 for dino and 128 for the vit arms. The test
 file `tests/test_train/test_api/test_the_forecasting_docs_state_the_numbers_of_the_code.py` differs only in that it holds the
-flag that says whether the second dino gate has run, which the block's own commit sets, and the status words of the documents
-that state it. The two commits after the gate HEAD change documents and, under `tests/`, only the one file named above: they
-also changed `REPO_MAP.md`, `research/roadmap/20261117_train_api_init_from.md` and `research/roadmap/2026_train_scripts.md`
-outside `src/`. The runs ran on an NVIDIA GeForce RTX 4090 (`CUDA_VISIBLE_DEVICES=0`, no `--gpu`), the refusal, `predict` and
-`export` on the CPU. Each log names the HEAD and the worktree `src` as the origin of `dl_techniques` and `train`; the
-`best_model.keras` and the `final_model.keras` of every source run kept their sha256 through every job. With none of the new
-rows used nothing changed: three CPU reference runs (API classification, the legacy convnext trainer, API segmentation)
-reproduce the runs recorded before Phase 4g exactly (`GOLDEN: EXACT for api, convnext, seg`), the `checkpoint` key that Phase 4g
-renamed `init` aside. Before those, the same night ran this work's targeted tests on the CPU at that HEAD: 51 pytest commands,
-which overlap, so 3,164 test executions (3,161 passed, 0 failed, 3 skipped) of 3,148 distinct tests, of which 3,145 passed, 0
-failed and 3 were skipped, and 176 of 176 planted mutants made their tests fail (0 survived, 0 specs stale, not run), so the
-Phase A verdict was PASS. Of the gate's claims, 281 hold, one misses, named with its numbers in the paragraph of the tier it
-belongs to and none lacks data (4 further checks, marked extra in `plans/plan-*-e37ac803/scratch_gate/gate_numbers.md`, hold
-too); those claims are the checks of the files and the code predictions only, and the result predictions are not among them (see
-the paragraph on the predictions below). Every number is read by script from the runs' own files and the night's logs. The
-script that writes this block stopped on every claim that missed; it was changed after the night, in this work's last step, to
-state the one miss of the night (the wiring run's) from the night's files and to go on stopping on any other miss, and nothing
-it reads was changed.
+flag that says whether the second dino gate has run, which the commit that first wrote this block set, and the status words of
+the documents that state it. The three commits after the gate HEAD change documents and, under `tests/`, only the one file named
+above: they also changed `REPO_MAP.md`, `research/roadmap/20261117_train_api_init_from.md` and
+`research/roadmap/2026_train_scripts.md` outside `src/`. The runs ran on an NVIDIA GeForce RTX 4090 (`CUDA_VISIBLE_DEVICES=0`,
+no `--gpu`), the refusal, `predict` and `export` on the CPU. Each log names the HEAD and the worktree `src` as the origin of
+`dl_techniques` and `train`; the `best_model.keras` and the `final_model.keras` of every source run kept their sha256 through
+every job. With none of the new rows used nothing changed: three CPU reference runs (API classification, the legacy convnext
+trainer, API segmentation) reproduce the runs recorded before Phase 4g exactly (`GOLDEN: EXACT for api, convnext, seg`), the
+`checkpoint` key that Phase 4g renamed `init` aside. Before those, the same night ran this work's targeted tests on the CPU at
+that HEAD: 51 pytest commands, which overlap, so 3,164 test executions (3,161 passed, 0 failed, 3 skipped) of 3,148 distinct
+tests, of which 3,145 passed, 0 failed and 3 were skipped, and 176 of 176 planted mutants made their tests fail (0 survived, 0
+specs stale, not run), so the Phase A verdict was PASS. Of the gate's claims, 281 hold, one misses, named with its numbers in
+the paragraph of the tier it belongs to and none lacks data (4 further checks, marked extra in
+`plans/plan-*-e37ac803/scratch_gate/gate_numbers.md`, hold too); those claims are the checks of the files and the code
+predictions only, and the result predictions are not among them (see the paragraph on the predictions below). Every number is
+read by script from the runs' own files and the night's logs. The script that writes this block stopped on every claim that
+missed; it was changed after the night, in this work's last step, to state the one miss of the night (the wiring run's) from the
+night's files and to go on stopping on any other miss, and nothing it reads was changed; a later fix to it changed only how
+three sentences of this block are worded (the count of the commits after the gate HEAD, the gain outside its range and the runs
+that peaked at the end), with no number of the night touched.
 
 **What this block supersedes.** It extends the block above, which is the Phase 4k night's record and is not rewritten, and it
 replaces three of that block's statements: the account of the wall rule (the 4k rule priced every epoch with the cold first
