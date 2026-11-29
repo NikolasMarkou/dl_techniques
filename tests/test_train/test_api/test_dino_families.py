@@ -488,6 +488,13 @@ def test_the_two_gate_blocks_the_notice_names_are_the_two_readme_headings_and_th
     assert not re.search(r"cifar10|imagenette|small|tiny|epoch|\d", heading), heading
 
 
+def test_the_notice_source_says_no_gate_ran_that_has_not_and_the_contract_names_the_pointers():
+    """Step 8.1 (H1, H2): a comment of the module says what a gate DOES to a sentence in the conditional, and the contract line of ``recipe_notices_of`` says where the results are."""
+    source = Path(dm.__file__).read_text()
+    assert "went false the night the 4l gate ran" not in source and "goes false the night a gate trains them" in source
+    assert "what the recipe is and where the gates' results are" in source and "what the gate covers" not in source
+
+
 def test_the_cifar10_notice_points_at_the_blocks_for_what_was_trained_and_neither_notice_says_the_gate_did_not_train_it():
     cifar = " ".join(text for _, text in dm.recipe_notices_of("cifar10"))
     big = " ".join(text for _, text in dm.recipe_notices_of("imagenette"))

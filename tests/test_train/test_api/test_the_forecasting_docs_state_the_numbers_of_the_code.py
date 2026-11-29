@@ -31,6 +31,8 @@ from ._forecast_fixtures import SHIFT_BOUND, world  # noqa: F401  (fixture)
 ROOT = Path(__file__).resolve().parents[3]
 README = ROOT / "src" / "train" / "README.md"
 AGENTS = ROOT / "src" / "train" / "AGENTS.md"
+#: The five documents the guards of the dino gates read (one list: a sixth document is added here).
+DOCUMENTS = [README, AGENTS, ROOT / "REPO_MAP.md", ROOT / "research" / "roadmap" / "2026_train_scripts.md", ROOT / "research" / "roadmap" / "20261117_train_api_init_from.md"]
 VQ_README = ROOT / "src" / "dl_techniques" / "models" / "vision" / "vq_vae_rotation" / "README.md"
 TOKENIZER_DATA = ROOT / "src" / "train" / "common" / "tokenizer_data.py"
 FORECASTING = "time_series_forecasting"
@@ -869,6 +871,7 @@ def test_the_dino_section_states_the_numbers_of_the_code(world):
         imagenette_examples("train", ImagenetteConfig(shuffle=False, augment=True))
     assert "refused with `augment`; `ImagenetteConfig.shuffle` likewise" in agents
     assert "the 60-draw null of the Imagenette `tiny` row was not repeated on it" in section and "measured on the probe bank's first construction" in section
+    assert "the `small` row and the cifar10 ranges were measured on the shipped bank" in section and "The margin and the ranges of the bar's two terms were measured" not in section  # step 8.1: D-019
     assert "A diverged student is caught by its loss, not by the probe" in section and "ends the run as `diverged`, exit 1, with no bar applied" in section
     assert "The centre file carries no epoch stamp" in section and "A resume that only reports (training had finished) restores the centre from the file before it scores the test split" in section
     assert ", ".join(f"`{name}`" for name in CLAIM_LEAVES[:-1]) + f" and `{CLAIM_LEAVES[-1]}` only" in section and "`vit/vit_small` after `dino_v1/tiny`" in section
@@ -1019,14 +1022,15 @@ def test_every_site_that_states_the_phase_4l_status_uses_the_one_phrase(world):
 STALE_PHRASES = (
     "notice in `run.log` still says so", "which was frozen first", "so none of it is measured", "trained neither", "No language-model run existed before this task",
     "No text-classification run existed before this task", "The recipe is unmeasured", "the recipe is unmeasured", "Not gate-measured", "not gate-measured",
-    "no cifar10 DINO run has been trained")
+    "no cifar10 DINO run has been trained",
+    # step 8.1 (H3): a night can cut a tier, so no document says what the second gate trained before it has run
+    "extends that gate to 60 epochs", "wires the small variant into", "measures that source at the recipe's own length")
 
 
 def test_no_document_says_a_recipe_is_unmeasured_that_a_gate_has_measured_and_no_notice_is_said_to_be_stale():
     """Plan e37ac803 step 4: the sentences the 4l survey classified stale (the 4j notice that 'still says' the Imagenette recipe is unrun, the two language recipes 'unmeasured',
     the dino limits 'not gate-measured') were rewritten to point at the blocks that hold what a gate measured; a rewrite cannot come back."""
-    paths = [README, AGENTS, ROOT / "REPO_MAP.md", ROOT / "research" / "roadmap" / "2026_train_scripts.md", ROOT / "research" / "roadmap" / "20261117_train_api_init_from.md"]
-    texts = {path.name: " ".join(path.read_text().split()) for path in paths}
+    texts = {path.name: " ".join(path.read_text().split()) for path in DOCUMENTS}
     found = [(name, phrase) for name, text in texts.items() for phrase in STALE_PHRASES if phrase in text]
     assert found == [], f"a document says again what a gate made false: {found}"
     readme = texts["README.md"]
@@ -1047,9 +1051,8 @@ TRUE_UNMEASURED = (
 
 def paragraphs_outside_the_gate_blocks():
     """``(document name, paragraph)`` of the five documents, whitespace-normalised, outside the two dino gate blocks (the gates' own records are written by a script)."""
-    paths = [README, AGENTS, ROOT / "REPO_MAP.md", ROOT / "research" / "roadmap" / "2026_train_scripts.md", ROOT / "research" / "roadmap" / "20261117_train_api_init_from.md"]
     found = []
-    for path in paths:
+    for path in DOCUMENTS:
         text = path.read_text()
         for begin, end in ((DINO_GATE_BEGIN, DINO_GATE_END), (DINO_GATE_2_BEGIN, DINO_GATE_2_END)):
             while begin in text:

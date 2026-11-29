@@ -67,7 +67,7 @@ Interface contract
         with the dataset and the batch (a test holds it equal to the legacy trainer's ``resolve_ema_warmup_steps``).
 
 ``recipe_notices_of(dataset)``
-    :return: ``[(level, text)]``, what the recipe is and what the gate covers, which the task's ``recipe_notices`` hook prints.
+    :return: ``[(level, text)]``, what the recipe is and where the gates' results are, which the task's ``recipe_notices`` hook prints.
 
 ``observe_dino(model)``
     The row's ``ModelSpec.observe``. :return: the variant-table keys (:data:`TABLE_KEYS`) of the loaded model's STUDENT ``get_config()`` when the
@@ -506,11 +506,11 @@ RECIPE: Dict[str, Any] = {
 # DECISION plan-2026-11-26T224507-e3381378/D-049
 # DECISION plan-2026-11-28T050502-e37ac803/D-025
 # The notices name WHERE the gates' numbers are and state none of them, and they say what the gates COVER by pointing at the blocks, which stays true
-# after any night: a sentence that said "unmeasured" went false the night the 4j gate ran, a sentence that said "cifar10 and the small variant were
-# not trained" went false the night the 4l gate ran, and one that quoted a gate's figures would go stale at the next. Do NOT write a number, a count or
-# a date of a gate here, do NOT list the combinations a gate trained (the blocks do, and a later gate adds to them), and do NOT say a recipe is
-# unmeasured, a combination "was not trained by the gate" or "a first measurement": the README blocks are rewritten by later gates, the pointers and
-# the rule "a combination the blocks do not list was not trained" stay true. A test reads every number of the notice against the recipe's and the geometry's.
+# after any night: a sentence that said "unmeasured" went false the night the 4j gate ran, one that said "cifar10 and the small variant were not
+# trained" goes false the night a gate trains them (true still if that night cuts them), and one that quoted a gate's figures would go stale at the
+# next. Do NOT write a number, a count or a date of a gate here, do NOT list the combinations a gate trained (the blocks do, and a later gate adds to
+# them), and do NOT say a recipe is unmeasured, a combination "was not trained by the gate" or "a first measurement": the README blocks are rewritten
+# by later gates, the pointers and the rule "a combination the blocks do not list was not trained" stay true. A test reads every number of the notice.
 #: Where the first dino gate's numbers live: the block of ``src/train/README.md`` between the ``dino-gate`` markers.
 GATE_BLOCK = "the README block 'Measured: the dino gate' (src/train/README.md, between its dino-gate markers)"
 # DECISION plan-2026-11-28T050502-e37ac803/D-068

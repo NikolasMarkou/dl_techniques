@@ -60,19 +60,13 @@ ROWS = {
 }
 
 
-def config_of(dataset: str, model: str) -> Any:
-    from types import SimpleNamespace
-
-    return SimpleNamespace(model=model, data=SimpleNamespace(dataset=dataset))
-
-
 def test_the_margin_table_has_the_three_measured_rows_and_each_is_the_function_of_its_two_spreads():
     assert set(MARGIN) == set(CONTROL_SD) == set(NULL_P99) == set(ROWS)
     for (dataset, variant), (sd, null, margin) in ROWS.items():
         key = (dataset, variant)
         assert (CONTROL_SD[key], NULL_P99[key], MARGIN[key]) == (sd, null, margin), key
         assert margin_of(sd, null) == margin, key
-        assert margin_row(config_of(dataset, f"dino_v1/{variant}")) == (sd, null, margin), key
+        assert margin_row(types_namespace(dataset, variant)) == (sd, null, margin), key
     # The arithmetic. imagenette/tiny: 3 sqrt(2) x 0.0103 = 0.0437 is under the null's 99th percentile 0.0487, which binds (ceil to 0.005 is 0.050).
     assert 3 * math.sqrt(2) * CONTROL_SD[("imagenette", "tiny")] < NULL_P99[("imagenette", "tiny")] < 0.05
     # cifar10/tiny: 3 sqrt(2) x 0.0198 = 0.0840 binds over 0.0416 (ceil is 0.085); the plan's P1 measured 0.045 on the shipped bank and the rule
@@ -87,13 +81,8 @@ def test_the_margin_table_has_the_three_measured_rows_and_each_is_the_function_o
     assert margin_of(0.01, 0.0) == 0.045 and margin_of(0.0, 0.0412) == 0.045 and margin_of(0.0, 0.045) == 0.045 and margin_of(0.0, 0.0451) == 0.05
 
 
-def test_the_imagenette_tiny_margin_is_the_050_the_4k_gate_used():
-    assert MARGIN[("imagenette", "tiny")] == 0.05
-    assert margin_row(config_of("imagenette", "dino_v1/tiny"))[2] == 0.05
-
-
 def test_a_variant_reads_its_own_margin_row_and_never_the_tiny_one():
-    small, tiny = margin_row(config_of("imagenette", "dino_v1/small")), margin_row(config_of("imagenette", "dino_v1/tiny"))
+    small, tiny = margin_row(types_namespace("imagenette", "small")), margin_row(types_namespace("imagenette", "tiny"))
     assert small == (0.0082, 0.0433, 0.045) and tiny == (0.0103, 0.0487, 0.05) and small != tiny
 
 
@@ -308,7 +297,7 @@ def test_a_variant_with_no_measured_margin_row_is_refused_before_the_claim_with_
                   "dino_v1/small", "cifar10", "imagenette/small"):
         assert words in error, words
     with pytest.raises(ConfigError, match="no random-init control"):
-        margin_row(config_of("cifar10", "dino_v1/small"))
+        margin_row(types_namespace("cifar10", "small"))
 
 
 def test_a_family_of_another_task_is_refused_under_dino_and_dino_v1_under_every_other_task(world, tmp_path):
