@@ -948,8 +948,9 @@ classification task calls the same `train.common.classification_run` helpers as 
   `test_the_task_validates_on_nothing_and_a_run_has_no_validation_steps`, `test_the_default_returns_the_very_selection_stream_object`,
   `test_the_centre_advances_exactly_steps_per_epoch_times_per_epoch_and_no_evaluate_touches_the_dino_model`, `test_a_dino_shaped_fit_advances_the_centre_exactly_once_per_training_step`);
   epoch zero runs the frozen networks and a THROWAWAY loss, never the run's (D-022: `test_epoch_zero_leaves_the_centre_the_weights_the_step_and_the_random_state_alone`); the bar is two
-  parts read through the one pure function `judge`, each strict, with a margin that is a function of two measured spreads and never a typed number (D-004, D-026, D-055:
-  `test_the_margin_is_a_function_of_the_two_measured_spreads_and_its_two_outputs_are_pinned`, `test_a_run_that_meets_one_part_misses_and_the_text_names_the_other`,
+  parts read through the one pure function `judge`, each strict, with a margin that is a function of two measured spreads and never a typed number, one row per dataset and variant read only through `margin_row`, and a combination with no row refused before the claim (D-004, D-026, D-055; D-023, D-024 of plan e37ac803:
+  `test_the_margin_table_has_the_three_measured_rows_and_each_is_the_function_of_its_two_spreads`, `test_a_variant_reads_its_own_margin_row_and_never_the_tiny_one`,
+  `test_a_variant_with_no_measured_margin_row_is_refused_before_the_claim_with_the_reason`, `test_a_run_that_meets_one_part_misses_and_the_text_names_the_other`,
   `test_the_bar_needs_both_parts_over_the_real_numbers`, and a baseline or epoch-zero term that is not a number is a miss, never a dropped term (D-096:
   `test_the_verdict_has_no_threshold_for_a_term_that_is_not_a_number_and_misses_part_one_saying_which`)); the probe's bank is the first fit rows in the split's seeded order and a function of `seed` alone, never a shuffle
   (D-095: `test_the_bank_is_a_function_of_the_seed_alone_the_first_fit_rows_in_their_seeded_order_whatever_the_global_seed`); the task's four callback values (the EMA warmup in steps, the cosine
@@ -964,9 +965,10 @@ classification task calls the same `train.common.classification_run` helpers as 
   `train` package (D-063, D-066: `test_the_limit_the_export_note_states_is_still_real_a_savedmodel_carries_the_training_models_weights`,
   `test_an_exported_keras_file_holds_library_layers_only_and_loads_where_the_train_package_cannot_be_imported`); a dino run seeds a `vit` by its student and is no `init` target (D-013, D-068, D-069:
   `test_the_unit_plan_of_a_dino_student_into_a_vit_pairs_every_backbone_weight_and_leaves_nothing_over`, `test_init_naming_any_run_is_refused_before_the_claim_with_the_reason`). The recipe
-  notices state what the gate covers and name the README block, never a figure of it (D-015, D-049). Tests, in `tests/test_train/test_api/`: `test_dino_{task,task_wiring,resume,families,predictor_and_export,init}.py`,
+  notices state the recipe, name both README blocks and say that a combination they do not list was not trained by a gate, never a figure of a gate (D-015, D-049; D-025 of plan e37ac803). Tests, in `tests/test_train/test_api/`: `test_dino_{task,task_wiring,resume,families,predictor_and_export,init}.py`,
   `test_common_dino_data.py`, `test_dino_run_callbacks.py` and `test_the_validation_stream_seam.py`, sharing `_dino_world.py`. The user-facing description is in [`README.md`](README.md); its GPU gate has run, and the README holds the numbers of its GPU gate in its own block
-  ("Measured: the dino gate").
+  ("Measured: the dino gate"). Phase 4l (plan e37ac803: code done, its GPU gate has run) adds a second block, "Measured: the dino gate of Phase 4l",
+  and leaves the first as the 4k night wrote it (`test_the_first_dino_block_is_the_4k_nights_record_byte_for_byte`).
 - **Per-task tables, not `if task ==` branches** (D-006). `train.api.predictor` holds one table per concern, each keyed by the task
   word: `RECORD_KEYS`, `DATA_KEYS`, `GEOMETRY_CHECKS`, `TAIL_CHECKS`, `INPUT_SHAPE_OF`, `INPUT_KEY`, `MODEL_CHECKS`, `OUTPUT_CHECKS`,
   `PREDICTORS` and `EXPORT_RULES` (an `ExportRule(shape_of, check, note, served, sample)`: the shape `export` traces, the cells it refuses, the

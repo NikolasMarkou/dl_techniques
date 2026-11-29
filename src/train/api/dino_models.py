@@ -67,7 +67,7 @@ Interface contract
         with the dataset and the batch (a test holds it equal to the legacy trainer's ``resolve_ema_warmup_steps``).
 
 ``recipe_notices_of(dataset)``
-    :return: ``[(level, text)]``, what the recipe is and what the gate covers, which the task's ``recipe_notices`` hook prints.
+    :return: ``[(level, text)]``, what the recipe is and where the gates' results are, which the task's ``recipe_notices`` hook prints.
 
 ``observe_dino(model)``
     The row's ``ModelSpec.observe``. :return: the variant-table keys (:data:`TABLE_KEYS`) of the loaded model's STUDENT ``get_config()`` when the
@@ -504,32 +504,44 @@ RECIPE: Dict[str, Any] = {
 }
 
 # DECISION plan-2026-11-26T224507-e3381378/D-049
-# The notices name WHERE the gate's numbers are and state none of them, and they say what the gate COVERS, which stays true after any night: a
-# sentence that said "unmeasured" went false the night the 4j gate ran, and one that quoted a gate's figures would go stale at the next. Do NOT write
-# a number, a count or a date of the gate here, and do NOT say a recipe is unmeasured or "a first measurement": the README block is rewritten by every
-# later gate, the pointer and the coverage stay true. (The block itself and the test that it exists are step 9's.)
-#: Where the dino gate's numbers live: the block of ``src/train/README.md`` between the ``dino-gate`` markers.
+# DECISION plan-2026-11-28T050502-e37ac803/D-025
+# The notices name WHERE the gates' numbers are and state none of them, and they say what the gates COVER by pointing at the blocks, which stays true
+# after any night: a sentence that said "unmeasured" went false the night the 4j gate ran, one that said "cifar10 and the small variant were not
+# trained" goes false the night a gate trains them (true still if that night cuts them), and one that quoted a gate's figures would go stale at the
+# next. Do NOT write a number, a count or a date of a gate here, do NOT list the combinations a gate trained (the blocks do, and a later gate adds to
+# them), and do NOT say a recipe is unmeasured, a combination "was not trained by the gate" or "a first measurement": the README blocks are rewritten
+# by later gates, the pointers and the rule "a combination the blocks do not list was not trained" stay true. A test reads every number of the notice.
+#: Where the first dino gate's numbers live: the block of ``src/train/README.md`` between the ``dino-gate`` markers.
 GATE_BLOCK = "the README block 'Measured: the dino gate' (src/train/README.md, between its dino-gate markers)"
+# DECISION plan-2026-11-28T050502-e37ac803/D-068
+# The second block's heading promises no outcome: a night can cut a tier, and a heading that named "cifar10 and the small variant" or "60 epochs"
+# would then name measurements that do not exist, while changing it after the night is a `src/` change that forces the night again. Do NOT name a
+# dataset, a variant or an epoch count in this heading; the block's body says what ran and what did not.
+#: Where the second dino gate's numbers live (whichever of its tiers ran): the block between the ``dino-gate-4l`` markers.
+GATE_BLOCK_2 = (
+    "the README block 'Measured: the dino gate of Phase 4l' "
+    "(src/train/README.md, between its dino-gate-4l markers)"
+)
 
 
 def recipe_notices_of(dataset: str) -> List[Tuple[str, str]]:
-    """Return the ``(level, text)`` lines on the recipe and what the gate covers for ``dataset``; see the module contract."""
+    """Return the ``(level, text)`` lines on the recipe and where the gates' results are for ``dataset``; see the module contract."""
     optim = RECIPE["optim_args"]
-    size, patch = GEOMETRY["imagenette"]
     notices = [(
         "info",
         f"{FAMILY}: the recipe is the legacy DINO trainer's optimizer (AdamW, lr {optim['lr']:g}, batch {BATCH_SIZE}, weight decay "
         f"{optim['weight_decay']:g}, {optim['warmup_epochs']} warmup epochs, a global gradient clip of {optim['global_clipnorm']:g}) with "
         f"{EPOCHS} epochs, patience {PATIENCE}, a {RECIPE['model_args']['dino_out_dim']:,}-wide head and {RECIPE['data']['n_local_crops']} local "
-        f"crops. The gate trains imagenette ({size} px, patch {patch}) with the tiny variant only: cifar10 and the small variant are offered and "
-        f"the gate trained neither. What it measured, for the run it trained, is in {GATE_BLOCK}, and it is no promise for yours",
+        "crops. Which combinations of dataset and variant a gate trained, and what each measured, is in "
+        f"{GATE_BLOCK} and in {GATE_BLOCK_2}; a combination those two blocks do not list was not trained by a gate, and what a block measured is for "
+        "the run it trained and is no promise for yours",
     )]
     if dataset == "cifar10":
         notices.append((
             "info",
             f"{dataset}: {GEOMETRY[dataset][0]} px and patch {GEOMETRY[dataset][1]} are this recipe's row for it (the library's patch 16 leaves 4 "
-            "tokens), and a DINO run on it was not trained by the gate; the bar's margin for it is above the spread of a random-init model's "
-            f"probe, which is all that measures it (see {GATE_BLOCK})",
+            "tokens); whether a gate trained it, with which variant and what it measured is in the same two blocks, and the bar's margin for it is "
+            f"above the spread of a random-init model's probe, which is what measures it (see {GATE_BLOCK_2})",
         ))
     return notices
 

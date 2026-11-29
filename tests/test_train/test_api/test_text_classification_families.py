@@ -387,11 +387,12 @@ def test_the_recipe_fills_every_auto_field_it_can_and_uses_only_known_keys(famil
 
 
 @pytest.mark.parametrize("family", FAMILIES)
-def test_the_recipe_notice_names_every_number_it_asks_for_and_says_it_is_unmeasured(family):
+def test_the_recipe_notice_names_every_number_it_asks_for_and_points_at_the_language_gate_block(family):
     recipe = tm.RECIPES[family]
     optim, patience = recipe["optim_args"], recipe["checkpoint_args"]["early_stopping_patience"]
     (level, text), = tm.recipe_notices_of(family)
-    assert level == "info" and "unmeasured" in text and re.search(r"no text-classification run", text) and text.startswith(family)
+    assert level == "info" and "unmeasured" not in text.lower() and not re.search(r"no text-classification run", text), "the 4i gate measured them"
+    assert text.startswith(family) and tm.GATE_BLOCK in text and "Measured: the language gate" in text and "language-gate" in text
     for words in (f"lr {optim['lr']:g}", f"batch {recipe['batch_size']}", f"weight decay {optim['weight_decay']:g}",
                   f"{recipe['epochs']} epochs", f"{optim['warmup_epochs']} warmup epoch",
                   f"gradient clip of {optim['global_clipnorm']:g}", f"patience {patience}"):
@@ -401,7 +402,7 @@ def test_the_recipe_notice_names_every_number_it_asks_for_and_says_it_is_unmeasu
 
 def test_the_language_notice_keeps_its_words():
     (level, text), = tm.recipe_notices_of(LM_FAMILY)
-    assert level == "info" and text.startswith("gpt2_lm: no language-model run existed before this task")
+    assert level == "info" and text.startswith("gpt2_lm: the recipe is AdamW") and "no language-model run existed" not in text
     assert text.endswith("the bar is the unigram's loss, not a target for the numbers")
 
 
