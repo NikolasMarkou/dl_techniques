@@ -866,7 +866,7 @@ python -m train beit_tokenizer out=results/beit_tok_c10 model=vq_vae_rotation/sm
   `energy_transformer` classifiers a pretrain run seeds through `init`, are in the code and their GPU gate has run (Phase 4h,
   plan 5c6cc105, with the gate under "Measured: the Phase 4h gate" below). `language_model_pretraining` and `text_classification`, the
   two language tasks, are in the code and their GPU gate has run (Phase 4i, with the gate under "Measured: the language gate" below). `beit_tokenizer`, the ninth task, trains
-  the tokenizer that `beit_mim` reads: it is in the code and its GPU gate has run (Phase 4j, plan fa94f59c, with the gate under "Measured: the tokenizer gate" below). `dino`, the tenth task, trains the DINOv1 self-supervised ViT and seeds a `vit` classifier: it is in the code and its GPU gate has run (Phase 4k, plan e3381378, with the gate under "Measured: the dino gate" below), and Phase 4l (plan e37ac803, branch `train-api/phase-4l`: code done, its second GPU gate has not run, numbers under "Measured: the dino gate of Phase 4l" below) extends that gate; which combinations and lengths it trained, and what each measured, is in that second block. `load_model`, `export`, `list_models` and
+  the tokenizer that `beit_mim` reads: it is in the code and its GPU gate has run (Phase 4j, plan fa94f59c, with the gate under "Measured: the tokenizer gate" below). `dino`, the tenth task, trains the DINOv1 self-supervised ViT and seeds a `vit` classifier: it is in the code and its GPU gate has run (Phase 4k, plan e3381378, with the gate under "Measured: the dino gate" below), and Phase 4l (plan e37ac803, branch `train-api/phase-4l`: code done, its GPU gate has run, numbers under "Measured: the dino gate of Phase 4l" below) extends that gate; which combinations and lengths it trained, and what each measured, is in that second block. `load_model`, `export`, `list_models` and
   `list_tasks` were built in the earlier phases and stay on `train.api` (since plan 98c9aac5 `list_tasks` and `list_models` register the
   built-in tasks and families themselves, so they answer in a fresh process), and the repo map entry is `REPO_MAP.md`, section "Entry points".
 
@@ -1950,7 +1950,7 @@ result = train_dino(out="auto", model="dino_v1/tiny", data={"dataset": "imagenet
   EMA warmup alone gained 0.017). The best of up to 60 probes is optimistic by the best-of-N bias the margin already contains, and `last3_mean` is reported beside it. The bar judges
   features a k-NN reads; it says nothing about a linear probe or a fine-tune. No `train_step`, no `validation_data` and no `evaluate` touch a DINO model, and the legacy trainer (`train/dino/train_dino.py`) is unchanged: the one change to its probe (`train/dino/knn_eval.py`) is an opt-in switch that is off by default.
 
-A second block below this one, "Measured: the dino gate of Phase 4l" (plan e37ac803: its second GPU gate has not run), extends it; this block is the 4k night's record and is not rewritten.
+A second block below this one, "Measured: the dino gate of Phase 4l" (plan e37ac803: its GPU gate has run), extends it; this block is the 4k night's record and is not rewritten.
 
 <!-- dino-gate:begin -->
 **Measured: the dino gate** (plan e3381378: `dino` on Imagenette with the tiny variant at the recipe, a control run of one epoch
@@ -2065,7 +2065,162 @@ above, and the best of the epochs is optimistic by the gap to the last three pri
 <!-- dino-gate:end -->
 
 <!-- dino-gate-4l:begin -->
-**Measured: the dino gate of Phase 4l** (plan e37ac803: the second dino gate, whose numbers a script writes between these markers from the night's own files). Not run.
+**Measured: the dino gate of Phase 4l** (plan e37ac803: the second dino gate: the recipe at its own length of 60 epochs on
+Imagenette with the tiny variant at matched seeds, a `vit` classifier started from the student of each seed and the same
+classifier from scratch, cifar10 with the tiny variant and Imagenette with the small variant, each with a short control and a
+main run, the refusal of a dino run as an `init` target and `predict` and `export` on the CPU). Run on the code HEAD
+`c1f44020ae691f3f083d1c3bc28cb26e2f968b61` of the branch `train-api/phase-4l` (the commits after it change under `src/` only
+`src/train/AGENTS.md` and `src/train/README.md`, and 1 file under `tests/`:
+`tests/test_train/test_api/test_the_forecasting_docs_state_the_numbers_of_the_code.py`), one job at a time, at the recipes'
+rates: no optimizer key and no batch key is on any command line, so the batch is 32 for dino and 128 for the vit arms. The test
+file `tests/test_train/test_api/test_the_forecasting_docs_state_the_numbers_of_the_code.py` differs only in that it holds the
+flag that says whether the second dino gate has run, which the block's own commit sets, and the status words of the documents
+that state it. The commits after the gate HEAD are documents only: they also changed `REPO_MAP.md`,
+`research/roadmap/20261117_train_api_init_from.md` and `research/roadmap/2026_train_scripts.md` outside `src/`. The runs ran on
+an NVIDIA GeForce RTX 4090 (`CUDA_VISIBLE_DEVICES=0`, no `--gpu`), the refusal, `predict` and `export` on the CPU. Each log
+names the HEAD and the worktree `src` as the origin of `dl_techniques` and `train`; the `best_model.keras` and the
+`final_model.keras` of every source run kept their sha256 through every job. With none of the new rows used nothing changed:
+three CPU reference runs (API classification, the legacy convnext trainer, API segmentation) reproduce the runs recorded before
+Phase 4g exactly (`GOLDEN: EXACT for api, convnext, seg`), the `checkpoint` key that Phase 4g renamed `init` aside. Before
+those, the same night ran this work's targeted tests on the CPU at that HEAD: 51 pytest commands, which overlap, so 3,164 test
+executions (3,161 passed, 0 failed, 3 skipped) of 3,148 distinct tests, of which 3,145 passed, 0 failed and 3 were skipped, and
+176 of 176 planted mutants made their tests fail (0 survived, 0 specs stale, not run), so the Phase A verdict was PASS. Of the
+gate's claims, 281 hold, one misses, named with its numbers in the paragraph of the tier it belongs to and none lacks data (4
+further checks, marked extra in `plans/plan-*-e37ac803/scratch_gate/gate_numbers.md`, hold too); those claims are the checks of
+the files and the code predictions only, and the result predictions are not among them (see the paragraph on the predictions
+below). Every number is read by script from the runs' own files and the night's logs. The script that writes this block stopped
+on every claim that missed; it was changed after the night, in this work's last step, to state the one miss of the night (the
+wiring run's) from the night's files and to go on stopping on any other miss, and nothing it reads was changed.
+
+**What this block supersedes.** It extends the block above, which is the Phase 4k night's record and is not rewritten, and it
+replaces three of that block's statements: the account of the wall rule (the 4k rule priced every epoch with the cold first
+epoch of a one-epoch run, so it cut the main arms to 30 epochs; the rule used here prices a steady epoch from a job with at
+least two), the three result predictions that block reports as not measured at its run's length (they are scored below at the
+run's own length of 60 epochs), and the sentence that cifar10 and the small variant were not trained by a gate (each combination
+whose run is listed below was).
+
+**The first tier: Imagenette with the tiny variant.** The five `vit` runs from scratch ran first, then the recipe's own 60-epoch
+dino run of each seed that ran and, for each, the `vit` classifier started from the student of the SAME seed. Matched seeds keep
+the split relation `same_split`, so no pair is selection-biased.
+
+| Arm | Run | Best `dino_knn_top1_k20` (epoch of) | Epoch zero | Best minus epoch zero | First part, second part | Verdict | Epoch wall per step | Peak memory | Wall | Recompute gap (query votes) |
+|---|---|---|---|---|---|---|---|---|---|---|
+| `dino60_s42` | `dino_v1/tiny`, imagenette, the recipe's command, seed 42, 60 epochs | 0.4323 (48 of 60) | 0.2696 | 0.1628 | met, met | met, exit 0 | 87.9 ms | 1,527.5 MiB | 1,792 s | 0.00 |
+| `dino60_s43` | `dino_v1/tiny`, imagenette, the recipe's command, seed 43, 60 epochs | 0.4651 (55 of 60) | 0.2791 | 0.1860 | met, met | met, exit 0 | 88.0 ms | 1,524.5 MiB | 1,805 s | 0.00 |
+| `dino60_s44` | `dino_v1/tiny`, imagenette, the recipe's command, seed 44, 60 epochs | 0.4947 (59 of 60) | 0.2770 | 0.2178 | met, met | met, exit 0 | 89.8 ms | 1,524.6 MiB | 1,810 s | 0.00 |
+
+| Arm | Run | Test accuracy of the final weights | Best selection accuracy | Verdict | Epoch wall per step | Peak memory | Wall |
+|---|---|---|---|---|---|---|---|
+| `vit_scratch_s42` | `vit/vit_tiny`, imagenette, from scratch, seed 42, 30 epochs | 0.6166 | 0.6099 | met, exit 0 | 90.3 ms | 972.1 MiB | 568 s |
+| `vit_scratch_s43` | `vit/vit_tiny`, imagenette, from scratch, seed 43, 30 epochs | 0.6250 | 0.6522 | met, exit 0 | 89.9 ms | 972.1 MiB | 478 s |
+| `vit_scratch_s44` | `vit/vit_tiny`, imagenette, from scratch, seed 44, 30 epochs | 0.6178 | 0.6311 | met, exit 0 | 92.9 ms | 972.1 MiB | 640 s |
+| `vit_scratch_s45` | `vit/vit_tiny`, imagenette, from scratch, seed 45, 30 epochs | 0.6089 | 0.6374 | met, exit 0 | 89.4 ms | 972.1 MiB | 636 s |
+| `vit_scratch_s46` | `vit/vit_tiny`, imagenette, from scratch, seed 46, 30 epochs | 0.6308 | 0.6311 | met, exit 0 | 91.2 ms | 972.1 MiB | 637 s |
+| `vit_from_dino_s42` | `vit/vit_tiny`, imagenette, `init` from the DINO run of the same seed, seed 42, 30 epochs | 0.4889 | 0.4905 | met, exit 0 | 86.0 ms | 983.8 MiB | 601 s |
+| `vit_from_dino_s43` | `vit/vit_tiny`, imagenette, `init` from the DINO run of the same seed, seed 43, 30 epochs | 0.4813 | 0.5095 | met, exit 0 | 91.7 ms | 983.8 MiB | 660 s |
+| `vit_from_dino_s44` | `vit/vit_tiny`, imagenette, `init` from the DINO run of the same seed, seed 44, 30 epochs | 0.4894 | 0.5148 | met, exit 0 | 93.9 ms | 983.8 MiB | 637 s |
+
+**The n rule** (written before the run) read the spread of the five scratch runs: the sample sd is 0.0084, the proxy of the
+paired sd (the square root of two times it) 0.0119, against the largest paired sd that a gap of the planned size separates with
+three pairs (0.0161), four (0.0251) and five (0.0322), so the number of pairs was 3.
+
+| Pair | From DINO, test accuracy of the final weights | From scratch | Difference (DINO minus scratch) | Best selection accuracies (DINO, scratch) |
+|---|---|---|---|---|
+| seed 42 | 0.4889 | 0.6166 | -0.1276 | 0.4905, 0.6099 |
+| seed 43 | 0.4813 | 0.6250 | -0.1437 | 0.5095, 0.6522 |
+| seed 44 | 0.4894 | 0.6178 | -0.1284 | 0.5148, 0.6311 |
+
+**The pair verdict** (LOSES; the rule written before the run, computed by `pair_verdict.py` from the test accuracy of the final
+weights of each matched pair, the best selection accuracy printed beside it and deciding nothing). A `vit` classifier started
+from the 60-epoch DINO student scored 0.1332 lower than the one trained from scratch on average over 3 matched seeds (-0.1557 to
+-0.1108). The prediction of at least 0.03 above missed, in the wrong direction. Nothing was retuned or re-run.
+
+**The 60-epoch runs.** The 60-epoch runs met the bar (best minus epoch zero 0.1628, 0.1860 and 0.2178 against the margin 0.050);
+the gain outside (MISSED) the range 0.1159 to 0.1960 written for 60 epochs; the spread over seeds is 0.0550 against at most 0.05
+(MISSED). A 60-epoch run took 1,792 to 1,810 s of wall against the 1,750 to 1,846 s the corrected rule projected from the 4k
+runs. The tier took 10,482 s of its ceiling of 18,000 s.
+
+The three predictions carried from the first dino block, with their numbers over the 60-epoch runs: the largest mean cosine of
+the features at any epoch was 0.3850 against a bound below 0.6, the smallest normalised entropy of the teacher 0.7385 against a
+bound above 0.5, and the best over the mean of the last three epochs was at most 0.0049 against at most 0.03.
+
+NOT RUN: `dino60_s45`: the n rule found that pair unnecessary at the spread of the scratch runs; no number of it is reported.
+NOT RUN: `vit_from_dino_s45`: the n rule found that pair unnecessary at the spread of the scratch runs; no number of it is
+reported. NOT RUN: `dino60_s46`: the n rule found that pair unnecessary at the spread of the scratch runs; no number of it is
+reported. NOT RUN: `vit_from_dino_s46`: the n rule found that pair unnecessary at the spread of the scratch runs; no number of
+it is reported.
+
+**The second tier: cifar10 with the tiny variant.** A short control run first (it must miss the bar, and its second epoch prices
+the steady epoch the tier's wall rule reads), then the main run and its repeat at the epochs the rule chose.
+
+| Arm | Run | Best `dino_knn_top1_k20` (epoch of) | Epoch zero | Best minus epoch zero | First part, second part | Verdict | Epoch wall per step | Peak memory | Wall | Recompute gap (query votes) |
+|---|---|---|---|---|---|---|---|---|---|---|
+| `c10_e2` | `dino_v1/tiny`, cifar10, the short control, seed 42, 2 epochs | 0.2910 (2 of 2) | 0.2490 | 0.0420 | missed, met | missed, exit 1 | 56.7 ms | 3,805.0 MiB | 406 s | 0.00 |
+| `c10_main` | `dino_v1/tiny`, cifar10, the main run, seed 42, 30 epochs | 0.4600 (29 of 30) | 0.2490 | 0.2109 | met, met | met, exit 0 | 54.9 ms | 3,818.0 MiB | 2,718 s | 1.00 |
+| `c10_repeat` | `dino_v1/tiny`, cifar10, the repeat at the next seed, seed 43, 30 epochs | 0.4590 (30 of 30) | 0.2383 | 0.2207 | met, met | met, exit 0 | 55.1 ms | 3,816.9 MiB | 2,673 s | 0.00 |
+
+**The tier's wall rule** (the steady epoch of the short control, 79.7 s, priced a run of E epochs as the overhead plus the
+first-epoch extra plus E steady epochs) chose 30 epochs, and the repeat ran: a run projected 2,638 s and the tier 6,896 s
+against its ceiling of 12,600 s.
+
+cifar10 with the tiny variant, 30 epochs: `c10_main` met the bar (best minus epoch zero 0.2109 against the margin 0.085). At the
+next seed, 30 epochs: `c10_repeat` met the bar (best minus epoch zero 0.2207 against the margin 0.085). The 2-epoch control
+missed the bar (0.0420 against 0.085). Its steady epoch took 79.7 s against the 69 to 186 s the findings estimated. The tier
+took 5,838 s of its ceiling of 12,600 s.
+
+**The third tier: Imagenette with the small variant.** A short control run first (it must miss the bar, and its second epoch
+prices the steady epoch the tier's wall rule reads), then the main run and its repeat at the epochs the rule chose.
+
+| Arm | Run | Best `dino_knn_top1_k20` (epoch of) | Epoch zero | Best minus epoch zero | First part, second part | Verdict | Epoch wall per step | Peak memory | Wall | Recompute gap (query votes) |
+|---|---|---|---|---|---|---|---|---|---|---|
+| `small_e2` | `dino_v1/small`, imagenette, the short control, seed 42, 2 epochs | 0.3076 (2 of 2) | 0.2801 | 0.0275 | missed, met | missed, exit 1 | 143.9 ms | 3,057.1 MiB | 318 s | 0.00 |
+| `small_main` | `dino_v1/small`, imagenette, the main run, seed 42, 60 epochs | 0.4281 (53 of 60) | 0.2801 | 0.1480 | met, met | met, exit 0 | 125.8 ms | 3,057.1 MiB | 2,545 s | 0.00 |
+| `small_repeat` | `dino_v1/small`, imagenette, the repeat at the next seed, seed 43, 60 epochs | 0.4440 (60 of 60) | 0.2907 | 0.1533 | met, met | met, exit 0 | 126.7 ms | 3,057.1 MiB | 2,554 s | 0.00 |
+
+**The tier's wall rule** (the steady epoch of the short control, 38.3 s, priced a run of E epochs as the overhead plus the
+first-epoch extra plus E steady epochs) chose 60 epochs, and the repeat ran: a run projected 2,537 s and the tier 6,856 s
+against its ceiling of 10,800 s.
+
+Imagenette with the small variant, 60 epochs: `small_main` met the bar (best minus epoch zero 0.1480 against the margin 0.045).
+At the next seed, 60 epochs: `small_repeat` met the bar (best minus epoch zero 0.1533 against the margin 0.045). The 2-epoch
+control missed the bar (0.0275 against 0.045). Its steady epoch took 38.3 s against the 26 to 81 s the findings estimated. Its
+transfer to `vit_small` copied 150 weights, reset 2 and dropped 7 (split `same_split`); the run trained 1 epoch and claims
+nothing else. The claim on this run MISSED as the script scored it. With the warning taken out of its log every other clause
+holds (the source and its sha256, the relation, the split, the counts and the heads), which is everything the registered words
+of the prediction name (the counts, the relation and the hash); the clause that failed is one the scored claim added to those
+words, that the log carries no warning that the learning rate never leaves its warmup. The log carries it 1 time, because this
+run trains 1 epoch under a warmup of 20 epochs, which is what the warning says. The miss is reported as scored, not re-scored,
+and the run was not repeated. The tier took 6,097 s of its ceiling of 10,800 s.
+
+**On the CPU.** `dino_init_refused` (a dino run given a dino run as its `init`) exited 2 before any run directory existed, with
+the sentence that a dino run is no `init` target. `predict` and `export` of `dino60_s42` ran 5 commands and 7 checks, all
+holding: the embeddings of 8 Imagenette test images, at their native sizes, equal an independent forward of the student's
+feature model within a bound of 0.00041, and so does each of the four exported files, the largest difference being 1.67e-6. The
+gate added only `p4l_gate_<arm>_c1f44020` run directories to `results/`, and nothing was removed: it held 40 entries before and
+58 after.
+
+**Predictions** (written in `arms.sh` before any run, reported and never retuned). About the code, held to claims: `task.json`
+before `fit` held; the CSV with every probe key in every row and no `val_` column held; epoch zero inside the widened range of
+its control held; the recomputed best epoch within one query vote of the CSV held; each exit code following the bar held; each
+matched `init` pair of the same seed, `same_split`, copying every backbone weight with the head reset and no warmup warning
+held; the small wiring run's counts, relation, split and hash, scored with its log free of the warmup warning missed; the
+refusal of a dino run as an `init` target held; each export within its check held; the small variant's parameter counts held;
+the HEAD of every log and the growth of `results/` by gate runs only held. About the results: the full-length runs meeting the
+bar held; their gains inside the record's range missed; the spread of the first two seeds held; the maximum mean cosine of the
+features below the collapse bound held; the minimum normalised entropy of the teacher above its bound held; the best over the
+mean of the last three epochs held; the delta at the run's length against the shorter run's, informed by the 4k data held; the
+later seeds and the spread over all missed; the wall of a dino run in the rule's range held; the wall of a vit run held; the
+classifier from DINO beating the one from scratch missed; the short cifar10 control missing the bar held; the cifar10 main run
+meeting it held; its flag and centring held; the spread of its two seeds held; its steady epoch in the findings' range held; the
+short small control missing the bar held; the small main run meeting it held; its flag and centring held; the spread of its two
+seeds held; its steady epoch in the findings' range held.
+
+**What the gate did not measure.** The vit pair is 30 epochs under a warmup it can leave, which is a short schedule: a longer
+fine-tune is not measured, and nor is a linear probe, paper scale, mixed precision or another backbone. A pair for the small
+variant was not run (the wiring run claims the transfer counts only), the cifar10 and the small variants were each trained at
+one data scale and at two seeds at most, the best of the epochs is optimistic by the gap to the last three printed above, and
+the margin of cifar10 is the 4k row (carried unchanged by the rule of a null that can raise a margin and never lower one: the
+measured figure on the shipped bank is in the README's limits paragraph).
 <!-- dino-gate-4l:end -->
 
 **Keys**: `key=value` tokens; a dot reaches a group (`optim_args.lr=3e-4`, `data.dataset=cifar10`);

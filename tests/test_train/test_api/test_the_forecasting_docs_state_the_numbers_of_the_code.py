@@ -737,7 +737,7 @@ DINO_GATE_2_BEGIN, DINO_GATE_2_END = "<!-- dino-gate-4l:begin -->", "<!-- dino-g
 #: The first dino block, marker to marker, is the 4k night's record: its sha256 as step 1 of plan e37ac803 saved it (a rewrite of it fails the test).
 DINO_GATE_1_SHA256 = "b74fa8dd01480458f86f6f4aa3934d1f3fab5e06fc1553e4b9776096cf53d4ba"
 #: Step 10 of plan e37ac803 sets this to True when the README holds the second block's numbers; it is the only edit the flip needs in this file.
-NIGHT_4L_HAS_RUN = False
+NIGHT_4L_HAS_RUN = True
 #: The one phrase every site that states the Phase 4l status uses (4k D-115): the placeholder until the night, the 4k phrase after it.
 PHASE_4L_STATUS = "its GPU gate has run" if NIGHT_4L_HAS_RUN else "its second GPU gate has not run"
 
