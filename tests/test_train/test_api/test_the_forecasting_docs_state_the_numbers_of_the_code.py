@@ -696,7 +696,7 @@ def test_the_repo_map_and_the_roadmaps_count_the_tasks_the_registry_has(world):
     assert "The ninth task, `beit_tokenizer`, trains the BEiT tokenizer that a `beit_mim` run reads" in repo_map
     assert f"The {dino} task, `dino`, trains a DINOv1 self-supervised ViT" in repo_map
     assert f"The {ordinal} task, `{newest}`, trains a YOLOv12 detector (family `{registry.MODELS['yolo12'].family}`, detection only)" in repo_map
-    assert f"`python -m train <task> help` of all {words[len(names)]};" in scripts and "`beit_tokenizer` (Phase 4j) and `dino` (Phase 4k), in that order" in scripts
+    assert f"`python -m train <task> help` of all {words[len(names)]};" in scripts and "`beit_tokenizer` (Phase 4j), `dino` (Phase 4k) and `object_detection` (Phase 4m), in that order" in scripts
     assert f"`beit_tokenizer` is the ninth task, one family `{registry.MODELS['vq_vae_rotation'].family}`" in scripts and "Phase 4j: the BEiT tokenizer. Code done, GPU gate run**" in scripts
     assert f"`dino` is the {dino} task, one family `{registry.MODELS['dino_v1'].family}`" in scripts and "Phase 4k: DINO." in scripts
     assert ("Phase 4j (plan fa94f59c, branch `train-api/phase-4j`: code done, its GPU gate run, numbers in `src/train/README.md` under "
@@ -1052,11 +1052,13 @@ TRUE_UNMEASURED = (
 
 
 def paragraphs_outside_the_gate_blocks():
-    """``(document name, paragraph)`` of the five documents, whitespace-normalised, outside the two dino gate blocks (the gates' own records are written by a script)."""
+    """``(document name, paragraph)`` of the five documents, whitespace-normalised, outside the two dino gate blocks and the detection gate block (the gates' own records are written by a script)."""
+    from train.api import detection_models as dm
+
     found = []
     for path in DOCUMENTS:
         text = path.read_text()
-        for begin, end in ((DINO_GATE_BEGIN, DINO_GATE_END), (DINO_GATE_2_BEGIN, DINO_GATE_2_END)):
+        for begin, end in ((DINO_GATE_BEGIN, DINO_GATE_END), (DINO_GATE_2_BEGIN, DINO_GATE_2_END), dm.GATE_BLOCK_MARKERS):
             while begin in text:
                 text = text[:text.index(begin)] + text[text.index(end) + len(end):]
         found += [(path.name, " ".join(paragraph.split())) for paragraph in re.split(r"\n\s*\n", text) if paragraph.strip()]
@@ -1114,14 +1116,12 @@ def test_the_dino_status_lines_of_the_repo_map_and_the_roadmaps_say_the_code_is_
     assert [name for name, text in sites.items() if "its GPU gate has run" not in text] == [], "every status sentence uses the one phrase (D-115)"
 
 
-def test_the_init_roadmap_says_what_phase_4l_changed_and_the_scripts_roadmap_names_phase_4m_as_not_started():
-    """Plan e37ac803 step 7.1 (R4): the two roadmap edits the plan promised: the init roadmap's paragraph for Phase 4l (no code of `init` changed) and the scripts roadmap's Phase 4m line."""
+def test_the_init_roadmap_says_what_phase_4l_changed():
+    """Plan e37ac803 step 7.1 (R4): the roadmap edit the plan promised: the init roadmap's paragraph for Phase 4l (no code of `init` changed). The scripts roadmap's Phase 4m line was
+    "named, not started" here until plan d5e5ea4c wrote the task; ``test_the_repo_map_and_the_roadmaps_say_what_phase_4m_is`` reads it now."""
     init = " ".join((ROOT / "research" / "roadmap" / "20261117_train_api_init_from.md").read_text().split())
-    scripts = " ".join((ROOT / "research" / "roadmap" / "2026_train_scripts.md").read_text().split())
     assert "**Phase 4l, plan e37ac803 (D-NNN below are that plan's).** No code of `init` changed." in init
     assert "the gate has a wiring arm for `dino_v1/small` into `vit/vit_small`" in init and "Which arms ran and what they measured is in the second dino block" in init and "is wired once" not in init, "S12: no outcome of a night in the roadmap"
-    assert "**Phase 4m: `object_detection`, the eleventh task. Named, not started.**" in scripts and "no code or test of the task exists" in scripts
-    assert [name for name, text in (("init", init), ("scripts", scripts)) if "Phase 4m" in text and "Named, not started" not in text] == [], "Phase 4m is said by one phrase only"
 
 
 def test_no_document_says_the_dino_gate_has_not_run():
@@ -1148,3 +1148,363 @@ def test_every_source_and_test_path_the_document_cites_exists(document):
     assert cited, "vacuity guard: the document cites paths"
     missing = [path for path in cited if not (ROOT / path).exists()]
     assert not missing, f"{document.name} cites paths that do not exist: {missing}"
+
+
+# ---------------------------------------------------------------------
+# The object_detection documents (plan d5e5ea4c, step 9)
+# ---------------------------------------------------------------------
+
+DETECTION_HEAD = "**`object_detection`** (plan d5e5ea4c, Phase 4m"
+#: The second dino block, marker to marker, is the 4l night's record: its sha256 at the base of plan d5e5ea4c (a rewrite of it fails the test, as the first block's does).
+DINO_GATE_2_SHA256 = "1e9344f3c83ff571fa1352313bab826221af7a346e934f00ac31dcc4e77ef70f"
+# DECISION plan-2026-11-29T183107-d5e5ea4c/D-068
+# The detection block is a PLACEHOLDER between the `detection-gate` markers (the heading and markers are `detection_models` constants, the notice names them), and every site that
+# states the Phase 4m status uses ONE phrase that this one flag decides: "its detection GPU gate has not run" until the night, "its GPU gate has run" after it. The placeholder phrase
+# names the task because "its GPU gate has not run" is a stale phrase of the tokenizer's, which another test forbids. Do NOT flip the flag before the README holds the night's record
+# (the block test then asks for a digit and "Run on the code HEAD"), do NOT edit the phrase in one document only, and do NOT put a figure, a variant or an epoch count in the heading.
+#: Step 14 of plan d5e5ea4c sets this to True when the README holds the detection gate's numbers; it is the only edit the flip needs in this file.
+NIGHT_4M_HAS_RUN = False
+#: The one phrase every site that states the Phase 4m status uses (4k D-115, 4l D-028): the placeholder until the night, the repository's phrase after it. The placeholder names the
+#: task because "its GPU gate has not run" is a stale phrase of the tokenizer's (`test_no_document_says_the_tokenizer_gate_has_not_run`).
+PHASE_4M_STATUS = "its GPU gate has run" if NIGHT_4M_HAS_RUN else "its detection GPU gate has not run"
+#: The roadmap's bold status of the phase, which the same flag decides.
+ROADMAP_4M = "Code done, GPU gate run" if NIGHT_4M_HAS_RUN else "Code done, GPU gate not run"
+COVERED = 5000  # the images of val2017, the test split (a fact of COCO 2017, not of this code)
+
+
+def detection_markers():
+    from train.api import detection_models as dm
+
+    return dm.GATE_BLOCK_MARKERS
+
+
+def detection_section() -> str:
+    """The README's ``object_detection`` section, whitespace-normalised, from its heading to the end of its gate block."""
+    begin, end = detection_markers()
+    text = " ".join(README.read_text().split())
+    start = text.index(DETECTION_HEAD)
+    return text[start:text.index(end, start) + len(end)]
+
+
+def detection_block() -> str:
+    """The README text between the detection gate block's markers (the night's record, or its placeholder)."""
+    begin, end = detection_markers()
+    return README.read_text().split(begin)[1].split(end)[0]
+
+
+def detection_block_is_filled(block: str) -> bool:
+    """True when the block holds the night's record and no placeholder: a digit after the heading, "Run on the code HEAD", and no "Not run." but the heading of a paragraph of NOT RUN
+    sentences (whitespace-normalised, as the dino block's reading is)."""
+    flat = " ".join(block.split())
+    return bool(re.search(r"\d", flat.split("(plan d5e5ea4c:", 1)[1])) and "Run on the code HEAD" in flat and flat.count("Not run.") == flat.count("**Not run.** NOT RUN: `")
+
+
+def test_the_filled_state_of_the_detection_block_reads_a_wrapped_record_and_a_not_run_paragraph_and_refuses_the_placeholder():
+    head = "**Measured: the detection gate** (plan d5e5ea4c: the gate of the detection task). "
+    record = head + "Run\non the code HEAD `abc`, one job at a time, batch 64."
+    reason = " **Not run.** NOT RUN: `det_s_e2`: no GPU memory was free for it; no number of it is reported."
+    assert detection_block_is_filled(record) and detection_block_is_filled(record + reason)
+    assert not detection_block_is_filled(head + "Not run.") and not detection_block_is_filled(record + " Not run."), "the placeholder, alone or left in a record, is not a filled block"
+    assert not detection_block_is_filled(head + "Run on the code HEAD, with no number"), "a record has numbers"
+
+
+def test_the_detection_gate_block_exists_once_after_both_dino_blocks_with_the_heading_the_notice_names(world):
+    """Plan d5e5ea4c step 9: the recipe notice of ``detection_models`` names a README block; it exists once, between the second dino block and ``**Keys**``, at the end of the
+    ``object_detection`` section, with the heading the notice quotes, and holds the placeholder until the night and the gate's own numbers and HEAD after it."""
+    from train.api import detection_models as dm
+
+    begin, end = dm.GATE_BLOCK_MARKERS
+    readme = README.read_text()
+    assert readme.count(begin) == 1 and readme.count(end) == 1 and "dino" not in begin + end
+    assert readme.index(DINO_GATE_2_END) < readme.index(DETECTION_HEAD) < readme.index(begin) < readme.index(end) < readme.index("**Keys**: `key=value` tokens")
+    assert dm.GATE_BLOCK_HEADING in dm.GATE_BLOCK and "detection-gate" in dm.GATE_BLOCK and "src/train/README.md" in dm.GATE_BLOCK
+    block = detection_block()
+    heading = re.match(r"\s*\*\*(Measured: the detection gate[^*]*)\*\* \(plan d5e5ea4c:", block)
+    assert heading and heading.group(1) == dm.GATE_BLOCK_HEADING, "the heading the notice quotes, neutral: no variant, no epoch count, no outcome"
+    if NIGHT_4M_HAS_RUN:
+        assert detection_block_is_filled(block), "the gate's own record: its numbers, the HEAD it ran on, no placeholder"
+    else:
+        flat = " ".join(block.split())
+        assert flat.endswith(" Not run.") and "Run on the code HEAD" not in flat and not detection_block_is_filled(block), "the placeholder until the night"
+    assert block.count("\n") <= 3, "the placeholder is one paragraph between its markers (the night's record is written by a script)"
+
+
+def test_the_second_dino_block_is_the_4l_nights_record_byte_for_byte():
+    """Plan d5e5ea4c step 9: the detection block extends the dino blocks and never rewrites them: the 4l night's text, marker to marker, has the sha256 it had at the base of this plan."""
+    readme = README.read_text()
+    block = readme[readme.index(DINO_GATE_2_BEGIN):readme.index(DINO_GATE_2_END) + len(DINO_GATE_2_END)]
+    assert hashlib.sha256(block.encode()).hexdigest() == DINO_GATE_2_SHA256
+
+
+def test_every_site_that_states_the_phase_4m_status_uses_the_one_phrase(world):
+    """Plan d5e5ea4c step 9 (4k D-115, 4l D-028): each document that states the status of the Phase 4m gate does so in one parenthesis that holds the one phrase of the state the
+    repository is in and not the phrase of the other; a status said outside that parenthesis (from a mention of the plan or of the phase to the first ")" or ". ") holds it too."""
+    begin, end = detection_markers()
+    readme = " ".join(README.read_text().split())
+    readme = readme[:readme.index(begin)] + readme[readme.index(end):]
+    texts = {"README": readme, "AGENTS": " ".join(AGENTS.read_text().split()), "scripts": " ".join((ROOT / "research" / "roadmap" / "2026_train_scripts.md").read_text().split()),
+             "repo map": " ".join((ROOT / "REPO_MAP.md").read_text().split()), "init roadmap": " ".join((ROOT / "research" / "roadmap" / "20261117_train_api_init_from.md").read_text().split())}
+    other = "its detection GPU gate has not run" if NIGHT_4M_HAS_RUN else "its GPU gate has run"
+    for name, text in texts.items():
+        found = re.findall(r"\(plan d5e5ea4c[^)]*\)", text)
+        assert len(found) >= (2 if name == "README" else 1), f"{name} states the Phase 4m status {len(found)} times"
+        assert [s for s in found if PHASE_4M_STATUS not in s or other in s] == [], f"{name}: one phrase per state, {PHASE_4M_STATUS!r}"
+        for mention in re.finditer(r"d5e5ea4c|[Pp]hase 4m", text):
+            window = text[mention.start():min(k for k in (text.find(")", mention.start()), text.find(". ", mention.start()), len(text)) if k >= 0) + 1]
+            if STATUS_WORDS.search(window):
+                assert PHASE_4M_STATUS in window and other not in window, f"{name}: a Phase 4m status that is not the repository's one phrase: {window[:160]!r}"
+
+
+def test_the_repo_map_and_the_roadmaps_say_what_phase_4m_is(world):
+    """Plan d5e5ea4c step 9: the three documents no other test reads state the eleventh task and its status: the code is done, the gate state is the one phrase."""
+    scripts = " ".join((ROOT / "research" / "roadmap" / "2026_train_scripts.md").read_text().split())
+    init = " ".join((ROOT / "research" / "roadmap" / "20261117_train_api_init_from.md").read_text().split())
+    repo_map = " ".join((ROOT / "REPO_MAP.md").read_text().split())
+    assert f"**Phase 4m: `object_detection`, the eleventh task. {ROADMAP_4M}**" in scripts and "Named, not started" not in scripts and "no code or test of the task exists" not in scripts
+    assert (f"`object_detection` is the eleventh task, one family `{registry.MODELS['yolo12'].family}`") in scripts and "src/train/README.md`, the `object_detection` section" in scripts
+    assert "**Phase 4m, plan d5e5ea4c (D-NNN below are that plan's).**" in init and "`object_detection`" in init[init.index("**Phase 4m, plan d5e5ea4c"):]
+    assert ("Phase 4m (plan d5e5ea4c, branch `train-api/phase-4m`: code done, " + PHASE_4M_STATUS) in init, "the init roadmap's status clause is the one phrase"
+    assert "its section of `src/train/README.md` holds the gate block \"Measured: the detection gate\"" in repo_map[repo_map.index("The eleventh task, `object_detection`"):]
+    assert [name for name, text in (("init", init), ("scripts", scripts)) if "Named, not started" in text] == [], "Phase 4m is said by one phrase only"
+
+
+def detection_expected(world_fixture=None):
+    """What the detection documents state, derived from the code: the models' parameter counts and weights, the anchors, the tables, the recipe and the rows of the bar."""
+    import keras
+
+    from train.api import detection_args as da, detection_models as dm
+    from train.common import detection_data as dd, detection_run as dr
+
+    def built(variant, classes, side=64):
+        keras.backend.clear_session()
+        return dm.create_yolo12_detector(variant=variant, num_classes=classes, input_shape=(side, side, 3))
+
+    out = {}
+    for variant in ("n", "s"):
+        model = built(variant, 80)
+        out[variant] = {"params": model.count_params(), "weights": len(model.weights)}
+    return da, dm, dd, dr, built, out
+
+
+def test_the_detection_section_states_the_numbers_of_the_code(world):
+    """Plan d5e5ea4c step 9: the family, the recipe, the data and cache, the instrument, epoch zero and the bar state the numbers the code defines, word for word: the parameter counts
+    and weights of the two variants (built here), the anchors and the width at 320 px, the two tables, the recipe, the decode, the calibration, and the rows of the bar with their arithmetic."""
+    da, dm, dd, dr, built, models = detection_expected()
+    text = detection_section()
+    n, s = models["n"], models["s"]
+    assert n["weights"] == s["weights"], "the two variants have the same weight paths"
+    assert f"`n` ({n['params']:,} parameters) and `s` ({s['params']:,}), both at 80 classes in {n['weights']} weights" in text
+    anchors = sum((da.IMAGE_SIZE // stride) ** 2 for stride in da.STRIDES)
+    width = 4 * da.REG_MAX + 80
+    assert f"`(batch, {anchors}, {width})` at {da.IMAGE_SIZE} px ({anchors:,} anchors at the strides {', '.join(map(str, da.STRIDES[:-1]))} and {da.STRIDES[-1]}, and 4 x {da.REG_MAX} + 80 columns)" in text
+    assert f"{len(dm.SUPPLIED)} keys are given by the task and {len(dm.REFUSED)} are refused by name with their reasons" in text and dm.ALLOWED == ()
+    optim = dm.RECIPE["optim_args"]
+    got = re.search(r"AdamW at a peak learning rate of ([\d.e-]+), weight decay ([\d.e-]+), a per-variable gradient clip of ([\d.]+) .*?, (\d+) warmup epochs, a cosine to ([\d.]+) of the peak over the whole run "
+                    r".*?, batch (\d+), (\d+) epochs, patience (\d+),", text)
+    assert got, "the recipe sentence"
+    assert [float(x) for x in got.groups()] == [optim["lr"], optim["weight_decay"], optim["clipnorm"], optim["warmup_epochs"], optim["min_lr_ratio"], dm.BATCH_SIZE, dm.EPOCHS, dm.PATIENCE]
+    assert optim["global_clipnorm"] is None and optim["decay_over"] == "total" and optim["optimizer"] == "adamw" and dm.JIT_COMPILE is False
+    assert f"The {len(dm.DIFFERENCES)} differences from the legacy trainer, each with its reason, are `DIFFERENCES`" in text
+    assert "a field that differs is refused by name, naming the recipe's value" in text
+    # the eleventh record kind and what a resume compares
+    keys = [key for key in predictor.RECORD_KEYS[da.TASK] if key not in ("schema_version", "task", "model", "family", "variant")]
+    own = ", ".join(f"`{key}`" for key in keys[:-1]) + f" and `{keys[-1]}`"
+    assert list(predictor.RECORD_KEYS).index(da.TASK) == 10 and len(predictor.RECORD_KEYS) == 11, "the eleventh kind"
+    assert f"writes `task.json` (schema version 2, the eleventh record kind) before its first epoch: {own} (`{predictor.DETECTION_OUTPUTS[0]}`)" in text
+    compared = predictor.DATA_KEYS[da.TASK]
+    assert f"a resume compares the {('zero', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten')[len(compared)]} from `{compared[0]}` to `{compared[-1]}`" in text
+    # the data and the cache
+    assert f"`data.root` is the COCO 2017 directory (`{__import__('dl_techniques.datasets.vision.coco_multitask_local', fromlist=['x']).COCO_DEFAULT_ROOT}`" in text
+    assert f"(`data.cache_dir` is `{dd.DEFAULT_CACHE_DIR}`;" in text
+    assert f"its labels `({dd.MAX_BOXES}, 5)` as `[class, x1, y1, x2, y2]` normalized and padded with -1 (the first {dd.MAX_BOXES} non-crowd boxes" in text
+    assert f"`data.max_train_images` fit images ({dd.DEFAULT_FIT_IMAGES:,}) and `data.select_images` other ones ({dd.DEFAULT_SELECT_IMAGES})" in text and f"the {COVERED:,} images of val2017" in text
+    images = dd.DEFAULT_FIT_IMAGES + dd.DEFAULT_SELECT_IMAGES + COVERED
+    assert f"holds {images:,} images of {da.IMAGE_SIZE} x {da.IMAGE_SIZE} x 3 bytes, {images * da.IMAGE_SIZE * da.IMAGE_SIZE * 3 / 1e9:.2f} GB" in text
+    assert "`complete.json` is written last" in text and "**A run never builds the cache**" in text and "recorded measurements of the data probe, which no test repeats" in text
+    # the instrument and epoch zero
+    decode = da.DECODE
+    assert (f"score floor {decode['score_threshold']}, per-class non-maximum suppression at IoU {decode['nms_iou']}, {decode['max_per_class']} per class and {decode['max_total']} per image") in text
+    assert f"{dr.N_CAL} train-mode forward passes of {dr.CAL_BATCH} of the first {dr.CAL_IMAGES} selection images" in text
+    assert "recorded measurements of the calibration probe, which no test repeats" in text and "were calibrated by the same 50 passes" in text
+    # the bar
+    rows = dm.MARGIN_ROWS
+    assert len({row.margin for row in rows.values()}) == 1 and len({row.floor for row in rows.values()}) == 1 and set(rows) == {"n", "s"}
+    n_row, s_row = rows["n"], rows["s"]
+    assert f"`control_sd`: {n_row.control_sd:.4e} for `n`, {s_row.control_sd:.4e} for `s`, and 3 sqrt(2) times it is {3 * 2 ** 0.5 * n_row.control_sd:.6f} and {3 * 2 ** 0.5 * s_row.control_sd:.6f}" in text
+    assert f"`null_p99`, the 99th percentile of the best of E draws above a single draw, E up to {dm.NULL_EPOCHS}: {n_row.null_p99:.4e} and {s_row.null_p99:.4e}" in text
+    assert n_row.draws == s_row.draws == 60 and n_row.controls == s_row.controls == 6 and "60 random-init calibrated draws" in text and "six random-init calibrated models" in text
+    assert f"Both round up to {n_row.margin:g}" in text
+    assert f"the larger term is {n_row.margin / n_row.null_p99:.1f} times under it for `n` and {s_row.margin / s_row.null_p99:.1f} times for `s`" in text
+    assert f"({n_row.class_count_p99} and {s_row.class_count_p99}), which is {n_row.floor} of the {dm.CLASSES_WITH_GROUND_TRUTH} classes that have a non-crowd box among the {dd.DEFAULT_SELECT_IMAGES} images" in text
+    assert dm.margin_of(n_row.control_sd, n_row.null_p99) == n_row.margin and dm.floor_of(n_row.class_count_p99) == n_row.floor
+    assert "`ceil_to_0.005(max(3 sqrt(2) x control_sd, null_p99))`" in text and "`ceil_to_5(class_count_p99 + 5)`" in text
+    # the instrument's controls: the thresholds the README states are the tests' own, and the probe's figures are named recorded measurements
+    # DECISION plan-2026-11-29T183107-d5e5ea4c/D-069
+    # A control the README names is a control a test holds, with the threshold the test has, or it is a recorded measurement of the instrument probe, said so in the same sentence:
+    # a first draft said "`cxcywh` read as `xyxy` at most 0.05" as a test's guarantee, and no test of the repository plants that format error (the probe did). Do NOT write a control
+    # into the documents because the probe ran it, and do NOT raise a threshold here without the test that holds it.
+    tests = defined_tests()
+
+    def body(name):
+        return tests[tests.index(f"def {name}("):][:700]
+
+    assert "above 0.9" in text and "> 0.9" in body("test_a_faithful_detector_scores_high_and_the_mean_of_the_per_class_ap50_is_the_ap50")
+    assert "at most 0.1" in text and "<= 0.1" in body("test_a_deranged_class_map_scores_near_zero") and "at most 0.2" in text and "<= 0.2" in body("test_boxes_shifted_by_half_a_width_score_near_zero")
+    assert "recorded measurements of the instrument probe, which no test repeats" in text and "within 1e-9 on 100 images" in text
+    assert dm.SD_MULTIPLE == 3.0 and dm.MARGIN_STEP == 0.005 and dm.FLOOR_STEP == 5
+    # what the gate will and will not show, said plainly
+    assert "So the gate shows that the wiring works and the metric moves" in text and "It does not show that the detector is good" in text
+    assert "recorded measurements of the two probes, which no test repeats" in text
+    assert "person and dining table" in text
+    # the departures a reader meets
+    assert "a per-variable gradient clip of 1.0 (the legacy trainer `train.yolo12.train_coco`'s clip, not a global-norm one)" in text and optim["clipnorm"] == 1.0
+    assert "is not comparable to this task's on a model that emits such boxes" in text
+    # every source path the section names exists
+    cited = sorted(set(re.findall(r"`((?:train|dl_techniques)/[A-Za-z0-9_./\-]+\.py)`", text)))
+    assert cited and [path for path in cited if not (ROOT / "src" / path).exists()] == [], cited
+
+
+def test_the_detection_section_states_the_init_counts_the_transfer_makes(world):
+    """Plan d5e5ea4c step 9: the counts of the ``init`` paragraph are what the engine's own plan makes on real built models: the same classes copy every weight at another size, a class
+    change resets and drops the three class branches and copies the rest (both variants, both directions), and ``n`` into ``s`` is refused with nothing assigned."""
+    from train.api import init_from
+    from train.api.errors import ConfigError
+
+    da, dm, dd, dr, built, models = detection_expected()
+    text = detection_section()
+    spec = registry.MODELS[da.FAMILY].transfer
+
+    def plan(source, target, **kwargs):
+        return init_from.plan_transfer(source, target, spec, name="yolo12/test", **kwargs)
+
+    n80, n80_big, n10 = built("n", 80), built("n", 80, 96), built("n", 10)
+    same = plan(n80, n80_big)
+    init_from.check(same)
+    assert (len(same.copied), len(same.reset), len(same.dropped)) == (models["n"]["weights"], 0, 0)
+    head = [v.path for v in n80.weights if re.match(r"detection_head/cls_branch_[0-2]/", v.path)]
+    counted = []
+    for variant, first, second in (("n", n80, n10), ("s", built("s", 80), built("s", 10))):
+        for source, target in ((first, second), (second, first)):
+            moved = plan(source, target, head_reset=True)
+            init_from.check(moved)
+            counted.append((variant, len(moved.copied), len(moved.reset), len(moved.dropped)))
+    assert len(head) == 66 and counted == [(v, models["n"]["weights"] - len(head), len(head), len(head)) for v in ("n", "n", "s", "s")], counted
+    total = models["n"]["weights"]
+    assert (f"The same classes copy every weight at any image size: {total} of {total} for `n` and `s`") in text
+    assert f"resets the three class branches of the head, `detection_head/cls_branch_0` to `2` ({len(head)} weights), copies the other {total - len(head)} and drops the source's {len(head)}" in text
+    n_into_s = plan(n80, built("s", 80))
+    with pytest.raises(ConfigError, match=rf"{len(n_into_s.missing)} of {n_into_s.n_target} weights"):
+        init_from.check(n_into_s)
+    assert f"({len(n_into_s.missing)} of {n_into_s.n_target} weights have no source weight of their shape, nothing is assigned)" in text
+    assert "`n` into `s` (or `s` into `n`) is refused after the claim" in text
+
+
+def detection_refusal_rows():
+    """``[(case, message cell)]``: the rows of the README's refusal table of the ``object_detection`` section, in its order."""
+    text = README.read_text()
+    start = text.index("* **What is refused, and the message.**", text.index(DETECTION_HEAD))
+    block = text[start:text.index("* **Limits.**", start)]
+    rows = [line.strip()[2:-2].split(" | ", 1) for line in block.splitlines() if line.startswith("| ") and not line.startswith(("| Case", "|---"))]
+    return [(case.strip(), message.strip()) for case, message in rows]
+
+
+def detection_refusal_cases(tmp_path):
+    """``[live message]``: what the code raises for each row of that table, in the table's order."""
+    from types import SimpleNamespace
+
+    from train.api import detection_args as da, detection_models as dm, init_from
+    from train.api.args import OptimArgs
+    from train.api.errors import ConfigError, UnknownModelError
+
+    from .test_init_from_runs import classification_record, write_source
+
+    def raised(call):
+        with pytest.raises((ConfigError, UnknownModelError)) as caught:
+            call()
+        return str(caught.value)
+
+    source = write_source(tmp_path / "classifier", classification_record(), {})
+    trainer = SimpleNamespace(task=da.TASK, init_identity=lambda config, context: {})
+    return [
+        raised(lambda: registry.parse_model_name("vit/vit_pico", task=da.TASK)),
+        raised(lambda: registry.parse_model_name("yolo12/m", task=da.TASK)),
+        raised(lambda: dm.margin_row("n", 100)),
+        raised(lambda: da.check_side(100)),
+        dm.fixed_problems(OptimArgs(lr=0.01), "auto")[0],
+        dm.fixed_problems(OptimArgs(), 32)[0],
+        dm.problems_of({"reg_max": 8})[0],
+        dm.precision_problems("mixed_float16")[0],
+        da.DetectionMetricArgs(watch_mode="min").problems("metric_args")[0],
+        raised(lambda: init_from.read_source(str(source), trainer, None, SimpleNamespace(family=da.FAMILY))),
+    ]
+
+
+def test_every_row_of_the_detection_refusal_table_is_the_message_the_code_raises(world, tmp_path):
+    """Plan d5e5ea4c step 9: the table is read whole, in order, each message equal to the live one or, when abbreviated, every piece between the marks in it, in order (the dino table's reading)."""
+    rows = detection_refusal_rows()
+    live = detection_refusal_cases(tmp_path)
+    assert len(rows) == len(live) == 10, [case for case, _ in rows]
+    cases = [case for case, _ in rows]
+    assert cases == ["a family of another task", "`model=yolo12/m`", "`epochs=100`", "`transform_args.image_size=100`", "`optim_args.lr=0.01`", "`batch_size=32`", "`model_args.reg_max=8`",
+                     "`precision=mixed_float16`", "`metric_args.watch_mode=min`", "`init` from a classifier run"]
+    wrong = [(case, cell[:80]) for (case, cell), message in zip(rows, live) if not is_the_message(cell, message)]
+    assert wrong == [], f"a refusal row says what the code does not say: {wrong}"
+    assert "a message quoted with `<run>`, `<out>` or `...` is abbreviated there, and each piece between those marks is the code's own, in that order" in detection_section()
+
+
+def test_every_test_the_agents_bullet_of_the_detection_task_names_exists():
+    """Plan d5e5ea4c step 9: a rule line of the ``object_detection`` bullet names the test that holds it; a name that is no test is a rule held by nothing."""
+    agents = AGENTS.read_text()
+    start = agents.index("- **The `object_detection` task**")
+    bullet = agents[start:agents.index("\n- **", start + 10)]
+    names = re.findall(r"`(test_[a-z0-9_]+)(\.py)?`", bullet)
+    assert len(names) >= 20, len(names)
+    directory = ROOT / "tests" / "test_train" / "test_api"
+    source = defined_tests()
+    missing = [name + suffix for name, suffix in names if not ((directory / f"{name}.py").is_file() if suffix else f"def {name}(" in source)]
+    assert missing == [], f"the AGENTS bullet names tests that do not exist: {missing}"
+    assert f"({PHASE_4M_STATUS}" in bullet or PHASE_4M_STATUS in bullet, "the bullet states the Phase 4m status in the one phrase"
+
+
+def test_the_init_bullet_of_agents_names_the_hook_the_sequence_calls_and_no_sentence_says_epoch_zero_calls_the_default():
+    """Plan d5e5ea4c step 9: step 3 made ``init_from.evaluate_loaded`` the DEFAULT of ``TaskTrainer.loaded_baseline``, which the sequence asks; the AGENTS sentence that said the
+    sequence calls ``evaluate_loaded`` itself was stale, and no paragraph mentions ``evaluate_loaded`` without the hook beside it."""
+    # DECISION plan-2026-11-29T183107-d5e5ea4c/D-070
+    # The sentence went stale in step 3 (the default moved behind the hook) and nothing read it for five steps. The guard reads the two documents that describe what the code does now
+    # (the roadmaps record each phase as it was, and 4g's D1 paragraph names `evaluate_loaded` as it was). Do NOT widen the scan to the roadmaps, and do NOT drop the hook's
+    # signature from the assertion: a hook that gains a parameter makes the sentence false again.
+    import inspect
+
+    from train.api import init_from
+    from train.api.trainer import TaskTrainer
+
+    assert list(inspect.signature(TaskTrainer.loaded_baseline).parameters) == ["self", "config", "model", "data"] and callable(init_from.evaluate_loaded)
+    agents = " ".join(AGENTS.read_text().split())
+    init_bullet = agents[agents.index("- **`init`: a run from an earlier run's weights**"):agents.index("- **The mask-key rule**")]
+    assert "`run_sequence.epoch_zero` asks `TaskTrainer.loaded_baseline(config, model, data)`" in init_bullet and "default is `init_from.evaluate_loaded`" in init_bullet
+    assert "`object_detection` is the task that overrides it" in init_bullet
+    assert "Under `init` `run_sequence.epoch_zero` calls `init_from.evaluate_loaded` instead of" not in agents
+    for path in (README, AGENTS):  # the two documents that describe what the code does now; the roadmaps are the record of each phase as it was
+        for paragraph in re.split(r"\n\s*\n", path.read_text()):
+            flat = " ".join(paragraph.split())
+            if "evaluate_loaded" in flat:
+                assert "loaded_baseline" in flat, f"{path.name}: a paragraph names evaluate_loaded without the hook: {flat[:140]!r}"
+
+
+DETECTION_STALE = ("first measurement", "is unmeasured", "not yet measured", "will be measured", "yet to be measured", "gate block is empty", "has no measurement")
+ABOUT_DETECTION = re.compile(r"object_detection|yolo12|detection gate|[Pp]hase 4m|d5e5ea4c")
+
+
+def test_no_document_says_a_detection_thing_is_unmeasured_that_the_gate_will_measure():
+    """Plan d5e5ea4c step 9: the recipe notice points at the block and says nothing is unmeasured (4k D-015: such a sentence expires the night it is measured, and the change is a ``src/``
+    change that forces the night again); no sentence of the five documents that is about the detection task says one either, in the phrases a reworded sentence would use (the other tasks'
+    sentences, which say such things of their own recipes, are not read here: the census of the stems reads them all)."""
+    from train.api import detection_models as dm
+
+    found = []
+    for name, paragraph in paragraphs_outside_the_gate_blocks():
+        for sentence in re.split(r"(?<=[.;:])\s+", paragraph):
+            if ABOUT_DETECTION.search(sentence):
+                found += [(name, phrase, sentence[:100]) for phrase in DETECTION_STALE if phrase in sentence]
+    assert found == [], f"a sentence about the detection task says a figure is to be measured: {found}"
+    assert dm.GATE_BLOCK in dm.recipe_notices_of("coco")[0][1] and "Measured: the detection gate" in detection_section()

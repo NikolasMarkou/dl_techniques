@@ -220,8 +220,7 @@ whose body takes an argparse `Namespace` (e.g. `cliffordnet.train_model(args)`),
 
 **Phase 4: other tasks, one pattern at a time** in the order approved in Phase 0. Exemplars per `src/train/AGENTS.md`.
 (As shipped, with no Phase 0 inventory, Section 9: `image_segmentation`, `image_denoising`, `pretrain`,
-`time_series_forecasting`, `depth_estimation`, `language_model_pretraining` and `text_classification` (Phase 4i), `beit_tokenizer` (Phase 4j) and `dino` (Phase 4k), in that order, and `object_detection` (Phase 4m)
-follows them.)
+`time_series_forecasting`, `depth_estimation`, `language_model_pretraining` and `text_classification` (Phase 4i), `beit_tokenizer` (Phase 4j), `dino` (Phase 4k) and `object_detection` (Phase 4m), in that order.)
 
 **Phase 4g: start from trained weights. Code done, GPU gate run** (branch `train-api/phase-4g`; the gate's numbers are
 in `src/train/README.md`, "Measured: the `init` gate": every claim held except the overlap arm's planned exit 0; it
@@ -277,7 +276,7 @@ reproduced. The GPU gate has run on the final code (its numbers are in `src/trai
 
 **Phase 4l: the dino gate again. Code done** (plan e37ac803, branch `train-api/phase-4l`: code done, its GPU gate has run; no task, family or record kind). The dino margin is one row per dataset and variant (`margin_row`: Imagenette with `tiny`, cifar10 with `tiny`, Imagenette with `small`, each a function of its two measured spreads) and a combination with no row is refused before the claim; the recipe notices of `dino`, `language_model_pretraining` and `text_classification` no longer say a recipe is unmeasured, they name the README blocks that hold what a gate measured. The second block of the `dino` section, "Measured: the dino gate of Phase 4l", is written from the night's own files.
 
-**Phase 4m: `object_detection`, the eleventh task. Named, not started.** Its plan is the next one, after Phase 4l is merged: a draft with its twelve questions for the user (the model family, the dataset and its cache, the metric and the bar, the loss, the recipe, the export formats, the ceilings) was written beside the Phase 4l plan, and no code or test of the task exists.
+**Phase 4m: `object_detection`, the eleventh task. Code done, GPU gate not run** (branch `train-api/phase-4m`, plan d5e5ea4c; one task). `object_detection` is the eleventh task, one family `yolo12` (the library `YOLOv12MultiTask`, detection head only, `n` and `s`) on stock `compile` and `fit` with no `train_step`: a seeded 20,000-image subset of COCO 2017 train2017 stretched to 320 px and read through a cache that is built once outside the repository, a COCO AP50 instrument whose controls can fail, an epoch zero read on a BatchNorm-calibrated clone, a bar of two parts (the best selection AP50 above the larger of a prior detector and the calibrated clone plus a measured margin, and a floor on the number of classes detected), the eleventh record kind with `predict` (an `(n, 6)` array per image in the original pixels) and `export` (`keras`, `saved_model` and `tflite`; `onnx` is refused by name with its cause), and `init` from a run of the same variant. One shared seam was added, `TaskTrainer.loaded_baseline`, whose default is the call the sequence made before it. The README block "Measured: the detection gate" holds a placeholder until a night has filled it (plan d5e5ea4c: its detection GPU gate has not run). User-facing rules: `src/train/README.md`, the `object_detection` section.
 
 **Phase 5: `load_model`, `export`, `list_models`, `list_tasks`. Done** (plan 98c9aac5, branch `train-api/phase-5-6`):
 built inside Phases 1 to 4h (`api/predictor.py`, `api/exporting.py`, `api/registry.py`, `api/cli.py`), on `train.api`
