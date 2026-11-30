@@ -400,6 +400,21 @@ class TestTheDigestRefusesAnotherCache:
         assert built.name in str(raised.value), "the sentence names the cache that exists and was built for something else"
         assert "build_cache" in str(raised.value)
 
+    def test_the_refusal_lists_the_caches_that_exist_and_not_the_other_directories_that_share_the_area(self, world: World, built: Path, tmp_path: Path) -> None:
+        # The derived-data area also holds other datasets' directories (`coco_instances_things80` on the real disk) and development caches whose
+        # names carry no digest: none is a cache of this layout, and naming them in "the caches there were built for other requests" misleads.
+        parent = tmp_path / "derived_with_company"
+        parent.mkdir()
+        copy_of(built, parent)
+        for stranger in ("coco_instances_things80", f"coco{SIZE}_test_d5e5ea4c", "imagenette", f"coco{SIZE}_{'0' * 15}"):
+            (parent / stranger).mkdir()
+        with pytest.raises(dd.DetectionDataError, match="no cache") as raised:
+            dd.check_cache(**world_module.request(world, parent, seed=SEED + 1))
+        text = str(raised.value)
+        assert built.name in text
+        for stranger in ("coco_instances_things80", f"coco{SIZE}_test_d5e5ea4c", "imagenette", f"coco{SIZE}_{'0' * 15}"):
+            assert stranger not in text, stranger
+
     @pytest.mark.parametrize("field,value", CHANGES)
     def test_a_directory_renamed_to_another_requests_digest_is_refused_naming_the_input_that_differs(self, world: World, cache_dir: Path, built: Path, tmp_path: Path, field: str, value: Any) -> None:
         asked = world_module.request(world, cache_dir, **{field: value})

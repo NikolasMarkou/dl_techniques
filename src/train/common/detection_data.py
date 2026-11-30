@@ -69,6 +69,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
@@ -392,7 +393,10 @@ def check_cache(*, root: str, cache_dir: str, image_size: int, seed: int, max_tr
     digest = _digest_of(inputs)
     path = _directory(cache_dir, image_size, digest)
     if not os.path.isdir(path):
-        others = sorted(n for n in os.listdir(cache_dir) if n.startswith("coco") and os.path.isdir(os.path.join(cache_dir, n))) \
+        # DECISION plan-2026-11-29T183107-d5e5ea4c/D-052
+        # Only a directory named like a cache of this layout (`coco<size>_<16 hex digits>`) is listed: the derived-data area also holds other datasets
+        # (`coco_instances_things80`) and development caches, and naming them as "built for other requests" sends the user after the wrong directory.
+        others = sorted(n for n in os.listdir(cache_dir) if re.fullmatch(r"coco\d+_[0-9a-f]{16}", n) and os.path.isdir(os.path.join(cache_dir, n))) \
             if os.path.isdir(cache_dir) else []
         found = f"; the caches there were built for other requests: {', '.join(others)}" if others else ""
         raise DetectionDataError(
