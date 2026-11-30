@@ -1495,13 +1495,35 @@ DETECTION_STALE = ("first measurement", "is unmeasured", "not yet measured", "wi
 ABOUT_DETECTION = re.compile(r"object_detection|yolo12|detection gate|[Pp]hase 4m|d5e5ea4c")
 
 
+def detection_passages():
+    """``[(name, text)]``: the passages that are about the detection task whatever words they use: the README section before its gate block, the AGENTS bullet, the Phase 4m paragraph of
+    each roadmap and the eleventh-task line of the repo map (whitespace-normalised)."""
+    begin, _ = detection_markers()
+    section = detection_section()
+    agents = AGENTS.read_text()
+    bullet = agents[agents.index("- **The `object_detection` task**"):]
+    scripts = (ROOT / "research" / "roadmap" / "2026_train_scripts.md").read_text()
+    init = (ROOT / "research" / "roadmap" / "20261117_train_api_init_from.md").read_text()
+    repo_map = (ROOT / "REPO_MAP.md").read_text()
+    pieces = [("README section", section[:section.index(begin)]), ("AGENTS bullet", bullet[:bullet.index("\n- **", 10)]),
+              ("scripts roadmap", scripts[scripts.index("**Phase 4m: `object_detection`"):].split("\n\n")[0]),
+              ("init roadmap", init[init.index("**Phase 4m, plan d5e5ea4c"):].split("\n---")[0]),
+              ("repo map", repo_map[repo_map.index("The eleventh task, `object_detection`"):].split("\n")[0])]
+    return [(name, " ".join(text.split())) for name, text in pieces]
+
+
 def test_no_document_says_a_detection_thing_is_unmeasured_that_the_gate_will_measure():
     """Plan d5e5ea4c step 9: the recipe notice points at the block and says nothing is unmeasured (4k D-015: such a sentence expires the night it is measured, and the change is a ``src/``
-    change that forces the night again); no sentence of the five documents that is about the detection task says one either, in the phrases a reworded sentence would use (the other tasks'
-    sentences, which say such things of their own recipes, are not read here: the census of the stems reads them all)."""
+    change that forces the night again). No sentence of a passage that is ABOUT the detection task says one either, in the phrases a reworded sentence would use, and no sentence of the
+    five documents that names the task does (the other tasks' sentences, which say such things of their own recipes, are read by the census of the stems, not here). The first version
+    of this test read only the sentences that NAME the task, and a sentence about "the gate" stayed green under its mutant (X1): a passage is read whole."""
     from train.api import detection_models as dm
 
     found = []
+    for name, passage in detection_passages():
+        assert len(passage) > 200, f"vacuity guard: the {name} passage is empty"
+        for sentence in re.split(r"(?<=[.;:])\s+", passage):
+            found += [(name, phrase, sentence[:100]) for phrase in DETECTION_STALE if phrase in sentence]
     for name, paragraph in paragraphs_outside_the_gate_blocks():
         for sentence in re.split(r"(?<=[.;:])\s+", paragraph):
             if ABOUT_DETECTION.search(sentence):
