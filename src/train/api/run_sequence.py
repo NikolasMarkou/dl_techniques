@@ -56,7 +56,7 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterator, List, Optional, Sequence
 
-from . import init_from, registry, resume_decisions
+from . import registry, resume_decisions
 from .args import AnalysisArgs, CheckpointArgs, MetricArgs, OptimArgs
 from .config import StrictConfig, to_json
 from .data_args import DataFacts
@@ -614,8 +614,9 @@ def epoch_zero(run: Run) -> None:
         ):
             # DECISION plan-2026-11-18T072904-0fd54b91/D-013: under init epoch 0 is the LOADED weights', for every task.
             # Do NOT call `initial_loss_check` for them: its ratio, warning and "Untrained" label judge an initialization.
+            # The task's `loaded_baseline` answers; its default is the call this line used to make (plan-2026-11-29T183107-d5e5ea4c/D-013).
             run.baseline, run.initial_ratio, run.init_warning = (
-                (init_from.evaluate_loaded(run.model, data, trainer.initial_loss_hint), None, None)
+                (trainer.loaded_baseline(config, run.model, data), None, None)
                 if config.init is not None else trainer.initial_loss_check(config, run.model, data)
             )
         # The sidecar keeps the epoch-0 numbers: a resumed model is not an untrained

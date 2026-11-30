@@ -325,3 +325,266 @@ class TestConstruction:
                 val_loader=loader, image_size=32, num_classes=1,
                 reg_max=4, strides=(4, 8, 16),
             )
+
+
+# ---------------------------------------------------------------------------
+# The lifted scoring: build_results and score_detections (plan d5e5ea4c step 3, D-031, D-040)
+# ---------------------------------------------------------------------------
+#
+# The callback and the detection task share ONE result builder and ONE scorer. The oracle below is the pre-change
+# callback's own code, kept BY VALUE (not imported) so that a later edit of the module cannot move the reference.
+
+CAT_IDS = [3, 7, 11, 18, 25]
+SIZE = 96
+
+
+def _coco_from(images, annotations):
+    from pycocotools.coco import COCO
+
+    coco = COCO()
+    coco.dataset = {
+        "images": images,
+        "annotations": annotations,
+        "categories": [{"id": c, "name": str(c)} for c in CAT_IDS],
+    }
+    coco.createIndex()
+    return coco
+
+
+def _world(n_images=100, seed=0):
+    """100 images of mixed shapes: 1 to 6 boxes of 5 classes, about one in twenty a crowd region, every twentieth empty.
+
+    :return: ``(coco, sizes_hw, per_image)``; ``per_image[i]`` is the ``(boxes at SIZE, scores, class indices)`` of a
+        noisy detector over image ``i + 1`` (jittered ground truth with some wrong classes, plus false positives).
+        Every box starts at or after the left and top edge, where the pre-change clip and the new one agree.
+    """
+    rng = np.random.default_rng(seed)
+    images, annotations, sizes_hw, per_image = [], [], {}, []
+    for image_id in range(1, n_images + 1):
+        h, w = int(rng.integers(60, 121)), int(rng.integers(80, 161))
+        images.append({"id": image_id, "height": h, "width": w, "file_name": f"{image_id}.jpg"})
+        sizes_hw[image_id] = (h, w)
+        boxes, scores, classes = [], [], []
+        for _ in range(0 if image_id % 20 == 0 else int(rng.integers(1, 7))):
+            bw, bh = rng.uniform(0.15, 0.5) * w, rng.uniform(0.15, 0.5) * h
+            x, y = rng.uniform(0, w - bw), rng.uniform(0, h - bh)
+            crowd = int(rng.random() < 0.05)
+            cat = int(rng.choice(CAT_IDS))
+            annotations.append({
+                "id": len(annotations) + 1, "image_id": image_id, "category_id": cat,
+                "bbox": [x, y, bw, bh], "area": bw * bh, "iscrowd": crowd,
+            })
+            if crowd or rng.random() > 0.75:
+                continue
+            jitter = rng.normal(0, 0.08, 4) * np.array([bw, bh, bw, bh])
+            x1, y1 = max(x + jitter[0], 0.0), max(y + jitter[1], 0.0)
+            x2, y2 = x + bw + jitter[2], y + bh + jitter[3]
+            boxes.append([x1 * SIZE / w, y1 * SIZE / h, x2 * SIZE / w, y2 * SIZE / h])
+            scores.append(rng.uniform(0.2, 1.0))
+            classes.append(CAT_IDS.index(cat) if rng.random() < 0.85 else int(rng.integers(0, 5)))
+        for _ in range(3):
+            x1, y1 = rng.uniform(0, 0.7 * SIZE, 2)
+            boxes.append([x1, y1, x1 + rng.uniform(5, 30), y1 + rng.uniform(5, 30)])
+            scores.append(rng.uniform(0.01, 0.4))
+            classes.append(int(rng.integers(0, 5)))
+        per_image.append((np.array(boxes, dtype=np.float32), np.array(scores, dtype=np.float32),
+                          np.array(classes, dtype=np.int32)))
+    return _coco_from(images, annotations), sizes_hw, per_image
+
+
+def _legacy_oracle(coco, per_image, image_ids, sizes_hw, idx_to_cat_id, image_size):
+    """The pre-change ``_run_eval`` result loop and ``_score_results``, copied by value: ``(ap50, ap5095)``."""
+    from pycocotools.cocoeval import COCOeval
+
+    results = []
+    for (kept_b, kept_s, kept_c), image_id in zip(per_image, image_ids):
+        if kept_b.shape[0] == 0:
+            continue
+        orig_h, orig_w = sizes_hw[image_id]
+        sx, sy = orig_w / image_size, orig_h / image_size
+        x1, y1, x2, y2 = kept_b[:, 0] * sx, kept_b[:, 1] * sy, kept_b[:, 2] * sx, kept_b[:, 3] * sy
+        w, h = np.clip(x2 - x1, 0, None), np.clip(y2 - y1, 0, None)
+        x1, y1 = np.clip(x1, 0, orig_w), np.clip(y1, 0, orig_h)
+        w, h = np.clip(w, 0, orig_w - x1), np.clip(h, 0, orig_h - y1)
+        for j in range(kept_b.shape[0]):
+            cat_id = idx_to_cat_id.get(int(kept_c[j]))
+            if cat_id is None or w[j] <= 0 or h[j] <= 0:
+                continue
+            results.append({"image_id": int(image_id), "category_id": int(cat_id),
+                            "bbox": [float(x1[j]), float(y1[j]), float(w[j]), float(h[j])], "score": float(kept_s[j])})
+    import contextlib
+    import io
+
+    with contextlib.redirect_stdout(io.StringIO()):
+        coco_dt = coco.loadRes(results)
+        coco_eval = COCOeval(coco, coco_dt, "bbox")
+        coco_eval.params.imgIds = sorted(set(image_ids))
+        coco_eval.evaluate()
+        coco_eval.accumulate()
+        coco_eval.summarize()
+    return float(coco_eval.stats[1]), float(coco_eval.stats[0]), results
+
+
+IDX_TO_CAT = {i: c for i, c in enumerate(CAT_IDS)}
+
+
+class TestTheLiftedScoringEqualsThePreChangeCallback:
+    def test_the_results_and_both_scores_equal_the_pre_change_code_on_100_images(self):
+        from dl_techniques.callbacks.coco_map_callback import build_results, score_detections
+
+        coco, sizes_hw, per_image = _world()
+        ids = list(range(1, 101))
+        old50, old5095, old_results = _legacy_oracle(coco, per_image, ids, sizes_hw, IDX_TO_CAT, SIZE)
+        results = build_results(per_image, ids, sizes_hw, IDX_TO_CAT, SIZE)
+        assert [(r["image_id"], r["category_id"]) for r in results] == [
+            (r["image_id"], r["category_id"]) for r in old_results
+        ]
+        ap50, ap5095, _ = score_detections(coco, results, ids, CAT_IDS)
+        assert 0.1 < ap50 < 0.95, "the fixture detector is neither empty nor perfect"
+        assert abs(ap50 - old50) < 1e-9 and abs(ap5095 - old5095) < 1e-9
+
+    def test_the_callbacks_score_results_is_the_lifted_function_over_every_category_of_its_coco(
+        self, monkeypatch, tmp_path
+    ):
+        import dl_techniques.callbacks.coco_map_callback as module
+
+        seen = []
+        monkeypatch.setattr(module, "score_detections", lambda *args: seen.append(args) or (0.5, 0.25, {}))
+        cb = TestScoreResults()._build_callback(TestScoreResults()._make_fake_loader(tmp_path))
+        results = [{"image_id": 1, "category_id": 1, "bbox": [10, 10, 20, 20], "score": 0.9}]
+        assert cb._score_results(results, [1, 2]) == (0.5, 0.25)
+        (args,) = seen
+        assert args[0] is cb.coco and args[1] is results and list(args[2]) == [1, 2]
+        assert sorted(args[3]) == sorted(cb.coco.getCatIds())
+
+    def test_an_image_set_with_only_crowd_regions_is_nan_in_the_callback_as_it_is_refused_by_the_function(self, tmp_path):
+        """D-031: ground truth means a non-crowd annotation; the callback keeps its NaN for a set with none."""
+        cb = TestScoreResults()._build_callback(TestScoreResults()._make_fake_loader(tmp_path))
+        for annotation in cb.coco.dataset["annotations"]:
+            annotation["iscrowd"] = 1
+        cb.coco.createIndex()
+        for results in ([], [{"image_id": 1, "category_id": 1, "bbox": [10, 10, 20, 20], "score": 0.9}]):
+            ap50, ap5095 = cb._score_results(results, [1, 2])
+            assert math.isnan(ap50) and math.isnan(ap5095)
+
+
+class TestScoreDetections:
+    def test_the_mean_of_the_per_class_ap50_is_the_ap50_and_a_class_without_ground_truth_is_nan(self):
+        from dl_techniques.callbacks.coco_map_callback import build_results, score_detections
+
+        coco, sizes_hw, per_image = _world()
+        ids = [1]
+        results = build_results(per_image[:1], ids, sizes_hw, IDX_TO_CAT, SIZE)
+        ap50, _, per_class = score_detections(coco, results, ids, CAT_IDS)
+        assert sorted(per_class) == sorted(CAT_IDS)
+        with_gt = {a["category_id"] for a in coco.loadAnns(coco.getAnnIds(imgIds=ids, iscrowd=False))}
+        assert with_gt and with_gt != set(CAT_IDS), "the fixture has a class that is absent from these images"
+        for cat, value in per_class.items():
+            assert math.isnan(value) == (cat not in with_gt)
+        finite = [v for v in per_class.values() if not math.isnan(v)]
+        assert abs(sum(finite) / len(finite) - ap50) < 1e-12
+
+    def test_the_category_restriction_is_honoured_and_equals_an_independent_cocoeval(self):
+        import contextlib
+        import io
+
+        from pycocotools.cocoeval import COCOeval
+
+        from dl_techniques.callbacks.coco_map_callback import build_results, score_detections
+
+        coco, sizes_hw, per_image = _world()
+        ids = list(range(1, 101))
+        results = build_results(per_image, ids, sizes_hw, IDX_TO_CAT, SIZE)
+        ap50, _, per_class = score_detections(coco, results, ids, [7])
+        assert list(per_class) == [7]
+        with contextlib.redirect_stdout(io.StringIO()):
+            ev = COCOeval(coco, coco.loadRes(results), "bbox")
+            ev.params.imgIds, ev.params.catIds = ids, [7]
+            ev.evaluate(), ev.accumulate(), ev.summarize()
+        assert abs(ap50 - float(ev.stats[1])) < 1e-12 and abs(per_class[7] - ap50) < 1e-12
+        full, _, per_full = score_detections(coco, results, ids, CAT_IDS)
+        assert abs(full - ap50) > 1e-3, "the restricted score differs from the all-class one"
+
+    def test_ground_truth_fed_back_as_detections_scores_one_and_a_deranged_class_scores_nothing(self):
+        from dl_techniques.callbacks.coco_map_callback import score_detections
+
+        coco, _, _ = _world()
+        ids = list(range(1, 101))
+        truth = [a for a in coco.dataset["annotations"] if not a["iscrowd"]]
+        perfect = [{"image_id": a["image_id"], "category_id": a["category_id"], "bbox": list(a["bbox"]), "score": 0.9}
+                   for a in truth]
+        ap50, ap5095, per_class = score_detections(coco, perfect, ids, CAT_IDS)
+        assert ap50 == 1.0 and ap5095 == 1.0 and set(per_class.values()) == {1.0}
+        shifted = [dict(d, category_id=CAT_IDS[(CAT_IDS.index(d["category_id"]) + 1) % 5]) for d in perfect]
+        assert score_detections(coco, shifted, ids, CAT_IDS)[0] <= 0.05
+
+    def test_no_detections_with_ground_truth_is_a_true_zero_per_class_included(self):
+        from dl_techniques.callbacks.coco_map_callback import score_detections
+
+        coco, _, _ = _world()
+        ids = [1]
+        ap50, ap5095, per_class = score_detections(coco, [], ids, CAT_IDS)
+        assert ap50 == 0.0 and ap5095 == 0.0
+        with_gt = {a["category_id"] for a in coco.loadAnns(coco.getAnnIds(imgIds=ids, iscrowd=False))}
+        assert {c for c, v in per_class.items() if v == 0.0} == with_gt
+        assert set(CAT_IDS) - with_gt, "the fixture image lacks a class"
+        assert {c for c, v in per_class.items() if math.isnan(v)} == set(CAT_IDS) - with_gt
+
+    def test_images_without_a_non_crowd_annotation_are_refused_with_or_without_detections(self):
+        from dl_techniques.callbacks.coco_map_callback import NoGroundTruth, score_detections
+
+        coco = _coco_from(
+            [{"id": i, "height": 40, "width": 40, "file_name": f"{i}.jpg"} for i in (1, 2)],
+            [{"id": 1, "image_id": 2, "category_id": 3, "bbox": [5, 5, 10, 10], "area": 100, "iscrowd": 1}],
+        )
+        assert issubclass(NoGroundTruth, ValueError)
+        det = [{"image_id": 1, "category_id": 3, "bbox": [5, 5, 10, 10], "score": 0.9}]
+        for ids in ([1], [2], [1, 2]):
+            for detections in ([], det):
+                with pytest.raises(NoGroundTruth):
+                    score_detections(coco, detections, ids, CAT_IDS)
+
+    def test_a_failure_of_the_scorer_propagates_and_is_never_a_score(self):
+        from dl_techniques.callbacks.coco_map_callback import score_detections
+
+        coco, _, _ = _world()
+        stray = [{"image_id": 9999, "category_id": 3, "bbox": [0, 0, 5, 5], "score": 0.9}]
+        with pytest.raises(AssertionError):
+            score_detections(coco, stray, [1, 2, 3], CAT_IDS)
+
+
+class TestBuildResults:
+    def test_the_stretch_is_inverted_per_axis_and_the_box_is_xywh_in_original_pixels(self):
+        from dl_techniques.callbacks.coco_map_callback import build_results
+
+        boxes = np.array([[10.0, 20.0, 30.0, 60.0]], dtype=np.float32)
+        (r,) = build_results([(boxes, np.array([0.5], np.float32), np.array([1], np.int32))], [7], {7: (50, 200)},
+                             {0: 3, 1: 7}, 100)
+        assert r["image_id"] == 7 and r["category_id"] == 7 and r["score"] == 0.5
+        assert r["bbox"] == pytest.approx([20.0, 10.0, 40.0, 20.0])  # width x2, height x0.5
+
+    @pytest.mark.parametrize(
+        "box, expected",
+        [
+            ([-5.0, 10.0, 30.0, 40.0], [0.0, 10.0, 30.0, 30.0]),  # left overhang: the box is cut, not shifted
+            ([10.0, -8.0, 40.0, 30.0], [10.0, 0.0, 30.0, 30.0]),  # top overhang
+            ([80.0, 70.0, 130.0, 150.0], [80.0, 70.0, 20.0, 30.0]),  # right and bottom overhang
+        ],
+    )
+    def test_a_box_is_clipped_to_the_image_by_cutting_it(self, box, expected):
+        from dl_techniques.callbacks.coco_map_callback import build_results
+
+        (r,) = build_results([(np.array([box], np.float32), np.array([0.9], np.float32), np.array([0], np.int32))],
+                             [1], {1: (100, 100)}, {0: 3}, 100)
+        assert r["bbox"] == pytest.approx(expected)
+
+    def test_unknown_classes_and_boxes_with_no_area_left_are_dropped_and_an_empty_image_gives_nothing(self):
+        from dl_techniques.callbacks.coco_map_callback import build_results
+
+        boxes = np.array([[10, 10, 30, 30], [10, 10, 30, 30], [120, 10, 150, 30], [20, 20, 20, 40]], dtype=np.float32)
+        per_image = [
+            (boxes, np.full(4, 0.5, np.float32), np.array([0, 9, 0, 0], np.int32)),
+            (np.zeros((0, 4), np.float32), np.zeros(0, np.float32), np.zeros(0, np.int32)),
+        ]
+        results = build_results(per_image, [1, 2], {1: (100, 100), 2: (100, 100)}, {0: 3}, 100)
+        assert [(r["image_id"], r["category_id"], r["bbox"]) for r in results] == [(1, 3, [10.0, 10.0, 20.0, 20.0])]

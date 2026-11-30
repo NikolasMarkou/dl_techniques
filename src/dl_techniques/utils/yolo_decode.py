@@ -148,8 +148,9 @@ def decode_predictions(
         threshold.  Default 0.01.  Applied **before** NMS.
     :returns: List of ``(boxes, scores, classes)`` tuples per image — arrays of
         shape ``(M, 4)``, ``(M,)``, ``(M,)`` respectively; ``M`` varies per image.
-        Each class is expanded separately so the same box can appear under
-        multiple class rows if multi-label-style soft scores are above threshold.
+        One row per anchor at most (single-label emission): the argmax class and
+        its score, kept when that score reaches ``score_threshold``; a second class
+        of the same anchor is never emitted, however high its score.
     """
     B, A, D = y_pred.shape
     expected_d = 4 * reg_max + num_classes

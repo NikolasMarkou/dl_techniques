@@ -18,6 +18,11 @@ results, no ground truth among the evaluated images) logs NaN, never 0.0: a
 fabricated zero is saved by ``ModelCheckpoint(save_best_only, mode="max")`` as
 the best epoch, while NaN counts as a non-improvement for both Keras monitors
 and keeps the History and CSV columns stable.
+
+The result builder and the scorer are module-level functions,
+:func:`build_results` and :func:`score_detections`, so that a caller with no
+``PyDataset`` loader (the ``object_detection`` task of ``python -m train``)
+scores through the SAME code; the callback calls them and holds no copy.
 """
 
 from __future__ import annotations
@@ -50,6 +55,133 @@ except ImportError as e:  # pragma: no cover
         "pycocotools is required for COCOMAPCallback. Install with "
         "`.venv/bin/pip install pycocotools`."
     ) from e
+
+
+class NoGroundTruth(ValueError):
+    """The evaluated images carry no non-crowd annotation: there is nothing to score (refused, never scored)."""
+
+
+def build_results(
+    per_image: Sequence[Tuple[np.ndarray, np.ndarray, np.ndarray]],
+    image_ids: Sequence[int],
+    sizes_hw: Dict[int, Tuple[int, int]],
+    idx_to_cat_id: Dict[int, int],
+    image_size: int,
+) -> List[Dict[str, Any]]:
+    """Turn per-image detections at the training size into COCO result dicts in original pixels.
+
+    Interface contract: ``per_image[i]`` is the ``(boxes, scores, classes)`` of image ``image_ids[i]`` after NMS,
+    ``boxes`` ``(M, 4)`` xyxy in pixels of the square ``image_size`` input.  The inverse of the stretch resize is
+    ``orig / image_size`` per axis (width on x, height on y), computed in float64; a box is CUT to the image
+    (``x1, y1`` clipped to ``[0, W]``, ``[0, H]`` and then ``x2, y2`` clipped, so an overhang past the left or top edge
+    narrows the box, it does not shift it).  A box with no area left, a class missing from ``idx_to_cat_id`` and an
+    image with no box are dropped.  Failure mode: an id absent from ``sizes_hw`` raises ``KeyError``.
+
+    :param per_image: One ``(boxes, scores, classes)`` triple per image.
+    :param image_ids: COCO image ids, parallel to ``per_image``.
+    :param sizes_hw: ``{image id: (height, width)}`` in original pixels.
+    :param idx_to_cat_id: Model class index to COCO category id.
+    :param image_size: The training-time square size the boxes are in.
+    :returns: ``[{"image_id", "category_id", "bbox": [x, y, w, h], "score"}]`` in the order of ``per_image``.
+    """
+    results: List[Dict[str, Any]] = []
+    for (boxes, scores, classes), image_id in zip(per_image, image_ids):
+        if len(boxes) == 0:
+            continue
+        orig_h, orig_w = sizes_hw[int(image_id)]
+        sx, sy = orig_w / float(image_size), orig_h / float(image_size)
+        b = np.asarray(boxes, dtype=np.float64)
+        # DECISION plan-2026-11-29T183107-d5e5ea4c/D-040: clip the corners first and take the width from the CLIPPED corners.
+        # The pre-lift builder took the width before clipping, so a box overhanging the left or top edge kept its full width
+        # and was shifted inward (x1 -5, x2 30 became 0 to 35 instead of 0 to 30). Do NOT restore that form.
+        x1 = np.clip(b[:, 0] * sx, 0, orig_w)
+        y1 = np.clip(b[:, 1] * sy, 0, orig_h)
+        w = np.clip(np.clip(b[:, 2] * sx, 0, orig_w) - x1, 0, None)
+        h = np.clip(np.clip(b[:, 3] * sy, 0, orig_h) - y1, 0, None)
+        for j in range(len(b)):
+            cat_id = idx_to_cat_id.get(int(classes[j]))
+            if cat_id is None or w[j] <= 0 or h[j] <= 0:
+                continue
+            results.append({
+                "image_id": int(image_id),
+                "category_id": int(cat_id),
+                "bbox": [float(x1[j]), float(y1[j]), float(w[j]), float(h[j])],
+                "score": float(scores[j]),
+            })
+    return results
+
+
+def score_detections(
+    coco_gt: COCO,
+    detections: List[Dict[str, Any]],
+    image_ids: Sequence[int],
+    cat_ids: Sequence[int],
+    suppress_stdout: bool = True,
+) -> Tuple[float, float, Dict[int, float]]:
+    """Score COCO result dicts against an in-memory ground truth with ``pycocotools``.
+
+    Interface contract: ``detections`` are the dicts of :func:`build_results`; only the ``image_ids`` and the
+    ``cat_ids`` are evaluated.  "Has ground truth" means a NON-CROWD annotation (a crowd region is an ignore region,
+    not something a detection can score against).  Returns ``(ap50, ap5095, per_class_ap50)``:
+
+    - no non-crowd annotation on the evaluated images: :class:`NoGroundTruth` (refused, never a score);
+    - an empty ``detections`` with ground truth: ``(0.0, 0.0, {category: 0.0 for a class with ground truth, NaN for
+      the others})``, a true zero, because ``loadRes`` rejects an empty list;
+    - otherwise ``COCOeval``; a negative statistic (no ground truth for the metric) is NaN; ``per_class_ap50[c]`` is
+      the AP at IoU 0.50 of category ``c`` and NaN when ``c`` has no ground truth on the evaluated images, so the mean
+      of the finite values equals ``ap50``.
+
+    Failure mode: a result on an image absent from ``coco_gt`` (``loadRes``) and any other pycocotools failure
+    PROPAGATE; the caller decides what a failure is worth (the callback logs NaN), this function never returns a score
+    for one.
+
+    :param coco_gt: The ground truth (a ``pycocotools.coco.COCO``), crowd boxes included.
+    :param detections: COCO result dicts, original pixels, ``bbox`` xywh.
+    :param image_ids: The evaluated image ids.
+    :param cat_ids: The COCO category ids scored (``COCOeval.params.catIds``).
+    :param suppress_stdout: Swallow ``summarize()``'s prints.
+    :raises NoGroundTruth: No non-crowd annotation among ``image_ids``.
+    """
+    ids = sorted(set(int(i) for i in image_ids))
+    # DECISION plan-2026-11-29T183107-d5e5ea4c/D-031: "has ground truth" is a NON-CROWD annotation (a crowd region is an ignore
+    # region), and a set with none is refused here, never scored. Do NOT count crowd annotations and do NOT return NaN or 0.0.
+    if not coco_gt.getAnnIds(imgIds=ids, iscrowd=False):
+        raise NoGroundTruth(f"none of the {len(ids)} evaluated images carries a non-crowd ground-truth annotation")
+    cats = [int(c) for c in cat_ids]
+    # DECISION plan-2026-11-29T183107-d5e5ea4c/D-006: nothing detected on images that have ground truth is a TRUE zero, and
+    # every other failure PROPAGATES. Do NOT catch a scoring error here and return 0.0 (a broken instrument would read as a
+    # model that learned nothing); the caller decides (the callback logs NaN, the detection task ends the run diverged).
+    if not detections:
+        with_gt = {int(a["category_id"]) for a in coco_gt.loadAnns(coco_gt.getAnnIds(imgIds=ids, catIds=cats, iscrowd=False))}
+        return 0.0, 0.0, {c: (0.0 if c in with_gt else float("nan")) for c in cats}
+
+    ctx = contextlib.redirect_stdout(io.StringIO()) if suppress_stdout else contextlib.nullcontext()
+    with ctx:
+        coco_dt = coco_gt.loadRes(detections)
+        coco_eval = COCOeval(coco_gt, coco_dt, "bbox")
+        # Restrict evaluation to the images and categories asked for; important when
+        # max_eval_batches truncates the val set.
+        coco_eval.params.imgIds = ids
+        coco_eval.params.catIds = cats
+        coco_eval.evaluate()
+        coco_eval.accumulate()
+        coco_eval.summarize()
+
+    # COCOeval.stats layout (per pycocotools):
+    #   stats[0] = mAP @ IoU 0.50:0.95
+    #   stats[1] = mAP @ IoU 0.50
+    # Negative values (-1) mean "no ground truth for this metric": that is
+    # not a measured zero, so it is NaN.
+    ap50, ap5095 = float(coco_eval.stats[1]), float(coco_eval.stats[0])
+    ap50 = float("nan") if (np.isnan(ap50) or ap50 < 0) else ap50
+    ap5095 = float("nan") if (np.isnan(ap5095) or ap5095 < 0) else ap5095
+    precision = coco_eval.eval["precision"]  # [IoU, recall, class, area, max dets]
+    per_class: Dict[int, float] = {}
+    for k, cat in enumerate(coco_eval.params.catIds):
+        curve = precision[0, :, k, 0, -1]
+        curve = curve[curve > -1]
+        per_class[int(cat)] = float(curve.mean()) if curve.size else float("nan")
+    return ap50, ap5095, per_class
 
 
 class COCOMAPCallback(keras.callbacks.Callback):
@@ -181,7 +313,7 @@ class COCOMAPCallback(keras.callbacks.Callback):
 
         :returns: ``(map_at_50, map_at_50_95)``.
         """
-        results: List[Dict[str, Any]] = []
+        per_image_kept: List[Tuple[np.ndarray, np.ndarray, np.ndarray]] = []
         n_batches = len(self.val_loader)
         if self.max_eval_batches is not None:
             n_batches = min(n_batches, int(self.max_eval_batches))
@@ -212,53 +344,19 @@ class COCOMAPCallback(keras.callbacks.Callback):
             )
 
             for i, (boxes_px, scores, classes) in enumerate(per_image):
-                image_id = self.val_loader.image_ids[cursor + i]
-                evaluated_ids.append(int(image_id))
+                evaluated_ids.append(int(self.val_loader.image_ids[cursor + i]))
                 # Per-class NMS (operates on training-image pixel coords)
-                kept_b, kept_s, kept_c = nms_per_class(
+                per_image_kept.append(nms_per_class(
                     boxes_px, scores, classes,
                     iou_threshold=self.iou_threshold,
                     max_per_class=self.max_per_class,
                     max_total=self.max_total,
-                )
-                if kept_b.shape[0] == 0:
-                    continue
-                # Convert from training-image pixel coords (square, image_size)
-                # back to original-image pixel coords.
-                orig_h, orig_w = self._img_hw[image_id]
-                sx = orig_w / self.image_size
-                sy = orig_h / self.image_size
-                x1 = kept_b[:, 0] * sx
-                y1 = kept_b[:, 1] * sy
-                x2 = kept_b[:, 2] * sx
-                y2 = kept_b[:, 3] * sy
-                w = np.clip(x2 - x1, 0, None)
-                h = np.clip(y2 - y1, 0, None)
-                # Clip to image bounds to keep pycocotools happy.
-                x1 = np.clip(x1, 0, orig_w)
-                y1 = np.clip(y1, 0, orig_h)
-                w = np.clip(w, 0, orig_w - x1)
-                h = np.clip(h, 0, orig_h - y1)
-
-                for j in range(kept_b.shape[0]):
-                    cat_id = self.idx_to_cat_id.get(int(kept_c[j]))
-                    if cat_id is None:
-                        continue
-                    if w[j] <= 0 or h[j] <= 0:
-                        continue
-                    results.append({
-                        "image_id": int(image_id),
-                        "category_id": int(cat_id),
-                        "bbox": [
-                            float(x1[j]),
-                            float(y1[j]),
-                            float(w[j]),
-                            float(h[j]),
-                        ],
-                        "score": float(kept_s[j]),
-                    })
+                ))
             cursor += x.shape[0]
 
+        results = build_results(
+            per_image_kept, evaluated_ids, self._img_hw, self.idx_to_cat_id, self.image_size,
+        )
         return self._score_results(results, evaluated_ids)
 
     def _score_results(
@@ -266,49 +364,23 @@ class COCOMAPCallback(keras.callbacks.Callback):
         results: List[Dict[str, Any]],
         evaluated_ids: List[int],
     ) -> Tuple[float, float]:
-        """Run pycocotools COCOeval on a list of detection dicts.
+        """Score a list of detection dicts with :func:`score_detections` over every category of ``self.coco``.
 
-        pycocotools complains when passed an empty detection list.  With no
-        detections the score is a true ``(0.0, 0.0)`` when the evaluated images
+        With no detections the score is a true ``(0.0, 0.0)`` when the evaluated images
         (all images when ``evaluated_ids`` is empty) carry ground truth, and
-        ``(nan, nan)`` when they carry none.  A failure inside pycocotools
-        propagates to ``on_epoch_end``, which logs NaN.
+        ``(nan, nan)`` when they carry none (:class:`NoGroundTruth`).  A failure inside
+        pycocotools propagates to ``on_epoch_end``, which logs NaN.
         """
-        nan = float("nan")
-        if not results:
-            has_gt = bool(
-                self.coco.getAnnIds(imgIds=sorted(set(evaluated_ids)))
+        try:
+            ap50, ap5095, _ = score_detections(
+                self.coco,
+                results,
+                evaluated_ids or self.coco.getImgIds(),
+                self.coco.getCatIds(),
+                self.suppress_stdout,
             )
-            return (0.0, 0.0) if has_gt else (nan, nan)
-
-        stream = io.StringIO() if self.suppress_stdout else None
-        ctx = (
-            contextlib.redirect_stdout(stream)
-            if self.suppress_stdout
-            else contextlib.nullcontext()
-        )
-        with ctx:
-            coco_dt = self.coco.loadRes(results)
-            coco_eval = COCOeval(self.coco, coco_dt, "bbox")
-            # Restrict evaluation to the image ids we ran on — important when
-            # max_eval_batches truncates val set.
-            if evaluated_ids:
-                coco_eval.params.imgIds = sorted(set(evaluated_ids))
-            coco_eval.evaluate()
-            coco_eval.accumulate()
-            coco_eval.summarize()
-
-        # COCOeval.stats layout (per pycocotools):
-        #   stats[0] = mAP @ IoU 0.50:0.95
-        #   stats[1] = mAP @ IoU 0.50
-        ap5095 = float(coco_eval.stats[0]) if coco_eval.stats is not None else nan
-        ap50 = float(coco_eval.stats[1]) if coco_eval.stats is not None else nan
-        # Negative values (-1) mean "no ground truth for this metric": that is
-        # not a measured zero, so it is NaN.
-        if np.isnan(ap50) or ap50 < 0:
-            ap50 = nan
-        if np.isnan(ap5095) or ap5095 < 0:
-            ap5095 = nan
+        except NoGroundTruth:
+            return float("nan"), float("nan")
         return ap50, ap5095
 
 # ------------------------------------------------------------------------------
