@@ -19,7 +19,7 @@ and a ``domain`` text, no class names, no statistics) in every table, in the tes
   and the same for the ``predict`` writer table;
 * the eleven real tasks have a row in every table (the tables agree on their keys; the fourth, forecasting, the fifth,
   depth estimation, the sixth, pretrain, the seventh, language_model_pretraining, the eighth, text_classification, and the ninth,
-  beit_tokenizer, the tenth, dino, and the eleventh, object_detection, arrived with their predictors (detection's rows refuse by name until its predictor module is built); none of the pretrain, tokenizer and dino records has class names, and only pretrain's, the tokenizer's, dino's and detection's have statistics);
+  beit_tokenizer, the tenth, dino, and the eleventh, object_detection, arrived with their predictors; none of the pretrain, tokenizer and dino records has class names, and only pretrain's, the tokenizer's, dino's and detection's have statistics);
 * a task whose data has no classes (D-005): ``DataFacts`` and ``AutoContext`` take ``num_classes=None``
   and the run summary has no ``num_classes`` key, while a classifier's still has it.
 
@@ -419,3 +419,10 @@ def test_a_missing_class_count_still_refuses_the_classifiers_success_threshold()
     )
     with pytest.raises(ConfigError, match=r"The data reports None classes; success_threshold needs at least 1"):
         MetricArgs().resolve_auto(context)
+
+
+def test_the_module_does_not_say_detections_rows_refuse_until_a_predictor_is_built():
+    """Review pass 1 (R5): the docstring said "detection's rows refuse by name until its predictor module is built" after Step 7 built it (D-062). The claim it makes is the opposite of what
+    the table holds: the detection row of every table dispatches, so the sentence is stale the day it is true, and a stale refusal in a docstring sends a reader to a module that is gone."""
+    assert "until its predictor module is built" not in (__doc__ or "") and "refuse by name until" not in (__doc__ or "")
+    assert "object_detection" in predictor.PREDICTORS and "object_detection" in predictor.EXPORT_RULES, "the rows the docstring is about"

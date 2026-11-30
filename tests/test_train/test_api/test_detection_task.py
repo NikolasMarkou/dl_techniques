@@ -389,6 +389,20 @@ def test_the_summary_holds_both_parts_of_the_bar_and_the_numbers_behind_them(pas
     assert abs(summary["best_epoch_reread"]["map50"] - summary["success_value"]) < 1e-3, "the best weights read again are the epoch the CSV logged"
 
 
+def test_part_two_counts_the_classes_above_zero_of_the_best_weights_read_again_and_not_the_classes_with_ground_truth(world, passing):
+    """Review pass 1 (R1). ``judge`` is tested on typed numbers and ``classes_above_zero`` as a function, but nothing tested that the NUMBER the task hands to ``judge`` is that count: a
+    refactor that passed ``classes_with_ground_truth`` (or the count at another epoch) shipped green (3 tests passed under that mutant, whose summary read 5 classes above 0 at an AP50
+    of 0.0) and let a collapsed detector clear part 2. Here the best weights the run saved are read AGAIN, in this process, by the instrument, and the count of part 2 and of
+    ``best_epoch_reread`` must be that count; the fixture must also tell the two counts apart (a run whose classes are all above 0 could not catch the mutant)."""
+    data = W.built_data(world.coco, world.cache)
+    again = detection_run.map_of(keras.models.load_model(passing.out / "best_model.keras"), data.select_ds, detection_run.ground_truth_of(data))
+    hit, with_truth = detection_run.classes_above_zero(again.per_class), detection_run.classes_with_ground_truth(again.per_class)
+    assert hit < with_truth == passing.summary["floor"]["classes_with_ground_truth"], f"the fixture cannot tell the count of classes above 0 ({hit}) from the classes with ground truth ({with_truth})"
+    part2 = passing.summary["bar"]["part2"]
+    assert part2["classes_above_zero"] == hit, f"part 2 counted {part2['classes_above_zero']} classes, the best weights read again hit {hit}"
+    assert passing.summary["best_epoch_reread"]["classes_above_zero"] == hit
+
+
 def test_epoch_zero_is_the_calibrated_clones_and_its_numbers_are_in_the_sidecar_and_the_summary(passing):
     summary = passing.summary
     assert summary["initial_loss_sanity_eval"]["loss"] == pytest.approx(summary["epoch_zero"]["loss"]) and summary["init_scale_warning"] is None

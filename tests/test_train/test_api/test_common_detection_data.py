@@ -415,6 +415,20 @@ class TestTheDigestRefusesAnotherCache:
         for stranger in ("coco_instances_things80", f"coco{SIZE}_test_d5e5ea4c", "imagenette", f"coco{SIZE}_{'0' * 15}"):
             assert stranger not in text, stranger
 
+    @pytest.mark.parametrize("changes, test_images", [({}, None), ({"max_test_images": 3}, 3)])
+    def test_the_refusal_counts_the_images_the_request_asks_for_and_says_how_fast_a_build_was_measured(self, world: World, cache_dir: Path, built: Path, changes: Dict[str, Any], test_images: Any) -> None:
+        # The message once said "20,500 images" (the fit and selection images, typed) for a cache that holds those AND the val2017 test split (25,500 on the real request): the count is
+        # derived from the request, and the rate is the measured one of the two real builds (719.47 s and 698.95 s for 25,500 images: 35 to 36 images per second), not the probe's projection.
+        asked = world_module.request(world, cache_dir, seed=SEED + 1, **changes)
+        n_val = len(json.loads(world.val_json.read_text())["images"])
+        wanted = asked["max_train_images"] + asked["select_images"] + (n_val if test_images is None else test_images)
+        assert wanted not in (20_500, 25_500), "the fixture must not equal a typed number"
+        with pytest.raises(dd.DetectionDataError, match="no cache") as raised:
+            dd.check_cache(**asked)
+        text = str(raised.value)
+        assert f"for {wanted:,} images" in text, text
+        assert "35 to 36 images per second" in text and "20,500" not in text and "about 10 minutes" not in text, text
+
     @pytest.mark.parametrize("field,value", CHANGES)
     def test_a_directory_renamed_to_another_requests_digest_is_refused_naming_the_input_that_differs(self, world: World, cache_dir: Path, built: Path, tmp_path: Path, field: str, value: Any) -> None:
         asked = world_module.request(world, cache_dir, **{field: value})

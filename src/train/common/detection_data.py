@@ -385,6 +385,24 @@ def _read_json(path: str) -> Dict[str, Any]:
         return json.load(handle)
 
 
+#: Images per second of the slower of the two real cold builds of this task's cache from the rotating disk (719.47 s and 698.95 s for the 25,500 images of the default request: 35.4 and 36.5; the
+#: data probe's 45.3 was a projection from 2,000 images and the builds ran 27 percent slower).
+_COLD_BUILD_IMAGES_PER_SECOND = 35.4
+
+
+def _cold_build_phrase(root: str, max_train_images: int, select_images: int, max_test_images: Optional[int]) -> str:
+    """The sentence part that says how long a cache of THIS request takes to build: its image count (fit, selection and test, derived from the request) over the measured cold rate."""
+    # DECISION plan-2026-11-29T183107-d5e5ea4c/D-088
+    # The image count is DERIVED from the request (fit + selection + the test split) and the rate is the measured one of the two real builds: the message once typed "about 10 minutes
+    # for 20,500 images" for a cache of 25,500, and the data probe's 45.3 images per second was a projection that the real builds ran 28 and 24 percent longer than. Do NOT type a count
+    # or a time here again, and do NOT leave the test split out of the count (the cache holds it).
+    n_test = max_test_images if max_test_images is not None else len(read_instances(_json_path(root, "val")).images)
+    images = max_train_images + select_images + n_test
+    seconds = images / _COLD_BUILD_IMAGES_PER_SECOND
+    took = f"about {round(seconds / 60)} minutes" if seconds >= 90 else f"about {max(1, round(seconds))} seconds"
+    return f"for {images:,} images a cold build takes {took} at the 35 to 36 images per second measured on the rotating disk it was built from"
+
+
 def check_cache(*, root: str, cache_dir: str, image_size: int, seed: int, max_train_images: int, select_images: int,
                 max_test_images: Optional[int], max_boxes: int) -> CacheInfo:
     """The complete cache of this request, or a refusal that says what to do; reads no image."""
@@ -401,7 +419,7 @@ def check_cache(*, root: str, cache_dir: str, image_size: int, seed: int, max_tr
         found = f"; the caches there were built for other requests: {', '.join(others)}" if others else ""
         raise DetectionDataError(
             f"no cache for this request at {path}{found}. Build it once with train.common.detection_data.build_cache(...) "
-            f"(about 10 minutes for 20,500 images from a cold disk); the task never builds one inside a run")
+            f"({_cold_build_phrase(root, max_train_images, select_images, max_test_images)}); the task never builds one inside a run")
     marker_path = os.path.join(path, _MARKER)
     if not os.path.isfile(marker_path):
         raise DetectionDataError(f"the cache {path} is incomplete (no {_MARKER}, which is written last): finish it with build_cache(...)")

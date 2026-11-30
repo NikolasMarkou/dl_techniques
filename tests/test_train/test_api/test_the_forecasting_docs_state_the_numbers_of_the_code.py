@@ -1325,7 +1325,7 @@ def test_the_detection_section_states_the_numbers_of_the_code(world):
     decode = da.DECODE
     assert (f"score floor {decode['score_threshold']}, per-class non-maximum suppression at IoU {decode['nms_iou']}, {decode['max_per_class']} per class and {decode['max_total']} per image") in text
     assert f"{dr.N_CAL} train-mode forward passes of {dr.CAL_BATCH} of the first {dr.CAL_IMAGES} selection images" in text
-    assert "recorded measurements of the calibration probe, which no test repeats" in text and "were calibrated by the same 50 passes" in text
+    assert "recorded measurements of the calibration probe, which no test repeats" in text and f"were calibrated by the same number of passes ({dr.N_CAL}) and the same batch of {dr.CAL_BATCH}, but on the first {dr.CAL_IMAGES} val2017 images, where a run calibrates on the first {dr.CAL_IMAGES} SELECTION images that it then scores" in text
     # the bar
     rows = dm.MARGIN_ROWS
     assert len({row.margin for row in rows.values()}) == 1 and len({row.floor for row in rows.values()}) == 1 and set(rows) == {"n", "s"}
@@ -1362,6 +1362,56 @@ def test_the_detection_section_states_the_numbers_of_the_code(world):
     # every source path the section names exists
     cited = sorted(set(re.findall(r"`((?:train|dl_techniques)/[A-Za-z0-9_./\-]+\.py)`", text)))
     assert cited and [path for path in cited if not (ROOT / "src" / path).exists()] == [], cited
+
+
+def test_the_readme_says_tflite_is_written_only_when_the_exports_own_check_passes_and_names_the_check_and_what_it_refused(world):
+    """Review pass 1 (R2): the README said ``tflite`` is written unconditionally, but ``export`` refuses a converted file that differs from an eager call of the served function by
+    more than ``TFLITE_CHECK_RTOL x max(1, the largest value)`` (two under-trained models of the gate rehearsals were refused, 0.175 and 0.227 against 0.000825), and a night can meet
+    that. The sentence must name the condition, the live tolerance and the refusal, and must no longer put ``tflite`` beside the two formats that are always written."""
+    text = detection_section()
+    assert exporting.TFLITE_CHECK_RTOL == 1e-4, "the README states this tolerance: update the sentence with it"
+    assert "**`keras` and `saved_model` are written, `tflite` is written when the export's own check passes, and `onnx` is refused by name**" in text
+    assert "`keras`, `saved_model` and `tflite` are written" not in text
+    assert "**`tflite` is not unconditional**" in text and "`1e-4 x max(1, the largest value)` (`TFLITE_CHECK_RTOL`)" in text
+    assert "refuses the cell (exit 2, nothing written) with the numbers" in text and "0.175 and 0.227 against 0.000825" in text
+    assert "recorded measurements of the gate rehearsals, which no test repeats" in text
+    assert "the plan required `keras` and `saved_model` and offered `tflite` only if it matches" in text
+
+
+def test_the_readme_states_the_measured_cold_build_and_not_the_probes_projection_as_the_build_time():
+    """Review pass 1 (R3): the two real cold builds of 25,500 images took 719.47 s and 698.95 s (35.4 and 36.5 images per second, 28 and 24 percent longer than the probe's projection of 45.3
+    images per second, 9.4 minutes, from 2,000 images), and the refusal that asks for a cache states a time derived from the request's own image count."""
+    text = detection_section()
+    projected = 25500 / 45.3
+    assert round(projected / 60, 1) == 9.4 and round(25500 / 719.47, 1) == 35.4 and round(25500 / 698.95, 1) == 36.5
+    assert (round(100 * (719.47 / projected - 1)), round(100 * (698.95 / projected - 1))) == (28, 24) and round(719.47 / 60) == round(698.95 / 60) == 12
+    assert "the probe projected a cold build of the 25,500 images from the rotating disk at 45.3 images per second, 9.4 minutes, from 2,000 images" in text
+    assert "The two real cold builds (seeds 42 and 43) took 719 s and 699 s, 35.4 and 36.5 images per second, about 12 minutes each, so they ran 28 and 24 percent longer than the projection" in text
+    assert "at the measured 35 to 36 images per second" in text
+
+
+def test_the_readme_does_not_say_the_bar_compares_like_with_like_in_the_calibration_images_and_names_the_measured_difference():
+    """Review pass 1 (R4): the controls and nulls were calibrated on the first 64 val2017 images (P9, D-036), the run calibrates on the first 64 selection images it then scores (D-053): the same
+    passes, other images. The sentence said "the same 50 passes, so the bar compares like with like". It must say passes and not images, and give the paired measurement (6 draws, +1.8e-5 on
+    average, 6.0e-5 at most, 1.2 percent of the margin: ``scratch_step11/probes/r4_probe.json``)."""
+    text = detection_section()
+    assert "so the bar compares like with like." not in text and "were calibrated by the same 50 passes" not in text
+    assert "the bar compares like with like in the passes and not in the images" in text
+    assert "Measured on 6 random-init draws (seeds 1 to 6, the real seed-42 selection images, paired)" in text
+    assert "moved the AP50 by +1.8e-5 on average (1.28e-4 to 1.46e-4) and by 6.0e-5 at most, in either direction (3 draws higher, 3 lower), at most 1.2 percent of the margin of 0.005" in text
+    assert round(100 * 5.9686e-5 / 0.005, 1) == 1.2
+
+
+def test_the_readme_says_what_the_loaded_epoch_zero_reads_under_a_class_change_and_names_the_measurement():
+    """Review pass 1 (R9): under ``init`` with another class list the three class branches are reset and the loaded epoch zero reads them with BatchNorm statistics at (0, 1), uncalibrated. The
+    reviewer's worry (a saturated reading, a loss in the millions) was MEASURED not to happen on the trained detector on disk (class logits up to 4.0, loss ratio 1.007, against 3.9e8 and
+    5.0e6 for a fresh uncalibrated model), so the README states the case, its numbers and that they are recorded measurements no test repeats."""
+    text = detection_section()
+    assert "Under a class change that loaded reading is taken with the three class branches reset" in text
+    assert "their BatchNorm statistics are back at mean 0 and variance 1 and are not calibrated" in text
+    assert "read class logits up to 4.0 with its eval loss 1.007 times its train-mode loss and an AP50 of 0.0052 on the 5 classes" in text
+    assert "a fresh uncalibrated model read 3.9e8 and 5.0e6 (the calibration bounds are 30 and 2.0)" in text
+    assert "(recorded measurements of the review probe of this phase, which no test repeats)" in text
 
 
 def test_the_detection_section_states_the_init_counts_the_transfer_makes(world):
