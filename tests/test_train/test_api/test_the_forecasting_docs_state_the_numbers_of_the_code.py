@@ -1351,7 +1351,9 @@ def test_the_detection_section_states_the_numbers_of_the_code(world):
     assert "above 0.9" in text and "> 0.9" in body("test_a_faithful_detector_scores_high_and_the_mean_of_the_per_class_ap50_is_the_ap50")
     assert "at most 0.1" in text and "<= 0.1" in body("test_a_deranged_class_map_scores_near_zero") and "at most 0.2" in text and "<= 0.2" in body("test_boxes_shifted_by_half_a_width_score_near_zero")
     assert "recorded measurements of the instrument probe, which no test repeats" in text and "within 1e-9 on 100 images" in text
-    assert dm.SD_MULTIPLE == 3.0 and dm.MARGIN_STEP == 0.005 and dm.FLOOR_STEP == 5
+    from train.api.tasks import dino as dino_task
+
+    assert dino_task.SD_MULTIPLE == 3.0 and dino_task.MARGIN_STEP == 0.005 and dm.FLOOR_STEP == 5 and dm.margin_of is dino_task.margin_of
     # what the gate will and will not show, said plainly
     assert "So the gate shows that the wiring works and the metric moves" in text and "It does not show that the detector is good" in text
     assert "recorded measurements of the two probes, which no test repeats" in text

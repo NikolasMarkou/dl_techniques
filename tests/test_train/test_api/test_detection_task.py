@@ -20,7 +20,6 @@ fixture can show; tests write only under ``tmp_path``. The resume is ``test_dete
 """
 
 import ast
-import csv
 import inspect
 import json
 import math
@@ -45,6 +44,7 @@ from train.api.trainer import REQUIRED_HOOKS, TaskTrainer
 from train.common import detection_run
 
 from . import _detection_world as W
+from ._detection_world import recipe, request_of, rows, task_world as world  # noqa: F401  (``world`` and ``recipe`` are fixtures)
 from ._dino_world import flatten_request, world as registered  # noqa: F401  (``registered`` is a fixture: an empty registry holding every built-in family and task)
 
 # ---------------------------------------------------------------------
@@ -226,23 +226,6 @@ def test_the_module_imports_no_tensorflow_and_no_keras():
 # ---------------------------------------------------------------------
 
 
-@pytest.fixture(scope="module")
-def world(tmp_path_factory):
-    root = tmp_path_factory.mktemp("detection_task")
-    built = W.write_world(root / "coco")
-    W.built_cache(built, root / "cache")
-    return SimpleNamespace(coco=built, root=root, cache=root / "cache")
-
-
-@pytest.fixture()
-def recipe(monkeypatch, registered):
-    W.patch_the_recipe(monkeypatch)
-
-
-def request_of(world, out, **changes):
-    return W.task_request(world.coco, world.cache, out, **changes)
-
-
 REFUSALS = [
     ({"optim_args.lr": 0.1}, "optim_args.lr"),
     ({"batch_size": 5}, "batch_size"),
@@ -336,11 +319,6 @@ def missing(world, registered):
         out = world.root / "missing"
         code = cli.main(["object_detection", *flatten_request(request_of(world, out, epochs=1))])
     return SimpleNamespace(code=code, out=out, summary=json.loads((out / "results_summary.json").read_text()))
-
-
-def rows(out, name="training_log.csv"):
-    with open(Path(out) / name, newline="") as handle:
-        return list(csv.DictReader(handle))
 
 
 def test_a_run_above_the_bar_succeeds_and_writes_the_files_of_a_run(passing):

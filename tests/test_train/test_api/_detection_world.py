@@ -39,14 +39,27 @@ The task world (step 6): the same world read through the request the task itself
 ``encode_detections(detections, size, num_classes)`` / ``truth_detections(data)`` / ``StubForward(data, outputs)``
     A raw head output whose decode gives the detections, the ground truth of a split as detections, and a ``forward(x)`` that answers each selection image with a
     stored head output: what a test uses to say exactly what a model emits.
+
+Fixtures and readers shared by the test modules (a module imports them: ``from ._detection_world import world, cache_dir  # noqa: F401``):
+``world`` / ``cache_dir`` (module scope)
+    The :class:`World` written under a fresh directory, and an empty directory for a cache (the data layer's tests build their own cache in it).
+``task_world`` (module scope; a task test imports it ``as world``)
+    :return: ``SimpleNamespace(coco=<World>, root, cache)`` with the cache of the task's request already built.
+``recipe(monkeypatch, registered)``
+    The production tables patched as the tiny world needs them (needs the ``registered`` fixture of the requesting module). A test patches a row, never a knob.
+``request_of(world, out, **changes)`` / ``rows(out, name="training_log.csv")``
+    :return: the task's request mapping over a ``task_world``; the rows of a run's CSV log as dicts of strings.
 """
 
+import csv
 import json
 from dataclasses import dataclass
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Dict, List, Tuple
 
 import numpy as np
+import pytest
 from PIL import Image
 
 SIZE = 32
@@ -303,3 +316,41 @@ class StubForward:
         batch = np.asarray(x)
         rows = [int(np.argmin(np.abs(self.images - image).reshape(len(self.images), -1).max(axis=1))) for image in batch]
         return self.outputs[rows]
+
+
+# ---------------------------------------------------------------------
+# Fixtures and readers shared by the test modules
+# ---------------------------------------------------------------------
+
+
+@pytest.fixture(scope="module")
+def world(tmp_path_factory: pytest.TempPathFactory) -> World:
+    return write_world(tmp_path_factory.mktemp("coco_layout"))
+
+
+@pytest.fixture(scope="module")
+def cache_dir(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    return tmp_path_factory.mktemp("derived")
+
+
+@pytest.fixture(scope="module")
+def task_world(tmp_path_factory: pytest.TempPathFactory) -> SimpleNamespace:
+    root = tmp_path_factory.mktemp("detection_task_world")
+    built = write_world(root / "coco")
+    built_cache(built, root / "cache")
+    return SimpleNamespace(coco=built, root=root, cache=root / "cache")
+
+
+@pytest.fixture()
+def recipe(monkeypatch, registered):
+    """The production tables as the tiny world needs them (a batch of 4, a margin and a floor for 5 classes): a test patches a row, never a knob."""
+    patch_the_recipe(monkeypatch)
+
+
+def request_of(world: SimpleNamespace, out: Any, **changes: Any) -> Dict[str, Any]:
+    return task_request(world.coco, world.cache, out, **changes)
+
+
+def rows(out: Any, name: str = "training_log.csv") -> List[Dict[str, str]]:
+    with open(Path(out) / name, newline="") as handle:
+        return list(csv.DictReader(handle))

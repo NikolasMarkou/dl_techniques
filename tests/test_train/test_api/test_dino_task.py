@@ -235,9 +235,9 @@ def test_the_task_module_imports_no_tensorflow_and_the_help_lists_the_keys(tmp_p
 
 
 def test_the_task_is_the_tenth_row_of_the_table_and_the_registry_counts_say_so(world):
-    assert [spec.name for spec in BUILTIN_TASKS][-1] == "dino"
+    assert [spec.name for spec in BUILTIN_TASKS][9] == "dino", "tasks added after it come after it: the row's place does not move"
     assert registry.TASKS["dino"].config_class.endswith(":DinoConfig") and "dino_v1" in registry.MODELS
-    assert len(registry.TASKS) == len(BUILTIN_TASKS) == 10
+    assert len(registry.TASKS) == len(BUILTIN_TASKS) >= 10
 
 
 # ---------------------------------------------------------------------

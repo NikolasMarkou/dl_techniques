@@ -44,7 +44,8 @@ Interface contract
         task config's ``problems``.
 
 ``MarginRow`` / ``MARGIN_ROWS`` / ``margin_of(control_sd, null_p99)`` / ``floor_of(class_count_p99)`` / ``margin_row(variant, epochs)``
-    The two measured terms of the bar per variant. ``margin_of`` is ``ceil_to_0.005(max(3 sqrt(2) x control_sd, null_p99))``; ``floor_of`` is
+    The two measured terms of the bar per variant. ``margin_of`` is the one in ``train.api.tasks.dino``, imported,
+    not written again: it is ``ceil_to_0.005(max(3 sqrt(2) x control_sd, null_p99))``; ``floor_of`` is
     ``ceil_to_5(class_count_p99 + 5)``. :return: (``margin_row``) the variant's :class:`MarginRow`.
     :raises ConfigError: for a variant with no row (no control and no null were measured for it) and for ``epochs`` above :data:`NULL_EPOCHS`
         (the null's best of more draws is unmeasured): each before the claim.
@@ -79,6 +80,7 @@ from .denoising_models import named_parameters
 from .detection_args import FAMILY, REG_MAX, STRIDE, STRIDES, TASK, WATCH_METRIC, WATCH_MODE, IMAGE_SIZE, side_problem
 from .errors import ConfigError, ConfigValidationError
 from .registry import ModelSpec, TransferSpec
+from .tasks.dino import margin_of
 
 # ---------------------------------------------------------------------
 
@@ -101,12 +103,6 @@ HEAD_PATHS: Tuple[str, ...] = tuple(f"detection_head/cls_branch_{i}" for i in ra
 # ---------------------------------------------------------------------
 # What the family offers, refuses and is given
 # ---------------------------------------------------------------------
-
-#: The keys of the front door a run may set: the record names a value for each (the plan's rule that a knob is OFFERED only where a measurement
-#: names one). Every rate, the batch, the optimizer and the schedule are fixed by the recipe; the rest of the engine's common keys are untouched.
-OFFERED_KEYS: Tuple[str, ...] = (
-    "epochs", "data.max_train_images", "data.select_images", "data.root", "data.cache_dir", "transform_args.image_size", "model",
-)
 
 # DECISION plan-2026-11-29T183107-d5e5ea4c/D-046
 # NO model key is offered: `ALLOWED` is empty. The measurement record names a value for no constructor parameter (the variant is `model=yolo12/n`),
@@ -304,9 +300,6 @@ def smoke_problems(smoke: Any, prefix: str = "debug_args") -> List[str]:
 # The bar's rows: the margin and the class floor, per variant
 # ---------------------------------------------------------------------
 
-#: Standard deviations of the difference of two random-init draws that the margin clears, and the step the margin rounds up to.
-SD_MULTIPLE = 3.0
-MARGIN_STEP = 0.005
 #: The floor is the p99 of the null's class counts plus this, rounded up to a multiple of it.
 FLOOR_STEP = 5
 
@@ -333,12 +326,6 @@ class MarginRow(NamedTuple):
     floor: int
     draws: int
     controls: int
-
-
-def margin_of(control_sd: float, null_p99: float) -> float:
-    """Return ``ceil_to_0.005(max(3 sqrt(2) x control_sd, null_p99))``; see the module contract."""
-    raw = max(SD_MULTIPLE * math.sqrt(2.0) * control_sd, null_p99)
-    return round(math.ceil(round(raw / MARGIN_STEP, 9)) * MARGIN_STEP, 6)
 
 
 def floor_of(class_count_p99: float) -> int:

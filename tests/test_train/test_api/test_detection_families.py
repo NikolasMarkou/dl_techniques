@@ -44,7 +44,7 @@ from train.api.segmentation_models import check_image_size
 from train.common import detection_data as dd
 
 from . import _detection_world as world_module
-from ._detection_world import CLASS_NAMES, N_FIT, N_SELECT, SEED, World
+from ._detection_world import CLASS_NAMES, N_FIT, N_SELECT, SEED, World, cache_dir, world  # noqa: F401  (``cache_dir`` and ``world`` are fixtures)
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 
@@ -148,16 +148,15 @@ OFFERED = {
 
 def test_the_offered_knobs_are_real_fields_and_the_groups_have_no_other():
     fields = {"data": {f.name for f in dataclasses.fields(da.DetectionData)}, "transform_args": {f.name for f in dataclasses.fields(da.DetectionTransformArgs)}}
-    assert dm.OFFERED_KEYS == ("epochs", "data.max_train_images", "data.select_images", "data.root", "data.cache_dir", "transform_args.image_size", "model")
     for knob, (group, key) in OFFERED.items():
         if group in fields:
             assert key in fields[group], knob
-            assert f"{group}.{key}" in dm.OFFERED_KEYS
     assert fields["data"] == {"dataset", "format", "root", "cache_dir", "max_train_images", "select_images"}
     assert fields["transform_args"] == {"image_size"}, "no augment key: the flip is stateless and always on, so a switch would be a key nothing reads"
     # Every key of the two groups is offered or is the dataset and its format, which name the one thing this task reads.
     keyed = {f"data.{name}" for name in fields["data"] - {"dataset", "format"}} | {f"transform_args.{name}" for name in fields["transform_args"]}
-    assert keyed <= set(dm.OFFERED_KEYS)
+    offered = {f"{group}.{key}" for group, key in OFFERED.values() if group in fields}
+    assert keyed == offered, "a key of the two groups that the record names no value for, or a named one that is not a field"
 
 
 OPTIM_FIELDS = [f.name for f in dataclasses.fields(OptimArgs)]
@@ -572,16 +571,6 @@ def test_the_same_classes_at_another_size_copy_every_weight():
 # ---------------------------------------------------------------------
 # The groups: the data, the transform and the facts read from the cache
 # ---------------------------------------------------------------------
-
-
-@pytest.fixture(scope="module")
-def world(tmp_path_factory: pytest.TempPathFactory) -> World:
-    return world_module.write_world(tmp_path_factory.mktemp("coco_layout"))
-
-
-@pytest.fixture(scope="module")
-def cache_dir(tmp_path_factory: pytest.TempPathFactory) -> Path:
-    return tmp_path_factory.mktemp("derived")
 
 
 @pytest.fixture(scope="module")

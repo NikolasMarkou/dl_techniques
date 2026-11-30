@@ -206,11 +206,6 @@ def test_the_prior_detector_is_the_class_share_at_the_mean_box_of_the_fit_labels
     assert 0.0 <= prior.ap50 < 0.5 and np.isfinite(prior.ap5095), "a box at the centre of every image is a baseline, not a detector"
 
 
-def test_empty_detections_score_zero_on_every_class_with_ground_truth(data):
-    empty = run.empty_detections(data)
-    assert empty.ap50 == 0.0 and empty.ap5095 == 0.0 and run.classes_above_zero(empty.per_class) == 0
-
-
 # ---------------------------------------------------------------------
 # The callback and the seam
 # ---------------------------------------------------------------------

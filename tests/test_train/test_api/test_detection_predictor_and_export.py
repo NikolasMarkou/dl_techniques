@@ -169,8 +169,8 @@ def test_a_file_and_the_same_pixels_as_an_array_give_one_answer(trained, tmp_pat
 
 
 def test_the_same_bytes_give_the_same_bits_on_every_call_whatever_stands_beside_the_image(trained):
-    # DECISION D-061: one forward per image. A batch of 4 differs from four batches of 1 by 7e-6 in the raw head (measured), enough to move a score's last
-    # bits; the answer for a picture must not depend on the folder it is in.
+    # One forward per image (D-061 of this plan, anchored in `detection_predictor.py`): a batch of 4 differs from four batches of 1 by 7e-6 in the raw head
+    # (measured), enough to move a score's last bits; the answer for a picture must not depend on the folder it is in.
     named = pictures()
     batch = [named["wide"], named["tall"], named["square"]]
     first = trained.loaded.predict(batch)["detections"]

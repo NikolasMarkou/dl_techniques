@@ -20,7 +20,6 @@ means its class NAMES, and the task answers the engine's epoch zero under ``init
 Tests write only under ``tmp_path``.
 """
 
-import csv
 import json
 import math
 import os
@@ -45,6 +44,7 @@ from train.api.trainer import TaskTrainer
 from train.common import detection_data, detection_run
 
 from . import _detection_world as W
+from ._detection_world import recipe, request_of, rows, task_world as world  # noqa: F401  (``world`` and ``recipe`` are fixtures)
 from ._dino_world import flatten_request, world as registered  # noqa: F401  (``registered`` is a fixture: an empty registry holding every built-in family and task)
 from .test_init_from_runs import CLASSIFIER, DRIVER, RECORD_KINDS, REPO_ROOT, archive_weights, check_copied, record_of, started_weights, write_source
 
@@ -103,24 +103,6 @@ def census(label: str, block: Dict[str, Any]) -> None:
     moved = block["transfer"]
     logger.info(f"CENSUS yolo12 | {label} | copied {moved['copied']} resampled {len(moved['resampled'])} reset {len(moved['reset'])} "
                 f"grown {len(moved['grown'])} dropped {len(moved['dropped'])}")
-
-
-@pytest.fixture(scope="module")
-def world(tmp_path_factory):
-    root = tmp_path_factory.mktemp("detection_init")
-    built = W.write_world(root / "coco")
-    W.built_cache(built, root / "cache")
-    return SimpleNamespace(coco=built, root=root, cache=root / "cache")
-
-
-@pytest.fixture()
-def recipe(monkeypatch, registered):
-    """The production tables as the tiny world needs them (a batch of 4, a margin and a floor for 5 classes): a test patches a row, never a knob."""
-    W.patch_the_recipe(monkeypatch)
-
-
-def request_of(world, out, **changes):
-    return W.task_request(world.coco, world.cache, out, **changes)
 
 
 # ---------------------------------------------------------------------
@@ -421,11 +403,6 @@ def test_loaded_non_finite_weights_are_refused_by_name_and_the_hint_is_the_tasks
 # ---------------------------------------------------------------------
 # wire: one real tiny source run, and one real tiny run started from it
 # ---------------------------------------------------------------------
-
-
-def rows(out: Path) -> List[Dict[str, str]]:
-    with open(Path(out) / "training_log.csv", newline="") as handle:
-        return list(csv.DictReader(handle))
 
 
 def run_of(world, out: Path, **changes: Any) -> Any:

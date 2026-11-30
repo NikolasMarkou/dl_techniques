@@ -40,7 +40,7 @@ from train.common import detection_data as dd
 from train.common.pretrain_data import derive_stream_seed
 
 from . import _detection_world as world_module
-from ._detection_world import CATEGORY_IDS, CLASS_NAMES, MAX_BOXES, N_FIT, N_SELECT, SEED, SIZE, World
+from ._detection_world import CATEGORY_IDS, CLASS_NAMES, MAX_BOXES, N_FIT, N_SELECT, SEED, SIZE, World, cache_dir, world  # noqa: F401  (``cache_dir`` and ``world`` are fixtures)
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 BATCH = 4
@@ -51,16 +51,6 @@ PIXEL_SCALE = np.float32(1.0 / 255.0)
 # ---------------------------------------------------------------------------
 # the world, its cache, and the oracle
 # ---------------------------------------------------------------------------
-
-
-@pytest.fixture(scope="module")
-def world(tmp_path_factory: pytest.TempPathFactory) -> World:
-    return world_module.write_world(tmp_path_factory.mktemp("coco_layout"))
-
-
-@pytest.fixture(scope="module")
-def cache_dir(tmp_path_factory: pytest.TempPathFactory) -> Path:
-    return tmp_path_factory.mktemp("derived")
 
 
 @pytest.fixture(scope="module")

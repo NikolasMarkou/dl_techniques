@@ -45,9 +45,9 @@ Interface contract
     through one compiled forward, with nothing calibrated and nothing updated. There is no ratio: a train-mode pass over a loaded model would move its
     statistics. :raises NoGroundTruth / ValueError: as :func:`map_of`.
 
-``prior_statistics(data)`` / ``prior_detector(data)`` / ``empty_detections(data)``
-    The per-class ``(mean width, mean height, share)`` of the fit labels (normalized), the :class:`Reading` of a detector that puts that box at the centre of
-    every image scored by the class share, and the :class:`Reading` of a model that emits nothing (``0.0`` on every class with ground truth).
+``prior_statistics(data)`` / ``prior_detector(data)``
+    The per-class ``(mean width, mean height, share)`` of the fit labels (normalized), and the :class:`Reading` of a detector that puts that box at the centre of
+    every image scored by the class share.
 
 ``classes_above_zero(per_class)`` / ``classes_with_ground_truth(per_class)``
     How many classes have a finite AP50 above 0 / a finite AP50 at all (a class with no ground truth is NaN and counts in neither).
@@ -330,12 +330,6 @@ def prior_detector(data: Any) -> Reading:
     one_image = (boxes, scores, np.asarray(classes))
     results = build_results([one_image] * len(gt.image_ids), gt.image_ids, gt.sizes_hw, gt.idx_to_cat_id, gt.image_size)
     return Reading(*score_detections(gt.coco, results, gt.image_ids, gt.cat_ids))
-
-
-def empty_detections(data: Any) -> Reading:
-    """Return the :class:`Reading` of a model that emits nothing: ``0.0`` on every class with ground truth."""
-    gt = ground_truth_of(data)
-    return Reading(*score_detections(gt.coco, [], gt.image_ids, gt.cat_ids))
 
 
 # ---------------------------------------------------------------------
