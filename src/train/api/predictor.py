@@ -142,6 +142,17 @@ starting weights came from, is checked key by key: :data:`INIT_KEYS`).
     (:func:`train.api.dino_predictor.check_output`). A resume compares the seven keys ``input_size`` to ``n_local_crops``: the head's width and
     the embedding's are the model's and ``output`` is how the predictor answers.
 
+``class_names``, ``input_size``, ``channels``, ``normalize``, ``mean``, ``std``, ``reg_max``, ``strides``, ``box_format``, ``resize``, ``decode``, ``output`` (object detection)
+    A detection record has the segmentation record's geometry (``input_size`` ``[side, side]``, a multiple of the largest stride, ``channels`` 3) and its
+    ``class_names``; ``normalize`` is ``"unit"`` (:data:`DETECTION_NORMALIZE`: pixels in ``[0, 1]``, ``mean`` zeros and ``std`` ones). ``reg_max`` is the DFL
+    bin count, ``strides`` the feature strides (so the model's output is ``(sum((side / stride) ** 2), 4 * reg_max + len(class_names))`` raw box and class
+    logits, :data:`DETECTION_OUTPUTS`), ``box_format`` ``"xyxy"`` (what the decode emits, in pixels of the input square), ``resize`` ``"stretch"`` (the
+    whole image stretched onto the square, so a box maps back by ``original / input_size`` per axis) and ``decode`` the four defaults of the shared decode
+    (``score_threshold``, ``nms_iou``, ``max_per_class``, ``max_total``). ``load_model`` holds the model's output of a zero image to ``reg_max``, ``strides``
+    and the class count (:func:`_detection_output_check`); ``predict`` and ``export`` rows raise until the predictor module is built. A resume compares
+    ``class_names``, ``input_size``, ``channels``, ``normalize``, ``mean``, ``std``, ``reg_max``, ``strides``, ``box_format`` and ``resize``: the labels and
+    the boxes are functions of them, and ``decode`` and ``output`` are how the predictor answers.
+
 ``seq_len``, ``encoding``, ``n_vocab``, ``vocab_size``, ``eot_id``, ``pad_id``, ``tokenizer``, ``tokenizer_files``, ``output`` (language model)
     A language-model record has no ``class_names``, input size or statistics: the model takes ``seq_len`` token ids and returns the
     next-token logits ``(seq_len, vocab_size)`` (``output`` is ``"next_token_logits"``, :data:`LANGUAGE_OUTPUTS`). ``encoding`` is the
@@ -175,11 +186,11 @@ starting weights came from, is checked key by key: :data:`INIT_KEYS`).
     variant's table updated by it, so an override is honoured and a wrong variant or an override the
     model does not have is still refused. ``export`` carries it into ``<out>.task.json``.
 
-``build_task_record(...)`` / ``build_segmentation_record(...)`` / ``build_denoising_record(...)`` / ``build_forecast_record(...)`` / ``build_depth_record(...)`` / ``build_pretrain_record(...)`` / ``build_language_model_record(...)`` / ``build_text_classification_record(...)`` / ``build_tokenizer_record(...)`` / ``build_dino_record(...)``
+``build_task_record(...)`` / ``build_segmentation_record(...)`` / ``build_denoising_record(...)`` / ``build_forecast_record(...)`` / ``build_depth_record(...)`` / ``build_pretrain_record(...)`` / ``build_language_model_record(...)`` / ``build_text_classification_record(...)`` / ``build_tokenizer_record(...)`` / ``build_dino_record(...)`` / ``build_detection_record(...)``
     :return: the record for a finished data load (not checked; see their docstrings). The first
         writes a classification record, the second a segmentation record, the third a denoising one, the fourth a forecasting
         one, the fifth a depth one, the sixth a pretrain one, the seventh a language-model one, the eighth a text-classification one,
-        the ninth a tokenizer one, the tenth a dino one.
+        the ninth a tokenizer one, the tenth a dino one, the eleventh a detection one.
 
 ``check_record(record, source)``
     :param record: a parsed ``task.json``.
@@ -341,6 +352,7 @@ from .pretrain_args import TASK as PRETRAIN
 from .recipes import ET_CLASSIFIER
 from .run_dir import TASK_FILE, TASK_SUFFIX, check_model_file
 from .text_args import CLASSIFICATION_TASK as TEXT_CLASSIFICATION, TASK as LANGUAGE_MODEL
+from .detection_args import TASK as DETECTION
 from .dino_args import TASK as DINO
 from .text_tokenizer import ASCII95, TOKENIZERS, tokenizer_spec
 from .tokenizer_args import TASK as BEIT_TOKENIZER
@@ -503,6 +515,27 @@ RECORD_KEYS: Dict[str, Tuple[str, ...]] = {
         "embedding_dim",
         "output",
     ),
+    # The segmentation record's identity, geometry and scaling, then what makes a box and what the model's output means: the DFL bins, the strides, the
+    # box format of the decode, the resize rule and the decode's defaults.
+    DETECTION: (
+        "schema_version",
+        "task",
+        "model",
+        "family",
+        "variant",
+        "class_names",
+        "input_size",
+        "channels",
+        "normalize",
+        "mean",
+        "std",
+        "reg_max",
+        "strides",
+        "box_format",
+        "resize",
+        "decode",
+        "output",
+    ),
 }
 
 #: What ``output`` may say in a segmentation record.
@@ -536,6 +569,15 @@ TOKENIZER_OUTPUTS = ("code_ids",)
 #: What ``output`` may say in a ``dino`` record: the student's CLS feature (the post-final-norm token, ``embedding_dim`` wide), never the
 #: projection head's output. The task reads the pretrain streams, so its ``normalize`` word, channels and geometry rules are the pretrain record's.
 DINO_OUTPUTS = ("cls_embeddings",)
+
+#: What ``normalize`` and ``output`` say in an ``object_detection`` record: the streams give pixels in ``[0, 1]`` with no standardization (``mean`` zeros,
+#: ``std`` ones), and the model returns the raw DFL box logits and class logits of every anchor, ``(anchors, 4 * reg_max + classes)``, decoded by the one decode
+#: of ``dl_techniques.utils.yolo_decode``.
+DETECTION_NORMALIZE = "unit"
+DETECTION_OUTPUTS = ("box_and_class_logits",)
+DETECTION_DECODE_KEYS = ("score_threshold", "nms_iou", "max_per_class", "max_total")
+DETECTION_BOX_FORMATS = ("xyxy",)
+DETECTION_RESIZES = ("stretch",)
 
 #: What ``output`` may say in a language-model record: the logits over the vocabulary at every position of the window (the row of
 #: position ``i`` is the distribution of the id after the ``i``-th).
@@ -988,6 +1030,56 @@ def build_dino_record(
             "dino_out_dim": int(dino_out_dim),
             "embedding_dim": int(embedding_dim),
             "output": DINO_OUTPUTS[0],
+        },
+        variant_overrides,
+    )
+
+
+def build_detection_record(
+    *,
+    model: str,
+    family: str,
+    variant: str,
+    input_size: Sequence[int],
+    channels: int,
+    class_names: Sequence[str],
+    reg_max: int,
+    strides: Sequence[int],
+    box_format: str,
+    resize: str,
+    decode: Mapping[str, Any],
+    variant_overrides: Optional[Mapping[str, Any]] = None,
+) -> Dict[str, Any]:
+    """Return the ``task.json`` record of an ``object_detection`` run; see the module contract.
+
+    :param input_size: ``(side, side)`` the model was built at. :param channels: the model's input channels (3).
+    :param class_names: the class names in class-index order (the head's columns).
+    :param reg_max: the DFL bins per box edge. :param strides: the feature strides, smallest first.
+    :param box_format: what the decode emits (``"xyxy"``). :param resize: how an image reaches the square (``"stretch"``).
+    :param decode: ``{score_threshold, nms_iou, max_per_class, max_total}``, the defaults of the shared decode.
+    :return: the record; ``normalize`` is :data:`DETECTION_NORMALIZE` (``mean`` zeros, ``std`` ones) and ``output`` the first of :data:`DETECTION_OUTPUTS`.
+        It is NOT checked (:func:`check_record` does that).
+    """
+    return _record_of(
+        DETECTION,
+        {
+            "schema_version": SCHEMA_VERSION,
+            "task": DETECTION,
+            "model": model,
+            "family": family,
+            "variant": variant,
+            "class_names": [str(name) for name in class_names],
+            "input_size": [int(side) for side in input_size],
+            "channels": int(channels),
+            "normalize": DETECTION_NORMALIZE,
+            "mean": [0.0] * int(channels),
+            "std": [1.0] * int(channels),
+            "reg_max": int(reg_max),
+            "strides": [int(stride) for stride in strides],
+            "box_format": box_format,
+            "resize": resize,
+            "decode": {key: decode[key] for key in DETECTION_DECODE_KEYS},
+            "output": DETECTION_OUTPUTS[0],
         },
         variant_overrides,
     )
@@ -1545,6 +1637,42 @@ def _dino_tail_problems(record: Mapping[str, Any]) -> List[str]:
     return lines
 
 
+def _detection_geometry(record: Mapping[str, Any]) -> Tuple[List[str], Optional[int]]:
+    """Return ``(lines, channels)`` for ``input_size`` and ``channels``: a side the detector's largest stride divides (other sides do not build)."""
+    lines, channels = _segmentation_geometry(record)
+    size, strides = record["input_size"], record["strides"]
+    if not lines and isinstance(strides, list) and strides and all(_is_whole(s) and s > 0 for s in strides):
+        stride = max(strides)
+        lines += [f"'input_size' side {side} is not a multiple of the largest stride {stride}" for side in size if side % stride]
+    return lines, channels
+
+
+def _detection_tail_problems(record: Mapping[str, Any]) -> List[str]:
+    """Return the problems of ``normalize``, ``reg_max``, ``strides``, ``box_format``, ``resize``, ``decode`` and ``output``."""
+    lines: List[str] = []
+    if record["normalize"] in _NORMALIZE and record["normalize"] != DETECTION_NORMALIZE:
+        lines.append(f"'normalize' must be {DETECTION_NORMALIZE!r} (the detection streams give pixels in [0, 1]), got {record['normalize']!r}")
+    if not (_is_whole(record["reg_max"]) and record["reg_max"] > 1):
+        lines.append(f"'reg_max' must be an int above 1 (the DFL bins per edge), got {record['reg_max']!r}")
+    strides = record["strides"]
+    if not (isinstance(strides, list) and strides and all(_is_whole(s) and s > 0 for s in strides) and strides == sorted(set(strides))):
+        lines.append(f"'strides' must be a non-empty list of increasing positive ints, got {strides!r}")
+    for key, allowed in (("box_format", DETECTION_BOX_FORMATS), ("resize", DETECTION_RESIZES), ("output", DETECTION_OUTPUTS)):
+        if record[key] not in allowed:
+            lines.append(f"{key!r} must be one of {', '.join(allowed)}, got {record[key]!r}")
+    decode = record["decode"]
+    if not (isinstance(decode, dict) and set(decode) == set(DETECTION_DECODE_KEYS)):
+        lines.append(f"'decode' must be an object with the keys {', '.join(DETECTION_DECODE_KEYS)}, got {_shown(decode)}")
+    else:
+        for key in ("score_threshold", "nms_iou"):
+            if not (_is_number(decode[key]) and 0.0 <= decode[key] <= 1.0):
+                lines.append(f"'decode.{key}' must be a number in [0, 1], got {decode[key]!r}")
+        for key in ("max_per_class", "max_total"):
+            if not (_is_whole(decode[key]) and decode[key] > 0):
+                lines.append(f"'decode.{key}' must be a positive int, got {decode[key]!r}")
+    return lines
+
+
 def _text_geometry(record: Mapping[str, Any], id_keys: Sequence[str]) -> Tuple[List[str], Optional[int]]:
     """Return ``(lines, None)`` for ``seq_len``, the vocabulary and the ``id_keys`` ids in it (a text record has no channels)."""
     lines = [
@@ -1752,6 +1880,9 @@ DATA_KEYS: Dict[str, Tuple[str, ...]] = {
     # A dino resume compares the geometry, the scaling, the patch and the number of local crops: the views are functions of them. NOT the head's
     # width or the embedding's (the model's: the request comparison has held them) and not ``output``.
     DINO: ("input_size", "channels", "normalize", "mean", "std", "patch_size", "n_local_crops"),
+    # A detection resume compares the classes (the labels' columns), the geometry and scaling, the DFL bins and strides (the loss's anchors) and the box format
+    # and the resize rule (the labels and the ground truth are functions of them). NOT ``decode`` and ``output``: how the predictor answers.
+    DETECTION: ("class_names", "input_size", "channels", "normalize", "mean", "std", "reg_max", "strides", "box_format", "resize"),
 }
 
 
@@ -2416,6 +2547,40 @@ def _dino_output_check(output: Any, record: Mapping[str, Any]) -> None:
     check_output(output, record)
 
 
+def _detection_output_check(output: Any, record: Mapping[str, Any]) -> None:
+    """Raise :class:`ConfigError` unless ``output`` is ONE tensor ``(1, anchors, 4 * reg_max + classes)`` for the record's size, strides and classes."""
+    anchors = sum((record["input_size"][0] // stride) * (record["input_size"][1] // stride) for stride in record["strides"])
+    wanted = (1, anchors, 4 * record["reg_max"] + len(record["class_names"]))
+    shape = tuple(output.shape) if hasattr(output, "shape") and not isinstance(output, (list, tuple, dict)) else None
+    if shape != wanted:
+        seen = f"{len(output)} outputs" if shape is None else str(shape)
+        raise ConfigError(
+            f"The model outputs {seen} for one image of {record['input_size']} but {TASK_FILE} names {wanted} (the anchors of the strides {record['strides']}, "
+            f"{record['reg_max']} DFL bins on 4 edges and {len(record['class_names'])} classes); the file and the model are not from one run"
+        )
+
+
+def detection_not_yet(what: str) -> Any:
+    """Refuse, by name, a part of an ``object_detection`` run that is not built yet (a row of a table must exist; a silent pass must not)."""
+    # DECISION plan-2026-11-29T183107-d5e5ea4c/D-055
+    # The predictor and export rows of the detection record exist so that the record is known to every table (`record_problems` refuses a task missing from one),
+    # and refuse BY NAME until the predictor module is built. Do NOT point them at a stub that returns something (a silent pass on a model nobody tested), and do
+    # NOT drop the rows (the record would then be refused as an unknown task and `resume` could not read it).
+    raise ConfigError(f"{what} of an object_detection run is not built yet (the predictor module of the detection task); its record, its files and its model do load")
+
+
+def _detection_predictor(model: Any, record: Mapping[str, Any]) -> Any:
+    return detection_not_yet("predict")
+
+
+def _detection_export_check(record: Mapping[str, Any], format: str, shape: Tuple[Optional[int], ...]) -> None:
+    detection_not_yet("export")
+
+
+def _detection_export_note(record: Mapping[str, Any]) -> str:
+    return detection_not_yet("export")
+
+
 def _tokenizer_model_check(model: Any, record: Mapping[str, Any], model_file: Path, task_file: Path) -> None:
     from .tokenizer_predictor import check_built_model
 
@@ -2745,6 +2910,7 @@ GEOMETRY_CHECKS: Dict[str, Callable[[Mapping[str, Any]], Tuple[List[str], Option
     TEXT_CLASSIFICATION: _text_classification_geometry,
     BEIT_TOKENIZER: _pretrain_geometry,
     DINO: _pretrain_geometry,
+    DETECTION: _detection_geometry,
 }
 
 #: The keys only one task holds (classification's ``eval_transform``, segmentation's void,
@@ -2760,6 +2926,7 @@ TAIL_CHECKS: Dict[str, Callable[[Mapping[str, Any]], List[str]]] = {
     TEXT_CLASSIFICATION: _text_classification_tail_problems,
     BEIT_TOKENIZER: _tokenizer_tail_problems,
     DINO: _dino_tail_problems,
+    DETECTION: _detection_tail_problems,
 }
 
 #: A denoiser's own input is flexible, so its row gives the zero image it is probed with.
@@ -2774,6 +2941,7 @@ INPUT_SHAPE_OF: Dict[str, Callable[[Mapping[str, Any]], Tuple[int, ...]]] = {
     TEXT_CLASSIFICATION: _text_input_shape,
     BEIT_TOKENIZER: _segmentation_input_shape,
     DINO: _dino_input_shape,
+    DETECTION: _segmentation_input_shape,
 }
 
 #: The record key that holds the input geometry, per task (a denoiser's is its channel count).
@@ -2781,6 +2949,7 @@ INPUT_KEY: Dict[str, str] = {
     CLASSIFICATION: "input_shape", SEGMENTATION: "input_size", DENOISING: "channels", FORECASTING: "lookback",
     DEPTH: "input_size", PRETRAIN: "input_size", LANGUAGE_MODEL: "seq_len", TEXT_CLASSIFICATION: "seq_len", BEIT_TOKENIZER: "input_size",
     DINO: "input_size",
+    DETECTION: "input_size",
 }
 
 #: What a loaded model says of itself against its record, run BEFORE the model is called (D-042): a forecaster's built
@@ -2802,6 +2971,9 @@ MODEL_CHECKS: Dict[str, Callable[[Any, Mapping[str, Any], Path, Path], None]] = 
     # A dino file is the TRAINING model: its view count, size, patch, head and embedding widths are held to the record before the model is called
     # on a view set the record could make fail (D-028).
     DINO: _dino_model_check,
+    # A detection file is held to its record by the family check and the output of a zero image (anchors and width), which names the size, the strides, the
+    # DFL bins and the class count at once.
+    DETECTION: _no_model_check,
 }
 
 OUTPUT_CHECKS: Dict[str, Callable[[Any, Mapping[str, Any]], None]] = {
@@ -2815,6 +2987,7 @@ OUTPUT_CHECKS: Dict[str, Callable[[Any, Mapping[str, Any]], None]] = {
     TEXT_CLASSIFICATION: _text_classification_output_check,
     BEIT_TOKENIZER: _tokenizer_output_check,
     DINO: _dino_output_check,
+    DETECTION: _detection_output_check,
 }
 
 PREDICTORS: Dict[str, Callable[[Any, Mapping[str, Any]], Any]] = {
@@ -2828,6 +3001,7 @@ PREDICTORS: Dict[str, Callable[[Any, Mapping[str, Any]], Any]] = {
     TEXT_CLASSIFICATION: _text_classification_predictor,
     BEIT_TOKENIZER: _tokenizer_predictor,
     DINO: _dino_predictor,
+    DETECTION: _detection_predictor,
 }
 
 #: What ``export`` does per task (see :class:`ExportRule`). Classification and segmentation trace at the record's
@@ -2875,6 +3049,8 @@ EXPORT_RULES: Dict[str, ExportRule] = {
     # feature model; `check` refuses another size and no cell (P6: keras, saved_model, tflite and onnx all converted and matched, 8 of 8). Do NOT
     # reuse `INPUT_SHAPE_OF` here and do NOT export the training model: it holds a teacher, a head and a loss-shaped output.
     DINO: ExportRule(_segmentation_input_shape, _dino_export_check, _dino_export_note, _dino_served),
+    # A detection row exists so the record is known to every table; its check and note refuse by name until the predictor module is built (never a silent pass).
+    DETECTION: ExportRule(_segmentation_input_shape, _detection_export_check, _detection_export_note),
 }
 
 #: Every per-task table by name. A task is KNOWN to this reader only when it has a row in all of

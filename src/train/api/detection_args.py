@@ -19,6 +19,10 @@ Interface contract
     unreadable concatenation error), the DFL width 16 the record states, and the default side 320 (the cache's). A test holds the first three equal
     to the built model.
 
+``BOX_FORMAT`` / ``RESIZE`` / ``DECODE``
+    What the record states: a box is ``"xyxy"``, an image is ``"stretch"``-ed onto the square, and the shared decode's four defaults (``score_threshold``,
+    ``nms_iou``, ``max_per_class``, ``max_total``). The instrument, ``predict`` and the export check read this one mapping.
+
 ``DetectionData``
     Frozen :class:`~train.api.config.StrictConfig`. ``dataset`` is required (``coco``); ``format`` is ``coco``. ``root`` (the COCO 2017 directory)
     and ``cache_dir`` (where the cache lives) default to ``None``, the loader's and the data layer's own defaults; ``max_train_images`` and
@@ -56,7 +60,8 @@ Interface contract
     :return: ``DataFacts("coco", num_classes, image_size)`` with the class count READ from the cache's json (never typed here). Runs before
         ``setup_gpu`` and before the run directory is claimed: path tests and two small json reads, no image, no tensor.
     :raises ConfigError: for a side that is not a multiple of 32 (before any file is read), a root that is not a COCO 2017 directory, a
-        ``cache_dir`` inside a git tree, and no cache, an incomplete one or one built for another size, seed or count (each says what to do).
+        ``cache_dir`` inside a git tree, no cache, an incomplete one or one built for another size, seed or count (each says what to do), and a selection
+        split with no non-crowd annotation (nothing to score).
 
 Import rule
 -----------
@@ -65,6 +70,8 @@ that read it, so ``python -m train object_detection help`` stays free of TensorF
 """
 
 import dataclasses
+import json
+import os
 from pathlib import Path
 from typing import Any, Dict, List, Literal, Optional, Union
 
@@ -88,6 +95,12 @@ STRIDES = (8, 16, 32)
 STRIDE = STRIDES[-1]
 REG_MAX = 16
 IMAGE_SIZE = 320
+
+#: What a box is and how the image reaches the model, as the record states it, and the decode the instrument, ``predict`` and the export check share
+#: (one function, ``dl_techniques.utils.yolo_decode``): the candidates above ``score_threshold`` are cut per class by NMS at ``nms_iou``.
+BOX_FORMAT = "xyxy"
+RESIZE = "stretch"
+DECODE = {"score_threshold": 0.01, "nms_iou": 0.45, "max_per_class": 100, "max_total": 300}
 
 #: The keys of ``data`` that name a path: a YAML file's relative ones are made absolute against the file.
 PATH_KEYS = ("root", "cache_dir")
@@ -293,4 +306,12 @@ def detection_facts(data: DetectionData, requested_image_size: Optional[int], se
         info = detection_data.check_cache(**cache_request(data, size, seed))
     except detection_data.DetectionDataError as exc:
         raise ConfigError(f"Invalid value for 'data': the detection data of this request is not ready: {exc}") from exc
+    # DECISION plan-2026-11-29T183107-d5e5ea4c/D-059
+    # A selection set with no non-crowd annotation has nothing a detection can score (a crowd region is an ignore region): refused here, before the claim, and
+    # not by the first epoch's reading (D-006). The slim ground truth is a few hundred kilobytes. Do NOT leave it to `map_of`, which refuses after the claim.
+    with open(os.path.join(info.path, "select_gt.json"), encoding="utf-8") as handle:
+        if not any(not ann.get("iscrowd", 0) for ann in json.load(handle)["annotations"]):
+            raise ConfigError(
+                "Invalid value for 'data': the selection images of this request carry no non-crowd annotation, so there is nothing to score; raise "
+                "data.select_images (and build the cache for it) or change the seed")
     return DataFacts(dataset=DATASET, num_classes=len(info.meta["class_names"]), image_size=size)

@@ -1,0 +1,262 @@
+"""The ``object_detection`` instrument: ``train.common.detection_run`` (plan-2026-11-29T183107-d5e5ea4c step 6).
+
+The run module holds what a detection run needs beside stock ``compile`` and ``fit``: the mAP instrument ``map_of`` over the selection stream, an epoch
+zero that is read on a BatchNorm-calibrated CLONE (an untrained model read in eval mode is saturated, so a bar against it would be a bar against a
+degenerate model), the two baselines that the bar adds a margin to (a prior detector and empty detections), the callback that writes ``val_map50`` and
+``val_map5095`` every epoch, and the loss factory with its consistency check. An instrument that cannot fail its controls proves nothing, so each control
+is a real call of the real function on a model whose output the test fixes:
+
+* **a faithful detector** (the ground truth encoded as a head output and decoded by the repository's decode) scores high, and the mean of its per-class AP50
+  is its AP50; **a deranged class map**, **boxes shifted by half a width** and **an empty model** each score near zero (the empty one exactly 0.0, never NaN);
+* **a NaN in the model's output** and **a scoring exception** score NaN with the cause logged (the sequence ends such a run as diverged, by design), and a
+  selection set with no ground truth is refused BEFORE the model runs;
+* the forward is a graph-compiled call (an eager call of this model costs seconds per batch, D-035) and the calibration never touches the live model.
+
+Tests write only under ``tmp_path``; the model is the real ``yolo12/n`` at 64 px (the smallest side it builds at) with 5 classes.
+"""
+
+import dataclasses
+import hashlib
+
+import keras
+import numpy as np
+import pytest
+
+from dl_techniques.callbacks.coco_map_callback import NoGroundTruth
+from train.api.detection_models import create_yolo12_detector
+from train.common import detection_data, detection_run as run
+
+from . import _detection_world as W
+
+
+@pytest.fixture(scope="module")
+def data(tmp_path_factory):
+    root = tmp_path_factory.mktemp("detection_run")
+    return W.built_data(W.write_world(root / "coco"), root / "cache")
+
+
+@pytest.fixture(scope="module")
+def model():
+    keras.utils.set_random_seed(7)
+    return create_yolo12_detector(variant="n", num_classes=len(W.CLASS_NAMES), input_shape=(W.TASK_SIZE, W.TASK_SIZE, 3))
+
+
+@pytest.fixture(scope="module")
+def gt(data):
+    return run.ground_truth_of(data)
+
+
+def weights_digest(model):
+    return hashlib.sha256(b"".join(np.ascontiguousarray(w).tobytes() for w in model.get_weights())).hexdigest()
+
+
+def stub(data, detections=None, **changes):
+    """A stub forward whose answer for image ``i`` is the encoding of ``detections[i]`` (the ground truth by default)."""
+    truth = W.truth_detections(data) if detections is None else detections
+    return W.StubForward(data, [W.encode_detections(d, W.TASK_SIZE, len(W.CLASS_NAMES)) for d in truth])
+
+
+# ---------------------------------------------------------------------
+# The ground truth of a split
+# ---------------------------------------------------------------------
+
+
+def test_the_ground_truth_of_a_split_is_in_stream_order_with_the_models_geometry(data, gt):
+    assert gt.image_ids == data.select_ids.tolist() and gt.image_size == W.TASK_SIZE and gt.num_classes == len(W.CLASS_NAMES)
+    assert {i: gt.sizes_hw[i] for i in gt.image_ids} == {i: tuple(s) for i, s in zip(data.select_ids.tolist(), data.select_sizes.tolist())}
+    assert gt.anchors.shape == (84, 2) and gt.reg_max == 16 and gt.idx_to_cat_id == data.idx_to_cat_id
+    test_gt = run.ground_truth_of(data, "test")
+    assert test_gt.image_ids == data.test_ids.tolist() and test_gt.coco is data.test_gt
+
+
+def test_a_split_with_no_ground_truth_is_refused_before_the_model_runs(data):
+    """The control that matters: a crowd region is an ignore region, so a selection set that holds only crowd boxes has nothing a detection can score."""
+    document = {"images": [{"id": i, "height": 40, "width": 50} for i in data.select_ids.tolist()], "categories": [{"id": c} for c in data.idx_to_cat_id.values()],
+                "annotations": [{"id": 1, "image_id": int(data.select_ids[0]), "category_id": 1, "bbox": [1, 1, 5, 5], "area": 25, "iscrowd": 1}]}
+    empty = dataclasses.replace(data, select_gt=detection_data.build_coco(document))
+    forward = stub(data)
+    with pytest.raises(NoGroundTruth):
+        run.map_of(None, empty.select_ds, run.ground_truth_of(empty), forward=forward)
+    assert forward.calls == 0, "the model ran before the refusal"
+
+
+# ---------------------------------------------------------------------
+# The instrument and its controls
+# ---------------------------------------------------------------------
+
+
+def test_a_faithful_detector_scores_high_and_the_mean_of_the_per_class_ap50_is_the_ap50(data, gt):
+    reading = run.map_of(None, data.select_ds, gt, forward=stub(data))
+    assert reading.ap50 > 0.9 and reading.ap5095 > 0.5, reading
+    finite = [v for v in reading.per_class.values() if np.isfinite(v)]
+    assert len(finite) == len(W.CLASS_NAMES) and np.isclose(np.mean(finite), reading.ap50, atol=1e-9)
+    assert run.classes_above_zero(reading.per_class) == len(W.CLASS_NAMES)
+
+
+def test_a_deranged_class_map_scores_near_zero(data, gt):
+    wrong = [[(*d[:4], (d[4] + 1) % len(W.CLASS_NAMES), d[5]) for d in image] for image in W.truth_detections(data)]
+    assert run.map_of(None, data.select_ds, gt, forward=stub(data, wrong)).ap50 <= 0.1
+
+
+def test_boxes_shifted_by_half_a_width_score_near_zero(data, gt):
+    shifted = [[(d[0] + (d[2] - d[0]) / 2, d[1], d[2] + (d[2] - d[0]) / 2, d[3], d[4], d[5]) for d in image] for image in W.truth_detections(data)]
+    assert run.map_of(None, data.select_ds, gt, forward=stub(data, shifted)).ap50 <= 0.2
+
+
+def test_a_model_that_emits_nothing_scores_exactly_zero_and_not_nan(data, gt):
+    reading = run.map_of(None, data.select_ds, gt, forward=stub(data, [[] for _ in data.select_ids]))
+    assert reading.ap50 == 0.0 and reading.ap5095 == 0.0
+    assert [v for v in reading.per_class.values()] == [0.0] * len(W.CLASS_NAMES), "a class with ground truth and no detection is a true zero"
+    assert run.classes_above_zero(reading.per_class) == 0
+
+
+def test_a_non_finite_output_scores_nan_and_the_cause_is_logged(data, gt, monkeypatch):
+    messages = []
+    monkeypatch.setattr(run.logger, "warning", lambda text, *a, **k: messages.append(str(text)))
+    bad = stub(data)
+    bad.outputs[0, 3, 0] = np.nan
+    reading = run.map_of(None, data.select_ds, gt, forward=bad)
+    assert np.isnan(reading.ap50) and np.isnan(reading.ap5095) and reading.per_class == {}
+    assert any("non-finite" in text for text in messages), messages
+
+
+def test_a_scoring_exception_scores_nan_and_the_cause_is_logged_never_zero(data, gt, monkeypatch):
+    messages = []
+    monkeypatch.setattr(run.logger, "warning", lambda text, *a, **k: messages.append(str(text)))
+
+    original = run.score_detections
+
+    def broken(coco, detections, *args, **kwargs):
+        if not detections:  # the refusal of a split with no ground truth is made with an empty list, before the model runs
+            return original(coco, detections, *args, **kwargs)
+        raise RuntimeError("pycocotools exploded")
+
+    monkeypatch.setattr(run, "score_detections", broken)
+    reading = run.map_of(None, data.select_ds, gt, forward=stub(data))
+    assert np.isnan(reading.ap50) and reading.per_class == {}
+    assert any("RuntimeError" in text and "pycocotools exploded" in text for text in messages), messages
+
+
+def test_a_stream_that_is_shorter_than_the_ground_truth_breaks_the_order_contract(data, gt):
+    with pytest.raises(ValueError, match="order contract"):
+        run.map_of(None, data.select_ds.take(0), gt, forward=stub(data))
+
+
+def test_the_forward_of_the_real_model_is_graph_compiled_and_map_of_uses_it(data, gt, model, monkeypatch):
+    forward = run.compiled_forward(model)
+    assert hasattr(forward, "get_concrete_function"), "an eager call retraces every grouped convolution (D-035)"
+    images = next(iter(data.select_ds))[0]
+    assert np.allclose(np.asarray(forward(images)), np.asarray(model(images, training=False)), atol=1e-4)
+    seen = []
+    original = run.compiled_forward
+    monkeypatch.setattr(run, "compiled_forward", lambda *a, **k: seen.append(1) or original(*a, **k))
+    reading = run.map_of(model, data.select_ds, gt)
+    assert seen == [1] and 0.0 <= reading.ap50 <= 1.0
+
+
+def test_classes_above_zero_counts_only_classes_with_ground_truth(data):
+    assert run.classes_above_zero({1: 0.0, 2: 0.3, 3: float("nan"), 4: 1e-9}) == 2, "NaN is a class with no ground truth, 0.0 is a miss"
+    assert run.classes_with_ground_truth({1: 0.0, 2: 0.3, 3: float("nan")}) == 2
+
+
+# ---------------------------------------------------------------------
+# Epoch zero and the baselines
+# ---------------------------------------------------------------------
+
+
+def test_the_calibration_uses_fifty_passes_of_eight_images():
+    assert (run.N_CAL, run.CAL_BATCH) == (50, 8)
+
+
+def test_a_calibrated_clone_has_the_weights_of_the_model_and_its_own_batchnorm_statistics_and_the_model_is_untouched(data, model):
+    before = weights_digest(model)
+    clone = run.calibrated_clone(model, data, n_cal=3)
+    assert weights_digest(model) == before, "the live model must be bitwise unchanged by the calibration (M: the calibration applied to the live model)"
+    assert clone is not model
+    moving = [(a, b) for a, b in zip(model.weights, clone.weights) if "moving_mean" in a.path]
+    assert moving and all(not np.array_equal(np.asarray(a), np.asarray(b)) for a, b in moving[:3]), "the control: the clone's statistics moved"
+    trainable = [(a, b) for a, b in zip(model.trainable_weights, clone.trainable_weights)]
+    assert all(np.array_equal(np.asarray(a), np.asarray(b)) for a, b in trainable), "no gradient step: the trainable weights are the model's"
+
+
+def test_epoch_zero_reads_the_clone_and_leaves_the_live_model_alone(data, model):
+    loss = run.build_loss(len(W.CLASS_NAMES), W.TASK_SIZE)
+    before = weights_digest(model)
+    zero = run.epoch_zero(model, data, loss)
+    assert weights_digest(model) == before
+    assert np.isfinite(zero.loss) and zero.loss > 0 and np.isfinite(zero.ratio) and zero.ratio > 0
+    assert 0.0 <= zero.reading.ap50 <= 1.0 and 0.0 <= zero.reading.ap5095 <= 1.0
+    # The clone is the model with settled statistics: its class logits are of the size of an initialised head's, where the live model's eval pass is saturated.
+    assert zero.logit_abs_max < 30.0, zero.logit_abs_max
+    live = float(np.abs(np.asarray(run.compiled_forward(model)(next(iter(data.select_ds))[0]))[..., 64:]).max())
+    assert live > 10 * zero.logit_abs_max, f"the control: the live model's eval pass is saturated ({live}) and the clone's is not ({zero.logit_abs_max})"
+
+
+def test_the_prior_detector_is_the_class_share_at_the_mean_box_of_the_fit_labels(data):
+    labels = np.load(f"{data.cache_path}/fit_labels.npy").reshape(-1, 5)
+    labels = labels[(labels[:, 0] >= 0) & (labels[:, 1:].sum(axis=1) > 0)]
+    stats = run.prior_statistics(data)
+    assert set(stats) == {int(c) for c in np.unique(labels[:, 0])}
+    for cls, (width, height, share) in stats.items():
+        rows = labels[labels[:, 0] == cls]
+        assert np.isclose(width, (rows[:, 3] - rows[:, 1]).mean()) and np.isclose(height, (rows[:, 4] - rows[:, 2]).mean())
+        assert np.isclose(share, len(rows) / len(labels))
+    assert np.isclose(sum(s for _, _, s in stats.values()), 1.0)
+    prior = run.prior_detector(data)
+    assert 0.0 <= prior.ap50 < 0.5 and np.isfinite(prior.ap5095), "a box at the centre of every image is a baseline, not a detector"
+
+
+def test_empty_detections_score_zero_on_every_class_with_ground_truth(data):
+    empty = run.empty_detections(data)
+    assert empty.ap50 == 0.0 and empty.ap5095 == 0.0 and run.classes_above_zero(empty.per_class) == 0
+
+
+# ---------------------------------------------------------------------
+# The callback and the seam
+# ---------------------------------------------------------------------
+
+
+def test_the_callback_writes_both_keys_every_epoch_and_a_failure_is_nan_not_zero(data, gt):
+    assert run.MAP_KEYS == ("val_map50", "val_map5095")
+    callback = run.MapCallback(data, forward=stub(data))
+    callback.set_model(object())
+    logs = {"loss": 1.0, "val_loss": 2.0}
+    callback.on_epoch_end(0, logs)
+    assert set(logs) == {"loss", "val_loss", *run.MAP_KEYS} and logs["val_map50"] > 0.9
+    again = {"loss": 1.0}
+    callback.on_epoch_end(1, again)
+    assert set(again) == {"loss", *run.MAP_KEYS}, "the key is written EVERY epoch: the CSV freezes its header from the first row"
+    broken = stub(data)
+    broken.outputs[:] = np.nan
+    nan_logs = {}
+    run.MapCallback(data, forward=broken).on_epoch_end(0, nan_logs)
+    assert np.isnan(nan_logs["val_map50"]) and np.isnan(nan_logs["val_map5095"])
+
+
+def test_the_score_seam_picks_the_ground_truth_of_the_stream_it_is_given(data):
+    score = run.scorer_of(data, forward=stub(data))
+    on_select = score(None, data.select_ds)
+    assert set(on_select) == {"map50", "map5095"} and on_select["map50"] > 0.9
+    with pytest.raises(ValueError, match="neither the selection nor the test"):
+        score(None, data.train_ds)
+
+
+# ---------------------------------------------------------------------
+# The loss factory
+# ---------------------------------------------------------------------
+
+
+def test_the_loss_is_built_for_the_models_size_classes_and_reg_max(model):
+    loss = run.build_loss(len(W.CLASS_NAMES), W.TASK_SIZE)
+    config = loss.get_config()
+    assert (config["num_detection_classes"], tuple(config["input_shape"]), config["reg_max"], config["tasks"]) == (5, (64, 64), 16, ["detection"])
+    run.check_loss(loss, model)
+
+
+@pytest.mark.parametrize("size, classes, reg_max, named", [(96, 5, 16, "anchors"), (64, 7, 16, "classes"), (64, 5, 8, "reg_max")])
+def test_a_loss_built_for_another_size_class_count_or_reg_max_is_refused_by_name(model, size, classes, reg_max, named):
+    from dl_techniques.losses.yolo12_multitask_loss import create_yolov12_multitask_loss
+
+    loss = create_yolov12_multitask_loss(tasks=["detection"], num_detection_classes=classes, input_shape=(size, size), reg_max=reg_max)
+    with pytest.raises(ValueError, match=named):
+        run.check_loss(loss, model)

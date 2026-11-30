@@ -206,7 +206,7 @@ from .config import (
 from .errors import ConfigError, ConfigValidationError, DLTrainError
 from .forecast_predictor import FLAT_WINDOW_EXPORT_NOTE
 from .predictor import (
-    BEIT_TOKENIZER, CLASSIFICATION, CLASSIFICATION_EXPORT_REFUSALS, DENOISING, DEPTH, DINO, FORECASTING, LANGUAGE_MODEL, PRETRAIN,
+    BEIT_TOKENIZER, CLASSIFICATION, CLASSIFICATION_EXPORT_REFUSALS, DENOISING, DEPTH, DETECTION, DINO, FORECASTING, LANGUAGE_MODEL, PRETRAIN,
     SEGMENTATION, TEXT_CLASSIFICATION, known_tasks_line, record_beside,
 )
 from .pretrain_predictor import EXPORT_REFUSALS as PRETRAIN_EXPORT_REFUSALS
@@ -678,6 +678,13 @@ def _predict_features(model_path: Path, record: Mapping[str, Any], files: List[P
     return 0
 
 
+def _predict_detections(model_path: Path, record: Mapping[str, Any], files: List[Path], out: Path) -> int:
+    """Refuse, by name, a ``predict`` of an ``object_detection`` run until its predictor module is built."""
+    from .predictor import detection_not_yet
+
+    return detection_not_yet("predict")
+
+
 def _text_files(data: Path) -> List[Path]:
     """Return ``[data]``: a ``.txt`` or a ``.jsonl`` file; a directory or another suffix is refused by name."""
     from .text_predictor import list_data
@@ -721,6 +728,7 @@ DATA_LISTERS: Dict[str, Callable[[Path], List[Path]]] = {
     TEXT_CLASSIFICATION: _text_files,
     BEIT_TOKENIZER: _image_files,
     DINO: _image_files,
+    DETECTION: _image_files,
 }
 
 #: What ``predict`` writes, per task: ``writer(model_path, record, files, out) -> exit code``. A task
@@ -738,6 +746,7 @@ PREDICT_WRITERS: Dict[str, Callable[[Path, Mapping[str, Any], List[Path], Path],
     TEXT_CLASSIFICATION: _predict_labelled_documents,
     BEIT_TOKENIZER: _predict_codes,
     DINO: _predict_features,
+    DETECTION: _predict_detections,
 }
 
 

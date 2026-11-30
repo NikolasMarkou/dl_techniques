@@ -71,6 +71,7 @@ TEXT_CLASSIFICATION = "text_classification"
 #: and language rows are.
 TOKENIZER, TOKENIZER_FAMILY = "beit_tokenizer", "vq_vae_rotation"
 DINO_TASK = "dino"
+DETECTION_TASK = "object_detection"
 #: The tasks that take ``init``.
 INIT_TASKS = (CLASSIFICATION, SEGMENTATION, DENOISING, FORECASTING, DEPTH)
 
@@ -217,7 +218,7 @@ def undeclared(specs: Mapping[str, registry.ModelSpec]) -> List[str]:
 
 
 def test_every_row_declares_a_spec():
-    assert {task_of(family) for family in registry.MODELS} <= {*INIT_TASKS, PRETRAIN, LANGUAGE_MODEL, TEXT_CLASSIFICATION, TOKENIZER, DINO_TASK}
+    assert {task_of(family) for family in registry.MODELS} <= {*INIT_TASKS, PRETRAIN, LANGUAGE_MODEL, TEXT_CLASSIFICATION, TOKENIZER, DINO_TASK, DETECTION_TASK}
     assert all(len(spec.tasks) == 1 for spec in registry.MODELS.values())
     assert undeclared(registry.MODELS) == []
     assert sum(task_of(family) == PRETRAIN for family in registry.MODELS) == 2
@@ -228,6 +229,10 @@ def test_every_row_declares_a_spec():
     # `vit` row's cross source, at the end of this file).
     assert sum(task_of(family) == DINO_TASK for family in registry.MODELS) == 1
     assert registry.MODELS["dino_v1"].transfer == registry.TransferSpec()
+    # A detection run is an `init` target of its own family (Step 8 wires the engine's epoch zero for it): the row declares the three class branches as its head,
+    # which `test_detection_families.py` measures (66 reset and 616 copied for `n` and `s`).
+    assert sum(task_of(family) == DETECTION_TASK for family in registry.MODELS) == 1
+    assert registry.MODELS["yolo12"].transfer.head == ("detection_head/cls_branch_0", "detection_head/cls_branch_1", "detection_head/cls_branch_2")
 
 
 def test_a_row_without_a_spec_is_found_and_no_row_carries_a_reason_instead():

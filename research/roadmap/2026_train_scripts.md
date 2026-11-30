@@ -152,7 +152,7 @@ trainer's own `train(config)`; the shipped design is a `TaskTrainer` sequence wi
 | `src/train/api/init_from.py` | `init`: start a run from an earlier run's weights (Phase 4g). |
 | `src/train/api/convert.py` | `python -m train convert`: ADE20K and COCO as index masks and listings. |
 
-Config fields every task has (from `python -m train <task> help` of all ten; a task adds its own, such as `loss_args`
+Config fields every task has (from `python -m train <task> help` of all eleven; a task adds its own, such as `loss_args`
 or `jit_compile`):
 
 | Field | Type | Default |
@@ -220,8 +220,8 @@ whose body takes an argparse `Namespace` (e.g. `cliffordnet.train_model(args)`),
 
 **Phase 4: other tasks, one pattern at a time** in the order approved in Phase 0. Exemplars per `src/train/AGENTS.md`.
 (As shipped, with no Phase 0 inventory, Section 9: `image_segmentation`, `image_denoising`, `pretrain`,
-`time_series_forecasting`, `depth_estimation`, `language_model_pretraining` and `text_classification` (Phase 4i), `beit_tokenizer` (Phase 4j) and `dino` (Phase 4k), in that order; no
-detection task.)
+`time_series_forecasting`, `depth_estimation`, `language_model_pretraining` and `text_classification` (Phase 4i), `beit_tokenizer` (Phase 4j) and `dino` (Phase 4k), in that order, and `object_detection` (Phase 4m)
+follows them.)
 
 **Phase 4g: start from trained weights. Code done, GPU gate run** (branch `train-api/phase-4g`; the gate's numbers are
 in `src/train/README.md`, "Measured: the `init` gate": every claim held except the overlap arm's planned exit 0; it

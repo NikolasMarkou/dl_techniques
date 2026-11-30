@@ -77,6 +77,12 @@ BUILTIN_TASKS = (
         function="train.api.tasks.dino:train_dino",
         summary="train a DINOv1 self-supervised ViT (a student, an EMA teacher, multi-crop views), scored by a k-NN probe against constant and untrained features",
     ),
+    registry.TaskSpec(
+        name="object_detection",
+        config_class="train.api.tasks.object_detection:ObjectDetectionConfig",
+        function="train.api.tasks.object_detection:train_object_detection",
+        summary="train a YOLOv12 detector on a COCO subset, scored by the COCO AP50 of a held-out split against a prior detector and an untrained model, with a class floor",
+    ),
 )
 
 

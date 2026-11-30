@@ -24,6 +24,21 @@ Interface contract
     written to the json, crowd ones included, in file order), ``paths`` ``{image id: image file}`` and the two json paths.
 ``request(world, cache_dir, **changes)``
     :return: the keyword arguments of ``build_cache`` / ``check_cache`` for the world (``changes`` override any).
+
+The task world (step 6): the same world read through the request the task itself builds, at a size a model can take.
+``TASK_SIZE`` / ``TASK_BATCH`` / ``TASK_EPOCHS`` / ``CLAIM_LEAVES``
+    The smallest side ``yolo12/n`` builds at (64), the batch a test run trains at (4: the recipe's 64 is more than the 12 fit images), the epochs of a tiny run, and
+    what the claim of a run directory writes (all a run refused after the claim leaves behind).
+``task_data(world, cache_dir, **changes)`` / ``task_request(world, cache_dir, out, **changes)``
+    The ``data`` group and the whole mapping of a tiny run of ``yolo12/n``; a dotted key in ``changes`` adjusts a group.
+``built_cache(world, cache_dir)`` / ``built_data(world, cache_dir)``
+    Build the cache of the task's request (``train.api.detection_args.cache_request``, so what is built is what a run opens) and return its request / the
+    ``DetectionBatches`` over it.
+``patch_the_recipe(patch, margin=-1.0, floor=0, batch=TASK_BATCH, variant="n")``
+    Patch the production tables to what a fixture can show (a batch of 4, a margin and a floor for 5 classes) on ``patch``, a ``MonkeyPatch``.
+``encode_detections(detections, size, num_classes)`` / ``truth_detections(data)`` / ``StubForward(data, outputs)``
+    A raw head output whose decode gives the detections, the ground truth of a split as detections, and a ``forward(x)`` that answers each selection image with a
+    stored head output: what a test uses to say exactly what a model emits.
 """
 
 import json
@@ -154,3 +169,137 @@ def request(world: World, cache_dir: Path, **changes: Any) -> Dict[str, Any]:
                                  max_train_images=N_FIT, select_images=N_SELECT, max_test_images=None, max_boxes=MAX_BOXES)
     asked.update(changes)
     return asked
+
+
+# ---------------------------------------------------------------------
+# The task world (step 6): the same world, read through the request the task itself builds, at a size a model can take
+# ---------------------------------------------------------------------
+
+#: The smallest side a ``yolo12`` model builds at (a 32 px model fails inside the area attention), the batch a test run trains at (the recipe's 64 would be
+#: more than the 12 fit images of the world), and the epochs of a tiny run.
+TASK_SIZE = 64
+TASK_BATCH = 4
+TASK_EPOCHS = 2
+#: What the claim of a run directory writes, and so all a run refused after the claim leaves behind.
+CLAIM_LEAVES = ("config.json", "config_requested.json", "run.lock", "run.log")
+
+
+def task_data(world: World, cache_dir: Path, **changes: Any) -> Dict[str, Any]:
+    """The ``data`` group of a request on the world: the root, the cache directory and the two counts the world's cache was built for."""
+    asked: Dict[str, Any] = {"dataset": "coco", "root": str(world.root), "cache_dir": str(cache_dir), "max_train_images": N_FIT, "select_images": N_SELECT}
+    asked.update(changes)
+    return asked
+
+
+def built_cache(world: World, cache_dir: Path, size: int = TASK_SIZE, seed: int = SEED) -> Dict[str, Any]:
+    """Build the cache of the task's request at ``size`` and return the request (the one ``cache_request`` makes, so what is built is what a run opens)."""
+    from train.api.detection_args import DetectionData, cache_request
+    from train.common import detection_data
+
+    asked = cache_request(DetectionData(**task_data(world, cache_dir)), size, seed)
+    detection_data.build_cache(**asked)
+    return asked
+
+
+def built_data(world: World, cache_dir: Path, batch_size: int = TASK_BATCH, eval_batch_size: int = 50) -> Any:
+    """``load_detection_batches`` of the task's request at the task size (the cache is built when absent)."""
+    from train.common import detection_data
+
+    return detection_data.load_detection_batches(**built_cache(world, cache_dir), batch_size=batch_size, eval_batch_size=eval_batch_size, stream_seed=None)
+
+
+def task_request(world: World, cache_dir: Path, out: Any, **changes: Any) -> Dict[str, Any]:
+    """The mapping of a tiny run of ``yolo12/n``; a dotted key in ``changes`` adjusts a group."""
+    from ._resume_protocol import merge_changes
+
+    asked: Dict[str, Any] = {
+        "out": str(out), "model": "yolo12/n", "data": task_data(world, cache_dir), "epochs": TASK_EPOCHS, "batch_size": TASK_BATCH,
+        "transform_args": {"image_size": TASK_SIZE}, "analysis_args": {"model_analysis": False, "figures": False},
+    }
+    return merge_changes(asked, changes)
+
+
+def patch_the_recipe(patch: Any, *, margin: float = -1.0, floor: int = 0, batch: int = TASK_BATCH, variant: str = "n") -> None:
+    """Make the production tables fit the world: the recipe's batch of 64 is more than the world's 12 fit images, and the measured margin and floor
+    are for 80 classes (a fixture has 5). A test patches a table row for a fixture, never a production knob (the plan's rule)."""
+    from train.api import detection_models
+
+    patch.setattr(detection_models, "BATCH_SIZE", batch)
+    patch.setitem(detection_models.RECIPE, "batch_size", batch)
+    row = detection_models.MARGIN_ROWS[variant]
+    patch.setitem(detection_models.MARGIN_ROWS, variant, row._replace(margin=margin, floor=floor))
+
+
+def encode_detections(detections: Any, size: int, num_classes: int, reg_max: int = 16) -> Any:
+    """One image's raw head output ``(anchors, 4 * reg_max + classes)`` whose decode gives ``detections``, each ``(x1, y1, x2, y2, class, score)`` in pixels of
+    the ``size`` square (a two-bin DFL, exact; a box needs four anchors' room, so one narrower than 4 px or too long for the range is skipped)."""
+    import math
+
+    from dl_techniques.utils.yolo_decode import make_anchors_np
+
+    anchors, strides = make_anchors_np((size, size), (8, 16, 32))
+    out = np.zeros((len(anchors), 4 * reg_max + num_classes), np.float32)
+    out[:, 4 * reg_max:] = -20.0
+    used: set = set()
+    for x1, y1, x2, y2, cls, score in detections:
+        if min(x2 - x1, y2 - y1) < 4:
+            continue
+        cx, cy = (x1 + x2) / 2, (y1 + y2) / 2
+        for stride in (8, 16, 32):
+            level = np.where(strides[:, 0] == stride)[0]
+            order = level[np.argsort(np.hypot(anchors[level, 0] - cx, anchors[level, 1] - cy))[:6]]
+            placed = False
+            for a in order:
+                if int(a) in used:
+                    continue
+                ax, ay = anchors[a]
+                dist = (ax - x1, ay - y1, x2 - ax, y2 - ay)
+                if min(dist) < 0 or max(dist) / stride >= reg_max - 1:
+                    continue
+                for k, value in enumerate(dist):
+                    unit = value / stride
+                    low = int(math.floor(unit))
+                    logits = np.full(reg_max, -30.0, np.float32)
+                    logits[low] = math.log(max(1.0 - (unit - low), 1e-30))
+                    if unit - low > 0:
+                        logits[low + 1] = math.log(unit - low)
+                    out[a, reg_max * k:reg_max * (k + 1)] = logits
+                p = min(max(float(score), 0.011), 0.99)
+                out[a, 4 * reg_max + int(cls)] = math.log(p / (1.0 - p))
+                used.add(int(a))
+                placed = True
+                break
+            if placed:
+                break
+    return out
+
+
+def truth_detections(data: Any, split: str = "select") -> List[Any]:
+    """The ground truth of a split as detections, per image in stream order: ``(x1, y1, x2, y2, class, score 0.9)`` in pixels of the training size."""
+    gt = getattr(data, f"{split}_gt")
+    ids, sizes = getattr(data, f"{split}_ids").tolist(), getattr(data, f"{split}_sizes")
+    to_class = {cat: i for i, cat in data.idx_to_cat_id.items()}
+    size = data.input_shape[0]
+    out: List[Any] = []
+    for image_id, (height, width) in zip(ids, sizes.tolist()):
+        boxes = []
+        for ann in gt.loadAnns(gt.getAnnIds(imgIds=[image_id], iscrowd=False)):
+            x, y, w, h = ann["bbox"]
+            boxes.append((x * size / width, y * size / height, (x + w) * size / width, (y + h) * size / height, to_class[ann["category_id"]], 0.9))
+        out.append(boxes)
+    return out
+
+
+class StubForward:
+    """A ``forward(x)`` that answers each image of the selection stream with a stored head output (found by its pixels), so a test controls what a model says."""
+
+    def __init__(self, data: Any, outputs: Any) -> None:
+        self.images = np.concatenate([np.asarray(images) for images, _ in data.select_ds])
+        self.outputs = np.asarray(outputs, np.float32)
+        self.calls = 0
+
+    def __call__(self, x: Any) -> Any:
+        self.calls += 1
+        batch = np.asarray(x)
+        rows = [int(np.argmin(np.abs(self.images - image).reshape(len(self.images), -1).max(axis=1))) for image in batch]
+        return self.outputs[rows]

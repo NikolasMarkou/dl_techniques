@@ -25,7 +25,9 @@ explicit index (``setup_gpu(0)``). The RESUME path is covered too (mode
 a run killed after one epoch (its request, a backup record, the sidecar, the CSV
 and a ``best_model.keras`` that only has to exist), then calls the function with
 ``resume_interrupted=True``. Reading those files is allowed before ``setup_gpu``;
-loading the best weights is not, and waits until after it. The tests write only
+loading the best weights is not, and waits until after it. The DETECTION arm (plan-2026-11-29T183107-d5e5ea4c step 6) runs the real ``train_object_detection`` on the tiny COCO-layout world the same way: its pre-claim
+path (``detection_facts``) imports the data layer, which imports TensorFlow, and reads the cache's json; an IMPORT creates no eager context (the property is the
+context handle), so ``setup_gpu`` is still called once, first, with the context uninitialised. The tests write only
 under ``tmp_path``.
 """
 
@@ -163,4 +165,69 @@ def test_a_resume_reads_its_files_without_initialising_tensorflow_before_setup_g
 ):
     seen = record(tmp_path, devices, mode="resume")
     assert seen["planted_without_tensors"] is True
+    assert seen["calls"] == [{"gpu_id": gpu_id, "flag": "devices", "initialised": False}], seen
+
+
+# ---------------------------------------------------------------------
+# The detection arm
+# ---------------------------------------------------------------------
+
+#: ``argv``: the root of the world, devices ("auto" or an index).
+DETECTION_DRIVER = textwrap.dedent(
+    f"""
+    import json
+    import sys
+    from pathlib import Path
+
+    sys.path.insert(0, {str(REPO_ROOT)!r})
+    import pytest
+    from tensorflow.python.eager import context as eager
+
+    import train.common.gpu as gpu
+    from tests.test_train.test_api import _detection_world as W
+    from train.api.tasks.object_detection import train_object_detection
+
+
+    def initialised():
+        return eager.context()._context_handle is not None
+
+
+    root, devices = Path(sys.argv[1]), sys.argv[2]
+    world = W.write_world(root / "coco")
+    W.built_cache(world, root / "cache")
+    W.patch_the_recipe(pytest.MonkeyPatch())
+    seen = {{"at_start": initialised(), "calls": []}}
+
+
+    class Recorded(Exception):
+        pass
+
+
+    def recorder(gpu_id=None, flag="--gpu"):
+        seen["calls"].append({{"gpu_id": gpu_id, "flag": flag, "initialised": initialised()}})
+        raise Recorded
+
+
+    gpu.setup_gpu = recorder
+    request = W.task_request(world, root / "cache", root / "run")
+    if devices != "auto":
+        request["devices"] = int(devices)
+    try:
+        train_object_detection(**request)
+    except Recorded:
+        pass
+    print(json.dumps(seen))
+    """
+)
+
+
+@pytest.mark.parametrize(
+    "devices, gpu_id", [("auto", None), ("0", 0)], ids=["devices_auto", "devices_index"]
+)
+def test_the_detection_task_calls_setup_gpu_once_before_tensorflow_initialises_its_devices(tmp_path, devices, gpu_id):
+    env = {**os.environ, "MPLBACKEND": "Agg", "TF_CPP_MIN_LOG_LEVEL": "3", "CUDA_VISIBLE_DEVICES": "0" if devices != "auto" else "-1"}
+    done = subprocess.run([sys.executable, "-c", DETECTION_DRIVER, str(tmp_path), devices], capture_output=True, text=True, timeout=600, cwd=tmp_path, env=env)
+    assert done.returncode == 0, done.stderr[-3000:]
+    seen = json.loads(done.stdout.strip().splitlines()[-1])
+    assert seen["at_start"] is False, "the control of the child: building the world's cache creates no eager context"
     assert seen["calls"] == [{"gpu_id": gpu_id, "flag": "devices", "initialised": False}], seen
