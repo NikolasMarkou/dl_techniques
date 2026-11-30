@@ -164,17 +164,16 @@ def test_a_record_of_a_task_missing_from_a_table_is_refused_naming_the_tasks_it_
     assert len(lines) == 1 and "knows" in lines[0] and TASK not in lines[0].split("knows")[1]
 
 
-def test_the_predictor_and_the_export_rows_refuse_by_name_until_the_predictor_module_is_built():
-    with pytest.raises(ConfigError, match="predict of an object_detection run is not built yet"):
-        PREDICTORS[TASK](None, record())
+def test_the_predictor_the_export_and_the_predict_rows_are_the_predictor_modules_of_the_task():
+    assert not hasattr(predictor, "detection_not_yet"), "the row that refused 'not built yet' is gone"
+    assert PREDICTORS[TASK].__name__ == "_detection_predictor"
     rule = predictor.EXPORT_RULES[TASK]
-    assert rule.shape_of(record()) == (64, 64, 3) and rule.served is None
-    with pytest.raises(ConfigError, match="export of an object_detection run is not built yet"):
-        rule.check(record(), "keras", (64, 64, 3))
-    with pytest.raises(ConfigError, match="not built yet"):
-        rule.note(record())
-    with pytest.raises(ConfigError, match="predict of an object_detection run is not built yet"):
-        cli.PREDICT_WRITERS[TASK](None, record(), [], None)
+    assert rule.shape_of(record()) == (64, 64, 3) and rule.served is not None
+    rule.check(record(), "keras", (64, 64, 3))
+    with pytest.raises(ConfigError, match="'onnx' of a model of the 'yolo12' family is refused"):
+        rule.check(record(), "onnx", (64, 64, 3))
+    assert "non-maximum suppression" in rule.note(record())
+    assert cli.PREDICT_WRITERS[TASK].__name__ == "_predict_detections"
 
 
 class Output:

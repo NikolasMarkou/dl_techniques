@@ -149,7 +149,7 @@ starting weights came from, is checked key by key: :data:`INIT_KEYS`).
     logits, :data:`DETECTION_OUTPUTS`), ``box_format`` ``"xyxy"`` (what the decode emits, in pixels of the input square), ``resize`` ``"stretch"`` (the
     whole image stretched onto the square, so a box maps back by ``original / input_size`` per axis) and ``decode`` the four defaults of the shared decode
     (``score_threshold``, ``nms_iou``, ``max_per_class``, ``max_total``). ``load_model`` holds the model's output of a zero image to ``reg_max``, ``strides``
-    and the class count (:func:`_detection_output_check`); ``predict`` and ``export`` rows raise until the predictor module is built. A resume compares
+    and the class count (:func:`_detection_output_check`); ``predict`` and ``export`` are :mod:`train.api.detection_predictor`'s. A resume compares
     ``class_names``, ``input_size``, ``channels``, ``normalize``, ``mean``, ``std``, ``reg_max``, ``strides``, ``box_format`` and ``resize``: the labels and
     the boxes are functions of them, and ``decode`` and ``output`` are how the predictor answers.
 
@@ -2560,25 +2560,28 @@ def _detection_output_check(output: Any, record: Mapping[str, Any]) -> None:
         )
 
 
-def detection_not_yet(what: str) -> Any:
-    """Refuse, by name, a part of an ``object_detection`` run that is not built yet (a row of a table must exist; a silent pass must not)."""
-    # DECISION plan-2026-11-29T183107-d5e5ea4c/D-055
-    # The predictor and export rows of the detection record exist so that the record is known to every table (`record_problems` refuses a task missing from one),
-    # and refuse BY NAME until the predictor module is built. Do NOT point them at a stub that returns something (a silent pass on a model nobody tested), and do
-    # NOT drop the rows (the record would then be refused as an unknown task and `resume` could not read it).
-    raise ConfigError(f"{what} of an object_detection run is not built yet (the predictor module of the detection task); its record, its files and its model do load")
-
-
 def _detection_predictor(model: Any, record: Mapping[str, Any]) -> Any:
-    return detection_not_yet("predict")
+    from .detection_predictor import DetectionPredictor
+
+    return DetectionPredictor(model, record)
 
 
 def _detection_export_check(record: Mapping[str, Any], format: str, shape: Tuple[Optional[int], ...]) -> None:
-    detection_not_yet("export")
+    from .detection_predictor import check_export
+
+    check_export(record, format, shape)
+
+
+def _detection_served(model: Any, record: Mapping[str, Any]) -> Any:
+    from .detection_predictor import served
+
+    return served(model, record)
 
 
 def _detection_export_note(record: Mapping[str, Any]) -> str:
-    return detection_not_yet("export")
+    from .detection_predictor import export_note
+
+    return export_note(record)
 
 
 def _tokenizer_model_check(model: Any, record: Mapping[str, Any], model_file: Path, task_file: Path) -> None:
@@ -3049,8 +3052,12 @@ EXPORT_RULES: Dict[str, ExportRule] = {
     # feature model; `check` refuses another size and no cell (P6: keras, saved_model, tflite and onnx all converted and matched, 8 of 8). Do NOT
     # reuse `INPUT_SHAPE_OF` here and do NOT export the training model: it holds a teacher, a head and a loss-shaped output.
     DINO: ExportRule(_segmentation_input_shape, _dino_export_check, _dino_export_note, _dino_served),
-    # A detection row exists so the record is known to every table; its check and note refuse by name until the predictor module is built (never a silent pass).
-    DETECTION: ExportRule(_segmentation_input_shape, _detection_export_check, _detection_export_note),
+    # DECISION plan-2026-11-29T183107-d5e5ea4c/D-062
+    # A detector's file takes pixels in [0, 1] at the trained size and returns the DECODED head (boxes normalized by the side, sigmoid scores; NMS stays outside):
+    # `served` is the functional model plus `ServedDecode`, `check` refuses another size and the `onnx` cell (measured: keras, saved_model and tflite match the
+    # served function, onnx is written and refused by onnxruntime). Do NOT drop `served` (the default would export the raw head, and a pixel-scale tflite check
+    # cannot see a wrong score) and do NOT offer onnx without the control test turning RED first.
+    DETECTION: ExportRule(_segmentation_input_shape, _detection_export_check, _detection_export_note, _detection_served),
 }
 
 #: Every per-task table by name. A task is KNOWN to this reader only when it has a row in all of

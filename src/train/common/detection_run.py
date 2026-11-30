@@ -55,6 +55,11 @@ Interface contract
     The ``(model, ds) -> {"map50", "map5095"}`` seam of ``classification_run.check_best_checkpoint``: the selection ground truth for ``data.select_ds`` and
     the test one for ``data.test_ds``, never ``model.evaluate``. :raises ValueError: for another stream.
 
+``ServedDecode(side, num_classes, reg_max=REG_MAX, strides=STRIDES)``
+    A ``keras.layers.Layer``: the model's raw output to ``(batch, anchors, 4 + classes)``, boxes ``x1, y1, x2, y2`` divided by ``side`` (normalized, unclipped) and
+    sigmoid scores, in ``keras.ops`` only (what an exported file runs after the model; NMS stays with the caller). ``get_config`` holds the four arguments.
+    :raises ValueError: (from ``reshape``) for a last dimension that is not ``4 * reg_max + num_classes`` or an anchor count that is not the side's.
+
 ``build_loss(num_classes, size)`` / ``check_loss(loss, model)``
     The library loss (``create_yolov12_multitask_loss``, detection only) built for one image size, one class count and one ``reg_max``, and the check that a
     built loss is the model's (the library checks neither): :raises ValueError: naming the anchors, the classes or the reg_max that differ.
@@ -348,6 +353,44 @@ def scorer_of(data: Any, forward: Optional[Callable[[Any], Any]] = None) -> Call
         return {"map50": float(reading.ap50), "map5095": float(reading.ap5095)}
 
     return score
+
+
+# ---------------------------------------------------------------------
+# The served decode (what an exported file runs after the model)
+# ---------------------------------------------------------------------
+
+
+@keras.saving.register_keras_serializable(package="train_detection")
+class ServedDecode(keras.layers.Layer):
+    """The raw head ``(batch, anchors, 4 * reg_max + classes)`` to ``(batch, anchors, 4 + classes)``: boxes ``x1, y1, x2, y2`` NORMALIZED to ``[0, 1]`` of the
+    side (unclipped) and sigmoid class scores; ``keras.ops`` only, so the same layer is traced by every export format; see the module contract."""
+
+    # DECISION plan-2026-11-29T183107-d5e5ea4c/D-060
+    # The decode lives in the FILE of an exported detector, as a registered layer of this package (the tokenizer's and the forecaster's precedent), because
+    # `train.api` may not import keras at module scope and the library has no keras-ops decode. It is the twin of `dl_techniques.utils.yolo_decode`'s numpy
+    # decode (DFL softmax expectation, anchor centres at `(j + 0.5) * stride`, sigmoid): the test compares them within the P5 bound at 128 and 320 px. Do NOT
+    # move NMS into it (a data-dependent output length no format traces), do NOT emit pixel boxes (the relative tflite bound would then be 0.04 to 0.06 on
+    # the scores too, D-012), and do NOT move the class into `dl_techniques` to make the `.keras` file load without `train` (a library change outside this task).
+
+    def __init__(self, side: int, num_classes: int, reg_max: int = REG_MAX, strides: Any = STRIDES, **kwargs: Any) -> None:
+        super().__init__(**kwargs)
+        self.side, self.num_classes, self.reg_max, self.strides_config = int(side), int(num_classes), int(reg_max), tuple(int(s) for s in strides)
+        anchors, strides_px = make_anchors_np((self.side, self.side), self.strides_config)
+        self._centres, self._strides_px = anchors.astype("float32"), strides_px.astype("float32")
+
+    def call(self, x: Any) -> Any:
+        anchors, bins = self._centres.shape[0], self.reg_max
+        probs = keras.ops.softmax(keras.ops.reshape(x[..., : 4 * bins], (-1, anchors, 4, bins)), axis=-1)
+        distance = keras.ops.sum(probs * keras.ops.arange(bins, dtype="float32"), axis=-1) * keras.ops.convert_to_tensor(self._strides_px)
+        centres = keras.ops.convert_to_tensor(self._centres)
+        boxes = keras.ops.concatenate([centres - distance[..., :2], centres + distance[..., 2:]], axis=-1) / float(self.side)
+        return keras.ops.concatenate([boxes, keras.ops.sigmoid(x[..., 4 * bins :])], axis=-1)
+
+    def compute_output_shape(self, input_shape: Any) -> Tuple[Any, ...]:
+        return (input_shape[0], input_shape[1], 4 + self.num_classes)
+
+    def get_config(self) -> Dict[str, Any]:
+        return {**super().get_config(), "side": self.side, "num_classes": self.num_classes, "reg_max": self.reg_max, "strides": list(self.strides_config)}
 
 
 # ---------------------------------------------------------------------
