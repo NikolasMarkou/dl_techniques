@@ -61,6 +61,29 @@ class NoGroundTruth(ValueError):
     """The evaluated images carry no non-crowd annotation: there is nothing to score (refused, never scored)."""
 
 
+def stretch_inverse_boxes(boxes: np.ndarray, height: int, width: int, image_size: int) -> np.ndarray:
+    """Map ``(M, 4)`` xyxy boxes from the square ``image_size`` input back to the ORIGINAL pixels of a ``height`` x ``width`` image.
+
+    Interface contract: the inverse of the stretch resize (the whole original image is stretched onto the square, so no crop and no
+    letterbox) is ``orig / image_size`` per axis, ``width`` on x and ``height`` on y, computed in float64; the corners are CUT to the image
+    (``[0, width]`` and ``[0, height]``), never shifted.  The ONE home of the inverse: :func:`build_results` (the mAP mapping) and the
+    ``object_detection`` task's ``predict`` both call it, so what is scored is what is written.  Failure mode: none (any input shape
+    that broadcasts as ``(M, 4)`` is accepted; ``M = 0`` gives an empty ``(0, 4)`` array).
+
+    :returns: ``(M, 4)`` float64, ``x1, y1, x2, y2`` clipped; a box with no area left has ``x2 <= x1`` or ``y2 <= y1``.
+    """
+    # DECISION plan-2026-11-29T183107-d5e5ea4c/D-042: this is the ONE inverse of the stretch resize. `train.common.detection_data` (the
+    # cache, `predict`) imports it; do NOT copy its arithmetic into another module (a second inverse kept "in lockstep" is how a scorer
+    # and a writer come to disagree by a pixel) and do NOT take the width from the unclipped corners (D-040 below).
+    # DECISION plan-2026-11-29T183107-d5e5ea4c/D-040: clip the corners first and take the width from the CLIPPED corners.
+    # The pre-lift builder took the width before clipping, so a box overhanging the left or top edge kept its full width
+    # and was shifted inward (x1 -5, x2 30 became 0 to 35 instead of 0 to 30). Do NOT restore that form.
+    b = np.asarray(boxes, dtype=np.float64).reshape(-1, 4)
+    scale = np.array([width, height, width, height], dtype=np.float64) / float(image_size)
+    limit = np.array([width, height, width, height], dtype=np.float64)
+    return np.clip(b * scale, 0.0, limit)
+
+
 def build_results(
     per_image: Sequence[Tuple[np.ndarray, np.ndarray, np.ndarray]],
     image_ids: Sequence[int],
@@ -89,16 +112,10 @@ def build_results(
         if len(boxes) == 0:
             continue
         orig_h, orig_w = sizes_hw[int(image_id)]
-        sx, sy = orig_w / float(image_size), orig_h / float(image_size)
-        b = np.asarray(boxes, dtype=np.float64)
-        # DECISION plan-2026-11-29T183107-d5e5ea4c/D-040: clip the corners first and take the width from the CLIPPED corners.
-        # The pre-lift builder took the width before clipping, so a box overhanging the left or top edge kept its full width
-        # and was shifted inward (x1 -5, x2 30 became 0 to 35 instead of 0 to 30). Do NOT restore that form.
-        x1 = np.clip(b[:, 0] * sx, 0, orig_w)
-        y1 = np.clip(b[:, 1] * sy, 0, orig_h)
-        w = np.clip(np.clip(b[:, 2] * sx, 0, orig_w) - x1, 0, None)
-        h = np.clip(np.clip(b[:, 3] * sy, 0, orig_h) - y1, 0, None)
-        for j in range(len(b)):
+        x1, y1, x2, y2 = stretch_inverse_boxes(boxes, orig_h, orig_w, image_size).T
+        w = np.clip(x2 - x1, 0, None)
+        h = np.clip(y2 - y1, 0, None)
+        for j in range(len(x1)):
             cat_id = idx_to_cat_id.get(int(classes[j]))
             if cat_id is None or w[j] <= 0 or h[j] <= 0:
                 continue
