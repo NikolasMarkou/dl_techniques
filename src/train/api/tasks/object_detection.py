@@ -39,6 +39,12 @@ Interface contract
     model that learned one or two classes). A model that emits nothing, an untrained model, a prior detector and a run that meets only one part each miss;
     the run is kept, exits 1 and its summary says which part.
 
+    ``init`` takes a run of the same family only (``yolo12``; another task's run, a classifier or a DINO backbone included, is refused before the claim by the
+    engine's declared-sources sentence, and a detection run seeds no other task). The same classes copy every weight at any image size; another class
+    list resets the three class branches and copies the rest (``HEAD_KEYS``). Epoch zero is then the LOADED weights' reading by ``loaded_baseline``
+    (trained statistics, nothing calibrated), the bar's epoch-zero term is that reading (``max(prior, loaded) + margin``) and the summary records it as
+    ``loaded_success_value``; ``init_overlap`` counts the source's fit images among this run's selection images.
+
     ``evaluate_and_report`` reads the best weights on the selection split again (per-class AP50 at the best epoch), scores the best checkpoint (reloaded
     from ``best_model.keras``) and the last epoch's weights on val2017, runs the data-free analysis and saves ``final_model.keras``. ``Evaluation.extras``
     carries ``prior``, ``epoch_zero``, ``margin``, ``floor``, ``best``, ``selection`` and ``bar`` (both parts with their numbers).
@@ -68,7 +74,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Dict, List, Mapping, Optional, Tuple, Union
 
-from .. import recipes, registry
+from .. import init_from, recipes, registry
 from ..args import AnalysisArgs, AutoContext, CheckpointArgs, DebugArgs, LoggerArgs, OptimArgs
 from ..config import (
     AUTO,
@@ -101,7 +107,7 @@ from ..detection_args import (
     read_detection_data_file,
 )
 from ..detection_models import JIT_COMPILE, fixed_problems, margin_row, precision_problems, recipe_notices_of, smoke_problems
-from ..predictor import build_detection_record
+from ..predictor import DETECTION_NORMALIZE, build_detection_record
 from ..run_dir import CHECKPOINTS_DIR
 from ..trainer import Evaluation, FitState, TaskTrainer, TrainResult, config_problems
 from .pretrain import selection_block
@@ -338,11 +344,73 @@ class ObjectDetectionTrainer(TaskTrainer):
             raise RuntimeError("initial_loss_check scores the loss compiled for the run; it was asked for before the loss was built")
         detection_run.check_loss(self._loss, model)
         zero = detection_run.epoch_zero(model, data, self._loss)
-        if not math.isfinite(zero.loss):
-            raise RuntimeError(f"Initial validation loss is {zero.loss}: the model diverges before training. {self.initial_loss_hint}")
-        if not (math.isfinite(zero.reading.ap50) and math.isfinite(zero.reading.ap5095)):
-            raise RuntimeError(f"Epoch zero could not be read (AP50 {zero.reading.ap50}, AP50:95 {zero.reading.ap5095}): the instrument failed, see the log")
-        return {"loss": zero.loss, "map50": zero.reading.ap50, "map5095": zero.reading.ap5095}, zero.ratio, None
+        return self._finite_baseline(zero.loss, zero.reading, "the model diverges before training"), zero.ratio, None
+
+    def loaded_baseline(self, config: ObjectDetectionConfig, model: Any, data: Any) -> Dict[str, float]:
+        """Return the epoch-0 numbers of the LOADED weights of an ``init`` run: their loss and AP50 and AP50:95 on the selection split, as they are.
+
+        :raises RuntimeError: for a non-finite loss or a reading that failed (NaN), or a loss that was not built yet.
+        :raises ValueError: for a loss that is not the model's (another size, class count or ``reg_max``).
+        """
+        from train.common import detection_run
+
+        # DECISION plan-2026-11-29T183107-d5e5ea4c/D-064
+        # The engine's epoch zero under `init` is `model.evaluate`, which reports the loss only (the AP50 is written by a callback, so the monitor `val_map50` would be
+        # "not a metric the compiled model reports"). The loaded weights are TRAINED, so the reading is the instrument's on the model itself, with nothing calibrated:
+        # `epoch_zero` (the calibrated clone) belongs to an untrained model and would replace the source's BatchNorm statistics. Do NOT answer with
+        # `initial_loss_check` here, do NOT calibrate, and do NOT fall back to the default `evaluate_loaded`.
+        if self._loss is None:
+            raise RuntimeError("loaded_baseline scores the loss compiled for the run; it was asked for before the loss was built")
+        detection_run.check_loss(self._loss, model)
+        loss, reading = detection_run.loaded_zero(model, data, self._loss)
+        return self._finite_baseline(loss, reading, "the loaded weights diverge on this run's data")
+
+    def _finite_baseline(self, loss: float, reading: Any, diverged: str) -> Dict[str, float]:
+        """Return ``{"loss", "map50", "map5095"}`` of one epoch-zero reading, refusing a non-finite loss (``diverged`` says why) or a failed instrument."""
+        if not math.isfinite(loss):
+            raise RuntimeError(f"Initial validation loss is {loss}: {diverged}. {self.initial_loss_hint}")
+        if not (math.isfinite(reading.ap50) and math.isfinite(reading.ap5095)):
+            raise RuntimeError(f"Epoch zero could not be read (AP50 {reading.ap50}, AP50:95 {reading.ap5095}): the instrument failed, see the log")
+        return {"loss": loss, "map50": reading.ap50, "map5095": reading.ap5095}
+
+    def init_identity(self, config: ObjectDetectionConfig, context: AutoContext) -> Dict[str, Any]:
+        """Return the scaling this run's record will hold, for an ``init`` source: the images are in ``[0, 1]`` whatever the request."""
+        # The one family has no `fixed` key (no weight depends on the image size, the channels are the cache's three), so the scaling is all there is to compare.
+        return {"normalize": DETECTION_NORMALIZE}
+
+    def init_overlap(self, source: Any, config: ObjectDetectionConfig, data: Any) -> Dict[str, Any]:
+        """The source's seeded fit images against this run's selection images (the ``split`` of the ``init`` block), counted by image; see the module contract."""
+        import numpy as np
+
+        from train.common import detection_data
+
+        # DECISION plan-2026-11-29T183107-d5e5ea4c/D-065
+        # The source's fit rows are rebuilt with the SOURCE's seed and counts (its config.json) and this run's selection rows with this run's, through the one
+        # `split_rows`, and intersected: the same four keys are the same split (0 overlap by construction), another seed or count is COUNTED, and anything
+        # that cannot be rebuilt (another image directory, a config with no seed, a pool the json cannot hold) is `unknown`, never a refusal. Do NOT rebuild the
+        # source's rows from this run's keys (the two cuts would coincide and a biased selection read 0), and do NOT count test images (val2017 is never trained on).
+        size = int(data.input_shape[0])
+        theirs = source.config.get("data") or {}
+        before = cache_request(SimpleNamespace(root=theirs.get("root"), cache_dir=theirs.get("cache_dir"), max_train_images=theirs.get("max_train_images"),
+                                               select_images=theirs.get("select_images")), size, source.config.get("seed"))
+        ours = cache_request(config.data, size, config.seed)
+        if not isinstance(before["seed"], int) or isinstance(before["seed"], bool):
+            return init_from.split_block("unknown", "the source's config.json records no integer seed, so its fit images cannot be rebuilt")
+        keys = {("seed" if name == "seed" else f"data.{name}"): before[name] for name in ("seed", "root", "max_train_images", "select_images")}
+        if all(before[name] == ours[name] for name in ("seed", "root", "max_train_images", "select_images")):
+            return init_from.same_split("images", keys)
+        if before["root"] != ours["root"]:
+            return init_from.split_block(
+                "unknown", f"the source read the images of {before['root']} and this run reads {ours['root']}; rows are matched within one COCO directory only")
+        meta = detection_data.check_cache(**ours).meta
+        try:
+            fit = detection_data.split_rows(
+                meta["images_in_train_json"], meta["images_in_val_json"], before["seed"], before["max_train_images"], before["select_images"])[0]
+        except detection_data.DetectionDataError as exc:
+            return init_from.split_block("unknown", f"the source's fit images cannot be rebuilt: {exc}")
+        selected = detection_data.split_rows(
+            meta["images_in_train_json"], meta["images_in_val_json"], ours["seed"], ours["max_train_images"], ours["select_images"])[1]
+        return init_from.counted_split("images", keys, int(np.intersect1d(fit, selected).size), data.n_select, 0, data.n_test)
 
     def unjudged_note(self, config: ObjectDetectionConfig) -> str:
         return (
@@ -443,9 +511,16 @@ class ObjectDetectionTrainer(TaskTrainer):
         checkpoint_cfg: CheckpointArgs = config.checkpoint_args
         analysis_cfg: AnalysisArgs = config.analysis_args
         row = margin_row(_variant_of(config), config.epochs)
-        notes = [
+        epoch_zero = (
             f"initial loss {baseline['loss']:.6g} and the epoch-zero AP50 {baseline['map50']:.6f} are the BatchNorm-calibrated clone's (eval over train loss "
-            f"{ratio:.3g}): an untrained detector read in eval mode is saturated, so the live model is never the reference",
+            f"{ratio:.3g}): an untrained detector read in eval mode is saturated, so the live model is never the reference"
+            if config.init is None else
+            f"under `init` the initial loss {baseline['loss']:.6g} and the epoch-zero AP50 {baseline['map50']:.6f} are the loaded weights' own reading on these "
+            "selection images, as they are (trained BatchNorm statistics, nothing calibrated): `epoch_zero` is that reading, so the bar's part 1 is the source's "
+            "AP50 plus the margin, and `loaded_success_value` repeats it"
+        )
+        notes = [
+            epoch_zero,
             *classification_run.RUN_NOTES[:2],
             f"`{WATCH_METRIC}` is the COCO AP at IoU 0.5 of the {data.n_select} selection images, scored at every epoch end through a graph-compiled forward "
             "and the repository's decode (one class per anchor, score floor 0.01, per-class NMS at IoU 0.45); `val_loss` is the loss on the same images",
@@ -560,7 +635,10 @@ class ObjectDetectionTrainer(TaskTrainer):
                 "verdict": verdict.text,
             },
         }
+        # Under `init` the sequence's epoch zero is the loaded weights' reading (`loaded_baseline`), which the bar's epoch-zero term already is: `bar_is_met` does
+        # not add `beats_loaded` (the margin makes part 1 stricter than it), and the summary records the number as `loaded_success_value`.
         return Evaluation(
+            loaded=init_from.loaded_value(config, fit.run_dir, "map50"),
             test_metrics_best=test_best,
             best_load_error=load_error,
             checkpoint_max_diff=max_diff,

@@ -40,6 +40,11 @@ Interface contract
     ``EpochZero(loss, ratio, reading, logit_abs_max)``: the clone's mean loss on the selection split, its eval loss over its train-mode loss on the first
     batch (near 1 for a settled clone), its :class:`Reading` and the largest absolute class logit it emits.
 
+``loaded_zero(model, data, loss) -> (mean loss, Reading)``
+    The epoch-zero numbers of an ``init`` run: ``model`` holds trained weights (and their BatchNorm statistics), so it is read as it is in eval mode,
+    through one compiled forward, with nothing calibrated and nothing updated. There is no ratio: a train-mode pass over a loaded model would move its
+    statistics. :raises NoGroundTruth / ValueError: as :func:`map_of`.
+
 ``prior_statistics(data)`` / ``prior_detector(data)`` / ``empty_detections(data)``
     The per-class ``(mean width, mean height, share)`` of the fit labels (normalized), the :class:`Reading` of a detector that puts that box at the centre of
     every image scored by the class share, and the :class:`Reading` of a model that emits nothing (``0.0`` on every class with ground truth).
@@ -261,17 +266,35 @@ def _loss_and_logits(forward: Callable[[Any], Any], loss: Any, ds: Any, classes:
     return total / count, largest
 
 
+def _read(model: Any, forward: Callable[[Any], Any], data: Any, loss: Any) -> Tuple[Reading, float, float]:
+    """Return ``(reading, mean loss, largest absolute class logit)`` of ``model`` through ``forward`` on the selection split (eval mode, nothing updated)."""
+    reading = map_of(model, data.select_ds, ground_truth_of(data), forward=forward)
+    mean_loss, largest = _loss_and_logits(forward, loss, data.select_ds, int(data.num_classes))
+    return reading, mean_loss, largest
+
+
 def epoch_zero(model: Any, data: Any, loss: Any, n_cal: int = N_CAL) -> EpochZero:
     """Return the :class:`EpochZero` of ``model`` read on its calibrated clone; see the module contract."""
     clone, train_forward = _calibrate(model, data, n_cal)
     forward = compiled_forward(clone)
-    reading = map_of(clone, data.select_ds, ground_truth_of(data), forward=forward)
-    mean_loss, largest = _loss_and_logits(forward, loss, data.select_ds, int(data.num_classes))
+    reading, mean_loss, largest = _read(clone, forward, data, loss)
     images, labels = next(iter(data.select_ds))
     # The ratio of a settled clone is near 1: the eval loss of its statistics over the train-mode loss of the same batch (P1's second bound was at most 2).
     ratio = float(loss(labels, forward(images))) / float(loss(labels, train_forward(images)))
     logger.info(f"epoch zero (the BatchNorm-calibrated clone, {n_cal} passes): loss {mean_loss:.6g}, eval over train {ratio:.3g}, AP50 {reading.ap50:.6f}")
     return EpochZero(mean_loss, ratio, reading, largest)
+
+
+def loaded_zero(model: Any, data: Any, loss: Any) -> Tuple[float, Reading]:
+    """Return ``(mean loss, Reading)`` of ``model`` as it is on the selection split; see the module contract."""
+    # DECISION plan-2026-11-29T183107-d5e5ea4c/D-064
+    # The weights of an `init` run are TRAINED: their BatchNorm statistics are the source's, so the reading is taken on the model itself, in eval mode, and nothing
+    # is calibrated (a calibrated clone would replace a trained statistic by the average of 50 batches and read another model). It must also never put the live
+    # model in train mode (that moves the moving statistics, which is why `epoch_zero` clones), so there is no train-mode reference and no ratio here. Do NOT call
+    # `_calibrate` or `calibrated_clone` from this function, and do NOT read the loss through `model.evaluate` (the instrument and the loss share one forward).
+    reading, mean_loss, largest = _read(model, compiled_forward(model), data, loss)
+    logger.info(f"epoch zero (the loaded weights, as they are): loss {mean_loss:.6g}, AP50 {reading.ap50:.6f}, largest class logit {largest:.3g}")
+    return mean_loss, reading
 
 
 # ---------------------------------------------------------------------

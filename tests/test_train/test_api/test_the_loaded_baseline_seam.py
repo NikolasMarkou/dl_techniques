@@ -35,8 +35,9 @@ from train.api.trainer import TaskTrainer
 from .test_the_validation_stream_seam import shipped_trainers
 
 HINT = "Lower optim_args.lr, or check the data."
-#: The tasks that override ``loaded_baseline`` (class names). The detection task joins in the step that adds it.
-OVERRIDERS = set()
+#: The tasks that override ``loaded_baseline`` (class names). The detection task joined in plan-2026-11-29T183107-d5e5ea4c step 8: its monitor is a mAP
+#: the instrument computes, which ``model.evaluate`` cannot report.
+OVERRIDERS = {"ObjectDetectionTrainer"}
 
 
 class Stub(TaskTrainer):

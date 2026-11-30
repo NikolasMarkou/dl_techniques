@@ -727,6 +727,12 @@ HEAD_KEYS: Dict[str, Tuple[str, ...]] = {
     # "num_embeddings" or the input statistics "for symmetry with pretrain": another codebook size or geometry is refused BEFORE the claim
     # (`fixed`), so a same-task head can never differ, and the statistics change no shape.
     "beit_tokenizer": (),
+    # DECISION plan-2026-11-29T183107-d5e5ea4c/D-065
+    # A detector's head means its CLASS NAMES: column k of the class branches is the score of the k-th name, so a same-task source whose record names others (the same
+    # five outputs in another order, or another count) has its head reset and the source's dropped. The image size is no key: no weight of a convolutional detector
+    # depends on it (682 of 682 copy at another size). Do NOT add "reg_max" or "strides" "for symmetry" (the family builds one geometry and `fixed` would refuse
+    # another), and do NOT drop the row: `head_differs` indexes this table by task for every same-task transfer (a missing row is a KeyError after the claim).
+    "object_detection": ("class_names",),
 }
 
 #: The source record's keys the ``init`` block keeps as its geometry (those its task's record has). The language record's

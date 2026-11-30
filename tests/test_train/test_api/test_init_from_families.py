@@ -71,7 +71,7 @@ TEXT_CLASSIFICATION = "text_classification"
 #: and language rows are.
 TOKENIZER, TOKENIZER_FAMILY = "beit_tokenizer", "vq_vae_rotation"
 DINO_TASK = "dino"
-DETECTION_TASK = "object_detection"
+DETECTION_TASK, DETECTION_FAMILY = "object_detection", "yolo12"
 #: The tasks that take ``init``.
 INIT_TASKS = (CLASSIFICATION, SEGMENTATION, DENOISING, FORECASTING, DEPTH)
 
@@ -82,7 +82,7 @@ VARIANT = {
     "convnext_seg": "cifar10", "bfcnn": "tiny", "bfunet": "tiny", "bfconvunext": "tiny", "convunext_biased": "tiny",
     "scunet": "tiny", "nbeats": "tiny", "prism": "tiny", "tirex": "tiny", "xlstm": "tiny", "ets": "ANN",
     "timestral": "5M", "mdn": "tiny", "depth_anything": "vit_s", "beit": "beit_tiny", "energy_transformer": "et_tiny",
-    BEIT_MIM: "beit_tiny", ET_MIM: "et_tiny", GPT2_LM: "tiny", TOKENIZER_FAMILY: "small", "dino_v1": "tiny",
+    BEIT_MIM: "beit_tiny", ET_MIM: "et_tiny", GPT2_LM: "tiny", TOKENIZER_FAMILY: "small", "dino_v1": "tiny", DETECTION_FAMILY: "n",
 }
 #: The variant of a row a cross-task source seeds, where it is not the census's smallest (a DINO tiny is 12 blocks of 192, and ``vit_pico`` is 6).
 CROSS_TARGET = {"dino_v1": "vit_tiny"}
@@ -97,6 +97,7 @@ SOURCE = {
     LANGUAGE_MODEL: {"seq_len": SEQ_LEN, "vocab": ASCII_VOCAB},
     TOKENIZER: {"image_size": 32, "channels": 3, "patch": 4},
     DINO_TASK: {"image_size": 32, "channels": 3, "patch": 4},
+    DETECTION_TASK: {"image_size": 64, "channels": 3, "classes": 5},
 }
 #: The changes the census makes, one key at a time: the key and its new value.
 CHANGES = {
@@ -113,7 +114,7 @@ HEAD_KEYS = {CLASSIFICATION: ("classes",), SEGMENTATION: ("classes",), DENOISING
 GROWN = {"vit": "vit_tiny", "resnet": "resnet34", "resnet_seg": "resnet34"}
 #: The dataset name a task's builds resolve their recipe for.
 DATASET = {CLASSIFICATION: "cifar10", SEGMENTATION: "folder", DENOISING: "folder", FORECASTING: "builtin",
-           DEPTH: "megadepth", PRETRAIN: "cifar10", LANGUAGE_MODEL: "synthetic", TOKENIZER: "cifar10", DINO_TASK: "cifar10"}
+           DEPTH: "megadepth", PRETRAIN: "cifar10", LANGUAGE_MODEL: "synthetic", TOKENIZER: "cifar10", DINO_TASK: "cifar10", DETECTION_TASK: "coco"}
 #: The tokenizer codebook a ``beit_mim`` source is built with; its decoder head is dropped by the classifier pair.
 VOCAB = 64
 #: A tokenizer the CPU builds in a third of a second: 64 codes of 8 numbers, 16 wide, one residual block (35 weights).
@@ -229,8 +230,9 @@ def test_every_row_declares_a_spec():
     # `vit` row's cross source, at the end of this file).
     assert sum(task_of(family) == DINO_TASK for family in registry.MODELS) == 1
     assert registry.MODELS["dino_v1"].transfer == registry.TransferSpec()
-    # A detection run is an `init` target of its own family (Step 8 wires the engine's epoch zero for it): the row declares the three class branches as its head,
-    # which `test_detection_families.py` measures (66 reset and 616 copied for `n` and `s`).
+    # A detection run is an `init` target of its own family (plan-2026-11-29T183107-d5e5ea4c step 8: the engine's epoch zero is the task's `loaded_baseline`): the
+    # row declares the three class branches as its head, which `test_detection_families.py` measures (66 reset and 616 copied for `n` and `s`) and the section at
+    # the end of this file holds in the production order.
     assert sum(task_of(family) == DETECTION_TASK for family in registry.MODELS) == 1
     assert registry.MODELS["yolo12"].transfer.head == ("detection_head/cls_branch_0", "detection_head/cls_branch_1", "detection_head/cls_branch_2")
 
@@ -243,7 +245,7 @@ def test_a_row_without_a_spec_is_found_and_no_row_carries_a_reason_instead():
 
 def test_the_census_covers_every_row_and_measures_every_declaration():
     families = init_families()
-    assert sorted(set(VARIANT) - {BEIT_MIM, ET_MIM, GPT2_LM, TOKENIZER_FAMILY, "dino_v1"}) == families
+    assert sorted(set(VARIANT) - {BEIT_MIM, ET_MIM, GPT2_LM, TOKENIZER_FAMILY, "dino_v1", DETECTION_FAMILY}) == families
     # 23 rows before plan 5c6cc105 Step 5, which adds the beit and energy_transformer classifiers.
     assert len(families) == 25
     assert sorted(GROWN) == sorted(f for f in families if registry.MODELS[f].transfer.grow)
@@ -779,3 +781,69 @@ def test_production_order_a_dino_student_into_a_vit_of_another_variant_is_refuse
     (got, plan, message), _ = dino_into_vit(archives, variant)
     assert got == "REFUSE", f"a {variant} took a DINO tiny student: {plan}"
     assert OTHER_VARIANT[variant] in message, message
+
+
+# --- the detection row (plan-2026-11-29T183107-d5e5ea4c Step 8, D-014, D-064): its own family only, the three class branches its head ----------------
+
+#: The class-dependent weights of the head, found by their paths and never by the declaration under test.
+DETECTION_HEAD = re.compile(r"^detection_head/cls_branch_[0-2]/")
+DETECTION_BRANCHES = tuple(f"detection_head/cls_branch_{i}" for i in range(3))
+
+
+def detection_pair(archives, **target: Any):
+    """``(loaded source, target)`` of ``yolo12`` in the production order; ``target`` changes the target's geometry (the source is 5 classes at 64 px)."""
+    return loaded_beside(DETECTION_FAMILY, VARIANT[DETECTION_FAMILY], {**SOURCE[DETECTION_TASK], **target}, {}, archives)
+
+
+def detection_head(model: keras.Model) -> List[str]:
+    return sorted(v.path for v in model.weights if DETECTION_HEAD.match(v.path))
+
+
+def test_the_detection_row_takes_its_own_family_only_with_the_three_class_branches_as_its_head():
+    spec = registry.MODELS[DETECTION_FAMILY].transfer
+    assert (spec.fixed, spec.head, dict(spec.sources), spec.pinned) == ((), DETECTION_BRANCHES, {}, ())
+    assert not spec.resample and spec.grow is None and not spec.positional
+
+
+def test_production_order_a_detection_row_copies_every_weight(archives):
+    loaded, target = detection_pair(archives)
+    got, plan, message = verdict(DETECTION_FAMILY, "same, production order", loaded, target, registry.MODELS[DETECTION_FAMILY].transfer)
+    assert got == "PASS" and len(plan.copied) == plan.n_source == plan.n_target == len(target.weights) > 0, message
+    assert not (plan.reset or plan.dropped or plan.grown or plan.resampled)
+
+
+def test_production_order_a_detection_row_at_another_size_copies_every_weight(archives):
+    """No weight of a convolutional detector depends on the image side (the anchors are computed, not stored): a source trained at 64 px seeds a 96 px run."""
+    loaded, target = detection_pair(archives, image_size=96)
+    got, plan, message = verdict(DETECTION_FAMILY, "image_size 64 to 96, production order", loaded, target, registry.MODELS[DETECTION_FAMILY].transfer)
+    assert got == "PASS" and len(plan.copied) == plan.n_source == plan.n_target > 0, message
+    assert not (plan.reset or plan.dropped or plan.grown or plan.resampled)
+
+
+@pytest.mark.parametrize("classes", [3, 80], ids=["five-to-three", "five-to-eighty"])
+def test_production_order_a_detection_class_change_resets_exactly_the_class_branches_and_copies_the_rest(classes, archives):
+    spec = registry.MODELS[DETECTION_FAMILY].transfer
+    loaded, target = detection_pair(archives, classes=classes)
+    got, plan, message = verdict(DETECTION_FAMILY, f"classes 5 to {classes}, production order", loaded, target, spec, head_reset=True)
+    ours, theirs = detection_head(target), detection_head(loaded)
+    assert got == "PASS" and ours and sorted(plan.reset) == ours and sorted(plan.dropped) == theirs, message
+    assert len(plan.copied) == plan.n_target - len(ours) and (len(plan.missing), len(plan.unused), len(plan.resampled), len(plan.grown)) == (0, 0, 0, 0)
+    # The control: with no reset the same pair is refused at the weight level (a changed class width fits no copy), so the head's reset is what lets it pass.
+    refused, _, why = verdict(DETECTION_FAMILY, f"classes 5 to {classes}, no reset", loaded, target, spec, head_reset=False)
+    assert refused == "REFUSE" and "nothing was copied" in why, why
+
+
+def test_production_order_a_detection_declaration_of_the_prediction_layers_alone_is_refused_for_a_class_change(archives):
+    """Past the branch's own width (``cls_c = max(in_channels, min(classes, 100))``: 80 classes is past it, 5 and 3 are not) the class width reaches the whole of
+    ``cls_branch_0`` of ``n``: declaring only the three ``cls_<i>_pred`` layers resets too little, and the engine refuses the rest (D-014), so a narrower
+    declaration is a defect the census catches only at a class count like the real one."""
+    narrow = registry.TransferSpec(head=tuple(f"detection_head/cls_branch_{i}/cls_{i}_pred" for i in range(3)))
+    loaded, target = detection_pair(archives, classes=80)
+    got, _, message = verdict(DETECTION_FAMILY, "classes 5 to 80, predictions only", loaded, target, narrow, head_reset=True)
+    assert got == "REFUSE" and "nothing was copied" in message, message
+
+
+def test_production_order_a_detection_row_of_another_variant_is_refused_at_the_weight_level(archives):
+    loaded, target = loaded_beside(DETECTION_FAMILY, "s", SOURCE[DETECTION_TASK], {}, archives, source_geometry=SOURCE[DETECTION_TASK])
+    got, plan, message = verdict(DETECTION_FAMILY, "variant n to s, production order", loaded, target, registry.MODELS[DETECTION_FAMILY].transfer)
+    assert got == "REFUSE" and "nothing was copied" in message and plan.missing, message

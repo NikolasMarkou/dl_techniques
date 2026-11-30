@@ -10,7 +10,8 @@ would produce, and one real run each way (above the bar, below it) goes through 
   HIGHEST value (the library would read the name as a metric to minimise: the direction is pinned);
 * ``task.json`` is written before ``fit``, the record passes ``record_problems``, ``best_model.keras`` loads in a process that never imports ``train``;
 * there is no ``train_step`` and no ``evaluate`` or ``predict`` call in the task or the run module;
-* every refusal (a recipe-fixed value, a precision, a smoke run, a side off the stride, a variant with no bar row, a cache that does not exist, ``init``) exits 2
+* every refusal (a recipe-fixed value, a precision, a smoke run, a side off the stride, a variant with no bar row, a cache that does not exist, an ``init`` that
+  is no run directory) exits 2
   with ``out`` unclaimed.
 
 The runs train ``yolo12/n`` at 64 px (the smallest side it builds at) on 12 images with the recipe's batch patched to 4 and the bar's rows patched to what a
@@ -255,7 +256,7 @@ REFUSALS = [
     ({"analysis_args.conformal_alpha": 0.1}, "conformal"),
     ({"model_args": {"reg_max": 8}}, "model_args.reg_max"),
     ({"data.cache_dir": "no_such_cache_directory_anywhere"}, "not ready"),
-    ({"init": "somewhere"}, "init"),
+    ({"init": "somewhere"}, "somewhere does not exist"),  # `init` is taken since step 8 (test_detection_init.py); a source that is no run directory is refused
 ]
 
 
