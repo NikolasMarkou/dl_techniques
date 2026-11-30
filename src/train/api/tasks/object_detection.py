@@ -624,8 +624,10 @@ class ObjectDetectionTrainer(TaskTrainer):
             "floor": {"value": row.floor, "class_count_p99": row.class_count_p99, "classes_with_ground_truth": with_truth,
                       "reachable": bool(row.floor <= with_truth), "rule": "ceil_to_5(class_count_p99 + 5)"},
             "best": reached,
+            # `per_class_ap50` (by COCO category id, null for a class with no ground truth) lets a recomputation on another device compare class by class, not only the count (D-093).
             "best_epoch_reread": {"map50": at_best.ap50, "difference": float(abs(at_best.ap50 - reached)),
-                                  "classes_above_zero": self._classes_hit},
+                                  "classes_above_zero": self._classes_hit,
+                                  "per_class_ap50": {str(cat): (float(value) if math.isfinite(value) else None) for cat, value in sorted(at_best.per_class.items())}},
             "selection": selection_block(start, fit.epochs_run, best),
             "bar": {
                 "applied": not config.debug_args.smoke,

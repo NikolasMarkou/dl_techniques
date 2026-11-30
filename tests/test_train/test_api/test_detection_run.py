@@ -260,3 +260,51 @@ def test_a_loss_built_for_another_size_class_count_or_reg_max_is_refused_by_name
     loss = create_yolov12_multitask_loss(tasks=["detection"], num_detection_classes=classes, input_shape=(size, size), reg_max=reg_max)
     with pytest.raises(ValueError, match=named):
         run.check_loss(loss, model)
+
+
+def test_the_loss_and_the_decode_share_their_conventions_a_label_encoded_the_way_the_loss_trains_it_decodes_to_itself(data):
+    """Review pass 2 (S7). Every decode of the gate (the library's, the night checker's numpy copy, ``predict``, the exported layer) shares one set of conventions, and a difference between them and the
+    way the LOSS encodes its targets would pass all of them: the head would learn boxes that nothing reads back. Here the ground truth boxes of the selection images are encoded as the loss trains the
+    head and read back by ``decode_predictions``:
+
+    * the OWN anchors of the detection loss inside ``build_loss`` (``anchors * strides``, built in ``keras.ops`` by its own ``_make_anchors``) equal ``make_anchors_np``'s, and its per-anchor stride equals the decode's;
+    * for anchors inside each box, the target distances are the loss's (anchor minus the corner for left and top, corner minus anchor for right and bottom, over the stride, clipped to
+      ``[0, reg_max - 1.01]``: the formula of ``YOLOv12MultiTaskLoss.call``, repeated here because the loss computes it inside a traced closure that cannot be called alone), split into the two DFL bins
+      with the loss's weights (the head that minimises its cross entropy puts exactly those two probabilities on those two bins);
+    * ``decode_predictions`` on that head returns each box (within 1e-3 px), and so does the loss's own ``_dist_to_bbox``."""
+    from dl_techniques.utils.yolo_decode import decode_predictions, make_anchors_np
+    from train.api.detection_args import REG_MAX, STRIDES
+
+    size, classes = W.TASK_SIZE, len(W.CLASS_NAMES)
+    loss = run.build_loss(classes, size)._internal_losses["detection"]
+    anchors_px = np.asarray(loss.anchors * loss.strides, np.float64)
+    strides_col = np.asarray(loss.strides, np.float64)
+    library_anchors, library_strides = make_anchors_np((size, size), STRIDES)
+    np.testing.assert_allclose(anchors_px, library_anchors, atol=1e-6, err_msg="the loss and the decode do not put their anchors at the same pixels")
+    np.testing.assert_array_equal(strides_col, np.asarray(library_strides, np.float64), err_msg="the loss and the decode do not give an anchor the same stride")
+    checked, boxes_seen = 0, 0
+    for image in W.truth_detections(data):
+        for x1, y1, x2, y2, cls, _ in image:
+            box = np.array([x1, y1, x2, y2], np.float64)
+            inside = np.where((anchors_px[:, 0] > x1) & (anchors_px[:, 0] < x2) & (anchors_px[:, 1] > y1) & (anchors_px[:, 1] < y2))[0]
+            usable = [a for a in inside if max(anchors_px[a, 0] - x1, x2 - anchors_px[a, 0], anchors_px[a, 1] - y1, y2 - anchors_px[a, 1]) / strides_col[a, 0] < REG_MAX - 1.01][:8]
+            boxes_seen += 1
+            for a in usable:
+                ltrb = np.concatenate([anchors_px[a] - box[:2], box[2:] - anchors_px[a]]) / strides_col[a, 0]
+                ltrb = np.clip(ltrb, 0, REG_MAX - 1.01)
+                left = np.floor(ltrb)
+                weight_left, weight_right = left + 1 - ltrb, ltrb - left
+                head = np.full((1, len(anchors_px), 4 * REG_MAX + classes), -30.0, np.float32)
+                head[..., 4 * REG_MAX:] = -20.0
+                for side in range(4):
+                    head[0, a, REG_MAX * side + int(left[side])] = np.log(max(weight_left[side], 1e-30))
+                    if weight_right[side] > 0:
+                        head[0, a, REG_MAX * side + int(left[side]) + 1] = np.log(weight_right[side])
+                head[0, a, 4 * REG_MAX + int(cls)] = 5.0
+                (decoded, _, which), = decode_predictions(head, library_anchors, library_strides, reg_max=REG_MAX, num_classes=classes)
+                assert len(decoded) == 1 and int(which[0]) == int(cls)
+                np.testing.assert_allclose(decoded[0], box, atol=1e-3, err_msg="the decode does not read back the box the loss's own target encoding writes")
+                by_loss = np.asarray(loss._dist_to_bbox(keras.ops.convert_to_tensor((ltrb * strides_col[a, 0])[None], "float32"), keras.ops.convert_to_tensor(anchors_px[a][None], "float32")))[0]
+                np.testing.assert_allclose(by_loss, box, atol=1e-3, err_msg="the loss's own box reading of those distances is not the box")
+                checked += 1
+    assert boxes_seen >= 3 and checked >= boxes_seen, f"the control must meet real boxes: {boxes_seen} boxes, {checked} anchors checked"

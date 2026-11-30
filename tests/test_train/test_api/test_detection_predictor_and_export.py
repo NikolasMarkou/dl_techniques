@@ -17,6 +17,7 @@ every score 1.0 and hide a wrong one), written under ``tmp_path``:
 """
 
 import json
+import logging
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Dict, List
@@ -404,7 +405,7 @@ def test_onnx_is_refused_by_name_with_its_cause_before_a_file_is_written(trained
 
     with pytest.raises(ConfigError, match=r"'onnx' of a model of the 'yolo12' family is refused: .*grouped.*XLA.*onnxruntime") as seen:
         export_to(trained, tmp_path, "onnx")
-    assert "keras, saved_model or tflite" in str(seen.value)
+    assert "choose keras or saved_model, or tflite, which is written only when its own check passes" in str(seen.value), "the alternatives the refusal offers do not say tflite is certain"
     assert sorted(path.name for path in tmp_path.iterdir()) == [], "no .onnx, no record"
     assert list(EXPORT_REFUSALS) == [("yolo12", "onnx")], "one measured cell is refused; the other three are offered"
     assert cli.main(["export", f"model={trained.run}", f"out={tmp_path / 'cli.onnx'}", "format=onnx"]) == 2
@@ -427,6 +428,31 @@ def test_the_refusal_of_onnx_still_has_its_reason_the_file_the_exporter_writes_i
         assert "INVALID_GRAPH" in str(error) or "StatefulPartitionedCall" in str(error), f"refused, but not for the measured cause: {error}"
     else:
         pytest.fail("onnxruntime now LOADS the exported detector: the refusal of onnx has lost its premise; lift EXPORT_REFUSALS, offer the cell and check it")
+
+
+def test_a_tflite_cell_refused_by_its_own_check_is_not_announced_as_written_by_the_note_the_help_or_the_files_left_behind(trained, tmp_path, monkeypatch, caplog):
+    """Review pass 2, S1 and S5 (plan-2026-11-29T183107-d5e5ea4c D-092). The shared export check refuses a ``tflite`` file that differs from the served
+    function by more than its allowance (two smoke models were refused at the rehearsals), and the note ``export`` logs beside every file it DOES write, and the
+    help of the command, said ``tflite`` is always written. A refusal is planted by a negative allowance (no file is within it); the refused world of the
+    rehearsals gave the same exit 2 and the same sentence. After the refusal: the notes of the two files that were written do not say ``tflite`` is written
+    without its check, the help says the condition, no ``.tflite`` and no record exist, and the SavedModel it was converted from is the one thing left (kept
+    by the shared module's own contract, which never deletes: the README says so)."""
+    caplog.set_level(logging.INFO, logger="dl")
+    monkeypatch.setattr(exporting, "TFLITE_CHECK_RTOL", -1.0)
+    export_to(trained, tmp_path, "keras")
+    export_to(trained, tmp_path, "saved_model")
+    with pytest.raises(ConfigError, match=r"tflite file converted .* differs from the Keras model by .*was not written"):
+        export_to(trained, tmp_path, "tflite")
+    notes = [record.getMessage() for record in caplog.records if record.getMessage().startswith("Wrote ")]
+    assert len(notes) == 2, notes
+    for note in notes:
+        assert "tflite are written" not in note and "saved_model and tflite" not in note, note
+        assert "tflite is written only when its own check against the served function passes" in note, note
+    helped = " ".join(cli.EXPORT_NOTES)
+    assert "keras, saved_model and tflite are written" not in helped
+    assert "tflite is written only when its own check against the served function passes" in helped
+    assert sorted(path.name for path in tmp_path.iterdir()) == sorted(
+        ["m.keras", "m.keras.task.json", "m_saved_model", "m_saved_model.task.json", "m.tflite" + TFLITE_SIBLING]), "no .tflite, no record: the SavedModel it came from stays"
 
 
 def test_the_export_note_says_what_the_file_takes_and_gives_and_what_is_left_to_the_caller(trained):

@@ -1373,9 +1373,33 @@ def test_the_readme_says_tflite_is_written_only_when_the_exports_own_check_passe
     assert "**`keras` and `saved_model` are written, `tflite` is written when the export's own check passes, and `onnx` is refused by name**" in text
     assert "`keras`, `saved_model` and `tflite` are written" not in text
     assert "**`tflite` is not unconditional**" in text and "`1e-4 x max(1, the largest value)` (`TFLITE_CHECK_RTOL`)" in text
-    assert "refuses the cell (exit 2, nothing written) with the numbers" in text and "0.175 and 0.227 against 0.000825" in text
+    assert "0.175 and 0.227 against 0.000825" in text
+    # Review pass 2 (S5, D-092): a refused cell writes no `.tflite` and no record, but the SavedModel it was converted from stays (the exporter never deletes), and the README says so
+    assert "refuses the cell (exit 2, nothing written)" not in text
+    assert ("refuses the cell (exit 2, with the numbers; no `.tflite` file and no `task.json` beside it are written, but the SavedModel that the converter read, `<out>.saved_model`, stays beside the requested path, "
+            "because `export` never deletes a file it wrote: a retry is refused until it is moved away)") in text
     assert "recorded measurements of the gate rehearsals, which no test repeats" in text
     assert "the plan required `keras` and `saved_model` and offered `tflite` only if it matches" in text
+
+
+def test_no_text_of_the_source_or_the_documents_says_tflite_is_always_written_of_a_detector():
+    """Review pass 2 (S1, D-092). The first fix made the README say ``tflite`` is written when the export's own check passes, and left three other texts that this plan added saying it is always
+    written: the help of ``export`` (``train.api.cli.EXPORT_NOTES``), the note that ``export`` logs beside every file (``detection_predictor.export_note``, pinned in the test of the refused
+    cell in ``test_detection_predictor_and_export.py``) and the roadmap's status list. The source files are frozen after the gate commit (only the two README documents may change), so a night
+    that refuses ``tflite`` would have logged the old sentence beside the files it did write. The condition has one wording, the same in the help, the note, the roadmap list and the AGENTS bullet."""
+    from train.api import cli, detection_predictor
+
+    wording = "tflite is written only when its own check against the served function passes"
+    assert wording in " ".join(cli.EXPORT_NOTES) and wording in detection_predictor.export_note(
+        {"input_size": (64, 64), "channels": 3, "strides": (8, 16, 32), "class_names": ["a", "b"]})
+    roadmap = " ".join((ROOT / "research" / "roadmap" / "2026_train_scripts.md").read_text().split())
+    assert "`export` (`keras` and `saved_model`; `tflite` when the export's own check against the served function passes; `onnx` is refused by name with its cause)" in roadmap
+    assert "`export` (`keras`, `saved_model` and `tflite`; `onnx` is refused by name with its cause)" not in roadmap
+    agents = " ".join(AGENTS.read_text().split())
+    assert "`export` offers `keras` and `saved_model` and, when the export's own check against the served function passes, `tflite`, at the trained size only, and refuses `onnx` by name" in agents
+    for path in sorted((ROOT / "src" / "train").rglob("*.py")):
+        if "detection" in path.name or path.name == "cli.py":
+            assert "saved_model and tflite are written" not in path.read_text(), path
 
 
 def test_the_readme_states_the_measured_cold_build_and_not_the_probes_projection_as_the_build_time():
@@ -1388,6 +1412,9 @@ def test_the_readme_states_the_measured_cold_build_and_not_the_probes_projection
     assert "the probe projected a cold build of the 25,500 images from the rotating disk at 45.3 images per second, 9.4 minutes, from 2,000 images" in text
     assert "The two real cold builds (seeds 42 and 43) took 719 s and 699 s, 35.4 and 36.5 images per second, about 12 minutes each, so they ran 28 and 24 percent longer than the projection" in text
     assert "at the measured 35 to 36 images per second" in text
+    # Review pass 2 (S10): the comment above the rate in the source said "27 percent slower", the README and this test say 28 and 24 percent longer: one derivation, three places
+    source = " ".join((ROOT / "src" / "train" / "common" / "detection_data.py").read_text().replace("#:", " ").replace("#", " ").split())
+    assert "27 percent" not in source and "the builds ran 28 and 24 percent longer" in source
 
 
 def test_the_readme_does_not_say_the_bar_compares_like_with_like_in_the_calibration_images_and_names_the_measured_difference():
@@ -1412,6 +1439,20 @@ def test_the_readme_says_what_the_loaded_epoch_zero_reads_under_a_class_change_a
     assert "read class logits up to 4.0 with its eval loss 1.007 times its train-mode loss and an AP50 of 0.0052 on the 5 classes" in text
     assert "a fresh uncalibrated model read 3.9e8 and 5.0e6 (the calibration bounds are 30 and 2.0)" in text
     assert "(recorded measurements of the review probe of this phase, which no test repeats)" in text
+    # Review pass 2 (S9): the sentence says WHICH case was measured (one weakly trained 128 px source) and that a class change out of a 320 px run was read by no probe
+    assert "That does not saturate it" not in text
+    assert "That did not saturate it in the one case measured, which is a 128 px source with 10 classes and an AP50 of 0.03" in text
+    assert "No probe read a class change out of a trained 320 px run, and the gate has no class-change arm" in text
+
+
+def test_the_readme_says_the_decodes_share_their_conventions_and_names_the_test_that_ties_them_to_the_loss():
+    """Review pass 2 (S7): the night's independent numpy decode shares the library decode's conventions (box format, DFL, strides, anchor offset), so an encoding mismatch inside the loss would
+    pass every decode. The README says so and names what ties the conventions to the loss: a test that exists, and the recorded label probe on the real cache."""
+    text = detection_section()
+    assert "**The decodes share their conventions.**" in text and "does not show that those are the conventions the loss trains the head with" in text
+    name = "test_the_loss_and_the_decode_share_their_conventions_a_label_encoded_the_way_the_loss_trains_it_decodes_to_itself"
+    assert f"`{name}`" in text and f"def {name}(" in defined_tests()
+    assert "AP50 1.000000 as detections, and the same labels with x and y swapped 0.0347" in text
 
 
 def test_the_detection_section_states_the_init_counts_the_transfer_makes(world):

@@ -389,18 +389,59 @@ def test_the_summary_holds_both_parts_of_the_bar_and_the_numbers_behind_them(pas
     assert abs(summary["best_epoch_reread"]["map50"] - summary["success_value"]) < 1e-3, "the best weights read again are the epoch the CSV logged"
 
 
-def test_part_two_counts_the_classes_above_zero_of_the_best_weights_read_again_and_not_the_classes_with_ground_truth(world, passing):
-    """Review pass 1 (R1). ``judge`` is tested on typed numbers and ``classes_above_zero`` as a function, but nothing tested that the NUMBER the task hands to ``judge`` is that count: a
+def partial_forward_of(data):
+    """``forward_for(model, training=False)``: the instrument's forward of a model that detects the ground truth of only the FIRST k classes with boxes in the selection split, k from 1 to one
+    fewer than the classes with boxes, chosen by a digest of the model's weights (so each epoch's weights read their own k and the best epoch's reread, by the same function, reads the same one).
+    Training-mode forwards (the calibration) stay the real ones."""
+    import hashlib
+
+    real = detection_run.compiled_forward
+    truth = W.truth_detections(data)
+    present = sorted({int(d[4]) for image in truth for d in image})
+    size, classes = data.input_shape[0], len(W.CLASS_NAMES)
+    assert len(present) >= 3, "the fixture needs classes to tell the counts apart"
+
+    def forward_for(model, training=False):
+        if training:
+            return real(model, training=True)
+        digest = int(hashlib.sha256(b"".join(np.ascontiguousarray(w).tobytes() for w in model.get_weights())).hexdigest(), 16)
+        kept = set(present[: 1 + digest % (len(present) - 1)])
+        return W.StubForward(data, [W.encode_detections([d for d in image if int(d[4]) in kept], size, classes) for image in truth])
+
+    return forward_for
+
+
+@pytest.fixture(scope="module")
+def partial(world, registered):
+    """A run whose instrument reads :func:`partial_forward_of` (some classes detected, not all, not none), through the real sequence, with the bar cleared by construction."""
+    forward_for = partial_forward_of(W.built_data(world.coco, world.cache))
+    with pytest.MonkeyPatch.context() as patch:
+        W.patch_the_recipe(patch, margin=-1.0, floor=0)
+        patch.setattr(detection_run, "compiled_forward", forward_for)
+        out = world.root / "partial"
+        result, seen = run_with(world, out, patch)
+    return SimpleNamespace(result=result, out=out, forward_for=forward_for, summary=json.loads((out / "results_summary.json").read_text()))
+
+
+def test_part_two_counts_the_classes_above_zero_of_the_best_weights_read_again_and_not_the_classes_with_ground_truth(world, partial):
+    """Review pass 1 (R1) and pass 2 (S6). ``judge`` is tested on typed numbers and ``classes_above_zero`` as a function, but nothing tested that the NUMBER the task hands to ``judge`` is that count: a
     refactor that passed ``classes_with_ground_truth`` (or the count at another epoch) shipped green (3 tests passed under that mutant, whose summary read 5 classes above 0 at an AP50
-    of 0.0) and let a collapsed detector clear part 2. Here the best weights the run saved are read AGAIN, in this process, by the instrument, and the count of part 2 and of
-    ``best_epoch_reread`` must be that count; the fixture must also tell the two counts apart (a run whose classes are all above 0 could not catch the mutant)."""
+    of 0.0) and let a collapsed detector clear part 2. The first fix read the best weights again but on a run whose weights hit 0 classes, so a count of 0 from anywhere (a constant, the count at
+    epoch zero) passed too (mutant M0 survived 4 of 4 tests). Here the run's instrument detects SOME classes (``partial_forward_of``: at least one, not all, a different number for different
+    weights), the best weights the run saved are read AGAIN in this process by the instrument, and the count of part 2 and of ``best_epoch_reread`` must be that count, which must lie strictly
+    between 0 and the classes with ground truth (so neither a count that is too low nor one that is too high can pass)."""
     data = W.built_data(world.coco, world.cache)
-    again = detection_run.map_of(keras.models.load_model(passing.out / "best_model.keras"), data.select_ds, detection_run.ground_truth_of(data))
+    loaded = keras.models.load_model(partial.out / "best_model.keras")
+    again = detection_run.map_of(loaded, data.select_ds, detection_run.ground_truth_of(data), forward=partial.forward_for(loaded))
     hit, with_truth = detection_run.classes_above_zero(again.per_class), detection_run.classes_with_ground_truth(again.per_class)
-    assert hit < with_truth == passing.summary["floor"]["classes_with_ground_truth"], f"the fixture cannot tell the count of classes above 0 ({hit}) from the classes with ground truth ({with_truth})"
-    part2 = passing.summary["bar"]["part2"]
+    assert 1 <= hit < with_truth == partial.summary["floor"]["classes_with_ground_truth"], f"the fixture cannot tell the counts apart: {hit} classes above 0 of {with_truth} with ground truth"
+    part2 = partial.summary["bar"]["part2"]
     assert part2["classes_above_zero"] == hit, f"part 2 counted {part2['classes_above_zero']} classes, the best weights read again hit {hit}"
-    assert passing.summary["best_epoch_reread"]["classes_above_zero"] == hit
+    assert partial.summary["best_epoch_reread"]["classes_above_zero"] == hit
+    # Review pass 2 (S2, D-093): the summary also holds the AP50 of each class, so the night can compare class by class with its recomputation on the CPU.
+    stored = partial.summary["best_epoch_reread"]["per_class_ap50"]
+    assert stored == {str(cat): (float(value) if math.isfinite(value) else None) for cat, value in sorted(again.per_class.items())}
+    assert sum(1 for value in stored.values() if value is not None and value > 0.0) == hit
 
 
 def test_epoch_zero_is_the_calibrated_clones_and_its_numbers_are_in_the_sidecar_and_the_summary(passing):

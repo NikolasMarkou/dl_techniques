@@ -67,8 +67,8 @@ OUTPUT_NOTE = (
 #: XLA function that tf2onnx leaves as a ``StatefulPartitionedCall`` node.
 ONNX_CAUSE = (
     "Keras 3.8 lowers every grouped Conv2D (the stem and every class branch of YOLOv12 have one) to an XLA-compiled function that tf2onnx cannot convert, so the "
-    "exporter writes a file and reports success that onnxruntime then refuses to load (INVALID_GRAPH); choose keras, saved_model or tflite "
-    "(test_the_refusal_of_onnx_still_has_its_reason says when this stops being true)"
+    "exporter writes a file and reports success that onnxruntime then refuses to load (INVALID_GRAPH); choose keras or saved_model, or tflite, which is written "
+    "only when its own check passes (test_the_refusal_of_onnx_still_has_its_reason says when this stops being true)"
 )
 
 # DECISION plan-2026-11-29T183107-d5e5ea4c/D-062
@@ -266,6 +266,8 @@ def export_note(record: Mapping[str, Any]) -> str:
         f"nothing else (no mean, no std); it returns (batch, {anchors}, {4 + classes}): for each of the {anchors} anchors the box x1, y1, x2, y2 normalized to "
         f"[0, 1] of the image side (not clipped; multiply by the original width and height, and clip) and the {classes} class scores, sigmoid, in the order of "
         "class_names. It is NOT a list of detections: non-maximum suppression (per class, at the iou of the decode in this file) and the score threshold are "
-        "yours. keras, saved_model and tflite are written; onnx is refused (" + ONNX_CAUSE.split(";")[0] + "). The .keras file names ServedDecode, a class of the "
+        "yours. keras and saved_model are written; tflite is written only when its own check against the served function passes (a refused cell writes "
+        "no .tflite and no record and leaves the SavedModel it was converted from beside it); onnx is refused (" + ONNX_CAUSE.split(";")[0] + "). The .keras "
+        "file names ServedDecode, a class of the "
         "train package (the wheel does not ship it), so it loads only where train is importable"
     )

@@ -410,9 +410,10 @@ EXPORT_NOTES = (
     "included; the batch is free), with pixels scaled to [0, 1] and nothing else. It returns (batch, anchors, 4 + classes): per anchor the box x1, y1, x2, y2",
     "normalized to [0, 1] of the image side (not clipped) and one sigmoid score per class name in that file. It is NOT a list of detections: the score",
     "threshold, non-maximum suppression (decode in that file), the clip and the multiply by the picture's own width and height are the caller's (predict does",
-    "them). keras, saved_model and tflite are written, each equal to Keras on the check batch (tflite: built-in operators); onnx is refused with the reason (Keras",
-    "3.8 lowers every grouped convolution to an XLA function that tf2onnx cannot convert, so the file would not load). The .keras file names ServedDecode, a",
-    "class of the train package, so it loads only where train is importable.",
+    "them). keras and saved_model are written, each equal to Keras on the check batch; tflite is written only when its own check against the served",
+    "function passes (built-in operators; a refused cell exits 2, writes no .tflite and no record, and leaves the SavedModel it was converted from beside",
+    "it); onnx is refused with the reason (Keras 3.8 lowers every grouped convolution to an XLA function that tf2onnx cannot convert, so the file would not",
+    "load). The .keras file names ServedDecode, a class of the train package, so it loads only where train is importable.",
 )
 PREDICT_OPTIONS = (
     Option("model", "a run directory (its best_model.keras) or a .keras file beside its task.json"),

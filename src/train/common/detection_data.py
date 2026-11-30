@@ -386,7 +386,7 @@ def _read_json(path: str) -> Dict[str, Any]:
 
 
 #: Images per second of the slower of the two real cold builds of this task's cache from the rotating disk (719.47 s and 698.95 s for the 25,500 images of the default request: 35.4 and 36.5; the
-#: data probe's 45.3 was a projection from 2,000 images and the builds ran 27 percent slower).
+#: data probe's 45.3 was a projection from 2,000 images and the builds ran 28 and 24 percent longer).
 _COLD_BUILD_IMAGES_PER_SECOND = 35.4
 
 
