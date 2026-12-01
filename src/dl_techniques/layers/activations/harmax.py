@@ -28,7 +28,7 @@ from typing import Any, Dict, Optional
 # local imports
 # ---------------------------------------------------------------------
 
-from .common import axis_is_in_range
+from .common import axis_is_in_range, require_finite, widened_dtype
 from dl_techniques.utils.keras_registration import register_dl_technique
 
 # ---------------------------------------------------------------------
@@ -114,13 +114,8 @@ class HarMax(keras.layers.Layer):
         super().__init__(**kwargs)
         if isinstance(axis, bool) or not isinstance(axis, int):
             raise ValueError(f"axis must be an integer, got {type(axis).__name__}")
-        n = float(n)
-        if n <= 0:
-            raise ValueError(f"n must be positive, got {n}")
-        if epsilon <= 0:
-            raise ValueError(f"epsilon must be positive, got {epsilon}")
-        self.n = n
-        self.epsilon = float(epsilon)
+        self.n = require_finite("n", n, positive=True)
+        self.epsilon = require_finite("epsilon", epsilon, positive=True)
         self.axis = axis
 
     def call(
@@ -149,9 +144,17 @@ class HarMax(keras.layers.Layer):
                 f"{ndim} (shape {tuple(inputs.shape)}); axis must be in "
                 f"[{-ndim}, {ndim - 1}]"
             )
-        clipped = keras.ops.maximum(inputs, self.epsilon)
+        # float16 / bfloat16 run in float32: the default epsilon (1e-8) is
+        # below the smallest float16 subnormal, so it rounds to 0.0 there,
+        # log(0) is -inf and the softmax of +inf is NaN. Measured under
+        # mixed_float16: an all-NaN row for distances [0, 1, 2].
+        input_dtype = getattr(inputs.dtype, "name", None) or str(inputs.dtype)
+        x = keras.ops.cast(inputs, widened_dtype(inputs.dtype))
+        clipped = keras.ops.maximum(x, self.epsilon)
         logits = -self.n * keras.ops.log(clipped)
-        return keras.ops.softmax(logits, axis=self.axis)
+        return keras.ops.cast(
+            keras.ops.softmax(logits, axis=self.axis), input_dtype
+        )
 
     def compute_output_shape(
             self,

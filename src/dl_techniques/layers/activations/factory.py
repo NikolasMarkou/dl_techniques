@@ -25,6 +25,8 @@ Unknown parameters are rejected, never ignored. Every failure inside
 activation type, the class, and the keys you passed.
 """
 
+import copy
+
 import keras
 from typing import Dict, Any, Literal, Optional
 
@@ -32,6 +34,7 @@ from typing import Dict, Any, Literal, Optional
 # local imports
 # ---------------------------------------------------------------------
 
+from dl_techniques.layers.activations.common import require_finite
 from dl_techniques.utils.logger import logger
 
 # DECISION plan-2026-08-27T103353-60745fe0/D-011
@@ -467,18 +470,25 @@ def get_activation_info() -> Dict[str, Dict[str, Any]]:
     Each entry carries ``description``, ``required_params``,
     ``optional_params`` and ``use_case``.
 
-    Treat the result as read-only. The copy is one level deep, so the nested
-    ``optional_params`` dict is the same object the registry holds. Measured:
-    after ``get_activation_info()['relu_k']['optional_params']['k'] = 99``,
-    ``ACTIVATION_REGISTRY['relu_k']['optional_params']['k']`` is 99 and the
-    factory builds ``ReLUK(k=99)``.
+    The result is a deep copy: mutating a nested ``optional_params`` or
+    ``required_params`` leaves ``ACTIVATION_REGISTRY`` alone. (A one-level
+    copy used to share them, and after
+    ``get_activation_info()['relu_k']['optional_params']['k'] = 99`` the
+    factory built ``ReLUK(k=99)``.) The ``class`` entry is the registered
+    class itself, not a copy of it.
 
     :return: One entry per activation type, keyed by type name.
     :rtype: Dict[str, Dict[str, Any]]
     """
-    return {
-        act_type: info.copy() for act_type, info in ACTIVATION_REGISTRY.items()
-    }
+    return copy.deepcopy(ACTIVATION_REGISTRY)
+
+
+# Types whose ``axis`` is a plain integer. ``differentiable_step`` also takes
+# ``None`` and raises ``TypeError``, so it has its own branch above.
+_INT_AXIS_TYPES = frozenset({
+    'harmax', 'monotonicity', 'scalable_softmax', 'sigsoftmax', 'sparsemax',
+    'squash', 'thresh_max',
+})
 
 
 def validate_activation_config(activation_type: str, **kwargs: Any) -> None:
@@ -487,12 +497,18 @@ def validate_activation_config(activation_type: str, **kwargs: Any) -> None:
 
     Two checks run for every type: the key is in ``ACTIVATION_REGISTRY``, and
     every name in that entry's ``required_params`` is present in ``kwargs``.
-    After that, eleven types get a hand-written value check
+    After that, fourteen types get a hand-written value check
     (``adaptive_softmax``, ``differentiable_step``, ``golu``, ``harmax``,
     ``hierarchical_routing``, ``monotonicity``, ``relu``, ``relu_k``,
-    ``routing_probabilities``, ``saturated_mish``, ``thresh_max``), and the
-    three expanded activations get their initializer / regularizer /
-    constraint strings resolved to catch typos. Every other type passes
+    ``routing_probabilities``, ``saturated_mish``, ``scalable_softmax``,
+    ``soft_value_range``, ``squash``, ``thresh_max``), and the three expanded
+    activations get their initializer / regularizer / constraint strings
+    resolved to catch typos. ``axis`` is checked as a non-bool ``int`` for
+    ``harmax``, ``monotonicity``, ``scalable_softmax``, ``sigsoftmax``,
+    ``sparsemax``, ``squash`` and ``thresh_max``. Every float goes through
+    ``common.require_finite``, so ``nan``, ``inf``, ``bool`` and non-numbers
+    are rejected with a ``ValueError`` rather than slipping through a
+    comparison or raising a raw ``TypeError``. Every other type passes
     through on the two generic checks alone.
 
     Returns ``None`` on success; it raises or it says nothing.
@@ -506,8 +522,9 @@ def validate_activation_config(activation_type: str, **kwargs: Any) -> None:
     :param kwargs: Parameters to validate against that key.
     :raises ValueError: If ``activation_type`` is not a registry key, a
         required parameter is missing, or a value is out of range.
-    :raises TypeError: If a parameter has the wrong type (``axis`` for
-        ``differentiable_step``, ``max_value`` for ``relu``).
+    :raises TypeError: If ``axis`` for ``differentiable_step`` or
+        ``max_value`` for ``relu`` has the wrong type (a ``bool`` counts as
+        the wrong type).
     """
     if activation_type not in ACTIVATION_REGISTRY:
         available_types = sorted(list(ACTIVATION_REGISTRY.keys()))
@@ -525,46 +542,44 @@ def validate_activation_config(activation_type: str, **kwargs: Any) -> None:
                 f"type '{activation_type}'."
             )
 
-    # Specific parameter logic validation
+    # Specific parameter logic validation. Every number goes through
+    # `require_finite`, which rejects bool, non-numbers, nan and inf: a plain
+    # `<= 0` comparison is False for nan and for inf, and raises a raw
+    # TypeError for a string.
     if activation_type == 'adaptive_softmax':
-        min_temp = kwargs.get('min_temp', 0.1)
-        max_temp = kwargs.get('max_temp', 1.0)
-        entropy_threshold = kwargs.get('entropy_threshold', 0.5)
-        if min_temp <= 0.0:
-            raise ValueError(f"min_temp must be positive, got {min_temp}")
-        if max_temp <= 0.0:
-            raise ValueError(f"max_temp must be positive, got {max_temp}")
+        min_temp = require_finite('min_temp', kwargs.get('min_temp', 0.1), positive=True)
+        max_temp = require_finite('max_temp', kwargs.get('max_temp', 1.0), positive=True)
+        require_finite(
+            'entropy_threshold', kwargs.get('entropy_threshold', 0.5),
+            non_negative=True
+        )
         if min_temp > max_temp:
             raise ValueError(
                 f"min_temp ({min_temp}) must be <= max_temp ({max_temp})"
             )
-        if entropy_threshold < 0.0:
-            raise ValueError(
-                f"entropy_threshold must be non-negative, got {entropy_threshold}"
-            )
+        eps = kwargs.get('eps')
+        if eps is not None and not 0.0 < require_finite('eps', eps) < 0.5:
+            raise ValueError(f"eps must be in (0, 0.5), got {eps}")
+        coeffs = kwargs.get('polynomial_coeffs')
+        if coeffs is not None and len(coeffs) == 0:
+            raise ValueError("polynomial_coeffs must not be empty")
 
     elif activation_type == 'differentiable_step':
         axis = kwargs.get('axis', -1)
-        if axis is not None and not isinstance(axis, int):
+        if axis is not None and (isinstance(axis, bool) or not isinstance(axis, int)):
             raise TypeError(f"axis must be int or None, got {type(axis)}")
 
     elif activation_type == 'golu':
         for param in ['alpha', 'beta', 'gamma']:
-            val = kwargs.get(param, 1.0)
-            if val <= 0.0:
-                raise ValueError(f"{param} must be positive, got {val}")
+            require_finite(param, kwargs.get(param, 1.0), positive=True)
 
     elif activation_type == 'harmax':
-        n = kwargs.get('n', 1.0)
-        if n <= 0:
-            raise ValueError(f"n must be positive, got {n}")
-        epsilon = kwargs.get('epsilon', 1e-8)
-        if epsilon <= 0:
-            raise ValueError(f"epsilon must be positive, got {epsilon}")
+        require_finite('n', kwargs.get('n', 1.0), positive=True)
+        require_finite('epsilon', kwargs.get('epsilon', 1e-8), positive=True)
 
     elif activation_type == 'hierarchical_routing':
         output_dim = kwargs.get('output_dim')
-        if not isinstance(output_dim, int) or output_dim <= 1:
+        if isinstance(output_dim, bool) or not isinstance(output_dim, int) or output_dim <= 1:
             raise ValueError(
                 f"output_dim must be an integer > 1, got {output_dim}"
             )
@@ -587,46 +602,101 @@ def validate_activation_config(activation_type: str, **kwargs: Any) -> None:
                 )
             if len(kwargs["value_range"]) != 2:
                 raise ValueError("value_range must be a tuple of (min, max)")
+            lo = require_finite('value_range[0]', kwargs["value_range"][0])
+            hi = require_finite('value_range[1]', kwargs["value_range"][1])
+            if lo >= hi:
+                raise ValueError(
+                    f"value_range must be (min, max) with min < max, got "
+                    f"{tuple(kwargs['value_range'])}"
+                )
+        min_spacing = kwargs.get('min_spacing')
+        max_spacing = kwargs.get('max_spacing')
+        if min_spacing is not None:
+            min_spacing = require_finite('min_spacing', min_spacing, non_negative=True)
+        if max_spacing is not None:
+            max_spacing = require_finite('max_spacing', max_spacing, positive=True)
+        if min_spacing is not None and max_spacing is not None and min_spacing > max_spacing:
+            raise ValueError(
+                f"min_spacing ({min_spacing}) cannot exceed max_spacing ({max_spacing})"
+            )
+        require_finite('epsilon', kwargs.get('epsilon', 1e-7), positive=True)
 
     elif activation_type == 'relu':
         max_val = kwargs.get('max_value')
-        if max_val is not None and not isinstance(max_val, (int, float)):
+        if max_val is not None and (
+                isinstance(max_val, bool) or not isinstance(max_val, (int, float))
+        ):
             raise TypeError("max_value must be a number or None")
 
     elif activation_type == 'relu_k':
         k = kwargs.get('k', 3)
-        if not isinstance(k, int) or k <= 0:
+        if isinstance(k, bool) or not isinstance(k, int) or k <= 0:
             raise ValueError(f"k must be a positive integer, got {k}")
 
     elif activation_type == 'routing_probabilities':
         output_dim = kwargs.get('output_dim')
         if output_dim is not None:
-            if not isinstance(output_dim, int) or output_dim <= 1:
+            if isinstance(output_dim, bool) or not isinstance(output_dim, int) or output_dim <= 1:
                 raise ValueError(
                     f"output_dim must be integer > 1, got {output_dim}"
                 )
 
     elif activation_type == 'saturated_mish':
-        alpha = kwargs.get('alpha', 3.0)
-        beta = kwargs.get('beta', 0.5)
-        if alpha <= 0.0 or beta <= 0.0:
-            raise ValueError("alpha and beta must be positive")
+        require_finite('alpha', kwargs.get('alpha', 3.0), positive=True)
+        require_finite('beta', kwargs.get('beta', 0.5), positive=True)
 
-    elif activation_type == 'soft_value_range':
-        min_value = kwargs.get('min_value')
-        max_value = kwargs.get('max_value')
-        sharpness = kwargs.get('sharpness', 50.0)
-        if sharpness <= 0.0:
-            raise ValueError(f"sharpness must be positive, got {sharpness}")
-        if max_value is not None and max_value < min_value:
+    elif activation_type == 'scalable_softmax':
+        require_finite('min_length', kwargs.get('min_length', 1.0), positive=True)
+        for param in ('use_bias', 'trainable_scale'):
+            if param in kwargs and not isinstance(kwargs[param], bool):
+                raise ValueError(
+                    f"{param} must be a bool, got {type(kwargs[param]).__name__}"
+                )
+        head_axis = kwargs.get('head_axis')
+        if head_axis is not None and (
+                isinstance(head_axis, bool) or not isinstance(head_axis, int)
+        ):
             raise ValueError(
-                f"max_value ({max_value}) must be >= min_value ({min_value})"
+                f"head_axis must be an int or None, got {type(head_axis).__name__}"
             )
 
+    elif activation_type == 'soft_value_range':
+        min_value = require_finite('min_value', kwargs.get('min_value'))
+        max_value = kwargs.get('max_value')
+        require_finite('sharpness', kwargs.get('sharpness', 50.0), positive=True)
+        if max_value is not None:
+            max_value = require_finite('max_value', max_value)
+            if max_value < min_value:
+                raise ValueError(
+                    f"max_value ({max_value}) must be >= min_value ({min_value})"
+                )
+
+    elif activation_type == 'squash':
+        epsilon = kwargs.get('epsilon')
+        if epsilon is not None:
+            require_finite('epsilon', epsilon, positive=True)
+
     elif activation_type == 'thresh_max':
-        slope = kwargs.get('slope', 10.0)
-        if slope <= 0:
-            raise ValueError(f"slope must be positive, got {slope}")
+        slope = require_finite('slope', kwargs.get('slope', 10.0), positive=True)
+        require_finite('epsilon', kwargs.get('epsilon', 1e-12), positive=True)
+        if (
+                kwargs.get('trainable_slope', False)
+                and kwargs.get('slope_constraint') is None
+                and not 1.0 <= slope <= 50.0
+        ):
+            raise ValueError(
+                f"slope must lie in [1.0, 50.0] when trainable_slope=True with "
+                f"the default constraint, got {slope}"
+            )
+
+    # Every type that normalises or orders along an axis takes an int, never
+    # a bool (isinstance(True, int) is true, and True would pass as axis 1).
+    if activation_type in _INT_AXIS_TYPES and 'axis' in kwargs:
+        axis = kwargs['axis']
+        if isinstance(axis, bool) or not isinstance(axis, int):
+            raise ValueError(
+                f"axis must be an integer, got {type(axis).__name__}"
+            )
 
     # Validate generic object params for expanded activations
     if activation_type in ['xatlu', 'xgelu', 'xsilu']:
@@ -840,9 +910,11 @@ def resolve_activation_layer(
     caller can write ``'mish'`` or ``'sigmoid'`` without knowing which side
     of the line it falls on.
 
-    ``kwargs`` are dropped on the Keras fallback path. Measured:
-    ``resolve_activation_layer('sigmoid')`` returns an ``Activation`` layer;
-    ``resolve_activation_layer('mish')`` returns a ``Mish`` layer.
+    ``kwargs`` cannot reach ``keras.layers.Activation``, so on the Keras
+    fallback path they are dropped, and a warning naming them is logged.
+    Measured: ``resolve_activation_layer('sigmoid')`` returns an
+    ``Activation`` layer; ``resolve_activation_layer('mish')`` returns a
+    ``Mish`` layer.
 
     :param activation_type: Either a key in ``ACTIVATION_REGISTRY`` or any
         string ``keras.activations.get`` accepts.
@@ -859,6 +931,12 @@ def resolve_activation_layer(
     """
     if activation_type in ACTIVATION_REGISTRY:
         return create_activation_layer(activation_type, name=name, **kwargs)
+    if kwargs:
+        logger.warning(
+            f"resolve_activation_layer('{activation_type}'): not a registry "
+            f"key, so it builds keras.layers.Activation, which takes no "
+            f"parameters. Ignoring {sorted(kwargs)}."
+        )
     return keras.layers.Activation(activation_type, name=name)
 
 

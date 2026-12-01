@@ -33,6 +33,7 @@ from typing import Optional, Tuple, List, Dict, Any
 # local imports
 # ---------------------------------------------------------------------
 
+from dl_techniques.layers.activations.common import require_finite, widened_dtype
 from dl_techniques.utils.logger import logger
 from dl_techniques.utils.keras_registration import register_dl_technique
 
@@ -154,18 +155,20 @@ class AdaptiveTemperatureSoftmax(keras.layers.Layer):
     :type entropy_threshold: float
     :param eps: Clamp used twice: probabilities are clipped to
         ``[eps, 1-eps]`` before the log, and ``T`` is floored at ``eps``
-        before the division. ``None`` means 1e-7.
+        before the division. ``None`` means 1e-7. Must be positive and below
+        0.5.
     :type eps: Optional[float]
     :param polynomial_coeffs: Coefficients of ``f``, highest degree first.
-        Any length works. ``None`` means the 5 default coefficients above,
-        and so does ``[]`` -- the constructor uses ``or``, so an empty list
-        is falsy and silently becomes the defaults. If you want a constant
-        temperature, pass a one-element list.
+        Any non-zero length works. ``None`` means the 5 default coefficients
+        above. An empty list is rejected rather than silently replaced by the
+        defaults; if you want a constant temperature, pass a one-element list.
     :type polynomial_coeffs: Optional[List[float]]
     :param kwargs: Additional keyword arguments for the Layer base class.
 
-    :raises ValueError: If ``min_temp <= 0``, ``max_temp <= 0``,
-        ``min_temp > max_temp``, or ``entropy_threshold < 0``. Raised from
+    :raises ValueError: If ``min_temp`` or ``max_temp`` is not a positive
+        finite number, ``min_temp > max_temp``, ``entropy_threshold`` is not
+        a non-negative finite number, ``eps`` is not in ``(0, 0.5)``, or
+        ``polynomial_coeffs`` is empty or non-finite. Raised from
         ``__init__``. ``build`` raises ``ValueError`` separately for a rank-1
         input or an undefined last dimension.
     """
@@ -190,35 +193,50 @@ class AdaptiveTemperatureSoftmax(keras.layers.Layer):
         :param entropy_threshold: Below or at this entropy the mapping is
             bypassed. Must be non-negative.
         :type entropy_threshold: float
-        :param eps: Numerical clamp. ``None`` means 1e-7.
+        :param eps: Numerical clamp, in ``(0, 0.5)``. ``None`` means 1e-7.
         :type eps: Optional[float]
         :param polynomial_coeffs: Coefficients highest degree first. ``None``
-            or ``[]`` means the defaults.
+            means the defaults; ``[]`` is rejected.
         :type polynomial_coeffs: Optional[List[float]]
         :param kwargs: Additional keyword arguments for the Layer base class.
-        :raises ValueError: If ``min_temp <= 0``, ``max_temp <= 0``,
-            ``min_temp > max_temp``, or ``entropy_threshold < 0``.
+        :raises ValueError: If any argument is outside the ranges listed on
+            the class.
         """
         super().__init__(**kwargs)
 
-        if min_temp <= 0.0:
-            raise ValueError(f"min_temp must be positive, got {min_temp}")
-        if max_temp <= 0.0:
-            raise ValueError(f"max_temp must be positive, got {max_temp}")
+        min_temp = require_finite("min_temp", min_temp, positive=True)
+        max_temp = require_finite("max_temp", max_temp, positive=True)
         if min_temp > max_temp:
             raise ValueError(f"min_temp ({min_temp}) must be <= max_temp ({max_temp})")
-        if entropy_threshold < 0.0:
-            raise ValueError(f"entropy_threshold must be non-negative, got {entropy_threshold}")
+        entropy_threshold = require_finite(
+            "entropy_threshold", entropy_threshold, non_negative=True
+        )
+        if eps is None:
+            eps = 1e-7
+        eps = require_finite("eps", eps, positive=True)
+        if eps >= 0.5:
+            # The probability clip is [eps, 1 - eps]; at eps >= 0.5 the lower
+            # bound passes the upper one and the clip is meaningless.
+            raise ValueError(f"eps must be below 0.5, got {eps}")
+        if polynomial_coeffs is None:
+            polynomial_coeffs = [-1.791, 4.917, -2.3, 0.481, -0.037]
+        else:
+            if len(polynomial_coeffs) == 0:
+                raise ValueError(
+                    "polynomial_coeffs must not be empty; pass None for the "
+                    "defaults, or a one-element list for a constant temperature"
+                )
+            polynomial_coeffs = [
+                require_finite("polynomial_coeffs entry", c)
+                for c in polynomial_coeffs
+            ]
 
         self.min_temp = min_temp
         self.max_temp = max_temp
         self.entropy_threshold = entropy_threshold
-        self.eps = eps if eps is not None else 1e-7
-
-        # Ordered highest degree first: [x^4, x^3, x^2, x^1, x^0]. `or` means
-        # an empty list falls back to these defaults too, not to a zero
-        # polynomial.
-        self.polynomial_coeffs = polynomial_coeffs or [-1.791, 4.917, -2.3, 0.481, -0.037]
+        self.eps = eps
+        # Ordered highest degree first: [x^4, x^3, x^2, x^1, x^0].
+        self.polynomial_coeffs = polynomial_coeffs
 
         logger.info(
             f"Initialized AdaptiveTemperatureSoftmax: min_temp={min_temp}, "
@@ -265,9 +283,9 @@ class AdaptiveTemperatureSoftmax(keras.layers.Layer):
         ``(...((a_n x + a_{n-1}) x + a_{n-2}) x + ... + a_1) x + a_0``, which
         needs ``n`` multiplies and no ``power`` op.
 
-        The empty-``coeffs`` branch is dead when called through ``__init__``:
-        ``polynomial_coeffs or [defaults]`` never stores an empty list. It is
-        kept because this method takes ``coeffs`` as an argument.
+        The empty-``coeffs`` branch is dead when called through ``__init__``,
+        which rejects an empty list. It is kept because this method takes
+        ``coeffs`` as an argument.
 
         :param coeffs: Coefficients, highest degree first.
         :type coeffs: List[float]
@@ -385,6 +403,12 @@ class AdaptiveTemperatureSoftmax(keras.layers.Layer):
                 f"got shape {inputs.shape}"
             )
 
+        # float16 / bfloat16 run in float32: the temperature divides the logits
+        # by as little as min_temp (10x at the default), which overflows
+        # float16 past |logit| = 6550, and the 1 - eps clip is 1.0 there.
+        input_dtype = getattr(inputs.dtype, "name", None) or str(inputs.dtype)
+        inputs = keras.ops.cast(inputs, widened_dtype(inputs.dtype))
+
         initial_probs = keras.ops.nn.softmax(inputs, axis=-1)
 
         entropy = self._compute_entropy(initial_probs)
@@ -398,7 +422,7 @@ class AdaptiveTemperatureSoftmax(keras.layers.Layer):
 
         output_probs = keras.ops.nn.softmax(scaled_logits, axis=-1)
 
-        return output_probs
+        return keras.ops.cast(output_probs, input_dtype)
 
     def compute_output_shape(
             self,
@@ -410,7 +434,14 @@ class AdaptiveTemperatureSoftmax(keras.layers.Layer):
         :type input_shape: Tuple[Optional[int], ...]
         :return: The same shape tuple, unchanged.
         :rtype: Tuple[Optional[int], ...]
+        :raises ValueError: If ``input_shape`` has fewer than 2 dimensions,
+            the same contract :meth:`build` and :meth:`call` enforce.
         """
+        if len(input_shape) < 2:
+            raise ValueError(
+                f"AdaptiveTemperatureSoftmax expects at least 2D input, "
+                f"got shape {input_shape}"
+            )
         return input_shape
 
     def get_config(

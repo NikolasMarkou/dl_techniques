@@ -83,7 +83,7 @@ class ReLUK(keras.layers.Layer):
     :param kwargs: Arguments for the Layer base class (``name``, ``dtype``,
         ``trainable``, and so on).
 
-    :raises TypeError: If ``k`` is not an ``int``.
+    :raises TypeError: If ``k`` is not an ``int`` (a ``bool`` is rejected too).
     :raises ValueError: If ``k`` is an ``int`` but not positive.
     """
 
@@ -97,12 +97,12 @@ class ReLUK(keras.layers.Layer):
         :param k: Power exponent. Must be a positive integer. Default is 3.
         :type k: int
         :param kwargs: Arguments for the Layer base class.
-        :raises TypeError: If ``k`` is not an ``int``.
+        :raises TypeError: If ``k`` is not an ``int`` (a ``bool`` is rejected too).
         :raises ValueError: If ``k`` is an ``int`` but not positive.
         """
         super().__init__(**kwargs)
 
-        if not isinstance(k, int):
+        if isinstance(k, bool) or not isinstance(k, int):
             raise TypeError(f"k must be an integer, got type {type(k).__name__}")
         if k <= 0:
             raise ValueError(f"k must be a positive integer, got {k}")

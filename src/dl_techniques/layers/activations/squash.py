@@ -37,6 +37,9 @@ from typing import Optional, Tuple, Dict, Any
 # local imports
 # ---------------------------------------------------------------------
 
+from dl_techniques.layers.activations.common import (
+    axis_is_in_range, require_finite, widened_dtype
+)
 from dl_techniques.utils.logger import logger
 from dl_techniques.utils.keras_registration import register_dl_technique
 
@@ -92,8 +95,10 @@ class SquashLayer(keras.layers.Layer):
     :param kwargs: Additional keyword arguments passed to the Layer base class,
         such as ``name``, ``dtype``, ``trainable``, etc.
 
-    :raises ValueError: If ``axis`` is not an ``int``, or if ``epsilon`` is
-        given and is not positive.
+    :raises ValueError: If ``axis`` is not an ``int`` (a ``bool`` is
+        rejected), or if ``epsilon`` is given and is not a positive finite
+        number. ``call`` and ``compute_output_shape`` raise it too when
+        ``axis`` is out of range for the input rank.
 
     Note:
         The epsilon sits inside the square root, as ``sqrt(s + epsilon)``, not
@@ -127,10 +132,10 @@ class SquashLayer(keras.layers.Layer):
         """
         super().__init__(**kwargs)
 
-        if not isinstance(axis, int):
+        if isinstance(axis, bool) or not isinstance(axis, int):
             raise ValueError(f"axis must be an integer, got {type(axis).__name__}")
-        if epsilon is not None and epsilon <= 0:
-            raise ValueError(f"epsilon must be positive, got {epsilon}")
+        if epsilon is not None:
+            epsilon = require_finite("epsilon", epsilon, positive=True)
 
         self.axis = axis
         # Resolve None to a number here rather than at call time, so
@@ -157,6 +162,20 @@ class SquashLayer(keras.layers.Layer):
             ``self.axis`` have length in [0, 1).
         :rtype: keras.KerasTensor
         """
+        ndim = len(inputs.shape)
+        if not axis_is_in_range(self.axis, ndim):
+            raise ValueError(
+                f"axis={self.axis} is out of range for an input of rank "
+                f"{ndim} (shape {tuple(inputs.shape)}); axis must be in "
+                f"[{-ndim}, {ndim - 1}]"
+            )
+
+        # float16 / bfloat16 run in float32: squaring overflows float16 once
+        # a component reaches 256 (256**2 > 65504), and inf / inf is NaN.
+        # Measured under mixed_float16: [300, 0] came back all NaN.
+        input_dtype = getattr(inputs.dtype, "name", None) or str(inputs.dtype)
+        inputs = keras.ops.cast(inputs, widened_dtype(inputs.dtype))
+
         # Squared L2 norm. keepdims=True keeps the reduced axis at size 1,
         # which is what lets scale and safe_norm broadcast back over inputs.
         squared_norm = keras.ops.sum(
@@ -174,7 +193,7 @@ class SquashLayer(keras.layers.Layer):
 
         unit_vector = inputs / safe_norm
 
-        return scale * unit_vector
+        return keras.ops.cast(scale * unit_vector, input_dtype)
 
     def compute_output_shape(
             self,
@@ -186,7 +205,16 @@ class SquashLayer(keras.layers.Layer):
         :type input_shape: Tuple[Optional[int], ...]
         :return: The same shape tuple, unchanged.
         :rtype: Tuple[Optional[int], ...]
+        :raises ValueError: If ``axis`` is out of range for the rank of
+            ``input_shape``, the same predicate :meth:`call` enforces.
         """
+        ndim = len(input_shape)
+        if not axis_is_in_range(self.axis, ndim):
+            raise ValueError(
+                f"axis={self.axis} is out of range for an input of rank "
+                f"{ndim} (shape {tuple(input_shape)}); axis must be in "
+                f"[{-ndim}, {ndim - 1}]"
+            )
         return input_shape
 
     def get_config(self) -> Dict[str, Any]:

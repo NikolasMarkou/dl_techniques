@@ -68,6 +68,7 @@ from typing import Any, Dict
 # local imports
 # ---------------------------------------------------------------------
 
+from dl_techniques.layers.activations.common import require_finite, widened_dtype
 from dl_techniques.utils.keras_registration import register_dl_technique
 
 # ---------------------------------------------------------------------
@@ -175,35 +176,52 @@ class GoLU(keras.layers.Layer):
         :param gamma: Growth rate of the gate.
         :type gamma: float
         :param kwargs: Additional arguments for the ``Layer`` base class.
+        :raises ValueError: If ``alpha``, ``beta`` or ``gamma`` is not a
+            positive finite number (a ``bool`` is rejected too).
         """
         super().__init__(**kwargs)
 
-        # get_config() reads these back, so all three must be stored.
-        self.alpha = alpha
-        self.beta = beta
-        self.gamma = gamma
+        # get_config() reads these back, so all three must be stored. The
+        # stated (0, alpha) gate range, and the factory's own check, both need
+        # positive finite values; nan and inf pass every `<= 0` comparison.
+        self.alpha = require_finite("alpha", alpha, positive=True)
+        self.beta = require_finite("beta", beta, positive=True)
+        self.gamma = require_finite("gamma", gamma, positive=True)
 
     def call(self, inputs: keras.KerasTensor) -> keras.KerasTensor:
         """
         Apply ``x * alpha * exp(-beta * exp(-gamma * x))`` element-wise.
 
-        The double exponential is evaluated as written. The inner
-        ``exp(-gamma * x)`` grows as ``x`` goes negative, and the outer
-        exponential of that large number underflows to 0.0 long before the
-        inner one overflows: in float32 the inner term is still finite
-        (5.1847055e+21) at ``x = -50`` and only reaches ``inf`` below about
-        ``x = -88.723``. Either way the gate is 0.0, never ``NaN``. Measured:
-        ``GoLU(-50.0)`` and ``GoLU(-100.0)`` both return ``-0.0``.
+        The exponent of the inner term is capped before it is exponentiated.
+        Uncapped, ``exp(-gamma * x)`` overflows to ``inf`` once ``x`` is below
+        about ``-88.7`` in float32, and although the forward value is a clean
+        0.0 the backward pass multiplies the gate's zero derivative by the
+        ``inf`` derivative of the inner term, which is ``NaN``. Measured on the
+        uncapped form: ``grad(GoLU)(-100.0)`` is ``nan``. The cap is where
+        ``min`` stops passing gradient, so both factors are finite and the
+        gradient is ``0.0``. At the cap, ``exp(-beta * exp(cap))`` is 0.0 for
+        any ``beta`` above about 1e-30, so the forward value is unchanged.
+
+        ``float16`` and ``bfloat16`` inputs run in float32 and are cast back,
+        because ``exp`` overflows in float16 at an argument of about 11.
 
         :param inputs: Input tensor of any shape.
         :type inputs: keras.KerasTensor
         :return: Tensor of the same shape as ``inputs``.
         :rtype: keras.KerasTensor
         """
+        input_dtype = getattr(inputs.dtype, "name", None) or str(inputs.dtype)
+        work_dtype = widened_dtype(inputs.dtype)
+        x = keras.ops.cast(inputs, work_dtype)
+
+        # exp(80) = 5.5e34 is finite in float32; float64 has room up to ~709.
+        cap = 600.0 if work_dtype == "float64" else 80.0
+        inner_exponent = keras.ops.minimum(-self.gamma * x, cap)
+
         gompertz_gate = self.alpha * keras.ops.exp(
-            -self.beta * keras.ops.exp(-self.gamma * inputs)
+            -self.beta * keras.ops.exp(inner_exponent)
         )
-        return inputs * gompertz_gate
+        return keras.ops.cast(x * gompertz_gate, input_dtype)
 
     def compute_output_shape(self, input_shape: tuple) -> tuple:
         """

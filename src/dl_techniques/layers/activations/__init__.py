@@ -1,8 +1,9 @@
 """
 Public surface of ``dl_techniques.layers.activations``.
 
-Re-exports every activation layer in the package, the eight serializable
-activation functions, and the six factory helpers. Import from here rather
+Re-exports every activation layer in the package, the eleven activation
+functions (ten registered, plus the plain ``resolve_activation`` helper), and
+the six factory helpers. Import from here rather
 than from the individual modules::
 
     from dl_techniques.layers.activations import GoLU, create_activation_layer
@@ -13,7 +14,8 @@ Three groups, matching the sections of ``__all__`` below:
   or from a config dict. ``ActivationType`` is the ``Literal`` alias listing
   every valid key.
 - **Activation functions** (``exact_activations.py``, ``gelu_tanh.py``,
-  ``scalable_softmax.py``, ``sigsoftmax.py``, ``soft_value_range.py``).
+  ``scalable_softmax.py``, ``sigsoftmax.py``, ``soft_value_range.py``,
+  ``mish.py``, ``thresh_max.py``).
   Plain callables, registered with Keras so they survive a ``.keras``
   round-trip. Everything else exported here is a Layer.
 - **Layer classes**. One entry per activation module.
@@ -25,7 +27,7 @@ which extends ``keras.activations.get`` with the tanh-GELU spellings.
 callable and rejects Layer instances, is **not** exported and must be
 imported as ``from .common import resolve_activation``.
 
-``__all__`` is a contract: 40 names. Every name in it must also appear in an
+``__all__`` is a contract: 43 names. Every name in it must also appear in an
 import above, or ``from ... import *`` raises ``AttributeError`` on that
 name. Add the import and the ``__all__`` entry in the same change.
 """
@@ -52,7 +54,7 @@ from .golu import GoLU
 from .hard_sigmoid import HardSigmoid
 from .hard_swish import HardSwish
 from .harmax import HarMax
-from .mish import Mish, SaturatedMish
+from .mish import Mish, SaturatedMish, mish, saturated_mish
 from .monotonicity_layer import MonotonicityLayer
 from .relu_k import ReLUK
 from .routing_probabilities import RoutingProbabilitiesLayer
@@ -61,7 +63,7 @@ from .sigsoftmax import log_sigsoftmax, sigsoftmax, SigSoftmax
 from .soft_value_range import soft_value_range, SoftValueRange
 from .sparsemax import Sparsemax
 from .squash import SquashLayer
-from .thresh_max import ThreshMax
+from .thresh_max import ThreshMax, thresh_max
 from .probability_output import ProbabilityOutput
 
 __all__ = [
@@ -78,10 +80,13 @@ __all__ = [
     "exact_leaky_relu",
     "gelu_tanh",
     "log_sigsoftmax",
+    "mish",
     "resolve_activation",
+    "saturated_mish",
     "scalable_softmax",
     "sigsoftmax",
     "soft_value_range",
+    "thresh_max",
 
     # Layer Classes
     "AdaptiveTemperatureSoftmax",

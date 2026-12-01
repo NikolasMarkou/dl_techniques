@@ -134,9 +134,10 @@ class ProbabilityOutput(keras.layers.Layer):
     Four behaviours to know before you rely on them, all measured:
 
     - **``mask`` reaches the softmax and ssmax strategies only.** For every
-      other type ``call`` drops it silently -- no warning, no error.
-      Measured: a ``sparsemax`` instance returns bit-identical output with
-      and without a mask.
+      other type ``call`` raises ``ValueError`` when a mask is passed. It used
+      to drop the mask silently, and a ``sparsemax`` instance returned
+      bit-identical output with and without one, which hides a padded or
+      causal head that is not actually masked.
     - **``ssmax`` counts ``n`` from the mask, and only from the mask.** With
       ``mask`` the scale is ``log`` of the number of kept positions per row.
       Without it, ``n`` is the size of the axis, padding included. The
@@ -161,9 +162,12 @@ class ProbabilityOutput(keras.layers.Layer):
     :type type_config: Optional[Dict[str, Any]]
     :param kwargs: Additional keyword arguments for the Layer base class.
 
-    :raises ValueError: If ``probability_type`` is not one of the thirteen keys,
-        or if it is ``"hierarchical"`` / ``"hierarchical_routing"`` and
-        ``type_config`` has no ``"output_dim"``.
+    :raises ValueError: If ``probability_type`` is not a string or not one of
+        the thirteen keys, if it is ``"hierarchical"`` /
+        ``"hierarchical_routing"`` and ``type_config`` has no ``"output_dim"``,
+        or if it is ``"softmax"`` and ``type_config`` holds a key other than
+        ``axis`` and ``dtype``. ``call`` raises it too when a ``mask`` reaches
+        a strategy that cannot use one.
 
     :ivar strategy_layer: The delegate, created in ``__init__``.
     :vartype strategy_layer: keras.layers.Layer
@@ -205,13 +209,21 @@ class ProbabilityOutput(keras.layers.Layer):
         :type type_config: Optional[Dict[str, Any]]
         :param kwargs: Additional keyword arguments for the Layer base class.
 
-        :raises ValueError: If ``probability_type`` is not one of the thirteen
-            accepted keys, or if a hierarchical type is asked for without
-            ``"output_dim"`` in ``type_config``. Note that ``routing`` is
-            **not** checked for ``output_dim``.
+        :raises ValueError: If ``probability_type`` is not a string or not
+            one of the thirteen accepted keys, if a hierarchical type is
+            asked for without ``"output_dim"`` in ``type_config``, or if
+            ``softmax`` is given a ``type_config`` key other than ``axis``
+            and ``dtype``. Note that ``routing`` is **not** checked for
+            ``output_dim``.
         """
         super().__init__(**kwargs)
 
+        if not isinstance(probability_type, str):
+            raise ValueError(
+                f"probability_type must be a string, got "
+                f"{type(probability_type).__name__}. Supported types: "
+                f"{list(self._SUPPORTED_TYPES)}"
+            )
         self._probability_type = probability_type.lower()
         self._type_config = type_config if type_config is not None else {}
 
@@ -236,8 +248,8 @@ class ProbabilityOutput(keras.layers.Layer):
         Every branch forwards ``self._type_config`` verbatim, so an unknown
         key raises from the strategy's own constructor, not from here, and
         adds this layer's dtype policy unless the config names a ``dtype``.
-        The ``softmax`` branch is the exception: it reads only ``axis`` and
-        the dtype and ignores the rest.
+        The ``softmax`` branch checks the keys itself: it accepts only
+        ``axis`` and ``dtype`` and raises ``ValueError`` on any other.
 
         :return: The strategy layer.
         :rtype: keras.layers.Layer
@@ -252,6 +264,12 @@ class ProbabilityOutput(keras.layers.Layer):
         config = {"dtype": self.dtype_policy, **self._type_config}
 
         if self._probability_type == "softmax":
+            unknown = sorted(set(self._type_config) - {"axis", "dtype"})
+            if unknown:
+                raise ValueError(
+                    f"type_config for 'softmax' accepts only 'axis' and "
+                    f"'dtype', got unsupported key(s) {unknown}"
+                )
             axis = self._type_config.get("axis", -1)
             return keras.layers.Softmax(axis=axis, name="softmax", dtype=config["dtype"])
 
@@ -318,15 +336,24 @@ class ProbabilityOutput(keras.layers.Layer):
         :type training: Optional[bool]
         :param mask: Mask tensor, ``True`` / 1 for a kept position. Forwarded
             to ``softmax`` and ``ssmax`` only; for ``ssmax`` it also defines
-            ``n``. For any other strategy it is **dropped without a
-            warning** -- measured, a ``sparsemax`` instance returns identical
-            values with and without it.
+            ``n``. Any other strategy cannot use it, so passing one raises.
         :type mask: Optional[keras.KerasTensor]
         :return: Probabilities summing to 1 over the strategy's axis. Same
             shape as ``inputs``, except for the routing strategies, which
             return ``output_dim`` on the last axis.
         :rtype: keras.KerasTensor
+        :raises ValueError: If ``mask`` is given for a strategy other than
+            ``softmax`` and ``ssmax``.
         """
+        if mask is not None and self._probability_type not in (
+                "softmax", "ssmax", "scalable_softmax"
+        ):
+            raise ValueError(
+                f"probability_type '{self._probability_type}' cannot apply a "
+                f"mask, and would silently ignore it. Mask the logits before "
+                f"this layer, or use 'softmax' or 'ssmax'."
+            )
+
         if self._probability_type == "softmax":
             return self.strategy_layer(inputs, mask=mask)
 

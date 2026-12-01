@@ -116,6 +116,14 @@ def scalable_softmax(
     if bias is not None:
         multiplier = multiplier + keras.ops.cast(bias, reduction_dtype)
 
+    if keep is not None:
+        # Zero the masked logits BEFORE the multiply. Upstream causal masking
+        # often leaves -inf there, and the backward pass of `x * multiplier`
+        # computes d(multiplier) = sum(grad * x): a zero grad times -inf is
+        # NaN, which poisoned the gradient of `scale` and `bias`. Measured
+        # with logits [1, 2, -inf, -inf] and a mask: both gradients were nan.
+        x = keras.ops.where(keep, x, keras.ops.zeros_like(x))
+
     scaled = x * multiplier
 
     if keep is not None:

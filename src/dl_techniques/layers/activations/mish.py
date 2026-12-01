@@ -36,6 +36,7 @@ from typing import Any, Dict, Optional, Tuple
 # local imports
 # ---------------------------------------------------------------------
 
+from dl_techniques.layers.activations.common import require_finite
 from dl_techniques.utils.keras_registration import register_dl_technique
 
 # ---------------------------------------------------------------------
@@ -43,6 +44,7 @@ from dl_techniques.utils.keras_registration import register_dl_technique
 # ---------------------------------------------------------------------
 
 
+@register_dl_technique("dl_techniques.layers.activations.mish")
 def mish(inputs: keras.KerasTensor) -> keras.KerasTensor:
     """Compute Mish: ``f(x) = x * tanh(softplus(x))``.
 
@@ -61,11 +63,27 @@ def mish(inputs: keras.KerasTensor) -> keras.KerasTensor:
     return inputs * tanh_softplus
 
 
+def _mish_at(alpha: float) -> float:
+    """Return ``mish(alpha)`` as a Python float, computed in float64.
+
+    ``logaddexp(0, alpha)`` is ``softplus(alpha)`` without forming
+    ``exp(alpha)``, which overflowed (with a NumPy ``RuntimeWarning``) for
+    ``alpha`` above 709.78.
+
+    :param alpha: Point to evaluate Mish at.
+    :type alpha: float
+    :return: ``alpha * tanh(softplus(alpha))``.
+    :rtype: float
+    """
+    return float(alpha * np.tanh(np.logaddexp(0.0, np.float64(alpha))))
+
+
+@register_dl_technique("dl_techniques.layers.activations.mish")
 def saturated_mish(
         inputs: keras.KerasTensor,
         alpha: float = 3.0,
         beta: float = 0.5,
-        mish_at_alpha: float = 1.0
+        mish_at_alpha: Optional[float] = None
 ) -> keras.KerasTensor:
     """Blend Mish toward a constant above a threshold.
 
@@ -74,12 +92,10 @@ def saturated_mish(
     0 and the result is nearly plain Mish. Above it the blend goes to 1 and
     the result settles at ``mish_at_alpha``.
 
-    Pass ``mish_at_alpha=mish(alpha)`` if you want the two regions to meet
-    smoothly. The default of 1.0 does **not** do that: with the other
-    defaults, ``mish(3.0) = 2.986535``, so calling this function with only
-    ``inputs`` saturates toward 1.0 while :class:`SaturatedMish` saturates
-    toward 2.986535. The two are different functions. The layer computes the
-    right value for you; the bare function does not.
+    ``mish_at_alpha`` defaults to ``mish(alpha)``, so the two regions meet
+    smoothly and this function and :class:`SaturatedMish` are the same
+    function at the same ``alpha`` and ``beta``. (It used to default to
+    1.0, which saturated toward 1.0 instead of ``mish(3.0) = 2.986535``.)
 
     :param inputs: Input tensor of any shape.
     :type inputs: keras.KerasTensor
@@ -88,12 +104,15 @@ def saturated_mish(
     :param beta: Transition width. Smaller means a sharper handover.
     :type beta: float
     :param mish_at_alpha: The value the output settles at for large inputs.
-        Meant to be ``mish(alpha)``, precomputed so it is not recomputed per
-        call.
-    :type mish_at_alpha: float
+        ``None`` means ``mish(alpha)``, computed in float64. Pass it
+        precomputed to avoid recomputing the constant per call.
+    :type mish_at_alpha: Optional[float]
     :return: Tensor of the same shape as ``inputs``.
     :rtype: keras.KerasTensor
     """
+    if mish_at_alpha is None:
+        mish_at_alpha = _mish_at(alpha)
+
     tmp_mish = mish(inputs)
 
     blend_factor = keras.ops.sigmoid((inputs - alpha) / beta)
@@ -258,7 +277,8 @@ class SaturatedMish(keras.layers.Layer):
     :param kwargs: Additional keyword arguments passed to the Layer base class,
         such as ``name``, ``dtype``, ``trainable``, etc.
 
-    :raises ValueError: If ``alpha`` or ``beta`` is not greater than 0.
+    :raises ValueError: If ``alpha`` or ``beta`` is not a positive finite
+        number (``nan``, ``inf`` and ``bool`` are rejected).
 
     Note:
         The output overshoots its own plateau before settling. Measured at the
@@ -287,17 +307,13 @@ class SaturatedMish(keras.layers.Layer):
         :param beta: Transition width. Must be greater than 0.
         :type beta: float
         :param kwargs: Additional keyword arguments for the Layer base class.
-        :raises ValueError: If ``alpha`` or ``beta`` is not greater than 0.
+        :raises ValueError: If ``alpha`` or ``beta`` is not a positive finite
+        number (``nan``, ``inf`` and ``bool`` are rejected).
         """
         super().__init__(**kwargs)
 
-        if alpha <= 0.0:
-            raise ValueError(f"alpha must be greater than 0, got {alpha}")
-        if beta <= 0.0:
-            raise ValueError(f"beta must be greater than 0, got {beta}")
-
-        self.alpha = float(alpha)
-        self.beta = float(beta)
+        self.alpha = require_finite("alpha", alpha, positive=True)
+        self.beta = require_finite("beta", beta, positive=True)
 
         # DECISION plan-2026-10-14T062616-81938e81/D-218
         # mish(alpha) is a constant, so compute it once here rather than per
@@ -306,9 +322,7 @@ class SaturatedMish(keras.layers.Layer):
         # value and a float64 layer the exact one. Do NOT go back to numpy
         # float32 here: that saturated a float64 layer toward a float32
         # number (output off by 6.7e-8 at the defaults). See decisions.md.
-        self.mish_at_alpha = float(
-            self.alpha * np.tanh(np.log1p(np.exp(np.float64(self.alpha))))
-        )
+        self.mish_at_alpha = _mish_at(self.alpha)
 
     def call(
             self,

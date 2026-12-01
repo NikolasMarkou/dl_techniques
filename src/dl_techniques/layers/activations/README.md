@@ -31,7 +31,7 @@ The factory rejects any keyword the key does not declare, checks values (for exa
 
 ## Files
 
-- `__init__.py` - public surface. `__all__` has 40 names: 6 factory names, 8 functions, 26 layer classes.
+- `__init__.py` - public surface. `__all__` has 43 names: 6 factory names, 11 functions, 26 layer classes.
 - `factory.py` - `ACTIVATION_REGISTRY` (26 keys), `ActivationType`, `create_activation_layer`, `resolve_activation_layer`, `create_activation_from_config`, `validate_activation_config`, `get_activation_info`.
 - `common.py` - `activation_spec`, `resolve_activation`, `serialize_activation` (a layer's `activation` argument), and `axis_is_in_range`, `normalize_axis`.
 - `exact_activations.py` - `exact_gelu`, `exact_leaky_relu`, `ExactLeakyReLU`, the `EXACT_ACTIVATIONS` table, `substitute_exact`, `exact_name`.
@@ -40,7 +40,7 @@ The factory rejects any keyword the key does not declare, checks values (for exa
 - `golu.py` - `GoLU`, Gompertz gate `alpha * exp(-beta * exp(-gamma * x))`.
 - `mish.py` - `Mish`, `SaturatedMish`, plus functions `mish` and `saturated_mish`.
 - `hard_sigmoid.py`, `hard_swish.py` - `HardSigmoid`, `HardSwish` (MobileNetV3 style, built on ReLU6).
-- `basis_function.py` - `BasisFunction`, `x / (1 + exp(-x))` (the Swish branch of PowerMLP).
+- `basis_function.py` - `BasisFunction`, `x / (1 + exp(-x))` computed as `x * sigmoid(x)` (the Swish branch of PowerMLP).
 - `relu_k.py` - `ReLUK`, `max(0, x)^k`.
 - `differentiable_step.py` - `DifferentiableStep`, learnable `0.5 * (tanh(slope * (x - shift)) + 1)`.
 - `squash.py` - `SquashLayer`, capsule-network vector squashing.
@@ -132,10 +132,10 @@ Registry keys: `adaptive_softmax`, `basis_function`, `differentiable_step`, `elu
 - **`'relu'` builds `keras.layers.ReLU`**, not a class from this package. `'gelu'` and `'silu'` build the `GELU` and `SiLU` layers from `expanded_activations.py`.
 - **`'routing_probabilities'` and `'hierarchical_routing'` build the same class.** The first defaults to `mode='deterministic'` (cosine basis, no trainable weights), the second to `mode='trainable'` and requires `output_dim`.
 - **`ProbabilityOutput` is not a factory key.** Import it directly. Its `mask` argument reaches only the `softmax` strategy.
-- **`AdaptiveTemperatureSoftmax` is not monotonic in entropy** at its default polynomial, jumps at `entropy_threshold`, and needs at least 10 classes to reach `min_temp`. Passing `polynomial_coeffs=[]` silently gives the defaults.
+- **`AdaptiveTemperatureSoftmax` is not monotonic in entropy** at its default polynomial, jumps at `entropy_threshold`, and needs at least 10 classes to reach `min_temp`. Passing `polynomial_coeffs=[]` raises; `None` gives the defaults.
 - **`ThreshMax` suppresses, it does not zero.** Use `Sparsemax` for exact zeros. `slope` is ignored for the initial weight value if you pass a non-default `slope_initializer`.
 - **`DifferentiableStep` and `ThreshMax` use a negative L2 coefficient on purpose** (`L2_custom(-1e-3)` and `L2_custom(-1e-4)`) so the slope drifts steeper. Slope is clipped to `[1, 10]` and `[1, 50]` respectively. Do not flip the sign.
-- **`SaturatedMish` overshoots** its plateau (max about 3.1277 at the defaults) and the bare `saturated_mish` function defaults `mish_at_alpha=1.0`, which does not match the layer.
+- **`SaturatedMish` overshoots** its plateau (max about 3.1277 at the defaults) and the bare `saturated_mish` function defaults `mish_at_alpha=None`, meaning `mish(alpha)`, so it matches the layer.
 - **`MonotonicityLayer` methods differ in which arguments they honor.** `sigmoid` and `normalized_softmax` require `value_range`; `exponential` with `clip_inputs=False` warns and can overflow; prefer `cumulative_exp`.
 - **`RoutingProbabilitiesLayer` under float16** returns float32 on purpose, because leaf masses underflow in float16. Deterministic mode needs `input_dim >= num_decisions` and warns below `2 * num_decisions`.
 - Backend-agnostic: all math uses `keras.ops`. Tested on the TensorFlow backend (TensorFlow 2.18, Keras 3.8).

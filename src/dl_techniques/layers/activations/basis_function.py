@@ -38,11 +38,11 @@ from dl_techniques.utils.keras_registration import register_dl_technique
 
 @register_dl_technique("dl_techniques.layers.activations.basis_function")
 class BasisFunction(keras.layers.Layer):
-    """Swish activation, written as ``b(x) = x / (1 + exp(-x))``.
+    """Swish activation, ``b(x) = x / (1 + exp(-x)) = x * sigmoid(x)``.
 
-    This is the basis-function branch of PowerMLP. It is the same function as
-    ``x * sigmoid(x)``, but ``call()`` computes the division form directly
-    rather than calling a sigmoid op. Output shape equals input shape.
+    This is the basis-function branch of PowerMLP. ``call()`` computes the
+    ``x * sigmoid(x)`` form, so ``exp(-x)`` is never formed and the gradient
+    stays finite at very negative inputs. Output shape equals input shape.
 
     The output is smooth everywhere, non-monotonic, unbounded above, and never
     below ``-0.2785`` (its minimum, at ``x = -1.2785``).
@@ -59,14 +59,14 @@ class BasisFunction(keras.layers.Layer):
                  │                               │
                  ▼                               ▼
         ┌─────────────────┐             ┌─────────────────┐
-        │ numerator: x    │             │ 1.0 + exp(-x)   │
+        │ identity: x     │             │ sigmoid(x)      │
         └────────┬────────┘             └────────┬────────┘
-                 │  [B, ..., F]                  │  >= 1.0
+                 │  [B, ..., F]                  │  in (0, 1)
                  └───────────────┬───────────────┘
-                                 │  divide
+                                 │  multiply
                                  ▼
                    ┌───────────────────────────┐
-                   │ x / (1.0 + exp(-x))       │
+                   │ x * sigmoid(x)            │
                    └─────────────┬─────────────┘
                                  │
                                  ▼
@@ -75,9 +75,13 @@ class BasisFunction(keras.layers.Layer):
     The left branch is the tensor itself, not a weight or a sub-layer.
 
     Note:
-        At very negative inputs ``exp(-x)`` overflows to ``inf`` in float32,
-        and the division returns ``-0.0``. That is the correct limit, so the
-        layer does not produce ``NaN`` there. Measured: ``b(-100.0) == -0.0``.
+        The layer computes ``x * sigmoid(x)``, which equals
+        ``x / (1 + exp(-x))`` but never forms ``exp(-x)``. The written-out
+        quotient overflows ``exp(-x)`` to ``inf`` at ``x <= -88.7`` in float32
+        (``x <= -11.1`` in float16). Its forward value is still ``-0.0``, but
+        its gradient is ``0 * inf = NaN``. Measured on the quotient form:
+        ``grad(-100.0)`` is ``nan``. ``sigmoid`` saturates instead of
+        overflowing, so the gradient is a clean ``0.0``.
 
     :param kwargs: Arguments for the Layer base class (``name``, ``dtype``,
         ``trainable``, and so on).
@@ -97,7 +101,7 @@ class BasisFunction(keras.layers.Layer):
         inputs: keras.KerasTensor,
         training: Optional[bool] = None
     ) -> keras.KerasTensor:
-        """Apply ``x / (1 + exp(-x))`` element-wise.
+        """Apply ``x / (1 + exp(-x))`` element-wise, as ``x * sigmoid(x)``.
 
         :param inputs: Input tensor of any shape. Any real values are allowed.
         :type inputs: keras.KerasTensor
@@ -107,7 +111,7 @@ class BasisFunction(keras.layers.Layer):
         :return: Tensor of the same shape as ``inputs``.
         :rtype: keras.KerasTensor
         """
-        return inputs / (1.0 + keras.ops.exp(-inputs))
+        return inputs * keras.ops.sigmoid(inputs)
 
     def compute_output_shape(
         self,

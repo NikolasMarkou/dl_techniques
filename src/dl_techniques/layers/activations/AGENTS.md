@@ -10,7 +10,7 @@ In this package (24 `.py` files plus `GUIDE.md`, no subdirectories):
 - Element-wise activations: `GoLU`, `Mish`, `SaturatedMish`, `HardSigmoid`, `HardSwish`, `BasisFunction`, `ReLUK`, `DifferentiableStep`, `GELU`, `SiLU`, `xGELU`, `xSiLU`, `xATLU`, `EluPlusOne`, `ExactLeakyReLU`, `SoftValueRange`.
 - Normalizers and probability outputs: `Sparsemax`, `ThreshMax`, `SigSoftmax`, `ScalableSoftmax`, `AdaptiveTemperatureSoftmax`, `HarMax`, `SquashLayer`, `MonotonicityLayer`, `RoutingProbabilitiesLayer`, `ProbabilityOutput`.
 - Registered plain functions: `exact_gelu`, `exact_leaky_relu`, `gelu_tanh`, `scalable_softmax`, `sigsoftmax`, `log_sigsoftmax`, `soft_value_range`.
-- `factory.py` (registry and builders) and `common.py` (activation-argument trio, axis helpers).
+- `factory.py` (registry and builders) and `common.py` (activation-argument trio, axis helpers, `widened_dtype`, `require_finite`).
 
 Not here: models, normalization layers, FFN layers. Those call into this package (`layers/ffn`, `layers/attention` and others; 47 files under `src/` reference `layers.activations.common`). The `relu` factory key builds `keras.layers.ReLU`, not a class defined here.
 
@@ -18,7 +18,7 @@ Not here: models, normalization layers, FFN layers. Those call into this package
 
 ```mermaid
 flowchart TD
-    init["__init__.py (40 names)"] --> factory
+    init["__init__.py (43 names)"] --> factory
     init --> layers
     factory["factory.py<br/>ACTIVATION_REGISTRY, 26 keys"] --> layers["layer modules"]
     layers --> common["common.py"]
@@ -38,30 +38,30 @@ Factory control flow (`create_activation_layer`): registry lookup via `.get`; re
 
 | File | Role | Notes |
 | --- | --- | --- |
-| `__init__.py` | Public surface, `__all__` of 40 | 6 factory names + 8 functions + 26 classes. Exports `gelu_tanh.resolve_activation`, not `common.resolve_activation`. Only 7 of the 8 "functions" are registered; `resolve_activation` is plain |
+| `__init__.py` | Public surface, `__all__` of 43 | 6 factory names + 11 functions + 26 classes. Exports `gelu_tanh.resolve_activation`, not `common.resolve_activation`. 10 of the 11 "functions" are registered; `resolve_activation` is plain |
 | `factory.py` | `ACTIVATION_REGISTRY`, `ActivationType`, 5 public functions, `STRICT_DROPPED_KEY_MARKER`, `_KERAS_BASE_PARAMS` | 26 keys. Marker and frozenset are deliberate copies of the ones in other factories, pinned by a test |
-| `common.py` | `activation_spec`, `resolve_activation`, `serialize_activation`, `axis_is_in_range`, `normalize_axis` | Layer-rejecting wrapper over `utils/activation_serialization.py` |
+| `common.py` | `activation_spec`, `resolve_activation`, `serialize_activation`, `axis_is_in_range`, `normalize_axis`, `widened_dtype`, `require_finite` | Layer-rejecting wrapper over `utils/activation_serialization.py` |
 | `exact_activations.py` | `exact_gelu`, `exact_leaky_relu`, `ExactLeakyReLU`, `EXACT_ACTIVATIONS`, `substitute_exact`, `exact_name` | Python-float constants follow input dtype. `EXACT_ACTIVATIONS` has exactly the keys `gelu`, `leaky_relu` |
 | `gelu_tanh.py` | `gelu_tanh`, `resolve_activation` | `_EXTENDED_ACTIVATIONS` = `gelu_tanh`, `gelu_approximate`, `gelu_pytorch_tanh` plus `EXACT_ACTIVATIONS` |
 | `expanded_activations.py` | `BaseActivation`, `GELU`, `SiLU`, `ExpandedActivation`, `xATLU`, `xGELU`, `xSiLU`, `EluPlusOne`, `elu_plus_one_plus_epsilon`, `get_activation` | `get_activation` is module-local, not exported from the package. All classes share one registry package string |
-| `golu.py` | `GoLU` | No weights; alpha, beta, gamma are constants |
-| `mish.py` | `Mish`, `SaturatedMish`, `mish`, `saturated_mish` | `mish`/`saturated_mish` functions are not registered; `mish_at_alpha` computed once in float64 numpy then stored as Python float |
+| `golu.py` | `GoLU` | No weights; alpha, beta, gamma are positive finite constants; inner exponent capped, fp16 runs in fp32 (grad was NaN below x=-88.7) |
+| `mish.py` | `Mish`, `SaturatedMish`, `mish`, `saturated_mish` | `mish`/`saturated_mish` functions are registered and exported; `saturated_mish(mish_at_alpha=None)` means `mish(alpha)`; `mish_at_alpha` computed once in float64 numpy (`logaddexp`) then stored as Python float |
 | `hard_sigmoid.py`, `hard_swish.py` | `HardSigmoid`, `HardSwish` | Each owns a `keras.layers.ReLU(max_value=6.0, name="relu6", dtype=self.dtype_policy)` sublayer built in `build` |
-| `basis_function.py` | `BasisFunction` | `x / (1 + exp(-x))`; used by `layers/ffn/power_mlp_layer.py` |
+| `basis_function.py` | `BasisFunction` | `x * sigmoid(x)` (same function; the quotient form had NaN grad below x=-88.7); used by `layers/ffn/power_mlp_layer.py` |
 | `relu_k.py` | `ReLUK` | `k` must be `int` > 0 (`TypeError` / `ValueError`); `k == 1` skips the power |
 | `differentiable_step.py` | `DifferentiableStep` | Hard-coded slope constraint `[1, 10]` and `L2_custom(-1e-3)`; not in config |
 | `squash.py` | `SquashLayer` | `epsilon=None` resolves to `keras.config.epsilon()`, stored resolved |
 | `sparsemax.py` | `Sparsemax` | Flatten to rank 2, one-hot select, no gather. XLA-driven; see Invariants |
-| `thresh_max.py` | `ThreshMax`, `thresh_max`, `_threshmax` | `thresh_max` function builds no layer; `slope` weight always created |
+| `thresh_max.py` | `ThreshMax`, `thresh_max`, `_threshmax` | `thresh_max` function builds no layer, registered and exported; `slope` weight always created; `axis` validated (type in `__init__`, range in `call` / `compute_output_shape`) |
 | `scalable_softmax.py` | `ScalableSoftmax`, `scalable_softmax` | SSMax, `softmax((s*log(n)+b)*z)`; `n` is the count of kept positions from `mask`, else the axis size. Masked entries use `mask_sentinel`, fully masked rows return zeros. Optional per-head `s`/`b` via `head_axis` |
 | `sigsoftmax.py` | `SigSoftmax`, `sigsoftmax`, `log_sigsoftmax` | Log-space; float16/bfloat16 widened to float32 |
 | `adaptive_softmax.py` | `AdaptiveTemperatureSoftmax` | Degree-4 polynomial temperature; needs rank >= 2 |
 | `harmax.py` | `HarMax` | `softmax(-n * log(max(d, eps)))` |
 | `soft_value_range.py` | `SoftValueRange`, `soft_value_range` | One shared validator `_validated_bounds`; no hard-clip option on purpose |
-| `monotonicity_layer.py` | `MonotonicityLayer`, `MonotonicityMethod` | 6 methods; `axis_normalized` set in `build` |
+| `monotonicity_layer.py` | `MonotonicityLayer`, `MonotonicityMethod` | 6 methods; `axis` resolved against each call's rank (no cached attribute) |
 | `routing_probabilities.py` | `RoutingProbabilitiesLayer` | Two modes; custom `compute_output_spec`, `get_build_config`, `build_from_config` |
 | `probability_output.py` | `ProbabilityOutput`, `ProbabilityType` | Builds strategy in `__init__`; custom `from_config` |
-| `GUIDE.md` | Authoring guide for new activation layers | Its code samples use `from keras import ops`; the code in this package uses `keras.ops` qualified at the call site. Follow the code |
+| `GUIDE.md` | Authoring guide for new activation layers | Its code samples use `keras.ops` qualified at the call site, like the code in this package |
 
 ## Public interface
 
@@ -76,10 +76,10 @@ get_activation_info() -> Dict[str, Dict[str, Any]]
 ```
 
 - `create_activation_layer`: raises only `ValueError`. Undeclared kwarg gives a message containing `STRICT_DROPPED_KEY_MARKER` (`"unsupported parameter(s)"`) and is not re-wrapped. Other failures start with `Failed to create`. `name=` wins over `kwargs['name']`.
-- `resolve_activation_layer`: registry key goes to the factory, anything else to `keras.layers.Activation(activation_type, name=name)`; kwargs dropped on the fallback path.
+- `resolve_activation_layer`: registry key goes to the factory, anything else to `keras.layers.Activation(activation_type, name=name)`; kwargs are dropped on the fallback path, with a logged warning naming them.
 - `create_activation_from_config`: `ValueError` if not a dict or no `'type'`. Copies the dict.
 - `validate_activation_config`: called directly it raises `TypeError` for `axis` (`differentiable_step`) and `max_value` (`relu`); through the factory those become `ValueError`.
-- `get_activation_info`: shallow copy; nested `optional_params` is the registry's own dict. Mutating it changes the factory.
+- `get_activation_info`: deep copy; mutating the result leaves the registry alone.
 
 Helpers (`common.py`, not in `__all__`):
 
@@ -89,6 +89,8 @@ resolve_activation(activation: Any) -> Callable    # raises ValueError for Layer
 serialize_activation(activation: Any) -> Any       # exact forms -> "gelu"/"leaky_relu"; else utils serializer
 axis_is_in_range(axis: int, rank: int) -> bool     # -rank <= axis < rank
 normalize_axis(axis: int, rank: int) -> int        # no range check
+widened_dtype(dtype) -> str                        # float16/bfloat16 -> "float32", else unchanged
+require_finite(name, value, *, positive=False, non_negative=False) -> float  # rejects bool, non-number, nan, inf
 ```
 
 Exact forms (`exact_activations.py`): `exact_gelu(x)`, `exact_leaky_relu(x, negative_slope=0.2)`, `ExactLeakyReLU(negative_slope=0.3)`, `substitute_exact(identifier)` (swaps only the two stock strings, never raises), `exact_name(activation)` (identity lookup, returns the key or `None`).
@@ -105,14 +107,14 @@ Shapes: every layer preserves input shape except `RoutingProbabilitiesLayer` (ax
 
 ## Invariants and constraints
 
-- **`__all__` is a contract (40 names).** Every name needs a matching import in `__init__.py`. Add both in one change. The registry key set, `ActivationType`, and each entry's `required_params`/`optional_params` are public API checked by `tests/test_layers/test_factory_registry_drift.py`. `hierarchical_routing` deliberately sets `'mode': 'trainable'` against the class default; that test pins it.
+- **`__all__` is a contract (43 names).** Every name needs a matching import in `__init__.py`. Add both in one change. The registry key set, `ActivationType`, and each entry's `required_params`/`optional_params` are public API checked by `tests/test_layers/test_factory_registry_drift.py`. `hierarchical_routing` deliberately sets `'mode': 'trainable'` against the class default; that test pins it.
 - **Registration:** every layer and registered function uses `@register_dl_technique("dl_techniques.layers.activations.<module>")` from `dl_techniques.utils.keras_registration`, never a bare `@keras.saving.register_keras_serializable()`. The package string is the defining module's dotted path (note `expanded_activations.py` and `exact_activations.py` use their own module names). The helper also binds the legacy `Custom>ClassName` key.
 - **Strict kwargs:** the factory must keep raising on undeclared keys. Do not add filter-and-drop. Do not drop the `_KERAS_BASE_PARAMS` exemption (`name`, `dtype`, `trainable`, `activity_regularizer`, `autocast`).
 - **Do not rename `exact_gelu` / `exact_leaky_relu` to the stock names.** `keras.activations.serialize` returns the bare name for a function named like a built-in and the layer reloads as stock. Do not delegate them to `keras.ops.gelu` / `leaky_relu`, and do not write `maximum(x, a*x)` for leaky ReLU (gradient at 0 becomes 1, stock's is the slope). Keep `x / 1.4142135623730951` as a division.
 - **`ExactLeakyReLU.call` runs the stock op at float32 and `exact_leaky_relu` otherwise.** The two are bit-identical at float32 (tested over 300,000 points), but the stock op is one TFLite `LEAKY_RELU` that the default XNNPACK delegate takes, while the `where` form is GREATER, MUL and SELECT_V2 that it does not: a U-Net then runs as dozens of delegate partitions and a fixed-shape file read at another size crashed the interpreter (plan-2026-11-13T105600-3a8319ef D-039). Do not route float32 through the `where` form, and do not send float64 through `super().call` (the stock slope is a float32 attribute).
 - **`common.serialize_activation` must keep the `exact_name` step**, or about 40 layers that serialize a resolved callable write a function dict instead of `"gelu"`.
 - **`common.resolve_activation` and `activation_spec` stay partial wrappers.** The `str` branch must return a callable (the shared serializer returns the string); the `dict` branch uses `keras.activations.deserialize` because the shared one raises for unregistered custom functions. The `callable()` check must run before `_deserialize_activation` so a Layer reaches the specific Layer-rejection message.
-- **dtype rule for reductions:** widen only. float16/bfloat16 to float32, everything else unchanged, read from `inputs.dtype` via `getattr(d, "name", None) or str(d)`. Never hard-code `"float32"` (silently narrows float64). Used in `sparsemax.py`, `sigsoftmax.py`, `scalable_softmax.py`, `soft_value_range.py`, `routing_probabilities.py`. Do not replace the idiom with `keras.backend.standardize_dtype` (banned in `src/`) or bare `str(d)` (a `tf.DType` stringifies wrongly).
+- **dtype rule for reductions:** widen only. float16/bfloat16 to float32, everything else unchanged, read from `inputs.dtype` via `getattr(d, "name", None) or str(d)`. Never hard-code `"float32"` (silently narrows float64). Used in `sparsemax.py`, `sigsoftmax.py`, `scalable_softmax.py`, `soft_value_range.py`, `routing_probabilities.py`; `common.widened_dtype` is the shared form, used by `harmax.py`, `squash.py`, `adaptive_softmax.py`, `golu.py`. Do not replace the idiom with `keras.backend.standardize_dtype` (banned in `src/`) or bare `str(d)` (a `tf.DType` stringifies wrongly).
 - **Python-float constants, not tensors:** `gelu_tanh` and `exact_gelu` write constants as Python floats so they take the input dtype. `GELU`/`xGELU` use `keras.ops.sqrt(keras.ops.cast(2.0, inputs.dtype))`; bare `keras.ops.sqrt(2.0)` is a float32 tensor and breaks float16 autocast.
 - **Sub-layers take the owner's dtype policy:** `HardSigmoid`, `HardSwish` (ReLU6 with `dtype=self.dtype_policy`) and `ProbabilityOutput` (strategy with `{"dtype": self.dtype_policy, **type_config}`). Without it a float64 input is narrowed to float32.
 - **Sparsemax XLA rules:** range-check `axis` via `common.axis_is_in_range` before any `pop`/`transpose` (shared predicate with `compute_output_shape`); flatten to `(N, K)`; select `cumsum[k_z]` with `one_hot` + `where`, not `take_along_axis` and not a `-inf * 0` product; reshape support vectors to `(1, K)`; subtract the row max; compute `tau` then cast only `tau` back.
@@ -145,10 +147,14 @@ Consumers outside this package: attention, FFN and many other `layers/` modules 
 | `MonotonicityLayer` `sigmoid` or `normalized_softmax` without `value_range` | `ValueError` in `__init__` |
 | `MonotonicityLayer` `exponential` with `clip_inputs=False` | `UserWarning`, can overflow to `inf` |
 | `ProbabilityOutput` unknown type, or hierarchical without `type_config['output_dim']` | `ValueError`; `routing` without `output_dim` does not raise and keeps the input width |
-| `ProbabilityOutput` `mask` with non-softmax type | silently dropped |
+| `ProbabilityOutput` `mask` with a type other than `softmax` / `ssmax` | `ValueError` in `call` |
+| `ProbabilityOutput` non-string `probability_type`, or `softmax` with a `type_config` key other than `axis` / `dtype` | `ValueError` |
 | Routing deterministic with `input_dim < num_decisions` | `ValueError`; below `2 * num_decisions` only a warning |
-| `get_activation_info()` result mutated | changes the live registry |
-| `AdaptiveTemperatureSoftmax` with `polynomial_coeffs=[]` | silently replaced by defaults (`or`) |
+| `get_activation_info()` result mutated | no effect on the registry (deep copy) |
+| `AdaptiveTemperatureSoftmax` with `polynomial_coeffs=[]` | `ValueError`; `None` gives the defaults; `eps` must be in (0, 0.5) |
+| `bool`, `nan`, `inf` or a non-number for a float hyperparameter | `ValueError` from `common.require_finite` (`GoLU`, `HarMax`, `SquashLayer`, `SaturatedMish`, `ThreshMax`, `MonotonicityLayer`, `SoftValueRange`, `AdaptiveTemperatureSoftmax`, and the factory) |
+| `bool` for an integer `axis` or `k` | `ReLUK` / `DifferentiableStep`: `TypeError`; the rest: `ValueError` |
+| `ThreshMax(trainable_slope=True, slope=s)` with `s` outside `[1, 50]` and the default constraint | `ValueError` (a fixed slope may sit anywhere positive) |
 | `ThreshMax(slope=s, slope_initializer=<non-Ones>)` | `slope` ignored for the initial weight, still written to config |
 
 ## Working here
@@ -157,7 +163,7 @@ Add a new activation layer:
 
 1. New module `<name>.py` with a `keras.layers.Layer` subclass, `@register_dl_technique("dl_techniques.layers.activations.<name>")`, `get_config` covering every constructor argument, `compute_output_shape`, `keras.ops` only. Create weights in `build`, not `__init__`. Validate in `__init__`.
 2. Factory: add the class import, the key to `ActivationType`, an `ACTIVATION_REGISTRY` entry (`class`, `description`, `required_params`, `optional_params` with the class's real defaults, `use_case`), and a branch in `validate_activation_config` if values need checks. An entry that is missing a constructor argument makes that argument unreachable through the factory.
-3. `__init__.py`: add the import and the `__all__` entry together, and update the "40 names" figure in its docstring.
+3. `__init__.py`: add the import and the `__all__` entry together, and update the "43 names" figure in its docstring.
 4. Tests in `tests/test_layers/test_activations/` (per-module files such as `test_golu.py`, `test_sparsemax.py`; `test_threshmax.py` has no underscore in the name; `test_hard_activations.py` covers `HardSigmoid` and `HardSwish` together; factory tests in `test_activation_factory.py`; `exact_activations.py` has no `test_exact_activations.py`; its exact forms are covered by `test_the_exact_gelu_and_leaky_relu_are_exact_at_float64_and_stock_at_float32.py`). Include the serialization round trip and a float64 check if the layer uses constants.
 5. If a registry key is added or renamed, update the "Registered keys" list and the key counts in this file (26 in the diagram, Key files and Data shapes).
 
@@ -172,6 +178,5 @@ Tests (scope to this package; the full suite takes about 1.5 hours):
 .venv/bin/python -m pytest tests/test_models/test_no_float64_forward_reaches_the_float32_gelu_constants.py -q
 ```
 
-The last two guards hold the repo to the exact GELU/LeakyReLU: one is a per-file census of raw `gelu` / `leaky_relu` spellings, the other checks that no float64 forward of a registered model reaches `tf.nn.gelu` or `tf.nn.leaky_relu`. New code that spells GELU or LeakyReLU raw can trip the census. Dtype-specific tests in the test directory: `test_the_activation_constants_follow_the_input_dtype.py`, `test_the_dtype_floor_never_narrows.py`, `test_the_exact_gelu_and_leaky_relu_are_exact_at_float64_and_stock_at_float32.py`, `test_the_gelu_constant_follows_the_input_dtype.py`, `test_the_tables_survive_a_parent_build.py`.
+The last two guards hold the repo to the exact GELU/LeakyReLU: one is a per-file census of raw `gelu` / `leaky_relu` spellings, the other checks that no float64 forward of a registered model reaches `tf.nn.gelu` or `tf.nn.leaky_relu`. New code that spells GELU or LeakyReLU raw can trip the census. Dtype-specific tests in the test directory: `test_the_activation_constants_follow_the_input_dtype.py`, `test_the_dtype_floor_never_narrows.py`, `test_the_exact_gelu_and_leaky_relu_are_exact_at_float64_and_stock_at_float32.py`, `test_the_gelu_constant_follows_the_input_dtype.py`, `test_the_tables_survive_a_parent_build.py`, and `test_the_numerical_and_validation_contracts.py` (overflowing-exp gradients, fp16 NaNs, masked `-inf` gradients, per-call axis, `bool`/`nan`/`inf` rejection, `ProbabilityOutput` and factory misuse).
 
-Known doc drift in the code: the `validate_activation_config` docstring says eleven types get value checks, the code has twelve (it omits `soft_value_range`); the `__init__.py` docstring says "seven serializable activation functions" but `resolve_activation` is not registered, so six are.

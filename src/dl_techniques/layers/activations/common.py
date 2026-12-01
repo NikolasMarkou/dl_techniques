@@ -36,7 +36,10 @@ resolve an axis against the rank of the shape it was HANDED rather than
 against a rank cached at build time.
 """
 
+import math
+
 import keras
+import numpy as np
 from typing import (
     Any,
     Callable,
@@ -304,3 +307,71 @@ def normalize_axis(axis: int, rank: int) -> int:
 
 # ---------------------------------------------------------------------------
 
+
+def widened_dtype(dtype: Any) -> str:
+    """
+    Return the dtype a reduction or an exponential should run in.
+
+    ``float16`` and ``bfloat16`` widen to ``"float32"``; every other dtype is
+    returned unchanged, so a ``float64`` input stays ``float64``. The result
+    only widens, never narrows. Read it off the tensor's own dtype, not off
+    ``self.compute_dtype``.
+
+    Accepts a string, a NumPy dtype or a ``tf.DType`` (whose ``str`` is
+    ``"<dtype: 'float32'>"``, hence the ``name`` lookup first).
+
+    :param dtype: ``tensor.dtype``, or a dtype name.
+    :type dtype: Any
+    :return: ``"float32"`` for ``float16`` / ``bfloat16``, else the dtype name.
+    :rtype: str
+    """
+    name = getattr(dtype, "name", None) or str(dtype)
+    return "float32" if name in ("float16", "bfloat16") else name
+
+
+def require_finite(
+        name: str,
+        value: Any,
+        *,
+        positive: bool = False,
+        non_negative: bool = False,
+) -> float:
+    """
+    Validate a scalar hyperparameter and return it as a ``float``.
+
+    Rejects a ``bool`` (``isinstance(True, int)`` is true, and ``True`` would
+    otherwise pass as ``1.0``), anything that is not a real number, and
+    ``nan`` / ``inf``. A comparison such as ``value <= 0`` is ``False`` for
+    ``nan`` and for ``inf``, so those two slip through every sign check unless
+    they are rejected first, which is what this does.
+
+    :param name: Parameter name, used in the error message.
+    :type name: str
+    :param value: The value to check.
+    :type value: Any
+    :param positive: Also require ``value > 0``.
+    :type positive: bool
+    :param non_negative: Also require ``value >= 0``.
+    :type non_negative: bool
+    :return: ``float(value)``.
+    :rtype: float
+    :raises ValueError: If ``value`` is not a finite real number, or breaks
+        the requested sign constraint.
+    """
+    if isinstance(value, (bool, np.bool_)) or not isinstance(
+            value, (int, float, np.integer, np.floating)
+    ):
+        raise ValueError(
+            f"{name} must be a real number, got "
+            f"{type(value).__name__} ({value!r})"
+        )
+    number = float(value)
+    if not math.isfinite(number):
+        raise ValueError(f"{name} must be finite, got {value}")
+    if positive and number <= 0.0:
+        raise ValueError(f"{name} must be positive, got {value}")
+    if non_negative and number < 0.0:
+        raise ValueError(f"{name} must be non-negative, got {value}")
+    return number
+
+# ---------------------------------------------------------------------------

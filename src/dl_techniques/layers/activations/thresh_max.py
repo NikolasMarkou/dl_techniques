@@ -54,6 +54,7 @@ from typing import Optional, Any, Tuple, Dict, Union
 # local imports
 # ---------------------------------------------------------------------
 
+from dl_techniques.layers.activations.common import axis_is_in_range, require_finite
 from dl_techniques.utils.logger import logger
 from dl_techniques.regularizers.l2_custom import L2_custom
 from dl_techniques.constraints.value_range_constraint import ValueRangeConstraint
@@ -113,8 +114,10 @@ class ThreshMax(keras.layers.Layer):
 
     **What ``slope`` does, measured at the defaults:** larger ``slope`` makes
     the gate a harder step around ``1/N``, so more mass moves to the classes
-    above it. ``slope`` is clipped to ``[1.0, 50.0]`` and regularized with
-    ``L2_custom(-1e-4)``. The coefficient is negative on purpose: it rewards
+    above it. ``slope`` is clipped to ``[1.0, 50.0]`` by an optimizer step, so
+    only a trainable slope is ever clipped (a fixed one may sit anywhere
+    positive, and the regularizer adds nothing to ``layer.losses`` for it),
+    and it is regularized with ``L2_custom(-1e-4)``. The coefficient is negative on purpose: it rewards
     a larger slope, so a trainable slope drifts toward a harder threshold
     over training. Do not flip that sign.
 
@@ -142,8 +145,12 @@ class ThreshMax(keras.layers.Layer):
     :param kwargs: Additional keyword arguments passed to the Layer base
         class.
 
-    :raises ValueError: If ``epsilon`` or ``slope`` is not positive. Raised
-        from ``__init__``.
+    :raises ValueError: If ``epsilon`` or ``slope`` is not a positive finite
+        number, if ``axis`` is not an ``int`` (a ``bool`` is rejected), or if
+        ``trainable_slope`` is set with the default constraint and ``slope``
+        lies outside ``[1.0, 50.0]``. Raised from ``__init__``. ``call`` and
+        ``compute_output_shape`` raise it too when ``axis`` is out of range
+        for the input rank.
 
     :ivar slope_weight: The scalar slope. ``None`` until ``build`` runs.
     :vartype slope_weight: Optional[keras.Variable]
@@ -204,19 +211,33 @@ class ThreshMax(keras.layers.Layer):
             resolves to ``ValueRangeConstraint(1.0, 50.0)``.
         :type slope_constraint: Optional[Union[str, keras.constraints.Constraint]]
         :param kwargs: Additional keyword arguments for the Layer base class.
-        :raises ValueError: If ``epsilon`` or ``slope`` is not positive.
+        :raises ValueError: If ``epsilon`` or ``slope`` is not a positive
+            finite number, if ``axis`` is not an ``int`` or is a ``bool``, or
+            if ``trainable_slope`` is set with the default constraint and
+            ``slope`` lies outside ``[1.0, 50.0]``.
         """
         super().__init__(**kwargs)
 
-        if epsilon <= 0:
-            raise ValueError(f"epsilon must be positive, got {epsilon}")
-        if slope <= 0:
-            raise ValueError(f"slope must be positive, got {slope}")
+        if isinstance(axis, bool) or not isinstance(axis, int):
+            raise ValueError(f"axis must be an integer, got {type(axis).__name__}")
+        epsilon = require_finite("epsilon", epsilon, positive=True)
+        slope = require_finite("slope", slope, positive=True)
 
         # Resolved here, not in the signature: see this method's docstring.
         if slope_regularizer is None:
             slope_regularizer = L2_custom(-1e-4)
         if slope_constraint is None:
+            # A constraint only acts when an optimizer steps. A trainable
+            # slope outside the range would therefore be dragged into it on
+            # the first update; a fixed slope is never touched, so it may sit
+            # anywhere positive.
+            if trainable_slope and not 1.0 <= slope <= 50.0:
+                raise ValueError(
+                    f"slope must lie in [1.0, 50.0] when trainable_slope=True "
+                    f"with the default constraint, got {slope}. The constraint "
+                    f"would move it on the first optimizer step; pass a "
+                    f"slope_constraint to train outside that range."
+                )
             slope_constraint = ValueRangeConstraint(1.0, 50.0)
 
         self.axis = axis
@@ -345,7 +366,10 @@ class ThreshMax(keras.layers.Layer):
         :type input_shape: Tuple[Optional[int], ...]
         :return: The same shape tuple, unchanged.
         :rtype: Tuple[Optional[int], ...]
+        :raises ValueError: If ``axis`` is out of range for the rank of
+            ``input_shape``, the same predicate :meth:`call` enforces.
         """
+        _check_axis(self.axis, len(input_shape), input_shape)
         return input_shape
 
     def get_config(self) -> Dict[str, Any]:
@@ -389,6 +413,27 @@ class ThreshMax(keras.layers.Layer):
 # ---------------------------------------------------------------------
 
 
+def _check_axis(axis: int, rank: int, shape: Any) -> None:
+    """Raise ``ValueError`` if ``axis`` is not in ``[-rank, rank - 1]``.
+
+    One predicate for ``ThreshMax.call``, ``ThreshMax.compute_output_shape``
+    and :func:`thresh_max`, so the three cannot drift apart.
+
+    :param axis: The configured axis.
+    :type axis: int
+    :param rank: Rank of the tensor or shape in hand.
+    :type rank: int
+    :param shape: The shape, for the message only.
+    :type shape: Any
+    :raises ValueError: If ``axis`` is out of range for ``rank``.
+    """
+    if not axis_is_in_range(axis, rank):
+        raise ValueError(
+            f"axis={axis} is out of range for an input of rank {rank} "
+            f"(shape {tuple(shape)}); axis must be in [{-rank}, {rank - 1}]"
+        )
+
+
 def _threshmax(
         x: keras.KerasTensor,
         axis: int,
@@ -414,6 +459,7 @@ def _threshmax(
     :return: Probabilities summing to 1 over ``axis``.
     :rtype: keras.KerasTensor
     """
+    _check_axis(axis, len(x.shape), x.shape)
     y_soft = keras.activations.softmax(x, axis=axis)
 
     # N is read from the tensor, so it can vary between calls.
@@ -435,6 +481,7 @@ def _threshmax(
     return y_stepped / (total_sum + epsilon)
 
 
+@register_dl_technique("dl_techniques.layers.activations.thresh_max")
 def thresh_max(
         x: keras.KerasTensor,
         axis: int = -1,
@@ -463,13 +510,16 @@ def thresh_max(
     :type epsilon: float
     :return: Probabilities of the same shape as ``x``.
     :rtype: keras.KerasTensor
-    :raises ValueError: If ``epsilon`` or ``slope`` is not positive.
+    :raises ValueError: If ``epsilon`` or ``slope`` is not a positive finite
+        number, if ``axis`` is not an ``int``, or if ``axis`` is out of range
+        for the rank of ``x``.
     """
-    if epsilon <= 0:
-        raise ValueError(f"epsilon must be positive, got {epsilon}")
-    slope = float(slope)
-    if slope <= 0:
-        raise ValueError(f"slope must be positive, got {slope}")
+    if isinstance(axis, bool) or not isinstance(axis, int):
+        raise ValueError(f"axis must be an integer, got {type(axis).__name__}")
+    epsilon = require_finite("epsilon", epsilon, positive=True)
+    # `float()` first: an eager scalar tensor is allowed here, and
+    # `require_finite` takes Python numbers.
+    slope = require_finite("slope", float(slope), positive=True)
     return _threshmax(x, axis, slope, epsilon)
 
 # ---------------------------------------------------------------------

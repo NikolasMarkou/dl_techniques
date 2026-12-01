@@ -35,6 +35,9 @@ from typing import Optional, Literal, Tuple, Any
 # local imports
 # ---------------------------------------------------------------------
 
+from dl_techniques.layers.activations.common import (
+    axis_is_in_range, normalize_axis, require_finite
+)
 from dl_techniques.utils.keras_registration import register_dl_technique
 
 # ---------------------------------------------------------------------
@@ -167,16 +170,13 @@ class MonotonicityLayer(keras.layers.Layer):
     :type epsilon: float
     :param kwargs: Additional keyword arguments for the Layer base class.
 
-    :raises ValueError: If ``method`` is unknown, if a required
-        ``value_range`` is missing or not increasing, if a spacing argument
-        has the wrong sign, or if ``min_spacing > max_spacing``. Raised from
-        ``__init__``. ``build`` raises for an out-of-bounds ``axis`` or an
-        axis shorter than 2.
-
-    :ivar axis_normalized: ``axis`` converted to a non-negative index against
-        the input rank. Set in ``build``, so it does not exist before the
-        first call.
-    :vartype axis_normalized: int
+    :raises ValueError: If ``method`` is unknown, ``axis`` is not an ``int``
+        (a ``bool`` is rejected), a required ``value_range`` is missing or
+        not increasing, a spacing argument has the wrong sign, any float
+        argument is ``nan`` or ``inf``, or ``min_spacing > max_spacing``.
+        Raised from ``__init__``. ``build``, ``call`` and
+        ``compute_output_shape`` raise for an out-of-bounds ``axis`` or an
+        axis shorter than 2, each against the rank it was given.
 
     Note:
         ``exponential`` with ``clip_inputs=False`` overflows, and the
@@ -222,12 +222,17 @@ class MonotonicityLayer(keras.layers.Layer):
         :param epsilon: Floor for the ``n - 1`` divisor in ``"sigmoid"``.
         :type epsilon: float
         :param kwargs: Additional keyword arguments for the Layer base class.
-        :raises ValueError: If ``method`` is unknown, if a required
-            ``value_range`` is missing or not increasing, if a spacing
-            argument has the wrong sign, or if ``min_spacing`` exceeds
+        :raises ValueError: If ``method`` is unknown, ``axis`` is not an
+            ``int`` or is a ``bool``, a required ``value_range`` is missing
+            or not increasing, a spacing argument has the wrong sign, a
+            float argument is ``nan`` or ``inf``, or ``min_spacing`` exceeds
             ``max_spacing``.
         """
         super().__init__(**kwargs)
+
+        if isinstance(axis, bool) or not isinstance(axis, int):
+            raise ValueError(f"axis must be an integer, got {type(axis).__name__}")
+        epsilon = require_finite("epsilon", epsilon, positive=True)
 
         # Validate method
         valid_methods = [
@@ -246,16 +251,24 @@ class MonotonicityLayer(keras.layers.Layer):
                 raise ValueError(
                     f"Method '{method}' requires 'value_range' to be specified as (min, max)"
                 )
-            if len(value_range) != 2 or value_range[0] >= value_range[1]:
+            if len(value_range) != 2:
+                raise ValueError(
+                    f"value_range must be (min, max) with min < max, got {value_range}"
+                )
+            value_range = (
+                require_finite("value_range[0]", value_range[0]),
+                require_finite("value_range[1]", value_range[1]),
+            )
+            if value_range[0] >= value_range[1]:
                 raise ValueError(
                     f"value_range must be (min, max) with min < max, got {value_range}"
                 )
 
         # Validate spacing constraints
-        if min_spacing is not None and min_spacing < 0:
-            raise ValueError(f"min_spacing must be non-negative, got {min_spacing}")
-        if max_spacing is not None and max_spacing <= 0:
-            raise ValueError(f"max_spacing must be positive, got {max_spacing}")
+        if min_spacing is not None:
+            min_spacing = require_finite("min_spacing", min_spacing, non_negative=True)
+        if max_spacing is not None:
+            max_spacing = require_finite("max_spacing", max_spacing, positive=True)
         if min_spacing is not None and max_spacing is not None:
             if min_spacing > max_spacing:
                 raise ValueError(
@@ -269,7 +282,14 @@ class MonotonicityLayer(keras.layers.Layer):
         self.max_spacing = max_spacing
         self.value_range = value_range
         self.epsilon = epsilon
-        self.input_clip_range = input_clip_range
+        if len(input_clip_range) != 2:
+            raise ValueError(
+                f"input_clip_range must be (min, max), got {input_clip_range}"
+            )
+        self.input_clip_range = (
+            require_finite("input_clip_range[0]", input_clip_range[0]),
+            require_finite("input_clip_range[1]", input_clip_range[1]),
+        )
 
         # The two exponential methods overflow easily, so clip by default.
         if clip_inputs is None:
@@ -287,10 +307,11 @@ class MonotonicityLayer(keras.layers.Layer):
             )
 
     def build(self, input_shape: Tuple[Optional[int], ...]) -> None:
-        """Resolve ``axis`` against the input rank and check the axis size.
+        """Check ``axis`` against the input rank and check the axis size.
 
-        Creates no weights. Sets ``self.axis_normalized``, which every method
-        below relies on.
+        Creates no weights and caches nothing: ``call`` resolves ``axis``
+        against the rank it is given, because a built layer can be called on
+        a different rank.
 
         :param input_shape: Shape of the input tensor.
         :type input_shape: Tuple[Optional[int], ...]
@@ -300,22 +321,15 @@ class MonotonicityLayer(keras.layers.Layer):
         if self.built:
             return
 
-        # Normalize axis to positive index
         ndim = len(input_shape)
-        if self.axis < 0:
-            self.axis_normalized = ndim + self.axis
-        else:
-            self.axis_normalized = self.axis
-
-        # Validate axis
-        if self.axis_normalized < 0 or self.axis_normalized >= ndim:
+        if not axis_is_in_range(self.axis, ndim):
             raise ValueError(
                 f"axis {self.axis} is out of bounds for input with {ndim} dimensions"
             )
 
         # An ordering needs at least two values. A dynamic (None) axis size
         # cannot be checked here and is left to the ops.
-        axis_size = input_shape[self.axis_normalized]
+        axis_size = input_shape[normalize_axis(self.axis, ndim)]
         if axis_size is not None and axis_size < 2:
             raise ValueError(
                 f"Monotonicity requires at least 2 values along axis {self.axis}, "
@@ -343,42 +357,49 @@ class MonotonicityLayer(keras.layers.Layer):
             already rejects an unknown method, so that branch is
             unreachable through the public API.
         """
-        # The same minimum-extent contract build() enforces, restated here
-        # because Keras does not rebuild an already-built layer: a layer
-        # built at (4, 8) and then called at (4, 1) never re-enters build(),
-        # so without this it returned a finite (4, 1) -- a monotone ordering
-        # over a single value. A dynamic (None) extent is left to the ops,
-        # and an axis outside the current rank is left to the ops too, so
-        # this check never turns a shape mismatch into an IndexError.
+        # The same axis and minimum-extent contract build() enforces,
+        # restated here because Keras does not rebuild an already-built
+        # layer: a layer built at (4, 8) and then called at (4, 1) never
+        # re-enters build(). A dynamic (None) extent is left to the ops.
         shape = inputs.shape
-        if -len(shape) <= self.axis < len(shape):
-            axis_size = shape[self.axis]
-            if axis_size is not None and axis_size < 2:
-                raise ValueError(
-                    f"Monotonicity requires at least 2 values along axis "
-                    f"{self.axis}, but got {axis_size}"
-                )
+        ndim = len(shape)
+        if not axis_is_in_range(self.axis, ndim):
+            raise ValueError(
+                f"axis {self.axis} is out of bounds for input with {ndim} "
+                f"dimensions (shape {tuple(shape)})"
+            )
+        # Resolved against THIS call's rank, never the one build() saw: a
+        # layer built at rank 3 with axis=-1 and called at rank 4 used to
+        # keep the cached index 2 and order the wrong axis, silently.
+        axis = normalize_axis(self.axis, ndim)
+        axis_size = shape[axis]
+        if axis_size is not None and axis_size < 2:
+            raise ValueError(
+                f"Monotonicity requires at least 2 values along axis "
+                f"{self.axis}, but got {axis_size}"
+            )
 
         # Apply the selected monotonicity method
         if self.method == "cumulative_softplus":
-            return self._cumulative_softplus(inputs)
+            return self._cumulative_softplus(inputs, axis)
         elif self.method == "exponential":
-            return self._exponential(inputs)
+            return self._exponential(inputs, axis)
         elif self.method == "cumulative_exp":
-            return self._cumulative_exp(inputs)
+            return self._cumulative_exp(inputs, axis)
         elif self.method == "sigmoid":
-            return self._sigmoid(inputs)
+            return self._sigmoid(inputs, axis)
         elif self.method == "squared":
-            return self._squared(inputs)
+            return self._squared(inputs, axis)
         elif self.method == "normalized_softmax":
-            return self._normalized_softmax(inputs)
+            return self._normalized_softmax(inputs, axis)
         else:
             # Unreachable: __init__ rejects any other method.
             raise ValueError(f"Unknown method: {self.method}")
 
     def _split_first_and_rest(
             self,
-            inputs: keras.KerasTensor
+            inputs: keras.KerasTensor,
+            axis: int
     ) -> Tuple[keras.KerasTensor, keras.KerasTensor]:
         """Split off the anchor value from the rest along the axis.
 
@@ -387,17 +408,20 @@ class MonotonicityLayer(keras.layers.Layer):
 
         :param inputs: Raw scores.
         :type inputs: keras.KerasTensor
+        :param axis: Non-negative axis to order along, resolved against
+            ``inputs`` by :meth:`call`.
+        :type axis: int
         :return: ``(first, rest)``, of sizes 1 and ``n - 1`` along the axis.
         :rtype: Tuple[keras.KerasTensor, keras.KerasTensor]
         """
         # Slice the anchor: everything on the other axes, index 0 on this one.
         indices_first = [slice(None)] * len(inputs.shape)
-        indices_first[self.axis_normalized] = slice(0, 1)
+        indices_first[axis] = slice(0, 1)
         first = inputs[tuple(indices_first)]
 
         # Remaining values along axis
         indices_rest = [slice(None)] * len(inputs.shape)
-        indices_rest[self.axis_normalized] = slice(1, None)
+        indices_rest[axis] = slice(1, None)
         rest = inputs[tuple(indices_rest)]
 
         return first, rest
@@ -424,7 +448,7 @@ class MonotonicityLayer(keras.layers.Layer):
 
         return deltas
 
-    def _cumulative_softplus(self, inputs: keras.KerasTensor) -> keras.KerasTensor:
+    def _cumulative_softplus(self, inputs: keras.KerasTensor, axis: int) -> keras.KerasTensor:
         """Accumulate ``softplus`` deltas: ``Q_i = Q_0 + sum(softplus(r_j))``.
 
         The default. ``softplus`` is strictly positive and its gradient never
@@ -433,10 +457,13 @@ class MonotonicityLayer(keras.layers.Layer):
 
         :param inputs: Raw scores.
         :type inputs: keras.KerasTensor
+        :param axis: Non-negative axis to order along, resolved against
+            ``inputs`` by :meth:`call`.
+        :type axis: int
         :return: Non-decreasing predictions, same shape as ``inputs``.
         :rtype: keras.KerasTensor
         """
-        first, rest = self._split_first_and_rest(inputs)
+        first, rest = self._split_first_and_rest(inputs, axis)
 
         # Clip inputs if requested
         if self.clip_inputs:
@@ -449,15 +476,15 @@ class MonotonicityLayer(keras.layers.Layer):
         deltas = self._apply_spacing_constraints(deltas)
 
         # Cumulative sum of deltas
-        accumulated_deltas = keras.ops.cumsum(deltas, axis=self.axis_normalized)
+        accumulated_deltas = keras.ops.cumsum(deltas, axis=axis)
 
         # Add to first value
         subsequent_values = first + accumulated_deltas
 
         # Concatenate first and subsequent values
-        return keras.ops.concatenate([first, subsequent_values], axis=self.axis_normalized)
+        return keras.ops.concatenate([first, subsequent_values], axis=axis)
 
-    def _exponential(self, inputs: keras.KerasTensor) -> keras.KerasTensor:
+    def _exponential(self, inputs: keras.KerasTensor, axis: int) -> keras.KerasTensor:
         """Accumulate ``exp`` deltas: ``Q_i = Q_{i-1} + exp(r_i)``.
 
         Gives large spacing for large scores. Honours ``clip_inputs``, which
@@ -465,10 +492,13 @@ class MonotonicityLayer(keras.layers.Layer):
 
         :param inputs: Raw scores.
         :type inputs: keras.KerasTensor
+        :param axis: Non-negative axis to order along, resolved against
+            ``inputs`` by :meth:`call`.
+        :type axis: int
         :return: Non-decreasing predictions, same shape as ``inputs``.
         :rtype: keras.KerasTensor
         """
-        first, rest = self._split_first_and_rest(inputs)
+        first, rest = self._split_first_and_rest(inputs, axis)
 
         # Clip to prevent overflow
         if self.clip_inputs:
@@ -481,14 +511,14 @@ class MonotonicityLayer(keras.layers.Layer):
         deltas = self._apply_spacing_constraints(deltas)
 
         # Cumulative sum
-        accumulated_deltas = keras.ops.cumsum(deltas, axis=self.axis_normalized)
+        accumulated_deltas = keras.ops.cumsum(deltas, axis=axis)
 
         # Add to first value
         subsequent_values = first + accumulated_deltas
 
-        return keras.ops.concatenate([first, subsequent_values], axis=self.axis_normalized)
+        return keras.ops.concatenate([first, subsequent_values], axis=axis)
 
-    def _cumulative_exp(self, inputs: keras.KerasTensor) -> keras.KerasTensor:
+    def _cumulative_exp(self, inputs: keras.KerasTensor, axis: int) -> keras.KerasTensor:
         """``exponential`` with clipping that cannot be switched off.
 
         Identical to :meth:`_exponential` except that ``input_clip_range`` is
@@ -497,10 +527,13 @@ class MonotonicityLayer(keras.layers.Layer):
 
         :param inputs: Raw scores.
         :type inputs: keras.KerasTensor
+        :param axis: Non-negative axis to order along, resolved against
+            ``inputs`` by :meth:`call`.
+        :type axis: int
         :return: Non-decreasing predictions, same shape as ``inputs``.
         :rtype: keras.KerasTensor
         """
-        first, rest = self._split_first_and_rest(inputs)
+        first, rest = self._split_first_and_rest(inputs, axis)
 
         # Always clip for this method
         rest = keras.ops.clip(rest, *self.input_clip_range)
@@ -512,13 +545,13 @@ class MonotonicityLayer(keras.layers.Layer):
         deltas = self._apply_spacing_constraints(deltas)
 
         # Cumulative sum
-        accumulated_deltas = keras.ops.cumsum(deltas, axis=self.axis_normalized)
+        accumulated_deltas = keras.ops.cumsum(deltas, axis=axis)
 
         subsequent_values = first + accumulated_deltas
 
-        return keras.ops.concatenate([first, subsequent_values], axis=self.axis_normalized)
+        return keras.ops.concatenate([first, subsequent_values], axis=axis)
 
-    def _squared(self, inputs: keras.KerasTensor) -> keras.KerasTensor:
+    def _squared(self, inputs: keras.KerasTensor, axis: int) -> keras.KerasTensor:
         """Accumulate squared deltas: ``Q_i = Q_{i-1} + r_i^2``.
 
         Cheap and free of exponential blow-up, but the delta is exactly zero
@@ -528,10 +561,13 @@ class MonotonicityLayer(keras.layers.Layer):
 
         :param inputs: Raw scores.
         :type inputs: keras.KerasTensor
+        :param axis: Non-negative axis to order along, resolved against
+            ``inputs`` by :meth:`call`.
+        :type axis: int
         :return: Non-decreasing predictions, same shape as ``inputs``.
         :rtype: keras.KerasTensor
         """
-        first, rest = self._split_first_and_rest(inputs)
+        first, rest = self._split_first_and_rest(inputs, axis)
 
         # Square to ensure positive deltas
         deltas = keras.ops.square(rest)
@@ -540,13 +576,13 @@ class MonotonicityLayer(keras.layers.Layer):
         deltas = self._apply_spacing_constraints(deltas)
 
         # Cumulative sum
-        accumulated_deltas = keras.ops.cumsum(deltas, axis=self.axis_normalized)
+        accumulated_deltas = keras.ops.cumsum(deltas, axis=axis)
 
         subsequent_values = first + accumulated_deltas
 
-        return keras.ops.concatenate([first, subsequent_values], axis=self.axis_normalized)
+        return keras.ops.concatenate([first, subsequent_values], axis=axis)
 
-    def _sigmoid(self, inputs: keras.KerasTensor) -> keras.KerasTensor:
+    def _sigmoid(self, inputs: keras.KerasTensor, axis: int) -> keras.KerasTensor:
         """Place each position at a fixed target, then nudge it by a sigmoid.
 
         The only method that does not accumulate. Position ``i`` of ``n``
@@ -566,6 +602,9 @@ class MonotonicityLayer(keras.layers.Layer):
 
         :param inputs: Raw scores.
         :type inputs: keras.KerasTensor
+        :param axis: Non-negative axis to order along, resolved against
+            ``inputs`` by :meth:`call`.
+        :type axis: int
         :return: Non-decreasing predictions inside ``value_range``, same
             shape as ``inputs``.
         :rtype: keras.KerasTensor
@@ -577,7 +616,7 @@ class MonotonicityLayer(keras.layers.Layer):
 
         # Each position gets its own target, so the targets alone are already
         # ordered before the sigmoid moves anything.
-        axis_size = keras.ops.shape(inputs)[self.axis_normalized]
+        axis_size = keras.ops.shape(inputs)[axis]
 
         # Generate indices: [0, 1, 2, ..., n-1]
         indices = keras.ops.cast(
@@ -594,7 +633,9 @@ class MonotonicityLayer(keras.layers.Layer):
         # Reshape to broadcast along the monotonicity axis: 1 everywhere
         # except the axis being ordered.
         broadcast_shape = [1] * len(inputs.shape)
-        broadcast_shape[self.axis_normalized] = axis_size
+        # -1, not the symbolic axis_size: a tensor inside a shape list fails
+        # on a dynamic axis under JAX and Torch; -1 infers the same extent.
+        broadcast_shape[axis] = -1
         normalized_indices = keras.ops.reshape(normalized_indices, broadcast_shape)
 
         # The ordered backbone: evenly spaced positions across value_range.
@@ -616,7 +657,7 @@ class MonotonicityLayer(keras.layers.Layer):
 
         return output
 
-    def _normalized_softmax(self, inputs: keras.KerasTensor) -> keras.KerasTensor:
+    def _normalized_softmax(self, inputs: keras.KerasTensor, axis: int) -> keras.KerasTensor:
         """Split a fixed total spread across the deltas with a softmax.
 
         The deltas are ``softmax(r_1..r_n) * (max_val - min_val)``, so they
@@ -629,17 +670,20 @@ class MonotonicityLayer(keras.layers.Layer):
 
         :param inputs: Raw scores.
         :type inputs: keras.KerasTensor
+        :param axis: Non-negative axis to order along, resolved against
+            ``inputs`` by :meth:`call`.
+        :type axis: int
         :return: Non-decreasing predictions with a controlled total spread,
             same shape as ``inputs``.
         :rtype: keras.KerasTensor
         """
-        first, rest = self._split_first_and_rest(inputs)
+        first, rest = self._split_first_and_rest(inputs, axis)
 
         min_val, max_val = self.value_range
         total_range = max_val - min_val
 
         # Softmax to get normalized weights that sum to 1
-        weights = keras.ops.softmax(rest, axis=self.axis_normalized)
+        weights = keras.ops.softmax(rest, axis=axis)
 
         # Scale weights by total range to get deltas
         deltas = weights * total_range
@@ -649,14 +693,14 @@ class MonotonicityLayer(keras.layers.Layer):
             deltas = deltas + self.min_spacing
 
         # Cumulative sum
-        accumulated_deltas = keras.ops.cumsum(deltas, axis=self.axis_normalized)
+        accumulated_deltas = keras.ops.cumsum(deltas, axis=axis)
 
         subsequent_values = first + accumulated_deltas
 
-        return keras.ops.concatenate([first, subsequent_values], axis=self.axis_normalized)
+        return keras.ops.concatenate([first, subsequent_values], axis=axis)
 
     def compute_output_shape(self, input_shape: Tuple[Optional[int], ...]) -> Tuple[Optional[int], ...]:
-        """Return the input shape unchanged.
+        """Return the input shape unchanged, after the checks ``call`` makes.
 
         The split and the concatenate cancel: 1 plus ``n - 1`` is ``n``.
 
@@ -664,7 +708,21 @@ class MonotonicityLayer(keras.layers.Layer):
         :type input_shape: Tuple[Optional[int], ...]
         :return: Output tensor shape, identical to ``input_shape``.
         :rtype: Tuple[Optional[int], ...]
+        :raises ValueError: If ``axis`` is out of range for the rank of
+            ``input_shape``, or the axis extent is known and below 2.
         """
+        ndim = len(input_shape)
+        if not axis_is_in_range(self.axis, ndim):
+            raise ValueError(
+                f"axis {self.axis} is out of bounds for input with {ndim} "
+                f"dimensions (shape {tuple(input_shape)})"
+            )
+        axis_size = input_shape[normalize_axis(self.axis, ndim)]
+        if axis_size is not None and axis_size < 2:
+            raise ValueError(
+                f"Monotonicity requires at least 2 values along axis "
+                f"{self.axis}, but got {axis_size}"
+            )
         return input_shape
 
     def get_config(self) -> dict[str, Any]:

@@ -147,6 +147,7 @@ from typing import Any, Dict, Optional, Tuple
 # ---------------------------------------------------------------------
 
 from dl_techniques.utils.logger import logger
+from dl_techniques.layers.activations.common import require_finite
 from dl_techniques.utils.keras_registration import register_dl_technique
 
 
@@ -176,18 +177,21 @@ def _validated_bounds(
     :return: ``(lo, hi)`` as Python floats, with ``hi`` left as ``None`` in
         one-sided mode.
     :rtype: Tuple[float, Optional[float]]
-    :raises ValueError: If ``sharpness <= 0``, or if ``max_value < min_value``. The
-        message names the offending value(s).
+    :raises ValueError: If ``sharpness`` is not a positive finite number, if
+        ``min_value`` or ``max_value`` is not finite, or if
+        ``max_value < min_value``. The message names the offending value(s).
     """
-    if sharpness <= 0.0:
+    try:
+        sharpness = require_finite("sharpness", sharpness, positive=True)
+    except ValueError as exc:
         raise ValueError(
-            f"sharpness must be strictly positive, got {sharpness}. It is the knee "
-            f"steepness of softplus(beta * u) / beta; a non-positive value inverts "
-            f"or annihilates the map."
-        )
+            f"{exc}. It is the knee steepness of softplus(beta * u) / beta; a "
+            f"non-positive value inverts or annihilates the map, and nan or "
+            f"inf turns the output into nan."
+        ) from exc
 
-    lo = float(min_value)
-    hi = None if max_value is None else float(max_value)
+    lo = require_finite("min_value", min_value)
+    hi = None if max_value is None else require_finite("max_value", max_value)
 
     if hi is not None and hi < lo:
         raise ValueError(

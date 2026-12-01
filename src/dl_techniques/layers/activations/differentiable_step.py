@@ -39,6 +39,7 @@ from typing import Optional, Union, Any, Tuple, Dict
 # local imports
 # ---------------------------------------------------------------------
 
+from dl_techniques.layers.activations.common import axis_is_in_range
 from dl_techniques.regularizers.l2_custom import L2_custom
 from dl_techniques.constraints.value_range_constraint import ValueRangeConstraint
 from dl_techniques.utils.keras_registration import register_dl_technique
@@ -135,9 +136,9 @@ class DifferentiableStep(keras.layers.Layer):
     :type shift_constraint: Optional[Union[str, keras.constraints.Constraint]]
     :param kwargs: Additional arguments for Layer base class (name, trainable, etc.).
 
-    :raises TypeError: If ``axis`` is neither an ``int`` nor ``None``. Raised
-        from ``__init__``.
-    :raises ValueError: From ``build``, if ``axis`` is out of bounds for the
+    :raises TypeError: If ``axis`` is neither an ``int`` nor ``None`` (a
+        ``bool`` is rejected too). Raised from ``__init__``.
+    :raises ValueError: From ``build`` and ``compute_output_shape``, if ``axis`` is out of bounds for the
         input rank, or if the input dimension along ``axis`` is ``None``.
 
     :ivar slope: Trainable steepness weight. ``None`` until ``build`` runs.
@@ -183,11 +184,12 @@ class DifferentiableStep(keras.layers.Layer):
             resolves to ``ValueRangeConstraint(-1, +1)``.
         :type shift_constraint: Optional[Union[str, keras.constraints.Constraint]]
         :param kwargs: Additional arguments for the Layer base class.
-        :raises TypeError: If ``axis`` is neither an ``int`` nor ``None``.
+        :raises TypeError: If ``axis`` is neither an ``int`` nor ``None``
+            (a ``bool`` is rejected too).
         """
         super().__init__(**kwargs)
 
-        if axis is not None and not isinstance(axis, int):
+        if axis is not None and (isinstance(axis, bool) or not isinstance(axis, int)):
             raise TypeError(f"Expected `axis` to be an int or None, but got: {axis}")
 
         # Built here, not in the signature: see this method's docstring.
@@ -306,7 +308,22 @@ class DifferentiableStep(keras.layers.Layer):
         :type input_shape: Tuple[Optional[int], ...]
         :return: The same shape tuple, unchanged.
         :rtype: Tuple[Optional[int], ...]
+        :raises ValueError: If ``axis`` is an integer that is out of bounds
+            for the rank of ``input_shape``, or the dimension along it is
+            ``None``: the two conditions :meth:`build` rejects.
         """
+        if self.axis is not None:
+            rank = len(input_shape)
+            if not axis_is_in_range(self.axis, rank):
+                raise ValueError(
+                    f"Invalid axis: {self.axis}. It is out of bounds for an "
+                    f"input of rank {rank}."
+                )
+            if input_shape[self.axis] is None:
+                raise ValueError(
+                    f"The dimension for axis {self.axis} must be defined, but "
+                    f"it is None. Input shape received: {input_shape}"
+                )
         return input_shape
 
     def get_config(self) -> Dict[str, Any]:

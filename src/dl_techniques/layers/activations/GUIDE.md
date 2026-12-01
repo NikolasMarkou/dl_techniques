@@ -88,10 +88,9 @@ All math must use Keras 3 operations to ensure cross-backend compatibility.
 ```python
 # ✅ CORRECT
 import keras
-from keras import ops
 
-x = ops.sigmoid(x)
-x = ops.maximum(x, 0.0)
+x = keras.ops.sigmoid(x)
+x = keras.ops.maximum(x, 0.0)
 
 # ❌ INCORRECT
 import tensorflow as tf
