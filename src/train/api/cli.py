@@ -81,6 +81,12 @@ help word, prints its config keys; any other arguments go to ``run_task``.
     standardized as the evaluation stream does), and, written last, ``index.json`` with one ``{"path", "file", "shape"}`` per image
     (:func:`train.api.dino_predictor.write_predictions`). Two images with one stem are refused before the model is loaded.
 
+    For an OBJECT_DETECTION run ``out`` is a new DIRECTORY: one ``<stem>.npy`` per image, the float32 ``(n, 6)`` detections ``x1, y1, x2, y2, score, class``
+    in the ORIGINAL pixels of that image (the image is stretched onto the trained square, run through the model one image at a time, decoded with the
+    record's score threshold and non-maximum suppression, and mapped back), and, written last, ``index.json`` with the columns, the class names and one
+    ``{"path", "file", "shape", "count"}`` per image (:func:`train.api.detection_predictor.write_predictions`). Two images with one stem are refused
+    before the model is loaded.
+
     For a LANGUAGE-MODEL run ``data`` is one ``.txt`` file (one document per line) or one ``.jsonl`` file (a ``{"text": ...}``
     object per line), and ``out`` is a new JSON file with one ``{"index", "n_tokens", "mean_nll", "perplexity", "next_tokens"}``
     per document (:func:`train.api.text_predictor.write_predictions`); a file that cannot be read as documents is refused before the
@@ -206,7 +212,7 @@ from .config import (
 from .errors import ConfigError, ConfigValidationError, DLTrainError
 from .forecast_predictor import FLAT_WINDOW_EXPORT_NOTE
 from .predictor import (
-    BEIT_TOKENIZER, CLASSIFICATION, CLASSIFICATION_EXPORT_REFUSALS, DENOISING, DEPTH, DINO, FORECASTING, LANGUAGE_MODEL, PRETRAIN,
+    BEIT_TOKENIZER, CLASSIFICATION, CLASSIFICATION_EXPORT_REFUSALS, DENOISING, DEPTH, DETECTION, DINO, FORECASTING, LANGUAGE_MODEL, PRETRAIN,
     SEGMENTATION, TEXT_CLASSIFICATION, known_tasks_line, record_beside,
 )
 from .pretrain_predictor import EXPORT_REFUSALS as PRETRAIN_EXPORT_REFUSALS
@@ -399,11 +405,20 @@ EXPORT_NOTES = (
     "and the largest embedding value on the images the export checks. The .keras file holds library layers only, so it loads without the train",
     "package; a SavedModel (and the directory beside a tflite file) also holds the training model's weights, the teacher's and the heads', so it is",
     "several times the size of the other files.",
+    "",
+    "a detector takes float32 images (batch, height, width, 3) at the input_size in <out>.task.json only (another size is refused in every format, keras",
+    "included; the batch is free), with pixels scaled to [0, 1] and nothing else. It returns (batch, anchors, 4 + classes): per anchor the box x1, y1, x2, y2",
+    "normalized to [0, 1] of the image side (not clipped) and one sigmoid score per class name in that file. It is NOT a list of detections: the score",
+    "threshold, non-maximum suppression (decode in that file), the clip and the multiply by the picture's own width and height are the caller's (predict does",
+    "them). keras and saved_model are written, each equal to Keras on the check batch; tflite is written only when its own check against the served",
+    "function passes (built-in operators; a refused cell exits 2, writes no .tflite and no record, and leaves the SavedModel it was converted from beside",
+    "it); onnx is refused with the reason (Keras 3.8 lowers every grouped convolution to an XLA function that tf2onnx cannot convert, so the file would not",
+    "load). The .keras file names ServedDecode, a class of the train package, so it loads only where train is importable.",
 )
 PREDICT_OPTIONS = (
     Option("model", "a run directory (its best_model.keras) or a .keras file beside its task.json"),
     Option("data", "an image file, or a directory of images (searched recursively); a forecasting model takes a csv file or a .npy or .npz array of windows; a language model or a text-classification model a .txt file (one document per line) or a .jsonl file (a {\"text\": ...} object per line)"),
-    Option("out", "a new .json file; it must not exist (a segmentation model writes a new directory of PNG masks and an index.json there; a denoising model a directory of PNG images and an index.json; a forecasting model one JSON file of forecasts; a depth model a directory of float32 .npy relative-disparity maps and an index.json; a pretrain model a directory of float32 .npy patch-token embeddings (N, width) and an index.json; a tokenizer a directory of int32 .npy code grids (the code of each patch cell, row-major) and an index.json; a dino model a directory of float32 .npy CLS embeddings (width,) and an index.json; a language model one JSON file with n_tokens, mean_nll, perplexity and the five most likely next tokens of each document; a text-classification model one JSON list of the class names and scores of each document)"),
+    Option("out", "a new .json file; it must not exist (a segmentation model writes a new directory of PNG masks and an index.json there; a denoising model a directory of PNG images and an index.json; a forecasting model one JSON file of forecasts; a depth model a directory of float32 .npy relative-disparity maps and an index.json; a pretrain model a directory of float32 .npy patch-token embeddings (N, width) and an index.json; a tokenizer a directory of int32 .npy code grids (the code of each patch cell, row-major) and an index.json; a dino model a directory of float32 .npy CLS embeddings (width,) and an index.json; a detection model a directory of float32 .npy arrays (n, 6) of x1, y1, x2, y2, score, class in the original pixels of each image and an index.json; a language model one JSON file with n_tokens, mean_nll, perplexity and the five most likely next tokens of each document; a text-classification model one JSON list of the class names and scores of each document)"),
 )
 
 
@@ -678,6 +693,19 @@ def _predict_features(model_path: Path, record: Mapping[str, Any], files: List[P
     return 0
 
 
+def _predict_detections(model_path: Path, record: Mapping[str, Any], files: List[Path], out: Path) -> int:
+    """Write the detections of ``files`` as ``(n, 6)`` ``.npy`` arrays and an index into the new directory ``out``."""
+    from .depth_predictor import ARRAY_SUFFIX
+    from .detection_predictor import write_predictions
+    from .predictor import load_model
+    from .segmentation_predictor import mask_names
+
+    mask_names(files, ARRAY_SUFFIX)  # two images with one stem are refused before the model is loaded
+    write_predictions(load_model(model_path), files, out)
+    sys.stdout.write(f"{out}\n")
+    return 0
+
+
 def _text_files(data: Path) -> List[Path]:
     """Return ``[data]``: a ``.txt`` or a ``.jsonl`` file; a directory or another suffix is refused by name."""
     from .text_predictor import list_data
@@ -721,6 +749,7 @@ DATA_LISTERS: Dict[str, Callable[[Path], List[Path]]] = {
     TEXT_CLASSIFICATION: _text_files,
     BEIT_TOKENIZER: _image_files,
     DINO: _image_files,
+    DETECTION: _image_files,
 }
 
 #: What ``predict`` writes, per task: ``writer(model_path, record, files, out) -> exit code``. A task
@@ -738,6 +767,7 @@ PREDICT_WRITERS: Dict[str, Callable[[Path, Mapping[str, Any], List[Path], Path],
     TEXT_CLASSIFICATION: _predict_labelled_documents,
     BEIT_TOKENIZER: _predict_codes,
     DINO: _predict_features,
+    DETECTION: _predict_detections,
 }
 
 

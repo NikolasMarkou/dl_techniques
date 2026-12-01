@@ -158,6 +158,13 @@ def dino_record(patch: int = 8, side: int = 32) -> Dict[str, Any]:
         patch_size=patch, n_local_crops=2, dino_out_dim=64, embedding_dim=192)
 
 
+def detection_record() -> Dict[str, Any]:
+    """The record of a tiny ``yolo12/n`` detection run (5 classes, 64 px) written by the real builder."""
+    return predictor.build_detection_record(
+        model="yolo12/n", family="yolo12", variant="n", input_size=[64, 64], channels=3, class_names=["a", "b", "c", "d", "e"], reg_max=16, strides=[8, 16, 32],
+        box_format="xyxy", resize="stretch", decode={"score_threshold": 0.01, "nms_iou": 0.45, "max_per_class": 100, "max_total": 300})
+
+
 def language_record(tokenizer: str = "ascii95", seq_len: int = 32) -> Dict[str, Any]:
     """A language-model record of the named tokenizer (a ``gpt2`` one holds its BPE file hashes)."""
     return predictor.build_language_model_record(
@@ -1613,7 +1620,7 @@ def test_record_a_fine_tuned_run_loads_predicts_and_exports_at_its_size_with_its
     np.testing.assert_allclose(again["scores"], answer["scores"], atol=1e-5)
 
 
-#: One record of each of the ten kinds, built by the predictor's own builders.
+#: One record of each of the eleven kinds, built by the predictor's own builders.
 RECORD_KINDS = {
     "image_classification": classification_record,
     "image_segmentation": segmentation_record,
@@ -1628,6 +1635,7 @@ RECORD_KINDS = {
         model="vq_vae_rotation/small", family="vq_vae_rotation", variant="small", input_size=(32, 32), channels=3,
         mean=[0.49, 0.48, 0.45], std=[0.25, 0.24, 0.26], patch_size=4, num_embeddings=512),
     "dino": dino_record,
+    "object_detection": detection_record,
 }
 
 

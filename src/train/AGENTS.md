@@ -541,8 +541,8 @@ an exemption to green a newly dead field.
 
 `src/train/api/` is a key=value command line and a Python function over strict configs, beside the
 per-model scripts (usage, keys, run directory, resume, `predict`, `export`, exit codes:
-[`README.md`](README.md)). It has ten tasks, `image_classification`, `image_segmentation`, `image_denoising`, `pretrain`,
-`time_series_forecasting`, `depth_estimation`, `language_model_pretraining`, `text_classification`, `beit_tokenizer` and `dino` (`python -m train list_tasks` prints them), each
+[`README.md`](README.md)). It has eleven tasks, `image_classification`, `image_segmentation`, `image_denoising`, `pretrain`,
+`time_series_forecasting`, `depth_estimation`, `language_model_pretraining`, `text_classification`, `beit_tokenizer`, `dino` and `object_detection` (`python -m train list_tasks` prints them), each
 a `TaskTrainer` subclass in `api/tasks/` (`api/trainer.py:TaskTrainer` holds the hooks and the shared sequence). The
 classification task calls the same `train.common.classification_run` helpers as `train.convnext.common` in the same order.
 
@@ -589,8 +589,8 @@ classification task calls the same `train.common.classification_run` helpers as 
   (`api/forecast_models.py:builtin_forecast_models`) and the one depth family
   (`api/depth_models.py:builtin_depth_models`) and the one language-model family
   (`api/text_models.py:builtin_text_models`, which also builds the two text-classification families, `bert` and `gpt2`) and the one tokenizer
-  family (`api/tokenizer_models.py:builtin_tokenizer_models`) and the one dino family (`api/dino_models.py:builtin_dino_models`), so a guard that walks
-  `registry.MODELS` meets 32 families (8 + 4 + 5 + 2 + 7 + 1 + 1 + 2 + 1 + 1, counted by `len(registry.MODELS)` after `register_builtin_models`, never typed from this line) and reads `ModelSpec.tasks` to tell them apart. The backbone families read the
+  family (`api/tokenizer_models.py:builtin_tokenizer_models`) and the one dino family (`api/dino_models.py:builtin_dino_models`) and the one detection family (`api/detection_models.py:builtin_detection_models`), so a guard that walks
+  `registry.MODELS` meets 33 families (8 + 4 + 5 + 2 + 7 + 1 + 1 + 2 + 1 + 1 + 1, counted by `len(registry.MODELS)` after `register_builtin_models`, never typed from this line) and reads `ModelSpec.tasks` to tell them apart. The backbone families read the
   classifiers' own variants tables and are checked by `ModelSpec.observe` (a family with an `observe` is checked by its
   layers even when its table lives on a class), and the adapter passes EVERY setting of `SegmentationHead` (its defaults
   changed once with another session's commits; a test fails when the head gains a knob).
@@ -711,8 +711,8 @@ classification task calls the same `train.common.classification_run` helpers as 
   `resume_interrupted`: the default text is the older tasks' ("replays epoch 0's"), a task whose `resume_stream` trains on another
   stream sets it (`pretrain`, `time_series_forecasting`, `depth_estimation`, `beit_tokenizer`, `dino`, `language_model_pretraining` and `text_classification` do). `resume_help(backup=)` is the
   help's clause on `checkpoint_args.backup_every_steps`: the default (`config.BACKUP_HELP`) says the key bounds the lost
-  work, and `depth_estimation`, which refuses the key, passes a clause saying so. Both hooks have seven users today, `pretrain`,
-  `time_series_forecasting`, `depth_estimation`, `beit_tokenizer`, `dino`, `language_model_pretraining` and `text_classification`, the last two of which continue
+  work, and `depth_estimation`, which refuses the key, passes a clause saying so. Both hooks have eight users today, `pretrain`,
+  `time_series_forecasting`, `depth_estimation`, `beit_tokenizer`, `dino`, `object_detection`, `language_model_pretraining` and `text_classification`, the last two of which continue
   the stream at the settled step instead of deriving a seed. `TaskTrainer.resume_stream_exact` (a class variable, default `False`) says that a
   resume from a copy taken inside an epoch reads the batches the unkilled run reads next, because `resume_stream` returns the SAME stream
   at the settled step; two tasks set it today, `language_model_pretraining` and `text_classification`, and a task that derives another stream or replays epoch 0
@@ -766,8 +766,9 @@ classification task calls the same `train.common.classification_run` helpers as 
     `unknown` with "this task does not rebuild a source's rows". It never refuses: an overlap is counted and marked (D-012, D-038).
   - **The summary and the bar.** `TaskTrainer._summary_head` takes a keyword `init_block`, `None` for a run without `init`, so
     its other callers are unchanged; with a block it writes `init`, `epoch_zero_of` and the three flags of `init_from.bias_of`
-    after `init_scale_warning`, for a finished and a diverged run alike (D-040). Under `init` `run_sequence.epoch_zero` calls
-    `init_from.evaluate_loaded` instead of the task's `initial_loss_check`, and a task whose bar is absolute returns
+    after `init_scale_warning`, for a finished and a diverged run alike (D-040). Under `init` `run_sequence.epoch_zero` asks
+    `TaskTrainer.loaded_baseline(config, model, data)` instead of calling the task's `initial_loss_check`; its default is `init_from.evaluate_loaded` (the call the sequence made before the hook, so no task
+    but the one that overrides it moved) and `object_detection` is the task that overrides it, because `model.evaluate` cannot report `map50` (D-013, D-064 of plan d5e5ea4c). A task whose bar is absolute returns
     `Evaluation.loaded` from `evaluate_and_report` (`init_from.loaded_value`, the fit sidecar's `initial.metrics`; pretrain,
     language_model_pretraining and beit_tokenizer do not, their bar is a loss whose epoch-zero term is the loaded weights', plan 5c6cc105 D-012); `report`
     passes it to `bar_is_met(..., loaded=)`, which checks `init_from.beats_loaded` (D-039, D-050); no trainer attribute carries
@@ -969,6 +970,44 @@ classification task calls the same `train.common.classification_run` helpers as 
   `test_common_dino_data.py`, `test_dino_run_callbacks.py` and `test_the_validation_stream_seam.py`, sharing `_dino_world.py`. The user-facing description is in [`README.md`](README.md); its GPU gate has run, and the README holds the numbers of its GPU gate in its own block
   ("Measured: the dino gate"). Phase 4l (plan e37ac803: code done, its GPU gate has run) adds a second block, "Measured: the dino gate of Phase 4l",
   and leaves the first as the 4k night wrote it (`test_the_first_dino_block_is_the_4k_nights_record_byte_for_byte`).
+- **The `object_detection` task** (plan d5e5ea4c, Phase 4m: code done, its GPU gate has run; the D-NNN below are that plan's): `ObjectDetectionTrainer` (`api/tasks/object_detection.py`) supplies the ten required hooks and no stage,
+  and overrides `fit_kwargs`, `resume_stream`, `compile_options`, `_callbacks`, `initial_loss_check`, `loaded_baseline`, `init_identity` and `init_overlap`. One family, `yolo12` (`n` and `s`): `api/detection_models.py` holds the adapter
+  `create_yolo12_detector` (the library `YOLOv12MultiTask` with its detection head only, its anchors and width PROVED against the built graph, D-049), the flat tables `ALLOWED` (empty), `REFUSED` and `SUPPLIED`, `RECIPE`,
+  `MARGIN_ROWS`, `observe_yolo12` and `builtin_detection_models`; `api/detection_args.py` the groups, the multiple-of-32 rule and the pre-claim `detection_facts`; `api/detection_predictor.py` the predictor, the export row and the
+  refusal of `onnx`; `common/detection_data.py` the reader, the one stretch, the cache and the streams; `common/detection_run.py` the instrument `map_of`, the calibrated clone, the callback, the loss factory and `ServedDecode`.
+  The record is the eleventh kind (`predictor.build_detection_record`): a row in each table of `TASK_TABLES` and in the command line's lister and writer, with the output check held to the record's anchors, width and classes
+  (`test_every_table_of_the_record_reader_has_a_row_for_the_task`, `test_the_output_of_a_zero_image_is_held_to_the_records_anchors_width_and_classes`).
+  Rules a change must keep: the task adds no `train_step` and calls no `evaluate` or `predict` on the instrument path, and no module of `api/` imports TensorFlow or Keras at module scope
+  (D-024, D-053: `test_the_task_and_the_run_module_hold_no_train_step_and_no_evaluate_or_predict_call`, `test_the_module_imports_no_tensorflow_and_no_keras`); `jit_compile` is off, explicitly
+  (D-045: `test_the_compile_options_set_jit_compile_off_explicitly`); the monitor is `val_map50` with its direction pinned to `max`, because the library resolves it to `min` and would keep the WORST epoch, and the callback sits before the
+  stopper, the checkpoint and the CSV logger (D-005: `test_the_library_reads_val_map50_as_a_metric_to_minimise_so_the_direction_is_pinned_in_the_config`,
+  `test_the_callback_sits_before_the_stopper_the_checkpoint_and_the_csv_logger_and_both_stoppers_read_the_key_to_maximise`); the bar is two parts read through the one pure function `judge`, each strict, with a margin
+  that is a function of two measured spreads and a floor that is a function of the null's class counts, one row per variant read only through `margin_row`, and a variant with no row or an `epochs` above the longest run the null was
+  measured for refused before the claim (D-004, D-016, D-048: `test_part_one_is_strictly_above_the_larger_of_prior_and_epoch_zero_plus_the_margin`, `test_part_two_is_the_class_floor_at_the_best_epoch`,
+  `test_a_run_that_meets_one_part_misses_and_a_run_that_meets_neither_names_both`, `test_a_bar_term_that_is_not_a_number_has_no_threshold_and_is_named`,
+  `test_each_rows_numbers_equal_their_arithmetic_and_the_floor_is_reachable`, `test_a_variant_with_no_bar_row_and_too_many_epochs_are_refused_by_the_hook_before_the_claim`); the instrument scores a model that emits nothing as 0.0 and a
+  failure as NaN with its cause, never 0.0 (D-006: `test_a_model_that_emits_nothing_scores_exactly_zero_and_not_nan`, `test_a_non_finite_output_scores_nan_and_the_cause_is_logged`,
+  `test_a_scoring_exception_scores_nan_and_the_cause_is_logged_never_zero`), runs the model through a graph-compiled forward (D-035: `test_the_forward_of_the_real_model_is_graph_compiled_and_map_of_uses_it`), and is held
+  by controls that can fail (`test_a_faithful_detector_scores_high_and_the_mean_of_the_per_class_ap50_is_the_ap50`); epoch zero is a BatchNorm-calibrated CLONE and the live model, its weights and its seed generators stay
+  bitwise untouched (D-007, D-027: `test_a_calibrated_clone_has_the_weights_of_the_model_and_its_own_batchnorm_statistics_and_the_model_is_untouched`, `test_epoch_zero_reads_the_clone_and_leaves_the_live_model_alone`); the loss is
+  built for the model's size, class count and `reg_max` and refused otherwise (D-015: `test_the_loss_is_built_for_the_models_size_classes_and_reg_max`), and the assigner and the decode are the library's legacy ones, unchanged
+  (D-033, D-034); the labels, the ground truth and the `max_boxes` cut come from ONE reader, the stretch and its inverse are one function each, the stream is stateless and never a `from_tensor_slices` of the cache, and a
+  cache is refused inside a git tree (D-002, D-043, D-044: `test_a_label_row_set_equals_what_the_loader_builds_for_every_fixture_image`, `test_the_scorers_builder_and_the_inverse_agree_on_every_box`,
+  `test_no_random_op_of_the_stateful_family_is_used`, `test_both_streams_are_unaffected_by_the_stream_seed_and_by_a_resume`, `test_the_cache_is_never_copied_into_memory_through_from_tensor_slices`,
+  `test_a_cache_directory_inside_a_git_tree_is_refused_to_build_and_to_read`); a resume restores the weights and the optimizer from a mid-epoch copy (D-046, D-056:
+  `test_the_kill_lands_between_two_batches_of_epoch_one_and_the_resume_starts_there`); `best_model.keras` loads where `train` is not importable, and the exported `.keras` file names `ServedDecode`, so it does not (D-060:
+  `test_best_model_keras_loads_in_a_process_that_never_imports_train_and_gives_the_models_output`); `predict` runs ONE image at a time so its answer does not depend on the folder (D-061:
+  `test_the_same_bytes_give_the_same_bits_on_every_call_whatever_stands_beside_the_image`), and writes its index last (`test_a_writer_that_fails_half_way_leaves_its_arrays_and_no_index`); `export` offers `keras` and `saved_model`
+  and, when the export's own check against the served function passes, `tflite`, at the trained size only, and refuses `onnx` by name with a control that fails the day onnxruntime loads the file (D-062: `test_the_served_layer_equals_the_numpy_decode_within_the_p5_bound_with_boxes_normalized_and_scores_in_the_unit_interval`,
+  `test_onnx_is_refused_by_name_with_its_cause_before_a_file_is_written`, `test_the_refusal_of_onnx_still_has_its_reason_the_file_the_exporter_writes_is_refused_by_onnxruntime`,
+  `test_another_size_is_refused_in_every_format_before_a_file_is_written`); the head of a detector is its three class branches and means the record's `class_names`, no pair of another task is declared in either direction, and a
+  variant change fails after the claim by the weight check (D-014, D-065, D-066: `test_the_head_is_the_three_class_branches`, `test_a_class_change_resets_exactly_the_declared_branches_and_copies_the_rest`,
+  `test_preclaim_no_row_declares_a_detection_source_and_the_detection_row_declares_no_source`, `test_transfer_another_variant_is_refused_with_nothing_assigned`); under `init` the epoch zero is the LOADED weights' reading through the
+  hook `TaskTrainer.loaded_baseline`, nothing calibrated (D-013, D-064: `test_loaded_the_reading_is_the_models_as_it_is_with_no_calibration_and_the_live_weights_untouched`,
+  `test_the_default_is_the_old_call_with_the_models_data_and_the_tasks_hint`, `test_no_shipped_task_overrides_the_hook_but_the_ones_named`). The recipe notice states the recipe and where the gate's numbers are and quotes no
+  figure of a gate (D-050: `test_the_recipe_notice_states_the_recipe_and_points_at_the_block_and_quotes_no_figure_of_any_gate`). Tests, in `tests/test_train/test_api/`:
+  `test_{common_detection_data,detection_families,detection_run,detection_task,detection_task_wiring,detection_resume,detection_predictor_and_export,detection_init}.py` and `test_the_loaded_baseline_seam.py`, sharing
+  `_detection_world.py`. The user-facing description is in [`README.md`](README.md), which holds the block "Measured: the detection gate" for the numbers of its GPU gate.
 - **Per-task tables, not `if task ==` branches** (D-006). `train.api.predictor` holds one table per concern, each keyed by the task
   word: `RECORD_KEYS`, `DATA_KEYS`, `GEOMETRY_CHECKS`, `TAIL_CHECKS`, `INPUT_SHAPE_OF`, `INPUT_KEY`, `MODEL_CHECKS`, `OUTPUT_CHECKS`,
   `PREDICTORS` and `EXPORT_RULES` (an `ExportRule(shape_of, check, note, served, sample)`: the shape `export` traces, the cells it refuses, the
@@ -978,7 +1017,7 @@ classification task calls the same `train.common.classification_run` helpers as 
   of the first table it is missing from, and the identity (`class_names`) and statistics (`normalize`, `mean`, `std`) checks run
   only for a task whose `RECORD_KEYS` hold those keys. A record kind is a row in each of the 10 tables of `TASK_TABLES` plus one in each of the
   2 cli tables, `PREDICT_WRITERS` and `DATA_LISTERS`;
-  `test_a_third_task_record_dispatches_by_table.py` walks `TASK_TABLES` with a fake task. All ten tasks write a record, `pretrain`
+  `test_a_third_task_record_dispatches_by_table.py` walks `TASK_TABLES` with a fake task. All eleven tasks write a record, `pretrain`
   the sixth (plan 5c6cc105 D-009; its predictor, served function and export check are `api/pretrain_predictor.py`, D-013),
   `language_model_pretraining` the seventh (plan 7806a290: `api/text_predictor.py`), `text_classification` the eighth (the same
   module, whose two predictors share a base class and the language model's export functions) and `beit_tokenizer` the ninth (plan fa94f59c

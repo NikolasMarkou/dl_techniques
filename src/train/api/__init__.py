@@ -93,6 +93,10 @@ _LAZY: Dict[str, str] = {
     "load_dino_data_config": ".dino_args",
     "DinoConfig": ".tasks.dino",
     "train_dino": ".tasks.dino",
+    "DetectionData": ".detection_args",
+    "load_detection_data_config": ".detection_args",
+    "ObjectDetectionConfig": ".tasks.object_detection",
+    "train_object_detection": ".tasks.object_detection",
 }
 
 __all__ = sorted(_LAZY)

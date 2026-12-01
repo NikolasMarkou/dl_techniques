@@ -1191,10 +1191,11 @@ def test_the_image_tasks_keep_no_served_function_and_the_forecaster_pretrain_the
     # Depth (phase 4f) exports its raw model too; pretrain (phase 4h) serves its backbone's embeddings; the two text tasks (phase 4i)
     # serve their logits so that the tflite file is checked (a rule with no served function is written with no check, D-032); the
     # tokenizer (phase 4j) serves a layer that returns the code grid, which no raw model gives; dino (phase 4k) serves the student's CLS
-    # feature model, because the file a run saves is the training model (a view set in, a head's output out).
+    # feature model, because the file a run saves is the training model (a view set in, a head's output out); the detector (phase 4m) serves a
+    # layer that decodes the raw head to normalized boxes and sigmoid scores, so that the tflite file is checked on scores and not on the head.
     assert predictor.ExportRule._field_defaults["served"] is None, "the default is a no-op: the image tasks export the raw model"
     served = sorted(task for task, rule in predictor.EXPORT_RULES.items() if rule.served is not None)
-    assert served == sorted([TASK, "pretrain", "language_model_pretraining", "text_classification", "beit_tokenizer", "dino"])
+    assert served == sorted([TASK, "pretrain", "language_model_pretraining", "text_classification", "beit_tokenizer", "dino", "object_detection"])
     raw = [task for task in predictor.EXPORT_RULES if task not in served]
     assert sorted(raw) == ["depth_estimation", "image_classification", "image_denoising", "image_segmentation"]
     assert len(predictor.EXPORT_RULES[TASK].shape_of(one_record())) == 2

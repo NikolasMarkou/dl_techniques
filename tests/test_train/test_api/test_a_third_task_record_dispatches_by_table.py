@@ -17,9 +17,9 @@ and a ``domain`` text, no class names, no statistics) in every table, in the tes
   key, writer;
 * removing the fake's row from any ONE table refuses the record, naming the tasks that table knows,
   and the same for the ``predict`` writer table;
-* the ten real tasks have a row in every table (the tables agree on their keys; the fourth, forecasting, the fifth,
+* the eleven real tasks have a row in every table (the tables agree on their keys; the fourth, forecasting, the fifth,
   depth estimation, the sixth, pretrain, the seventh, language_model_pretraining, the eighth, text_classification, and the ninth,
-  beit_tokenizer, and the tenth, dino, arrived with their predictors; none of their records has class names, and only pretrain's, the tokenizer's and dino's have statistics);
+  beit_tokenizer, the tenth, dino, and the eleventh, object_detection, arrived with their predictors; none of the pretrain, tokenizer and dino records has class names, and only pretrain's, the tokenizer's, dino's and detection's have statistics);
 * a task whose data has no classes (D-005): ``DataFacts`` and ``AutoContext`` take ``num_classes=None``
   and the run summary has no ``num_classes`` key, while a classifier's still has it.
 
@@ -44,6 +44,7 @@ from train.api.predictor import (
     CLASSIFICATION,
     DENOISING,
     DEPTH,
+    DETECTION,
     DINO,
     FORECASTING,
     LANGUAGE_MODEL,
@@ -183,7 +184,7 @@ def test_the_fake_has_a_row_for_every_table():
     assert set(FAKE_ROWS) == set(TASK_TABLES)
 
 
-REAL_TASKS = [CLASSIFICATION, SEGMENTATION, DENOISING, FORECASTING, DEPTH, PRETRAIN, LANGUAGE_MODEL, TEXT_CLASSIFICATION, BEIT_TOKENIZER, DINO]
+REAL_TASKS = [CLASSIFICATION, SEGMENTATION, DENOISING, FORECASTING, DEPTH, PRETRAIN, LANGUAGE_MODEL, TEXT_CLASSIFICATION, BEIT_TOKENIZER, DINO, DETECTION]
 
 
 @pytest.mark.parametrize("name", sorted(TASK_TABLES))
@@ -191,7 +192,7 @@ def test_the_real_tasks_have_a_row_in_every_table(name):
     assert sorted(TASK_TABLES[name]) == sorted(REAL_TASKS), name
 
 
-def test_the_predict_writers_and_the_data_listers_are_the_ten_tasks_that_can_predict():
+def test_the_predict_writers_and_the_data_listers_are_the_eleven_tasks_that_can_predict():
     # Denoising's writer arrived with its predictor, forecasting's, depth's, pretrain's, the two text tasks' and the tokenizer's with their own:
     # one row per task that can be predicted, in the writers and in the listers of what ``data=`` names (D-012).
     assert sorted(cli.PREDICT_WRITERS) == sorted(REAL_TASKS)
@@ -302,6 +303,7 @@ def test_the_real_tasks_keep_their_predictors():
     assert PREDICTORS[TEXT_CLASSIFICATION].__name__ == "_text_classification_predictor"
     assert PREDICTORS[BEIT_TOKENIZER].__name__ == "_tokenizer_predictor"
     assert PREDICTORS[DINO].__name__ == "_dino_predictor"
+    assert PREDICTORS[DETECTION].__name__ == "_detection_predictor"
 
 
 def test_export_reaches_the_tasks_rule_for_its_shape_its_refusals_and_its_note(run_dir, tmp_path, monkeypatch):
@@ -417,3 +419,10 @@ def test_a_missing_class_count_still_refuses_the_classifiers_success_threshold()
     )
     with pytest.raises(ConfigError, match=r"The data reports None classes; success_threshold needs at least 1"):
         MetricArgs().resolve_auto(context)
+
+
+def test_the_module_does_not_say_detections_rows_refuse_until_a_predictor_is_built():
+    """Review pass 1 (R5): the docstring said "detection's rows refuse by name until its predictor module is built" after Step 7 built it (D-062). The claim it makes is the opposite of what
+    the table holds: the detection row of every table dispatches, so the sentence is stale the day it is true, and a stale refusal in a docstring sends a reader to a module that is gone."""
+    assert "until its predictor module is built" not in (__doc__ or "") and "refuse by name until" not in (__doc__ or "")
+    assert "object_detection" in predictor.PREDICTORS and "object_detection" in predictor.EXPORT_RULES, "the rows the docstring is about"

@@ -874,6 +874,19 @@ class TaskTrainer:
         """Raise ``RuntimeError`` when ``data`` is not what ``describe_data`` said; required."""
         raise NotImplementedError
 
+    def loaded_baseline(self, config: StrictConfig, model: Any, data: Any) -> Dict[str, float]:
+        """Return the epoch-0 metrics of the LOADED weights of an ``init`` run (``{name: value}``, ``loss`` included).
+
+        The default is what the sequence called before this hook existed: ``model.evaluate`` over the selection
+        split (:func:`train.api.init_from.evaluate_loaded`). A task whose monitor is not a compiled metric (a mAP
+        written by a callback) overrides it and returns the same keys plus its own; a non-finite loss raises
+        ``RuntimeError``. Called only under ``init``, once, by ``run_sequence.epoch_zero``.
+        """
+        # DECISION plan-2026-11-29T183107-d5e5ea4c/D-013: the default IS the old call, so a task that does not override the hook
+        # keeps its epoch-zero bytes. Do NOT add a second hook, do NOT change the ``fit`` keyword set, and do NOT answer a
+        # loaded run with `initial_loss_check` (its ratio and verdict judge an initialization, not trained weights).
+        return init_from.evaluate_loaded(model, data, self.initial_loss_hint)
+
     def initial_loss_check(
         self, config: StrictConfig, model: Any, data: Any
     ) -> Tuple[Dict[str, float], float, Optional[bool]]:

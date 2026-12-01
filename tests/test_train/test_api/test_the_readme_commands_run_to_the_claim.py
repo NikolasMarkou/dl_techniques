@@ -27,6 +27,13 @@ A ``beit_tokenizer`` command and a ``pretrain`` command that reads a tokenizer r
 documented ``beit_tokenizer`` command, whose stand-in is the record the task writes for that very command and an EMPTY archive: both checks
 before the claim read the record only. A path no documented command trains, or a file other than ``best_model.keras`` (the file the verdict of the
 run describes), fails by name.
+
+An ``object_detection`` command (plan d5e5ea4c step 9) needs the COCO directory and the cache a run reads, which a fresh checkout lacks and the real ones are
+gigabytes: the test writes the tiny COCO-layout world of ``_detection_world`` and builds ITS cache with the task's own ``build_cache`` (once for the module), and
+replaces exactly the five keys that name the data (``data.root``, ``data.cache_dir``, the two counts and ``transform_args.image_size``); every other key of the
+documented command goes through the real parser, the real resolver and the real pre-claim checks (the margin row, the recipe, the size rule, the cache check, the
+``init`` source). The ``init`` source of a documented command is the record the task writes for the documented command that trains it, on the same world, and a
+placeholder archive.
 """
 
 import json
@@ -43,10 +50,12 @@ from train.api import text_models
 from train.api.config import validate
 from train.api.tasks.beit_tokenizer import BeitTokenizerConfig, BeitTokenizerTrainer
 from train.api.tasks.dino import DinoConfig, DinoTrainer
+from train.api.tasks.object_detection import ObjectDetectionConfig, ObjectDetectionTrainer
 from train.api.text_args import CLASS_NAMES
 from train.api.forecast_models import HORIZON, LOOKBACK
 from train.api.text_tokenizer import tokenizer_spec
 
+from . import _detection_world as W
 from ._forecast_fixtures import world, write_series_csv  # noqa: F401  (``world`` is a fixture)
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -361,3 +370,123 @@ def test_a_documented_dino_command_passes_the_cli_up_to_the_claim(task, source, 
     assert code == 0 or len(claimed) == 1, "a command that is not help reaches the claim exactly once, and the claim is never made"
     if code is None:
         assert bool(records) == ("data.dataset=imagenette" in tail), "an Imagenette command reaches the records check and no other does"
+
+
+# ---------------------------------------------------------------------
+# object_detection (plan d5e5ea4c, step 9)
+# ---------------------------------------------------------------------
+
+DETECTION = "object_detection"
+FOUND_DETECTION = documented(DETECTION)
+DETECTION_OUTS = {out.group(1) for _, tail in FOUND_DETECTION if (out := OUT.search(tail))}
+#: The five keys a stand-in COCO world replaces: where the data is, the two counts its cache was built for, and the size. Nothing else of a command is touched.
+STAND_IN_KEYS = ("data.root", "data.cache_dir", "data.max_train_images", "data.select_images", "transform_args.image_size")
+
+
+@pytest.fixture(scope="module")
+def a_stand_in_coco(tmp_path_factory):
+    """The tiny COCO-layout world and the cache of the task's own request on it, built once for the module (the one expensive thing the commands below share)."""
+    root = tmp_path_factory.mktemp("detection_readme")
+    coco = W.write_world(root / "coco")
+    W.built_cache(coco, root / "cache")
+    return SimpleNamespace(coco=coco, root=root, cache=root / "cache")
+
+
+def on_the_stand_in(tail: str, stand) -> List[str]:
+    """The tokens of a documented command with the five data keys replaced by the stand-in world's (a key the command names is dropped first)."""
+    tokens = [token for token in shlex.split(tail) if token.split("=", 1)[0] not in STAND_IN_KEYS]
+    return tokens + [f"data.root={stand.coco.root}", f"data.cache_dir={stand.cache}", f"data.max_train_images={W.N_FIT}", f"data.select_images={W.N_SELECT}",
+                     f"transform_args.image_size={W.TASK_SIZE}"]
+
+
+def a_documented_detection_run(name: str, root: Path, stand) -> Path:
+    """The stand-in of the run the documented ``object_detection`` command with ``out=name`` trains, written under ``root``.
+
+    The record is the one the task writes for THAT command (parsed by the real command line, resolved by the real trainer) on the stand-in world, and the archive is a
+    placeholder: the pre-claim read of an ``init`` source reads the record and hashes the file, never loads it.
+    """
+    # DECISION plan-2026-11-29T183107-d5e5ea4c/D-067
+    # Same rule as the tokenizer's and the DINO stand-ins (plan fa94f59c D-056, plan e3381378 D-075): the record is written by the real task for the documented command, never built by
+    # hand from the geometry table, so the `init` pair is judged against the record a run writes. Do NOT stand in a placeholder that satisfies the path check alone, and do NOT name a
+    # run no documented command trains: that fails here, by name.
+    trained = [tail for _, tail in FOUND_DETECTION if (out := OUT.search(tail)) and out.group(1) == name]
+    assert trained, f"{name} names a detection run no documented command trains (no `python -m train object_detection` command has out={name})"
+    config_path, raw = cli.parse_task_arguments(ObjectDetectionConfig, on_the_stand_in(trained[0], stand))
+    config = validate(ObjectDetectionConfig, cli.layer_command_line(ObjectDetectionConfig, config_path, raw))
+    run = ObjectDetectionTrainer(config)
+    family, variant = registry.parse_model_name(config.model, task=run.task)
+    resolved, context = run._resolve(run.describe_data(config), family, variant)
+    side = resolved.transform_args.image_size
+    source = root / "detection" / Path(name).name
+    source.mkdir(parents=True)
+    (source / "task.json").write_text(json.dumps(run.task_record(resolved, context, SimpleNamespace(input_shape=(side, side, 3), class_names=list(W.CLASS_NAMES)))))
+    (source / "config.json").write_text(json.dumps({"model": config.model, "used": {"model_args": {}}}))
+    (source / "best_model.keras").write_bytes(b"a stand-in archive: hashed before the claim, never loaded")
+    return source
+
+
+def test_the_documents_hold_the_detection_commands_to_run():
+    """Vacuity guard: the bare command (the help), an ``n`` run and an ``s`` run, and an ``init`` pair whose source is a documented ``out`` of the same variant; no command line of the
+    legacy trainers is printed (the command that trains a detector is ``python -m train object_detection``)."""
+    tails = [tail for _, tail in FOUND_DETECTION]
+    assert "" in tails and any("model=yolo12/n" in tail and "init=" not in tail for tail in tails) and any("model=yolo12/s" in tail for tail in tails)
+    inits = [(tail, init.group(1)) for tail in tails if (init := INIT.search(tail))]
+    assert inits and all(name in DETECTION_OUTS for _, name in inits), f"an init names no documented detection out: {inits} against {sorted(DETECTION_OUTS)}"
+    for tail, name in inits:
+        source = [other for other in tails if (out := OUT.search(other)) and out.group(1) == name][0]
+        assert re.search(r"model=(\S+)", tail).group(1) == re.search(r"model=(\S+)", source).group(1), "a detection `init` pair is of one variant (n into s is refused after the claim)"
+    assert not any("python -m train.yolo12" in document.read_text() for document in DOCUMENTS if document.is_file()), (
+        "a document prints a command line of a legacy YOLOv12 trainer: the command that trains a detector is `python -m train object_detection`")
+
+
+@pytest.mark.parametrize("source, tail", FOUND_DETECTION, ids=[f"{source}:{tail[:60] or 'bare'}" for source, tail in FOUND_DETECTION])
+def test_a_documented_detection_command_passes_the_cli_up_to_the_claim(source, tail, world, a_stand_in_coco, tmp_path, monkeypatch, capsys):
+    claimed: List[Path] = []
+
+    def open_run(run_dir, resume):
+        claimed.append(run_dir)
+        raise Claimed(str(run_dir))
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(trainer, "open_run", open_run)
+    tokens = on_the_stand_in(tail, a_stand_in_coco) if tail else []
+    if init := INIT.search(tail):
+        tokens = [f"init={a_documented_detection_run(init.group(1), tmp_path, a_stand_in_coco)}" if token.startswith("init=") else token for token in tokens]
+    try:
+        code = cli.main([DETECTION, *tokens])
+    except Claimed:
+        code = None
+    error = capsys.readouterr().err
+    assert code in (0, None), f"{source}: `python -m train {DETECTION} {tail}` exited {code}:\n{error[-1500:]}"
+    assert code == 0 or len(claimed) == 1, "a command that is not help reaches the claim exactly once, and the claim is never made"
+
+
+def test_the_documented_python_calls_import_real_names_and_pass_real_keywords(monkeypatch):
+    """The two fenced Python blocks of the detection section: the function call names the function's own keywords, and the cache call is the data layer's own request builder
+    handed to its own builder (the builder is replaced by a recorder, so nothing is built; the request must bind to its signature and equal ``cache_request``'s)."""
+    import ast
+    import inspect
+
+    from train.api import detection_args
+    from train.api.tasks.object_detection import train_object_detection
+    from train.common import detection_data
+
+    text = (ROOT / "src" / "train" / "README.md").read_text()
+    section = text[text.index("**`object_detection`** (plan d5e5ea4c"):]
+    blocks = re.findall(r"```python\n(.*?)```", section[:section.index("<!-- detection-gate:begin -->")], flags=re.S)
+    assert len(blocks) == 2, f"the detection section holds two python blocks, found {len(blocks)}"
+    call = ast.parse(blocks[0])
+    imported = [alias.name for node in ast.walk(call) if isinstance(node, ast.ImportFrom) for alias in node.names]
+    assert imported == ["train_object_detection"] and __import__("train.api", fromlist=["x"]).train_object_detection is train_object_detection
+    keywords = [keyword.arg for node in ast.walk(call) if isinstance(node, ast.Call) for keyword in node.keywords]
+    assert keywords and set(keywords) <= set(inspect.signature(train_object_detection).parameters), keywords
+    seen = {}
+
+    def recorder(**request):
+        inspect.signature(detection_data.build_cache).bind(**request)
+        seen.update(request)
+        return "built"
+
+    monkeypatch.setattr(detection_data, "build_cache", recorder)
+    exec(compile(blocks[1], "<readme: the cache call>", "exec"), {})
+    assert seen == detection_args.cache_request(detection_args.DetectionData(dataset="coco"), 320, 42), "the documented cache call asks for the request the default run reads"

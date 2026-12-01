@@ -146,10 +146,15 @@ TOKENIZER = "beit_tokenizer"
 #: recipe and refusals are in ``test_dino_families.py``.
 DINO_VARIANTS = {"dino_v1": ["small", "tiny"]}
 DINO = "dino"
+
+#: The one detection family (plan-2026-11-29T183107-d5e5ea4c step 6); its two variants are the API's own table (the library has three more). Its adapter,
+#: recipe and refusals are in ``test_detection_families.py``.
+DETECTION_VARIANTS = {"yolo12": ["n", "s"]}
+DETECTION = "object_detection"
 ALL_VARIANTS = {
     **VARIANTS, **SEGMENTATION_VARIANTS, **DENOISING_VARIANTS, **PRETRAIN_VARIANTS, **FORECAST_VARIANTS,
     **DEPTH_VARIANTS, **LANGUAGE_VARIANTS, **TEXT_CLASSIFICATION_VARIANTS, **TOKENIZER_VARIANTS,
-    **DINO_VARIANTS,
+    **DINO_VARIANTS, **DETECTION_VARIANTS,
 }
 
 
@@ -179,8 +184,8 @@ def test_the_listing_is_the_literal_variant_tables(builtin):
     expected = sorted(f"{f}/{v}" for f, names in ALL_VARIANTS.items() for v in names)
     # 76 before the pretrain families (3 + 4), the forecasting families (23), depth (3); 109 + 4 + 3 classifier
     # variants of beit and energy_transformer (plan 5c6cc105 Step 5), the 5 variants of gpt2_lm, the 4 + 5 of the two
-    # text classifiers, the one of the tokenizer, and the two of dino.
-    assert len(expected) == 133
+    # text classifiers, the one of the tokenizer, the two of dino and the two of yolo12.
+    assert len(expected) == 135
     assert registry.list_models() == expected
     for family, spec in builtin.items():
         if family in SEGMENTATION_VARIANTS:
@@ -201,6 +206,8 @@ def test_the_listing_is_the_literal_variant_tables(builtin):
             assert spec.tasks == (TOKENIZER,), family
         elif family in DINO_VARIANTS:
             assert spec.tasks == (DINO,), family
+        elif family in DETECTION_VARIANTS:
+            assert spec.tasks == (DETECTION,), family
         else:
             assert spec.tasks == (TASK,), family
 
@@ -222,6 +229,7 @@ def test_the_task_filter_keeps_every_family_of_the_task(builtin):
     registry.register_task(registry.TaskSpec(TEXT_CLASSIFICATION, "x.y:Config", "x.y:run", "text classification"))
     registry.register_task(registry.TaskSpec(TOKENIZER, "x.y:Config", "x.y:run", "tokenizer"))
     registry.register_task(registry.TaskSpec(DINO, "x.y:Config", "x.y:run", "dino"))
+    registry.register_task(registry.TaskSpec(DETECTION, "x.y:Config", "x.y:run", "object detection"))
     classifiers = sorted(f"{f}/{v}" for f, names in VARIANTS.items() for v in names)
     segmenters = sorted(f"{f}/{v}" for f, names in SEGMENTATION_VARIANTS.items() for v in names)
     denoisers = sorted(f"{f}/{v}" for f, names in DENOISING_VARIANTS.items() for v in names)
@@ -232,6 +240,7 @@ def test_the_task_filter_keeps_every_family_of_the_task(builtin):
     text = sorted(f"{f}/{v}" for f, names in TEXT_CLASSIFICATION_VARIANTS.items() for v in names)
     tokenizers = sorted(f"{f}/{v}" for f, names in TOKENIZER_VARIANTS.items() for v in names)
     dino = sorted(f"{f}/{v}" for f, names in DINO_VARIANTS.items() for v in names)
+    detection = sorted(f"{f}/{v}" for f, names in DETECTION_VARIANTS.items() for v in names)
     assert registry.list_models(TASK) == classifiers
     assert registry.list_models(SEGMENTATION) == segmenters
     assert registry.list_models(DENOISING) == denoisers
@@ -242,8 +251,9 @@ def test_the_task_filter_keeps_every_family_of_the_task(builtin):
     assert registry.list_models(TEXT_CLASSIFICATION) == text
     assert registry.list_models(TOKENIZER) == tokenizers
     assert registry.list_models(DINO) == dino
+    assert registry.list_models(DETECTION) == detection
     assert sorted(
-        classifiers + segmenters + denoisers + pretrainers + forecasters + depth + language + text + tokenizers + dino
+        classifiers + segmenters + denoisers + pretrainers + forecasters + depth + language + text + tokenizers + dino + detection
     ) == registry.list_models()
     # Control: a family that lists another task drops out of the filter.
     other = dataclasses.replace(builtin["vit"], family="other_vit", tasks=("else",))

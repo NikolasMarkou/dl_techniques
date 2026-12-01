@@ -6,13 +6,13 @@ guards, `REPO_MAP.md` at the repo root for which trainer trains which model). Mo
 
 ## `python -m train` and `train.api`
 
-A key=value command line over strict configs. It has ten tasks, `image_classification`
+A key=value command line over strict configs. It has eleven tasks, `image_classification`
 (families `vit`, `resnet`, `convnext_v1`, `convnext_v2`, `cliffordnet`, `cliffordnet_hier`, `beit`, `energy_transformer`),
 `image_segmentation` (families `convunext`, `accunet`, `resnet_seg`, `convnext_seg`), `image_denoising`
 (families `bfcnn`, `bfunet`, `bfconvunext`, `convunext_biased`, `scunet`), `pretrain` (families `et_mim`, `beit_mim`),
 `time_series_forecasting` (families `nbeats`, `prism`, `tirex`, `xlstm`, `ets`, `timestral`, `mdn`) and
 `depth_estimation` (family `depth_anything`), `language_model_pretraining` (family `gpt2_lm`), `text_classification`
-(families `bert`, `gpt2`), `beit_tokenizer` (family `vq_vae_rotation`) and `dino` (family `dino_v1`), and the same code is a Python function. Run it from the repo root with `.venv`, with
+(families `bert`, `gpt2`), `beit_tokenizer` (family `vq_vae_rotation`), `dino` (family `dino_v1`) and `object_detection` (family `yolo12`), and the same code is a Python function. Run it from the repo root with `.venv`, with
 `MPLBACKEND=Agg` on a headless machine.
 
 ```bash
@@ -307,7 +307,7 @@ denoised = load_model("<run>/final_model.keras").predict("noisy.png")["denoised"
 ```
 
 * **Families** (`train/api/denoising_models.py`; each trains this task only: `python -m train image_denoising model=vit/vit_pico` exits 2 naming
-  the families of this task, and the other nine tasks refuse these five the same way). `bfcnn`, `bfunet` and `bfconvunext` are bias-free (`ModelSpec.properties` holds
+  the families of this task, and the other ten tasks refuse these five the same way). `bfcnn`, `bfunet` and `bfconvunext` are bias-free (`ModelSpec.properties` holds
   `"bias_free"`: no additive constant anywhere, so `f(a x) = a f(x)`; the three are checked, see Homogeneity below);
   `convunext_biased` (ConvUNext with `use_bias=true`, its own family because the segmentation family forces
   `output_channels` to the class count) and `scunet` carry constants and are never checked. `scunet` has no variants table in the
@@ -623,7 +623,7 @@ result = train_pretrain(out="auto", model="et_mim/et_tiny", data={"dataset": "ci
 
 * **Families** (`train/api/pretrain_models.py`; the variants are the keys of each model module's `MODEL_VARIANTS`, and
   `python -m train list_models task=pretrain` prints them). Each family trains this task only: a `vit/vit_pico` model given to `pretrain`
-  exits 2 naming the families of this task, and the other nine tasks refuse these two the same way. The names before plan 5c6cc105,
+  exits 2 naming the families of this task, and the other ten tasks refuse these two the same way. The names before plan 5c6cc105,
   `energy_transformer` and `beit`, are the classifiers of `image_classification` now, with no alias (Limits).
 
 | Family | Method | Variants | Recipe (the legacy trainer's) |
@@ -866,7 +866,7 @@ python -m train beit_tokenizer out=results/beit_tok_c10 model=vq_vae_rotation/sm
   `energy_transformer` classifiers a pretrain run seeds through `init`, are in the code and their GPU gate has run (Phase 4h,
   plan 5c6cc105, with the gate under "Measured: the Phase 4h gate" below). `language_model_pretraining` and `text_classification`, the
   two language tasks, are in the code and their GPU gate has run (Phase 4i, with the gate under "Measured: the language gate" below). `beit_tokenizer`, the ninth task, trains
-  the tokenizer that `beit_mim` reads: it is in the code and its GPU gate has run (Phase 4j, plan fa94f59c, with the gate under "Measured: the tokenizer gate" below). `dino`, the tenth task, trains the DINOv1 self-supervised ViT and seeds a `vit` classifier: it is in the code and its GPU gate has run (Phase 4k, plan e3381378, with the gate under "Measured: the dino gate" below), and Phase 4l (plan e37ac803, branch `train-api/phase-4l`: code done, its GPU gate has run, numbers under "Measured: the dino gate of Phase 4l" below) extends that gate; which combinations and lengths it trained, and what each measured, is in that second block. `load_model`, `export`, `list_models` and
+  the tokenizer that `beit_mim` reads: it is in the code and its GPU gate has run (Phase 4j, plan fa94f59c, with the gate under "Measured: the tokenizer gate" below). `dino`, the tenth task, trains the DINOv1 self-supervised ViT and seeds a `vit` classifier: it is in the code and its GPU gate has run (Phase 4k, plan e3381378, with the gate under "Measured: the dino gate" below), and Phase 4l (plan e37ac803, branch `train-api/phase-4l`: code done, its GPU gate has run, numbers under "Measured: the dino gate of Phase 4l" below) extends that gate; which combinations and lengths it trained, and what each measured, is in that second block. `object_detection`, the eleventh task, trains a YOLOv12 detector on a seeded COCO subset and judges it by its AP50: it is in the code (Phase 4m, plan d5e5ea4c: code done, its GPU gate has run, with the block "Measured: the detection gate" below, which holds its numbers). `load_model`, `export`, `list_models` and
   `list_tasks` were built in the earlier phases and stay on `train.api` (since plan 98c9aac5 `list_tasks` and `list_models` register the
   built-in tasks and families themselves, so they answer in a fresh process), and the repo map entry is `REPO_MAP.md`, section "Entry points".
 
@@ -891,7 +891,7 @@ result = train_time_series_forecasting(out="auto", model="nbeats/base", data={"l
 
 * **Families** (`train/api/forecast_models.py`; the variants are the keys of each family's variants table, `python -m train list_models
   task=time_series_forecasting` prints them). Each family trains this task only; `model=vit/vit_pico` exits 2 naming the families of
-  this task, and the other nine tasks refuse these seven the same way. Every row is held to its library factory's signature by
+  this task, and the other ten tasks refuse these seven the same way. Every row is held to its library factory's signature by
   `signature_census`: a key the family offers is passed through (and may override a variant's value), a key it refuses or forces is
   named in the refusal, and a key the adapter takes from the data (`lookback`, `horizon`, the channels) is refused as `model_args`.
 
@@ -1165,7 +1165,7 @@ result = train_depth_estimation(out="auto", model="depth_anything/vit_s", data={
 ```
 
 * **Family** (`train/api/depth_models.py`; `python -m train list_models task=depth_estimation` prints the variants). `depth_anything`
-  trains this task only: `model=vit/vit_pico` exits 2 naming it, and the other nine tasks refuse it the same way. Its variants are
+  trains this task only: `model=vit/vit_pico` exits 2 naming it, and the other ten tasks refuse it the same way. Its variants are
   `vit_s`, `vit_b` and `vit_l` (DINOv2 small, base and large). The adapter is held to the factory's signature by `signature_census`:
   it offers one key, `model_args.pretrained`; it supplies `variant`, `encoder_type` and `image_shape` itself (the last from
   `transform_args.image_size`); it forces `encoder_kind` to `"real"`, `use_feature_alignment` to false, `include_top` to true and
@@ -1375,7 +1375,7 @@ result = train_language_model_pretraining(out="auto", model="gpt2_lm/tiny", data
 ```
 
 * **Family** (`train/api/text_models.py`). `gpt2_lm` trains this task only: a family of another task given here exits 2 naming the families of
-  this one, and the other nine tasks refuse `gpt2_lm` the same way. Its variants are the keys of the library's `GPT2.MODEL_VARIANTS`: `tiny`
+  this one, and the other ten tasks refuse `gpt2_lm` the same way. Its variants are the keys of the library's `GPT2.MODEL_VARIANTS`: `tiny`
   (256 wide, 4 blocks, 4 heads, a position table of 512 rows), `small` (768, 12, 12), `medium` (1,024, 24, 16), `large` (1,280, 36, 20) and
   `xl` (1,600, 48, 25), the last four with 1,024 rows. The model is a FUNCTIONAL `keras.Model`: float32 token ids in, a cast to int32 inside
   the graph, the library GPT-2 (a layer named `gpt2_backbone`, the key `init` transfers by), logits `(seq_len, vocab_size)` out. `compile`
@@ -1498,7 +1498,7 @@ result = train_text_classification(out="auto", model="gpt2/tiny", data={"dataset
 ```
 
 * **Families** (`train/api/text_models.py`). `bert` and `gpt2` train this task only: a family of another task given here, `gpt2_lm` included, exits
-  2 naming these two, and the other nine tasks refuse `bert` and `gpt2` the same way. `model` has no default: `bert` is the library's encoder
+  2 naming these two, and the other ten tasks refuse `bert` and `gpt2` the same way. `model` has no default: `bert` is the library's encoder
   classifier the phase assumed, and `gpt2` the only one a language-model run can seed (`init`, below). Both are FUNCTIONAL `keras.Model`s: float32
   token ids in, a cast to int32 inside the graph, the library backbone (a layer named `bert_backbone` or `gpt2_backbone`, the key `init` transfers
   by) and the library's sentiment head (`task_head`), the logits of the classes out; `compile` and `fit` are the stock ones. `bert` is read at the
@@ -1657,7 +1657,7 @@ result = train_beit_tokenizer(out="auto", model="vq_vae_rotation/small", data={"
 ```
 
 * **Family and recipe** (`train/api/tokenizer_models.py`). `vq_vae_rotation` trains this task only: a family of another task given here exits 2 naming the families of this
-  one, and the other nine tasks refuse `vq_vae_rotation` the same way. The library has no named scales, so the one variant is the API's, `small`: 128 hidden channels, 2
+  one, and the other ten tasks refuse `vq_vae_rotation` the same way. The library has no named scales, so the one variant is the API's, `small`: 128 hidden channels, 2
   residual blocks and an embedding of 32 (the legacy trainer's defaults), 2,004,003 parameters in 47 weights at 32 px with 512 codes. The model is the class itself, with its
   own `train_step` and `test_step`: the task adds no step and compiles with no loss and no metric, because the file it saves must be the `VQVAERotationTrick` that `beit_mim`
   loads. Six `model_args` are offered (`num_embeddings`, `embedding_dim`, `hidden_channels`, `num_res_blocks`, `commitment_cost`, `use_ema`), 4 are given by the task and 15
@@ -2230,6 +2230,286 @@ seen, and nothing here says where a longer run would stop; every other dino run 
 an earlier epoch, so the epochs after their best did not score above it.
 <!-- dino-gate-4l:end -->
 
+**`object_detection`** (plan d5e5ea4c, Phase 4m: code done, its GPU gate has run): trains the repository's YOLOv12 detector, detection head only, on a seeded 20,000-image subset of
+COCO 2017 train2017 stretched to 320 px, and judges it by the COCO AP at IoU 0.5 (AP50) of 500 other train2017 images; the mean AP over IoU 0.5 to 0.95 (AP50:95) is reported beside it. `out`, `model`
+and `data.dataset` are required. It is built and tested on a CPU. The block that ends this section holds what the GPU gate measured.
+
+```bash
+python -m train list_models task=object_detection
+python -m train object_detection                      # every key of the task, its type and default
+python -m train object_detection out=results/det_n model=yolo12/n data.dataset=coco
+python -m train object_detection out=results/det_s model=yolo12/s data.dataset=coco epochs=30
+# a run of the same variant starts from the first (the `init` pair below)
+python -m train object_detection out=results/det_n_next model=yolo12/n data.dataset=coco epochs=10 init=results/det_n
+```
+
+```python
+from train.api import train_object_detection
+result = train_object_detection(out="auto", model="yolo12/n", data={"dataset": "coco"})
+```
+
+The cache the commands read is built once, by this call, before the first run (a run never builds it):
+
+```python
+from train.api.detection_args import DetectionData, cache_request
+from train.common.detection_data import build_cache
+build_cache(**cache_request(DetectionData(dataset="coco"), 320, 42))
+```
+
+* **Family and recipe** (`train/api/detection_models.py`). `yolo12` trains this task only: a family of another task given here exits 2 naming the families of this one, and the other ten tasks refuse
+  `yolo12` the same way. The library's `YOLOv12MultiTask` has five scales and the API offers two: `n` (2,788,592 parameters) and `s` (10,413,504), both at 80 classes in 682 weights. The model is built with
+  its detection head only, so it returns one tensor of raw DFL box logits and class logits, `(batch, 2100, 144)` at 320 px (2,100 anchors at the strides 8, 16 and 32, and 4 x 16 + 80 columns); the adapter
+  proves the anchors and the width against the built graph. No `model_args` key is offered: 7 keys are given by the task and 16 are refused by name with their reasons (the six legacy flags a user may carry over among them), and a census holds the
+  two tables equal to the signatures of the two library callables in both directions. The recipe is AdamW at a peak learning rate of 0.002, weight decay 1e-4, a per-variable gradient clip of 1.0 (the legacy
+  trainer `train.yolo12.train_coco`'s clip, not a global-norm one), 3 warmup epochs, a cosine to 0.01 of the peak over the whole run (the warmup is inside it, so a run shorter than the warmup exists), batch 64, 60 epochs,
+  patience 70, no weight EMA, `jit_compile` off (the loss selects anchors by a boolean mask whose shapes depend on the data), `float32` only, and a stateless horizontal flip that mirrors the boxes with the image as the
+  only augmentation: no mosaic, no letterbox, no multi-scale. Every rate, the batch, the optimizer and the schedule are the recipe's: a field that differs is refused by name, naming the recipe's value. The 9
+  differences from the legacy trainer, each with its reason, are `DIFFERENCES` in `detection_models.py`.
+* **Data and the cache** (`train/common/detection_data.py`). `data.root` is the COCO 2017 directory (`/media/arxwn/data0_4tb/datasets/coco_2017`, read only: `annotations/instances_train2017.json`,
+  `instances_val2017.json`, `train2017/`, `val2017/`). A run reads a CACHE of it, at one square size: every image stretched whole onto the square (PIL bilinear, the one stretch that the cache, `predict` and the scorer
+  share), its labels `(64, 5)` as `[class, x1, y1, x2, y2]` normalized and padded with -1 (the first 64 non-crowd boxes), its COCO id and original size, and the
+  ground truth of the two held-out splits with every annotation in it. A crowd region is ground truth only (an ignore region for the scorer) and is never a trained box. A seeded cut of train2017 gives
+  `data.max_train_images` fit images (20,000) and `data.select_images` other ones (500), disjoint; the 5,000 images of val2017 are the test split, scored once, after `fit`. The 80 classes are read from the json. The
+  cache is `<data.cache_dir>/coco<size>_<digest>/` (`data.cache_dir` is `/media/arxwn/data0_4tb/derived`; a directory inside a git tree is refused) and holds 25,500 images of 320 x 320 x 3 bytes, 7.83 GB. Its name
+  carries a digest of the size, the resize function, the seed, the counts, the 64 label rows and the size and modification time of the two jsons, and the content is checked against it: a request for another
+  size, seed or count is refused naming the inputs that differ. Every file is written under a partial name and renamed, an existing file is never rewritten, nothing is deleted, and `complete.json` is written last. **A
+  run never builds the cache**: with none, an incomplete one or one built for another request it exits 2 before the claim, saying what to do. In the data probe 87 of the 849,949 train boxes fell past the 64 label rows (0.01 percent), and the probe projected a cold build of the 25,500 images
+  from the rotating disk at 45.3 images per second, 9.4 minutes, from 2,000 images (recorded measurements of the data probe, which no test repeats). The two real cold builds (seeds 42 and 43) took 719 s and 699 s, 35.4
+  and 36.5 images per second, about 12 minutes each, so they ran 28 and 24 percent longer than the projection (recorded measurements of those two builds, which no test repeats); the refusal that asks for a cache states the
+  build time of the request's own image count (fit, selection and test) at the measured 35 to 36 images per second.
+* **Keys of the task** (`python -m train object_detection` lists all, with their help; the shared groups and top-level keys mean what they mean for the other tasks). `data.dataset` is required (`coco`).
+  `transform_args` holds the one key `image_size`, a multiple of 32 (the strides 8, 16 and 32: any other side fails inside the model at build with an unreadable concatenation error, so it is refused before the claim), and
+  the cache is built for one size, so another size needs its own cache. There is no `augment` key and no `loss_args` group, and `batch_size` and every `optim_args` field are the recipe's.
+
+<!-- keys-of: object_detection -->
+| Key | Default | Read at |
+|---|---|---|
+| `data.format` | `"coco"` | `DetectionData`; the only value |
+| `data.root` | `null` | `train.api.detection_args.cache_request`; null is the COCO directory above |
+| `data.cache_dir` | `null` | the same function; null is the derived directory above |
+| `data.max_train_images` | `null` | the same function; null is 20,000, and the cache holds exactly this many fit images |
+| `data.select_images` | `null` | the same function; null is 500 |
+| `transform_args.image_size` | `"auto"` | `train.api.detection_args.detection_facts`; auto is 320, the size of the cache |
+| `metric_args.watch_metric` | `"auto"` | `DetectionMetricArgs`; auto is `val_map50`, the only value accepted |
+| `metric_args.watch_mode` | `"auto"` | the same class; auto is `max`, the only value accepted |
+
+  `debug_args.smoke` is refused (the sequence's smoke cap, `data.max_samples`, means nothing for a cache built for exact counts: use `epochs=1` with counts a small cache was built for), and so are
+  `analysis_args.conformal_alpha` (a conformal set is a set of classes) and every `precision` but `float32`; the refusals are in the table below.
+* **The instrument** (`train/common/detection_run.py`, `dl_techniques/callbacks/coco_map_callback.py`). `val_map50` and `val_map5095` are written into every epoch's logs, so into `training_log.csv`, by a callback that sits before the
+  stopper, the checkpoint and the CSV logger, with `val_loss` of the same 500 images beside them. The model runs through a graph-compiled forward (an eager call retraces every grouped convolution), the one decode of the
+  repository (`dl_techniques/utils/yolo_decode.py`: one class per anchor, score floor 0.01, per-class non-maximum suppression at IoU 0.45, 100 per class and 300 per image) turns the output into boxes, the one inverse of the
+  stretch maps them to each image's original pixels, and `pycocotools` scores them against a ground truth built by the same reader that built the labels. `pycocotools` is the scorer of the legacy `COCOMAPCallback`, whose
+  scoring is now lifted into `score_detections` and called by both. **A model that emits nothing scores 0.0, never NaN. A model output that is not finite, or an exception of the scoring, gives NaN with the cause in
+  `run.log`, which ends the run as diverged** (the sequence reads a NaN monitor that way), and a selection split with no non-crowd annotation is refused before the claim. Classes with no ground truth in the
+  evaluated images are left out of the mean and of the floor. What the tests hold: on the tiny world a faithful detector scores above 0.9, deranged class ids at most 0.1 and boxes shifted by half a width at most 0.2, a model that emits nothing exactly 0.0, and a
+  selection split of crowd regions only is refused before the model runs; and the lifted scorer equals an oracle copy of the old callback within 1e-9 on 100 images. The instrument probe on 100 val2017 images gave 1.0 for the ground truth fed in
+  as detections, 0.0 for empty detections, 0.0 for deranged class ids, 0.019 for boxes shifted by half a width, 0.0 for `cxcywh` read as `xyxy`, and 1.0 for a detection inside a crowd region where the same box with no
+  crowd flag scored 0.2525 (recorded measurements of the instrument probe, which no test repeats). **The decodes share their conventions.** The library decode, the independent numpy decode that the night's checker runs, `predict` and the exported layer all read the head with one set of conventions (the box as distances left, top, right and bottom from an anchor centre at `(i + 0.5) x stride`, the stride order, `reg_max` DFL bins `0` to `reg_max - 1` taken as an expectation, one sigmoid score per class), so their agreement with each other does not show that those are the conventions the loss trains the head with. The test `test_the_loss_and_the_decode_share_their_conventions_a_label_encoded_the_way_the_loss_trains_it_decodes_to_itself` holds that: the loss's own anchors equal the decode's, and the ground-truth boxes of the tiny world, encoded the way the loss encodes its targets, come back from the decode (and from the loss's own box reading) within 1e-3 px; on the real cache the training labels of the 500 selection images scored AP50 1.000000 as detections, and the same labels with x and y swapped 0.0347 (recorded measurement of the first review probe of this phase, which no test repeats).
+* **Epoch zero is a calibrated clone.** An untrained detector read in eval mode is saturated (its class logits reach 4e8 to 4e9, every anchor is above the score floor, and its eval loss is 1.7e8 to 1.2e9 against about 25 in
+  training mode), so it is not a reference. Epoch zero is the instrument's reading of a throwaway CLONE of the freshly built model whose BatchNorm moving statistics were set by 50 train-mode forward passes of 8 of the
+  first 64 selection images (no gradient, no weight change); the clone's class logits then stay under 1 (0.5 to 0.8 in the probe) and its eval loss is 0.91 of its train-mode loss (the logit, loss and ratio figures are recorded measurements of the calibration probe, which no test repeats). The live model, its
+  weights and its seed generators are bitwise untouched. The six control models and the 60 null draws that the margin comes from were calibrated by the same number of passes (50) and the same batch of 8, but on the first 64 val2017 images, where a run calibrates on the first 64 SELECTION images that it then scores: the bar compares like with like in the passes and not in the images. Measured on 6 random-init draws (seeds 1 to 6, the real seed-42 selection images, paired), calibrating on the selection images instead moved the AP50 by +1.8e-5 on average (1.28e-4 to 1.46e-4) and by 6.0e-5 at most, in either direction (3 draws higher, 3 lower), at most 1.2 percent of the margin of 0.005 (recorded measurements of the review probe of this phase, which no test repeats). The summary's `epoch_zero` holds the loss, AP50 and AP50:95 of that clone, and whether it was the larger term of the bar.
+* **The bar has two parts, and both are required.** (1) `success_value`, the best selection `val_map50` (the epoch `best_model.keras` holds), is STRICTLY above `success_threshold`, `max(prior, epoch zero) + margin`.
+  The prior is the AP50 of a detector that puts each class's mean fit box at the centre of every image and scores it by the class's share; epoch zero is the clone above; the margin is
+  `ceil_to_0.005(max(3 sqrt(2) x control_sd, null_p99))` (`margin_of` in `train/api/tasks/dino.py`, the one function both bars use, read through `margin_row` in `train/api/detection_models.py`), from six random-init calibrated models scored through the same instrument
+  (`control_sd`: 3.6631e-05 for `n`, 8.5338e-05 for `s`, and 3 sqrt(2) times it is 0.000155 and 0.000362) and 60 random-init calibrated draws (`null_p99`, the 99th percentile of the best of E draws above a single
+  draw, E up to 60: 8.8508e-04 and 7.4364e-04). Both round up to 0.005, so the margin is set by the rounding step and not by the noise: the larger term is 5.6 times under it for `n` and 6.7 times for `s`. (2) At the best epoch at least `floor`
+  classes that have ground truth in the 500 images have an AP50 above 0: `floor_of` is `ceil_to_5(class_count_p99 + 5)` with the 99th percentile of the number of classes the 60 random draws and the prior reach (15.4 and
+  17.0), which is 25 of the 79 classes that have a non-crowd box among the 500 images. It is the guard against a model that learned one or two classes. A random-init model, an empty model, the prior detector, a
+  model that learned one class only and a run that meets one part only each miss: exit 1, the run kept, and `results_summary.json` says which (`bar.part1` and `bar.part2`, beside `prior`, `epoch_zero`, `margin`,
+  `floor`, `best`, `best_epoch_reread` and `selection`). `best_epoch_reread` is the AP50, the number of classes above 0 and the AP50 of each class (`per_class_ap50`, by COCO category id, `null` for a class with no ground truth) read again from the best weights at the end, with the difference of the AP50 from the logged value. A term that is not a finite number
+  has no threshold: part 1 is missed and the text names the term.
+* **What the gate will and will not show.** From scratch, in short runs, a YOLOv12 learns almost nothing on COCO: the learning-rate probe (10 classes, 128 px, 2,000 images, 15 epochs) reached AP50 0.0066, 0.0123 and 0.0223 at
+  learning rates 3e-4, 1e-3 and 2e-3, and the assigner probe (30 epochs) 0.0296 and 0.0302 for the legacy loss and 0.0336 and 0.0299 for the reference form, with 3 classes above 0 for the legacy loss; the classes that carried it
+  were person and dining table (recorded measurements of the two probes, which no test repeats). The margin of 0.005 is set by the rounding step (above). So the gate shows that the wiring works and the metric moves, and a run that crosses the bar crossed a small margin on a
+  weak detector. It does not show that the detector is good, that 0.002 is the best learning rate for 320 px, or anything about the published AP of the reference recipe, which trains far longer at a larger size and was not run here.
+  What the gate measured is in its block.
+* **Choices a reader meets, and what they cost.** The clip is per variable at 1.0, as the legacy trainer's, not a global-norm clip: the learning-rate probe ran that optimizer. The learning rate 0.002 is the best of
+  a grid of three, so it is at the edge of the grid, chosen at 128 px on 10 classes and not at the size of the run. The assigner is the library's legacy one: the reference form (`score^1.0 x iou^6.0`, top-13 inside the box) gained
+  0.0019 AP50 against a threshold of 0.01 (the larger of the probe's seed spread, 0.0037, and 0.01), so it was not adopted. The decode is single-label (one class per anchor): the multi-label form gained 0.0018 against the
+  same threshold. The lifted scorer cuts a box that overhangs the left or top edge to the image, where the legacy callback kept its unclipped width and so shifted it inward, so a `val_map50` that the legacy
+  `COCOMAPCallback` recorded is not comparable to this task's on a model that emits such boxes.
+* **Resume.** `resume_interrupted=true` with the same `out` and request continues a killed run. Weights and optimizer are restored by the shared sequence, and the training stream is derived from the seed and the steps
+  completed, so the resumed run is NOT the unkilled run's trajectory (`resume_stream_exact` stays false). The loss holds no state that a mid-epoch copy could pair with older weights, so `checkpoint_args.backup_every_steps`
+  is accepted (a real SIGKILL chain with a mid-epoch copy resumes in a test).
+* **The record, `predict` and `export`.** The record is the eleventh record kind: a run writes `task.json` (schema version 2, the eleventh record kind) before its first epoch: `class_names`, `input_size`, `channels`,
+  `normalize`, `mean`, `std`, `reg_max`, `strides`, `box_format`, `resize`, `decode` and `output` (`box_and_class_logits`); a resume compares the ten from `class_names` to `resize`. `predict model=<run> data=<image or directory> out=<new directory>` writes one float32 `<stem>.npy` of shape `(n, 6)` per image, the columns `x1, y1, x2, y2, score, class`, in the ORIGINAL
+  pixels of the image, and LAST `index.json` (`columns`, `class_names`, the count of each); an image with nothing above the score floor gives `(0, 6)`. The image is stretched by the cache's stretch and mapped back by its
+  inverse, and a box the cut to the picture leaves without area is dropped, so what is written is what the scorer scores. The model runs on ONE image at a time: an image's detections do not depend on the folder it
+  is in, and the same bytes give the same bits. `export` writes a served model at the trained size only (another size is refused before a file is written) that takes pixels in [0, 1] and returns `(batch, 2100,
+  84)` at 320 px: for each anchor the box `x1, y1, x2, y2` normalized to [0, 1] of the side, not clipped, then the 80 class scores after a sigmoid. Non-maximum suppression, the score threshold, the multiplication
+  by the original size and the clip are left to the caller; the export note says so. **`keras` and `saved_model` are written, `tflite` is written when the export's own check passes, and `onnx` is refused by name**: Keras 3.8 lowers every grouped `Conv2D`
+  (the stem and every class branch have one) to an XLA-compiled function that `tf2onnx` cannot convert, so the exporter writes a file, reports success, and `onnxruntime` then refuses to load it
+  (INVALID_GRAPH). A control test exports the served model through the unrefused path and expects `onnxruntime` to refuse it; the day it loads, that test fails and says to lift the refusal. **`tflite` is not unconditional**: `export`
+  compares the converted file with an eager call of the served function on a check batch and, when the two differ by more than `1e-4 x max(1, the largest value)` (`TFLITE_CHECK_RTOL`), refuses the cell (exit 2, with the numbers; no `.tflite` file and no `task.json` beside it are written, but the SavedModel that the converter read, `<out>.saved_model`, stays beside the requested path, because `export` never deletes a file it wrote: a retry is refused until it is moved away). The help of `export` and the note it logs beside every file it writes say the same.
+  Two models of 3 and 4 optimizer steps, whose BatchNorm statistics were not settled, were refused at 0.175 and 0.227 against 0.000825, the same 4-step model with its statistics calibrated was written, and a model of 120 steps was written
+  (recorded measurements of the gate rehearsals, which no test repeats); whether a trained 320 px model passes is read at the gate, which reports a refusal with its numbers (the plan required `keras` and `saved_model` and offered `tflite` only if it matches). Measured through the real `export` function at
+  128 and 320 px on the CPU: the worst difference from the served function was 0.0 for `keras`, 7.2e-7 on boxes and 1.5e-6 on scores for `saved_model`, and 1.7e-6 and 4.7e-6 for `tflite` (built-in operators only,
+  no `Flex`), against bounds of 1.8e-4 to 2.9e-4 on boxes and 1e-4 on scores; these are recorded measurements of the export probe, which no test repeats (the tests hold the bounds). The `.keras` file names `ServedDecode`,
+  a layer of the `train` package, so it loads only where `train` is importable (a SavedModel and a tflite file carry no Python class). `best_model.keras` of a run is the raw model and loads without `train`. A model that
+  is not the record's (another size, anchor count or class count) is refused before a file is written.
+* **`init`.** An `object_detection` run seeds an `object_detection` run of the same variant, and no other pair is taken. The same classes copy every weight at any image size: 682 of 682 for `n` and `s` (nothing in a
+  convolutional detector depends on the side). Another class list resets the three class branches of the head, `detection_head/cls_branch_0` to `2` (66 weights), copies the other 616 and drops the source's 66: the
+  head is the record's `class_names` (the same names in another order reset it too). Every other pair is refused before the claim, with nothing claimed, by the engine's sentence that names both sides and what
+  the target takes: `vit (image_classification) cannot seed yolo12 (object_detection); yolo12 takes weights from yolo12 (object_detection)`, for a classifier, a DINO backbone or any other task's run, and a
+  detection run into any other family the same way. No warm start from a classifier or a DINO backbone is declared, because none was measured. **`n` into `s` (or `s` into `n`) is refused after the claim**, by the weight check
+  (656 of 682 weights have no source weight of their shape, nothing is assigned), and leaves a claimed run directory with its config and log but no weights: the variant is not a record key that a pre-claim comparison reads. Under `init` the epoch zero is the instrument's reading of the LOADED weights as they are (trained BatchNorm statistics, nothing calibrated), the bar's epoch-zero term is that reading
+  (`max(prior, loaded AP50) + margin`, so a fine-tune must beat its source by the margin, and the summary repeats it as `loaded_success_value`), and the split is counted by the seeded cut (`same_split` for the same seed and counts). Under a class change that loaded reading is taken with the three class branches reset: their BatchNorm statistics are back at mean 0 and variance 1 and
+  are not calibrated (the loaded model is read as it is). That did not saturate it in the one case measured, which is a 128 px source with 10 classes and an AP50 of 0.03: the one trained detector on disk (`n`, 10 classes, 128 px, from the assigner probe), moved into 5 classes by the production transfer, read class logits up to 4.0
+  with its eval loss 1.007 times its train-mode loss and an AP50 of 0.0052 on the 5 classes, where the same model with its class branches calibrated read 4.9, 1.009 and 0.0062 and a fresh uncalibrated model read 3.9e8 and 5.0e6 (the calibration bounds are 30
+  and 2.0); in that case the term was a weak reference after a class change, not a degenerate one. No probe read a class change out of a trained 320 px run, and the gate has no class-change arm, so the term there may be weaker or stronger (recorded measurements of the review probe of this phase, which no test repeats).
+* **What is refused, and the message.** Before the run directory is claimed (exit 2, nothing claimed); a message quoted with `<run>`, `<out>` or `...` is abbreviated there, and each piece between those marks is the code's own, in that order:
+
+| Case | Message |
+|---|---|
+| a family of another task | `Invalid value for 'model': the family 'vit' trains image_classification, not 'object_detection'; the families of 'object_detection' are yolo12` |
+| `model=yolo12/m` | `Unknown variant 'm' for family 'yolo12'. Run 'python -m train list_models' for the variants.` |
+| `epochs=100` | `Invalid value for 'epochs': 100 is above 60, the longest run the bar's null was measured for (...); train at most that many epochs` |
+| `transform_args.image_size=100` | `Invalid value for 'transform_args.image_size': 100 is not a multiple of 32: the detector's feature maps are at strides 8, 16, 32, and ...; use 96 or 128` |
+| `optim_args.lr=0.01` | `Invalid value for 'optim_args.lr': 0.01; the recipe fixes it at 0.002 (the measured basis of the bar's margin and of the learning rate), and no run of this task varies it` |
+| `batch_size=32` | `Invalid value for 'batch_size': 32; the recipe fixes it at 64 (the batch the learning rate was measured at), and no run of this task varies it` |
+| `model_args.reg_max=8` | `Invalid value for 'model_args.reg_max': reg_max is not offered by 'yolo12' (the loss, the decode and the record are built for 16 DFL bins, ...), got 8` |
+| `precision=mixed_float16` | `Invalid value for 'precision': expected float32 for object_detection (the loss's box and class terms and the DFL softmax were never measured in a mixed precision), got 'mixed_float16'` |
+| `metric_args.watch_mode=min` | `Invalid value for 'metric_args.watch_mode': expected auto or 'max', got 'min'; the success bar is a statement about the best val_map50 of the selection split, ...` |
+| `init` from a classifier run | `Invalid value for 'init': vit (image_classification) cannot seed yolo12 (object_detection); yolo12 takes weights from yolo12 (object_detection)` |
+
+* **Limits.** The task trains at 320 px on a 20,000-image subset of train2017, with a stretch resize, one horizontal flip and no mosaic, letterbox or multi-scale training, for at most 60 epochs: it is not
+  the reference recipe, and nothing here is a claim against its AP. The bar's margin and floor are measured on random-init models and a prior detector and say nothing about a model that has learned. The
+  learning rate was chosen by a probe at 128 px on 10 classes. `n` and `s` are offered and `m`, `l` and `x` are not. A variant or an `epochs` that the null has no row for is refused, never carried over. One dataset, COCO 2017,
+  is read, through a cache that a user builds once and that is never deleted by the code. A detection run seeds only a detection run, and a detection model is no source of another task. The
+  legacy trainers (`train/yolo12/train_coco.py`, `train/yolo12/train_multitask.py`) are unchanged, and their loss, decode and mAP callback are the ones this task calls.
+
+The block that ends this section, "Measured: the detection gate" (plan d5e5ea4c: its GPU gate has run), holds the numbers of the Phase 4m gate and the HEAD they were measured on.
+
+<!-- detection-gate:begin -->
+**Measured: the detection gate** (plan d5e5ea4c: the gate of the detection task: a two-epoch control and a main run of
+`yolo12/n` on a COCO subset of 20,000 fit and 500 selection images at 320 px, a repeat of the main run at the next seed, a
+two-epoch run started from the main run, a two-epoch wiring run of `yolo12/s`, the refusal of a classification run as an `init`,
+and `predict` and `export` on the CPU). Run on the code HEAD `8f486fad35913561a65ff20a44c883e91cb5b756` of the branch
+`train-api/phase-4m`, one job at a time, at the recipe's rates: no optimizer key and no batch key is on any command line, so the
+batch is 64 and the learning rate 0.002. The test files `tests/test_callbacks/test_coco_map_callback.py`,
+`tests/test_train/test_api/test_detection_task.py` and `tests/test_train/test_api/test_detection_task_wiring.py` differ only in
+that their guard tests were strengthened in the test-only fix round after the night: planted mutants had survived Phase A, and
+the files of that fix round, run again on the CPU with the same mutants, make every one of them fail (the proof is recorded in
+this plan's `scratch_gate` directory), with no change under `src/`. The test file
+`tests/test_train/test_api/test_the_forecasting_docs_state_the_numbers_of_the_code.py` differs only in that it holds the flag
+that says whether the detection gate has run, the status words of the documents that state it, and a guard test of this block's
+own restart, rerun and failed-Phase-A words. The five commits after the gate HEAD change only `src/train/AGENTS.md` and
+`src/train/README.md` under `src/`, `REPO_MAP.md`, `research/roadmap/20261117_train_api_init_from.md` and
+`research/roadmap/2026_train_scripts.md` outside `src/` and `tests/`, and 4 files under `tests/` (the ones named above). The
+runs ran on an NVIDIA GeForce RTX 4090 (`CUDA_VISIBLE_DEVICES=0`, no `--gpu`), the refusal, `predict` and `export` on the CPU;
+every GPU job started only with the free GPU memory of its own arm (13,312 MiB for `n`, 21,504 MiB for `s`). For `n` that floor
+is above the largest peak of the framework's allocator that an arm's own log reports (11,912 MiB) and not above the largest peak
+of the process read from nvidia-smi (18,856 MiB, shown per run in the table below); for `s` it is above the allocator's (19,419
+MiB) and above the process's (20,144 MiB). The floor is a start condition and no guarantee against another tenant of the card.
+The data were the caches of seed 42 and seed 43 (`coco320_b1c0264e1fa91e1d` and `coco320_eba70a32109ce529`), whose complete
+marker and digest were checked before the first job and again at the end. Each log names the HEAD and the worktree `src` as the
+origin of `dl_techniques` and `train`; the `best_model.keras` and the `final_model.keras` of every source run kept their sha256
+through every job. With none of the new rows used nothing changed: three CPU reference runs (API classification, the legacy
+convnext trainer, API segmentation) reproduce the runs recorded before Phase 4g exactly (`GOLDEN: EXACT for api, convnext,
+seg`), the `checkpoint` key that Phase 4g renamed `init` aside. Before those, the same night ran this work's targeted tests on
+the CPU at that HEAD: 92 pytest commands, which overlap, so 5,739 test executions (5,736 passed, 0 failed, 3 skipped) of 5,622
+distinct tests, of which 5,619 passed, 0 failed and 3 were skipped, and 142 of 146 planted mutants made their tests fail (4
+survived, 0 specs stale, not run), so the Phase A verdict was FAIL, the night's own verdict, which stays: four planted mutants
+survived, S12, B1, B9 and T5, because their guard tests were too weak to fail under them, and the test-only fix round after the
+night (its test files are named above) makes all four of them RED on the CPU, with no change under `src/`. Of the gate's claims,
+132 hold, none misses and none lacks data (3 further checks, marked extra in
+`plans/plan-*-d5e5ea4c/scratch_gate/gate_numbers.md`, hold too); those claims are the checks of the files and the code
+predictions only, and the result predictions are not among them (see the paragraph on the predictions below). Every number is
+read by script from the runs' own files and the night's logs.
+
+**The restart.** The night did not run in one piece: `night_status.txt` holds 3 `START night batch` lines for the HEAD
+`8f486fad`, so the batch was launched that many times on the same HEAD, and a later launch skips by their done markers the jobs
+that had finished. The first launch was stopped while `det_init` was running: its `start` line has no `ended` line in that
+launch, and the directory it had claimed, `p4m_gate_det_init_8f486fad`, holds no `results_summary.json` and no
+`best_model.keras`; `gate.sh` never reuses or deletes a claimed directory, so it was kept as it is and the finished run is
+`p4m_gate_det_init_8f486fad_r2`, the one every number of `det_init` in this block is read from. The second launch was refused by
+the pre-claim validation (`validate_arms.sh`) before any job started: its check `det_init_future` failed. That check expects
+`det_init` to refuse an `init` that names a run directory which does not exist yet, which cannot hold once the directory of
+`det_main` exists; the validation of the restart skips it when the source's directory exists and says so in a NOTE line of its
+log, and the validation as a whole, that check included, had passed on this HEAD before the first job of the night ran. The last
+launch ran `det_init` and `det_s_e2` and skipped, by their done markers, `det_e2`, `det_main`, `det_init_cross_refused`,
+`predict_export` and `det_repeat`.
+
+**How the length was chosen.** The wall rule, written before any run, took the steady epoch of `det_e2` (119.5 s, the median of
+the epochs after the first), its first-epoch extra (352.3 s: the trace and the compile) and its overhead (393.7 s: the
+epoch-zero reading, the best epoch read again and the two test passes), priced one run at 30 epochs at 4,330 s, and two runs
+with `det_init`, `det_s_e2` and a slack of 1,200 s at 12,996 s of the 14,400 s ceiling of Phase C's own clock, and chose 30
+epochs, and the repeat ran. `det_main` took 4,823 s, 1.11 times the projection.
+
+| Arm | Run | Best `val_map50` (epoch of) | Epoch zero | Prior detector | Margin | Threshold | Classes above zero (floor) | First part, second part | Verdict | Test AP50 (best checkpoint) | Step wall | Peak GPU memory (nvidia-smi, the process) | Wall | Recompute gap |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| `det_e2` | `yolo12/n`, the two-epoch control, seed 42, 2 epochs | 0.0011 (2 of 2) | 0.0000 | 0.0001 | 0.0050 | 0.0051 | 6 of 25 | missed, missed | missed, exit 1 | 0.0006 | 382.9 ms | 18,856 MiB | 985 s | 0.00000 |
+| `det_main` | `yolo12/n`, the main run, seed 42, 30 epochs | 0.0411 (24 of 30) | 0.0000 | 0.0001 | 0.0050 | 0.0051 | 40 of 25 | met, met | met, exit 0 | 0.0271 | 427.6 ms | 18,856 MiB | 4,823 s | 0.00003 |
+| `det_repeat` | `yolo12/n`, the repeat at the next seed, seed 43, 30 epochs | 0.0444 (23 of 30) | 0.0002 | 0.0002 | 0.0050 | 0.0052 | 38 of 25 | met, met | met, exit 0 | 0.0231 | 407.5 ms | 18,856 MiB | 4,750 s | 0.00002 |
+| `det_init` | `yolo12/n`, the run started from `det_main`, seed 42, 2 epochs | 0.0378 (1 of 2) | 0.0411 | 0.0001 | 0.0050 | 0.0461 | 43 of 25 | missed, met | missed, exit 1 | 0.0256 | 462.7 ms | 18,856 MiB | 1,270 s | 0.00000 |
+| `det_s_e2` | `yolo12/s`, the wiring run of the larger variant, seed 42, 2 epochs | 0.0018 (2 of 2) | 0.0001 | 0.0001 | 0.0050 | 0.0051 | 13 of 25 | missed, missed | missed, exit 1 | 0.0011 | 583.9 ms | 20,144 MiB | 1,032 s | 0.00001 |
+
+**Outcomes.** `det_e2` missed both parts of the bar: its best `val_map50` 0.0011 (epoch 2 of 2) is not above the threshold
+0.0051, the larger of the prior detector's 0.0001 and the epoch-zero 0.0000 plus the margin 0.0050, and 6 of the 79 classes with
+ground truth have an AP50 above zero, below the floor of 25. `det_main` met the bar: its best `val_map50` 0.0411 (epoch 24 of 30)
+is above the threshold 0.0051, the larger of the prior detector's 0.0001 and the epoch-zero 0.0000 plus the margin 0.0050,
+and 40 of the 79 classes with ground truth in the selection images have an AP50 above zero at the best epoch, against the floor
+of 25. `det_repeat` met the bar: its best `val_map50` 0.0444 (epoch 23 of 30) is above the threshold 0.0052, the larger of the
+prior detector's 0.0002 and the epoch-zero 0.0002 plus the margin 0.0050, and 38 of the 80 classes with ground truth in the
+selection images have an AP50 above zero at the best epoch, against the floor of 25. `det_init` missed the first part of the
+bar: its best `val_map50` 0.0378 (epoch 1 of 2) is not above the threshold 0.0461, the larger of the prior detector's 0.0001 and
+the epoch-zero 0.0411 plus the margin 0.0050; 43 of the 79 classes with ground truth have an AP50 above zero at the best epoch,
+against the floor of 25. `det_s_e2` missed both parts of the bar: its best `val_map50` 0.0018 (epoch 2 of 2) is not above the
+threshold 0.0051, the larger of the prior detector's 0.0001 and the epoch-zero 0.0001 plus the margin 0.0050, and 13 of the 79
+classes with ground truth have an AP50 above zero, below the floor of 25.
+
+**On val2017.** On val2017, which selected nothing, the best checkpoint of `det_main` scores AP50 0.0271 and `map5095` 0.0154,
+below its selection AP50 by 0.0139; its last weights score 0.0281. On val2017, which selected nothing, the best checkpoint of
+`det_repeat` scores AP50 0.0231 and `map5095` 0.0128, below its selection AP50 by 0.0213; its last weights score 0.0252.
+
+**The instrument's own checks.** For each of the 5 arms that trained, `check_detection_run.py` read the best checkpoint again in
+a fresh CPU process and found the class count of the second part of the bar equal to the run's own, and an independent numpy
+decode of the raw output, written in that script from the head and sharing no code with the library decode (it shares the
+library's conventions, which a test of the repository ties to the loss's own), equal to the library decode on all 500 selection
+images of every arm: the same candidates and classes (a class that ties with the best within the score bound counts as the
+same), the largest box difference 8.23e-5 px against a bound of 0.01 and the largest score difference 9.10e-8 against 1e-5; the
+recomputed AP50 against the CSV's is the last column of the table.
+
+**The init arm.** `det_init` (2 epochs) started from the best weights of `det_main`: it copied 682 of 682 weights and reset 0,
+its relation to the source was same_task with the split same_split, and its epoch-zero `val_map50` 0.0411 is `det_main`'s best
+0.0411, 0.00000 apart (the loaded weights, read as they are).
+
+**The wiring run.** `det_s_e2` trained `yolo12/s` (10,413,504 parameters, the count of the built model) for 2 epochs against the
+margin 0.0050 and the floor 25 of its own row; it claims wiring only, and it missed the bar.
+
+**On the CPU.** `det_init_cross_refused` (a classification run as the `init` of a detection run) exited 2 before any run
+directory existed, with the sentence that names both sides and what a detector takes. `predict` and `export` of `det_main` ran 5
+commands and 7 checks, all holding: the detections of 8 val2017 images, at their native sizes, equal an independent forward,
+decode and stretch inverse to within 0.01 px (the largest difference 0) and 0.0001 in score, and each of the three exported
+files equals an independent numpy decode of the raw head to within the bound (0.00012 on the boxes, 0.0001 on the scores), the
+largest differences being 1.31e-6 and 1.95e-6; the `onnx` request exited 2 with its cause, nothing written. The gate added only
+`p4m_gate_<arm>_8f486fad` run directories (and, for an arm whose first attempt was stopped, the directory of its rerun, which
+has the suffix `_r<N>`) to `results/`, and nothing was removed: it held 58 entries before and 64 after, the six added being
+`p4m_gate_det_e2_8f486fad`, `p4m_gate_det_init_8f486fad`, `p4m_gate_det_init_8f486fad_r2`, `p4m_gate_det_main_8f486fad`,
+`p4m_gate_det_repeat_8f486fad` and `p4m_gate_det_s_e2_8f486fad`.
+
+**Predictions** (written in `arms.sh` before any run, reported and never retuned). About the code, held to claims: `task.json`
+before `fit` and the CSV with its three metrics in every row held; epoch zero inside the widened range of its controls held; the
+recomputed best epoch within the band of the CSV and the perfect control held; each exit code following the bar held; the
+summaries carrying both parts, the row of the variant and the threshold as the sum of its terms held; the init arm copying every
+weight, same split, its epoch zero equal to the source's best held; the parameter count of the wiring run held; the refusal of a
+classification run as an init held; each export within its check and the refused onnx request held; every GPU job under its
+floor held; the HEAD of every log, the growth of `results/` by gate runs only and the cache as recorded held. About the results:
+the two-epoch control missing the bar held; the wiring run of `s` missing it held; the main run meeting both parts held; its
+best value at least twice the margin held; the spread of the repeat held; the val2017 AP50 near the selection value held; the
+init arm missing the bar held; the steady epoch of the control in its range held; the main run's wall within the band of the
+rule's projection held.
+
+**What the gate did not measure.** A from-scratch YOLOv12 was trained here at 320 px on 20,000 images, at one learning rate that
+a probe chose at 128 px on 10 classes, for the lengths printed above and at two seeds at most. The gate did not measure a longer
+schedule, a larger subset, the reference's larger input size, mosaic or letterbox augmentation, mixed precision, a second
+dataset, a detector with a pretrained backbone or any comparison with a published AP. The best of the epochs is optimistic by
+its distance from the last epochs, which this block does not print; the margin 0.0050 is set by the rounding step of its grid
+and not by the noise, and the floor 25 is one that random models nearly reach, so a run that clears both shows that the metric
+moves and the wiring holds, not that the detector is good.
+<!-- detection-gate:end -->
+
 **Keys**: `key=value` tokens; a dot reaches a group (`optim_args.lr=3e-4`, `data.dataset=cifar10`);
 `config=run.yaml` loads a file first and the command line wins over it. A value is read by
 the field's type (`true`/`false`, `3e-4`, `null`, JSON for a list or mapping; a string is verbatim). A list is JSON with every text
@@ -2240,7 +2520,7 @@ problems and a "did you mean". `auto` asks for the family's recipe default.
 images per class, optional `data.test_dir`) or `csv` (`data.train_csv`, columns `path` and `label`).
 **A data file and dotted keys are two layers of one group** (plan 98b866fb 7.1, D-021): `data=<file>` is the path of a YAML
 file holding the group, and `data.<key>=` tokens put over it, key by key, so a capped or tweaked run needs no copy of the file.
-The same rule holds for all ten tasks and for the `data: <file>` of a `config=` file; the lowest layer is the `config=` file, then
+The same rule holds for all eleven tasks and for the `data: <file>` of a `config=` file; the lowest layer is the `config=` file, then
 the group's file, then the dotted keys, and the file's `format` reads dotted keys that state none (`data.path_column=` after a
 csv file); a `data.format=` that differs from the file's is refused naming both formats (give a file of that format, or every key on the command line with no file). A key given twice on the command line, a file twice, or a file together with a JSON object for the group is still
 refused as a repeated key. `config.json` records the resolved values, as for every key, and not which layer a value came from.
@@ -2295,7 +2575,7 @@ spinning disk; the seconds go to `run.log`). A resume refuses a changed mode or 
 
 **Starting from an earlier run: `init`** (plan 0fd54b91, `train/api/init_from.py`; the design and its decisions are in
 `research/roadmap/20261117_train_api_init_from.md`; pretrain and its two classifiers are plan 5c6cc105, below). `init=<run directory>`
-names an earlier `python -m train` run whose weights start this one, for every task but one (`pretrain`, `language_model_pretraining` and `beit_tokenizer` from a run of the same family
+names an earlier `python -m train` run whose weights start this one, for every task but one (`pretrain`, `language_model_pretraining`, `beit_tokenizer` and `object_detection` from a run of the same family
 only, `text_classification` from a run of the same family or, for `gpt2`, of `gpt2_lm`, and `image_classification` for `vit` also from a `dino` run); `dino` takes none (it is only a source). A relative path starts at the repo root, as `out` does, and `train_<task>(init=...)`
 takes a str or a `Path`. It replaced `checkpoint`, which is gone with no alias: `checkpoint=` on the command line, in a
 `config=` file or in a YAML mapping is refused by name, and a Python call with `checkpoint=` is a `TypeError`. The run builds its
@@ -2429,8 +2709,8 @@ resample a grid of 4x4 patches to 8x8; ...`), which a run meets before the claim
 caller). The archive is hashed before the claim and again after the copy, and a run whose `best_model.keras` changed in between
 stops before it trains, naming both sha256.
 
-**The head** is copied only when the two `task.json` records say it means the same thing: classification, text classification and
-segmentation `class_names` equal as ordered lists (the same names in another order reset it), denoising `channels`, forecasting `horizon`,
+**The head** is copied only when the two `task.json` records say it means the same thing: classification, text classification,
+segmentation and detection `class_names` equal as ordered lists (the same names in another order reset it), denoising `channels`, forecasting `horizon`,
 `head`, `quantile_levels` and `channels`, pretrain `tokenizer`, `mean` and `std`; depth always copies (one output), a language model has no head to reset (its fixed tokenizer makes every source's embedding mean the same ids) and neither has a tokenizer (the codebook and both convolution stacks are the model). Otherwise the family's declared head is fresh and
 the source's is dropped; across tasks the head is always fresh. A channel change of the input is a stem change and refused,
 except for `timestral`, whose weights do not depend on it.
@@ -2455,7 +2735,7 @@ files for denoising (every file of the source's `data.train_dirs` among this run
 forecasting (another `seed`, `data.series_length`, `data.patterns` or `data.realizations`, or another csv file, is `unknown`: the
 deterministic patterns barely move with the seed and a shorter series is the start of a longer one; other fractions count the
 windows that start inside the source's train segment)
-scenes for depth (the source's train scenes among this run's selection and test scenes) and documents for the two text tasks (the source's
+scenes for depth (the source's train scenes among this run's selection and test scenes), images for detection (the source's seeded fit images, rebuilt from its seed and counts, among this run's selection images) and documents for the two text tasks (the source's
 train documents among this run's selection documents, rebuilt from the source's seed, split and cap; `unknown` when this run's own `data.max_samples` hides
 how many a capped source read, or, under equal keys, when the source's `data_fingerprint` is none or another corpus's (a classifier compares a language run's by its documents alone); a classifier seeded from a language run on the
 synthetic bank is `different_data` (other texts, same numbers), and on `imdb_reviews` equal keys over one corpus are `same_split` and other keys are counted exactly). A CIFAR-10 source trained at
@@ -2472,12 +2752,13 @@ than 16 float32 steps (`forecast_run.tie_band(1)`); a fine-tune that only holds 
 Forecasting, depth, pretrain, language models and tokenizers keep `min(..., epoch zero)`, whose epoch-zero term is now the loaded weights (pretrain's
 bar stays strictly below in float32, with no tie band; the language and the tokenizer bars are strictly below beyond the loss tie band, and a fine-tune that
 moves no weight scores the loaded value and misses; the tokenizer's second part, the floor, is judged on the best weights as always).
+Detection's bar is neither list: its epoch-zero term is the loaded weights' own AP50 (nothing calibrated), so a fine-tune must beat `max(prior, loaded AP50) + margin`, the margin of the variant's row.
 
 **What the run records.** `task.json` and `results_summary.json` carry the `init` block: `source` (absolute), `file`,
 `sha256`, `task`, `family`, `variant`, `geometry` (with `patch_size` from a pretrain source, `seq_len` and `vocab_size` from a text source, `num_embeddings` from a tokenizer source), `relation` (`same_task` or `cross_task`), `pinned`, `transfer` (`copied`, a
 count; `resampled`, with path, rule and both shapes; `reset`, `grown`, `dropped`, path lists) and `split`. The summary adds
-`epoch_zero_of: "init"`, the three flags and, for classification, text classification, segmentation and denoising, `loaded_success_value` (the
-loaded weights' epoch-zero `accuracy`, `miou` or PSNR gain, the value the bar had to beat; forecasting, depth, pretrain and the
+`epoch_zero_of: "init"`, the three flags and, for classification, text classification, segmentation, denoising and detection, `loaded_success_value` (the
+loaded weights' epoch-zero `accuracy`, `miou`, PSNR gain or AP50, the value the bar had to beat; forecasting, depth, pretrain and the
 language task hold it in their `epoch_zero` block). `predict` and `export` of a fine-tuned run are those of any run of its task at its own trained
 size; they read only the run's own files, and `export` carries the block into `<out>.task.json`.
 

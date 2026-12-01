@@ -151,6 +151,18 @@ class TestDecodePredictions:
         boxes, scores, classes = out[0]
         assert boxes.shape[0] == 0
 
+    def test_an_anchor_with_two_classes_above_the_threshold_gives_one_row_the_argmax(self):
+        """Single-label emission (plan d5e5ea4c D-034): the docstring used to promise one row per class above threshold."""
+        anchors, stride_t = make_anchors_np((32, 32), [8])
+        A = anchors.shape[0]
+        y_pred = np.full((1, A, 4 * 4 + 3), -50.0, dtype=np.float32)
+        y_pred[0, 5, 16:] = [2.0, 3.0, 1.0]  # sigmoid 0.88, 0.95, 0.73: all three above 0.5
+        boxes, scores, classes = decode_predictions(
+            y_pred, anchors, stride_t, reg_max=4, num_classes=3, score_threshold=0.5,
+        )[0]
+        assert len(boxes) == len(scores) == len(classes) == 1
+        assert classes.tolist() == [1] and scores[0] == pytest.approx(1.0 / (1.0 + np.exp(-3.0)), abs=1e-6)
+
     def test_wrong_output_dim_raises(self):
         anchors, stride_t = make_anchors_np((32, 32), [8])
         A = anchors.shape[0]
