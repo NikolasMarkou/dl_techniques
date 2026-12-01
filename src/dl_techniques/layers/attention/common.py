@@ -598,7 +598,7 @@ def validate_logit_probability_type(probability_type: str, layer_name: str) -> N
             f"Invalid probability_type '{probability_type}': not supported by "
             f"{layer_name}. The routing/hierarchical types consume features and "
             f"replace a Dense layer rather than normalising score logits; use one "
-            f"of 'softmax', 'sparsemax', 'threshmax' or 'adaptive'."
+            f"of 'softmax', 'sparsemax', 'threshmax', 'adaptive' or 'ssmax'."
         )
 
 
