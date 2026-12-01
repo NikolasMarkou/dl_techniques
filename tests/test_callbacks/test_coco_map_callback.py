@@ -484,6 +484,26 @@ class TestScoreDetections:
         finite = [v for v in per_class.values() if not math.isnan(v)]
         assert abs(sum(finite) / len(finite) - ap50) < 1e-12
 
+    def test_the_per_class_ap50_is_read_at_iou_one_half_and_not_at_a_stricter_threshold(self):
+        """One box per class at a known IoU with its ground truth: 0.52 and 0.75 pass IoU 0.50 and fail 0.60 (the next threshold of the grid) and above."""
+        from dl_techniques.callbacks.coco_map_callback import score_detections
+
+        def box(image_id, category):
+            return {"id": image_id, "image_id": image_id, "category_id": category, "bbox": [0.0, 0.0, 100.0, 100.0], "area": 10000.0, "iscrowd": 0}
+
+        images = [{"id": i, "height": 200, "width": 200, "file_name": f"{i}.jpg"} for i in (1, 2, 3, 4)]
+        coco = _coco_from(images, [box(1, 3), box(2, 7), box(3, 11), box(4, 18)])
+        #: height of the detection against a ground-truth box of 100 x 100 at the same corner: IoU is height / 100 (exact in floats)
+        heights = {1: 52.0, 2: 75.0, 3: 100.0, 4: 40.0}
+        detections = [{"image_id": i, "category_id": cat, "bbox": [0.0, 0.0, 100.0, heights[i]], "score": 0.9}
+                      for i, cat in zip((1, 2, 3, 4), (3, 7, 11, 18))]
+        ap50, _, per_class = score_detections(coco, detections, [1, 2, 3, 4], CAT_IDS)
+        for cat in (3, 7, 11):
+            assert per_class[cat] == pytest.approx(1.0, abs=1e-9), per_class
+        assert per_class[18] == 0.0, "IoU 0.40 is below the 0.50 threshold: a miss"
+        assert math.isnan(per_class[25]), "no ground truth for this class"
+        assert abs(ap50 - 0.75) < 1e-9 and abs(np.nanmean(list(per_class.values())) - ap50) < 1e-9
+
     def test_the_category_restriction_is_honoured_and_equals_an_independent_cocoeval(self):
         import contextlib
         import io

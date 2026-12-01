@@ -68,7 +68,10 @@ def test_a_run_above_the_larger_term_plus_the_margin_with_the_floor_met_passes_a
     "best, prior, zero, margin, met",
     [
         (0.1501, 0.05, 0.10, 0.05, True),
-        (0.15, 0.05, 0.10, 0.05, False),                               # exactly the threshold: strict
+        (0.15, 0.05, 0.10, 0.05, False),                               # 0.10 + 0.05 is 0.15000000000000002 in floats: 0.15 is just BELOW the threshold, not on it
+        (0.375, 0.25, 0.125, 0.125, False),                            # exactly representable: the value IS the threshold, and a tie misses (strict)
+        (0.375, 0.125, 0.25, 0.125, False),                            # the same tie with the epoch-zero term as the larger one
+        (float(np.nextafter(0.375, 1.0)), 0.25, 0.125, 0.125, True),   # one float step above that threshold passes
         (float(np.nextafter(0.10 + 0.05, 1.0)), 0.05, 0.10, 0.05, True),
         (0.12, 0.05, 0.10, 0.05, False),                               # epoch zero + margin binds: the margin ignored would pass it
         (0.20, 0.18, 0.10, 0.05, False),                               # the PRIOR binds over epoch zero (0.23): a run below a box at the centre misses
@@ -81,6 +84,15 @@ def test_part_one_is_strictly_above_the_larger_of_prior_and_epoch_zero_plus_the_
     assert v.part1_met is met and v.part2_met and v.met is met
     assert v.threshold == max(prior, zero) + margin
     assert ("part 1 missed" in v.text) is (not met) and "part 2" not in v.text
+
+
+@pytest.mark.parametrize("prior, zero, margin", [(0.05, 0.10, 0.05), (0.18, 0.10, 0.05), (0.25, 0.125, 0.125), (0.0, 0.0, 0.005), (0.1, 0.1, 0.1)])
+def test_part_one_is_strictly_above_a_threshold_the_value_equals_to_the_last_bit(prior, zero, margin):
+    """A tie misses whatever the floats are: the best value is the threshold the verdict itself computes, and ``>=`` in part 1 would pass it (D-004)."""
+    tie = max(prior, zero) + margin
+    v = verdict(best=tie, prior=prior, epoch_zero=zero, margin=margin)
+    assert v.threshold == tie and not v.part1_met and not v.met and "part 1 missed" in v.text
+    assert verdict(best=float(np.nextafter(tie, 1.0)), prior=prior, epoch_zero=zero, margin=margin).part1_met
 
 
 @pytest.mark.parametrize("hit, floor, met", [(25, 25, True), (24, 25, False), (0, 25, False), (79, 25, True)])
@@ -230,7 +242,7 @@ REFUSALS = [
     ({"optim_args.lr": 0.1}, "optim_args.lr"),
     ({"batch_size": 5}, "batch_size"),
     ({"precision": "mixed_float16"}, "precision"),
-    ({"debug_args.smoke": True}, "smoke"),
+    ({"debug_args.smoke": True}, "Invalid value for 'debug_args.smoke'"),  # the task's own line: the engine's epochs rule also says "smoke" and fires when the task's does not
     ({"transform_args.image_size": 100}, "multiple of 32"),
     ({"metric_args.watch_mode": "min"}, "watch_mode"),
     ({"metric_args.watch_metric": "val_loss"}, "watch_metric"),
@@ -250,6 +262,15 @@ def test_a_bad_request_exits_two_naming_the_key_and_claims_nothing(recipe, world
     code = cli.main(["object_detection", *flatten_request(request_of(world, out, **changes))])
     assert code == 2 and not out.exists(), "a refusal leaves no claimed directory"
     assert said in capsys.readouterr().err
+
+
+def test_a_bad_request_for_a_smoke_run_is_refused_by_the_configs_own_validation_and_not_left_to_the_engine(world, tmp_path):
+    """Without the task's line a smoke request reaches the engine, whose epochs rule refuses it only because the request typed ``epochs``: ``debug_args.smoke`` alone would run."""
+    from train.api.errors import ConfigValidationError
+
+    asked = request_of(world, tmp_path / "run", **{"debug_args.smoke": True})
+    with pytest.raises(ConfigValidationError, match="Invalid value for 'debug_args.smoke'.*caps the train pool with data.max_samples"):
+        validate(ObjectDetectionConfig, asked)
 
 
 def test_a_selection_split_with_no_non_crowd_annotation_is_refused_before_the_claim(recipe, world, tmp_path, monkeypatch):

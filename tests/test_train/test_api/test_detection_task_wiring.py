@@ -193,6 +193,21 @@ def test_the_output_of_a_zero_image_is_held_to_the_records_anchors_width_and_cla
         OUTPUT_CHECKS[TASK]([Output((1, 84, 69))], built)
 
 
+@pytest.mark.parametrize(
+    "size, anchors",
+    [((32, 32), 21), ((96, 96), 189), ((128, 128), 336), ((64, 96), 126)],
+    ids=["32px", "96px", "128px", "64x96"],
+)
+def test_the_output_of_a_zero_image_has_the_anchors_of_the_records_own_size_and_strides(size, anchors):
+    """The anchor count is derived from the record, not a constant: a fixture of 64 px alone cannot tell the derivation from the number 84."""
+    assert anchors == sum((size[0] // stride) * (size[1] // stride) for stride in STRIDES), "the table is the strides' arithmetic, written out"
+    built = record(input_size=size, class_names=[f"c{i}" for i in range(5)])
+    OUTPUT_CHECKS[TASK](Output((1, anchors, 69)), built)
+    for wrong in (84, anchors + 1, anchors - 1):
+        with pytest.raises(ConfigError, match="not from one run"):
+            OUTPUT_CHECKS[TASK](Output((1, wrong, 69)), built)
+
+
 def test_the_input_shape_of_a_record_is_its_size_and_channels():
     assert predictor.input_shape_of(record()) == (64, 64, 3) and predictor.INPUT_KEY[TASK] == "input_size"
 
