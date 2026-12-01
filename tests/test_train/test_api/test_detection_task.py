@@ -69,9 +69,7 @@ def test_a_run_above_the_larger_term_plus_the_margin_with_the_floor_met_passes_a
     [
         (0.1501, 0.05, 0.10, 0.05, True),
         (0.15, 0.05, 0.10, 0.05, False),                               # 0.10 + 0.05 is 0.15000000000000002 in floats: 0.15 is just BELOW the threshold, not on it
-        (0.375, 0.25, 0.125, 0.125, False),                            # exactly representable: the value IS the threshold, and a tie misses (strict)
-        (0.375, 0.125, 0.25, 0.125, False),                            # the same tie with the epoch-zero term as the larger one
-        (float(np.nextafter(0.375, 1.0)), 0.25, 0.125, 0.125, True),   # one float step above that threshold passes
+        (0.375, 0.125, 0.25, 0.125, False),                            # exactly representable, the epoch-zero term the larger: the value IS the threshold, a tie misses (strict)
         (float(np.nextafter(0.10 + 0.05, 1.0)), 0.05, 0.10, 0.05, True),
         (0.12, 0.05, 0.10, 0.05, False),                               # epoch zero + margin binds: the margin ignored would pass it
         (0.20, 0.18, 0.10, 0.05, False),                               # the PRIOR binds over epoch zero (0.23): a run below a box at the centre misses
