@@ -1295,6 +1295,54 @@ def test_the_filled_detection_block_states_the_fix_rounds_reason_and_the_commits
             say_once_what_changed_after_the_gate_head(text)
 
 
+def say_what_the_floor_is_compared_with(flat: str) -> None:
+    """The reading of the filled block's sentences about the GPU memory floors (plan d5e5ea4c step 14.2, D-116), raised as ``AssertionError``: the floor is compared with the allocator's peak AND the
+    process's nvidia-smi peak, each relation word (``above`` / ``not above``) agrees with the two numbers beside it, the process peaks are the ones of the table, and the block does not say that
+    the floor exceeds "the peak measured for its variant" (true of the allocator's peak only: for ``n`` the floor is below the process peak, so it is a start condition, not a guarantee)."""
+    assert "exceeds the peak measured for its variant" not in flat, "the old sentence is true of the allocator's peak only"
+    head = "every GPU job started only with the free GPU memory of its own arm"
+    assert flat.count(head) == 1
+    sentence = flat.split(head, 1)[1].split(" The data were ", 1)[0]
+    number, relation = r"(\d[\d,]*)", r"(above|not above)"
+    found = re.fullmatch(
+        rf" \({number} MiB for `n`, {number} MiB for `s`\)\. For `n` that floor is {relation} the largest peak of the framework's allocator that an arm's own log reports \({number} MiB\) and {relation} "
+        rf"the largest peak of the process read from nvidia-smi \({number} MiB, shown per run in the table below\); for `s` it is {relation} the allocator's \({number} MiB\) and {relation} the process's "
+        rf"\({number} MiB\)\. The floor is a start condition and no guarantee against another tenant of the card\.", sentence)
+    assert found, f"the sentence about the floors has the words the generator writes: {sentence}"
+    floor_n, floor_s, rel_alloc_n, alloc_n, rel_smi_n, smi_n, rel_alloc_s, alloc_s, rel_smi_s, smi_s = found.groups()
+    value = lambda text: int(text.replace(",", ""))  # noqa: E731
+    for floor, rel, peak, what in ((floor_n, rel_alloc_n, alloc_n, "n allocator"), (floor_n, rel_smi_n, smi_n, "n process"), (floor_s, rel_alloc_s, alloc_s, "s allocator"), (floor_s, rel_smi_s, smi_s, "s process")):
+        assert rel == ("above" if value(floor) > value(peak) else "not above"), f"the word agrees with the numbers beside it ({what}: floor {floor}, peak {peak})"
+    assert value(alloc_n) < value(smi_n) and value(alloc_s) < value(smi_s), "the process holds the allocator's pool and more"
+    for peak in (smi_n, smi_s):
+        assert f"| {peak} MiB |" in flat, f"the process peak {peak} is a figure of the table's memory column"
+
+
+def test_the_filled_detection_block_says_what_the_floors_are_compared_with_the_allocators_peak_and_the_processs(world):
+    """Plan d5e5ea4c step 14.2: the block said the floor "exceeds the peak measured for its variant", true of the allocator's peak and not of the process's (the verifier's finding): the process peak
+    of the `n` arms is above the floor. The guard holds on the block and fails on the old wording, a flipped relation word, a dropped process clause and a table that does not hold the figure."""
+    if not NIGHT_4M_HAS_RUN:
+        return
+    block = detection_block()
+    flat = " ".join(block.split())
+    say_what_the_floor_is_compared_with(flat)
+    start = flat.index("For `n` that floor is")
+    sentence = flat[start:flat.index(" The data were ", start)]
+    old = "which exceeds the peak measured for its variant."
+    smi_n = re.search(r"nvidia-smi \(([\d,]+) MiB,", sentence).group(1)
+    planted = {
+        "the old wording (the floor exceeds the peak measured for its variant)": flat.replace(" " + sentence, ", " + old),
+        "the n process relation flipped": flat.replace("and not above the largest peak of the process", "and above the largest peak of the process", 1),
+        "the process clause dropped": flat.replace(sentence, sentence.split(" and not above ", 1)[0] + ". The floor is a start condition and no guarantee against another tenant of the card."),
+        "the closing sentence dropped": flat.replace(" The floor is a start condition and no guarantee against another tenant of the card.", "", 1),
+        "a process peak that the table does not hold": flat.replace(f"nvidia-smi ({smi_n} MiB,", "nvidia-smi (17,000 MiB,", 1),
+    }
+    for why, text in planted.items():
+        assert text != flat, why
+        with pytest.raises(AssertionError):
+            say_what_the_floor_is_compared_with(text)
+
+
 def test_the_second_dino_block_is_the_4l_nights_record_byte_for_byte():
     """Plan d5e5ea4c step 9: the detection block extends the dino blocks and never rewrites them: the 4l night's text, marker to marker, has the sha256 it had at the base of this plan."""
     readme = README.read_text()

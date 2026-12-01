@@ -2394,24 +2394,27 @@ the files of that fix round, run again on the CPU with the same mutants, make ev
 this plan's `scratch_gate` directory), with no change under `src/`. The test file
 `tests/test_train/test_api/test_the_forecasting_docs_state_the_numbers_of_the_code.py` differs only in that it holds the flag
 that says whether the detection gate has run, the status words of the documents that state it, and a guard test of this block's
-own restart, rerun and failed-Phase-A words. The four commits after the gate HEAD change only `src/train/AGENTS.md` and
+own restart, rerun and failed-Phase-A words. The five commits after the gate HEAD change only `src/train/AGENTS.md` and
 `src/train/README.md` under `src/`, `REPO_MAP.md`, `research/roadmap/20261117_train_api_init_from.md` and
 `research/roadmap/2026_train_scripts.md` outside `src/` and `tests/`, and 4 files under `tests/` (the ones named above). The
 runs ran on an NVIDIA GeForce RTX 4090 (`CUDA_VISIBLE_DEVICES=0`, no `--gpu`), the refusal, `predict` and `export` on the CPU;
-every GPU job started only with the free GPU memory of its own arm (13,312 MiB for `n`, 21,504 MiB for `s`), which exceeds the
-peak measured for its variant. The data were the caches of seed 42 and seed 43 (`coco320_b1c0264e1fa91e1d` and
-`coco320_eba70a32109ce529`), whose complete marker and digest were checked before the first job and again at the end. Each log
-names the HEAD and the worktree `src` as the origin of `dl_techniques` and `train`; the `best_model.keras` and the
-`final_model.keras` of every source run kept their sha256 through every job. With none of the new rows used nothing changed:
-three CPU reference runs (API classification, the legacy convnext trainer, API segmentation) reproduce the runs recorded before
-Phase 4g exactly (`GOLDEN: EXACT for api, convnext, seg`), the `checkpoint` key that Phase 4g renamed `init` aside. Before
-those, the same night ran this work's targeted tests on the CPU at that HEAD: 92 pytest commands, which overlap, so 5,739 test
-executions (5,736 passed, 0 failed, 3 skipped) of 5,622 distinct tests, of which 5,619 passed, 0 failed and 3 were skipped, and
-142 of 146 planted mutants made their tests fail (4 survived, 0 specs stale, not run), so the Phase A verdict was FAIL, the
-night's own verdict, which stays: four planted mutants survived, S12, B1, B9 and T5, because their guard tests were too weak to
-fail under them, and the test-only fix round after the night (its test files are named above) makes all four of them RED on the
-CPU, with no change under `src/`. Of the gate's claims, 132 hold, none misses and none lacks data (3 further checks, marked
-extra in `plans/plan-*-d5e5ea4c/scratch_gate/gate_numbers.md`, hold too); those claims are the checks of the files and the code
+every GPU job started only with the free GPU memory of its own arm (13,312 MiB for `n`, 21,504 MiB for `s`). For `n` that floor
+is above the largest peak of the framework's allocator that an arm's own log reports (11,912 MiB) and not above the largest peak
+of the process read from nvidia-smi (18,856 MiB, shown per run in the table below); for `s` it is above the allocator's (19,419
+MiB) and above the process's (20,144 MiB). The floor is a start condition and no guarantee against another tenant of the card.
+The data were the caches of seed 42 and seed 43 (`coco320_b1c0264e1fa91e1d` and `coco320_eba70a32109ce529`), whose complete
+marker and digest were checked before the first job and again at the end. Each log names the HEAD and the worktree `src` as the
+origin of `dl_techniques` and `train`; the `best_model.keras` and the `final_model.keras` of every source run kept their sha256
+through every job. With none of the new rows used nothing changed: three CPU reference runs (API classification, the legacy
+convnext trainer, API segmentation) reproduce the runs recorded before Phase 4g exactly (`GOLDEN: EXACT for api, convnext,
+seg`), the `checkpoint` key that Phase 4g renamed `init` aside. Before those, the same night ran this work's targeted tests on
+the CPU at that HEAD: 92 pytest commands, which overlap, so 5,739 test executions (5,736 passed, 0 failed, 3 skipped) of 5,622
+distinct tests, of which 5,619 passed, 0 failed and 3 were skipped, and 142 of 146 planted mutants made their tests fail (4
+survived, 0 specs stale, not run), so the Phase A verdict was FAIL, the night's own verdict, which stays: four planted mutants
+survived, S12, B1, B9 and T5, because their guard tests were too weak to fail under them, and the test-only fix round after the
+night (its test files are named above) makes all four of them RED on the CPU, with no change under `src/`. Of the gate's claims,
+132 hold, none misses and none lacks data (3 further checks, marked extra in
+`plans/plan-*-d5e5ea4c/scratch_gate/gate_numbers.md`, hold too); those claims are the checks of the files and the code
 predictions only, and the result predictions are not among them (see the paragraph on the predictions below). Every number is
 read by script from the runs' own files and the night's logs.
 
