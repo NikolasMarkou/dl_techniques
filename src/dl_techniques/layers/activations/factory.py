@@ -71,6 +71,7 @@ from .mish import Mish, SaturatedMish
 from .monotonicity_layer import MonotonicityLayer
 from .relu_k import ReLUK
 from .routing_probabilities import RoutingProbabilitiesLayer
+from .scalable_softmax import ScalableSoftmax
 from .sigsoftmax import SigSoftmax
 from .soft_value_range import SoftValueRange
 from .sparsemax import Sparsemax
@@ -97,6 +98,7 @@ ActivationType = Literal[
     'relu_k',
     'routing_probabilities',
     'saturated_mish',
+    'scalable_softmax',
     'sigsoftmax',
     'silu',
     'soft_value_range',
@@ -310,6 +312,31 @@ ACTIVATION_REGISTRY: Dict[str, Dict[str, Any]] = {
         'use_case': (
             'Prevents activation explosion in very deep networks by '
             'saturating the Mish function.'
+        )
+    },
+    'scalable_softmax': {
+        'class': ScalableSoftmax,
+        'description': (
+            'Scalable-Softmax (SSMax), softmax((s * log(n) + b) * x) along an '
+            'axis, with n the number of valid positions and s, b learnable.'
+        ),
+        'required_params': [],
+        'optional_params': {
+            'axis': -1,
+            'head_axis': None,
+            'use_bias': False,
+            'min_length': 1.0,
+            'trainable_scale': True,
+            'scale_initializer': 'ones',
+            'scale_regularizer': None,
+            'scale_constraint': None,
+            'bias_initializer': 'zeros',
+            'bias_regularizer': None,
+            'bias_constraint': None
+        },
+        'use_case': (
+            'Attention softmax that stays sharp as the context grows beyond '
+            'the training length (Nakanishi, 2025).'
         )
     },
     'sigsoftmax': {

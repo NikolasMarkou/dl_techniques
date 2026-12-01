@@ -47,7 +47,7 @@ Subpackages. F = has `factory.py`. Counts were measured with the registry object
 
 | Package | F | Role | Notes |
 | --- | :-: | --- | --- |
-| `activations/` | Y | 25 activation types, plus `common.py` argument helpers | `ACTIVATION_REGISTRY` has 25 keys. Curated `__init__` (38 names) |
+| `activations/` | Y | 26 activation types, plus `common.py` argument helpers | `ACTIVATION_REGISTRY` has 26 keys. Curated `__init__` (40 names) |
 | `adapters/` | Y | `LoRAAdapter`, `GatedAdapter` | One key, `lora`. Curated (13 names). `GatedAdapter` is exported but deliberately not a key. Gate half is `statistics/local_support_gate.py` |
 | `attention/` | Y | 38 attention types | `ATTENTION_REGISTRY` 38 keys. Curated (47 names: 40 classes, 6 factory functions, `AttentionType`). `AttentionRoutingCapsule`, `CapsuleBlockV2`, `Ideogram4Attention`, `MMDiTJointAttention` are exported without a key. `assemble_attention_config` is not exported. Sphinx docstrings mandatory |
 | `embedding/` | Y | Patch, positional, sinusoidal, RoPE, token, class-label, timestep embeddings | 24 layer classes, 16 keys. 8 classes have no key: `AxialRoPE2D` (exported by `__init__`), and `ClassTokenPrepend`, `MaskTokenApply`, `RegisterTokens`, `StateIndicatorEmbedding`, `HierarchicalCodebookEmbedding`, `PatchEmbed3D`, `VideoRoPE3D` (not exported, import from the module). `__init__` (11 names) exports only 3 layer classes (`AxialRoPE2D`, `ClassLabelEmbedding`, `TimestepEmbedding`), 4 NumPy sin-cos table builders and the factory names. Its docstring is stale (says 23 classes, 7 without a key) |
@@ -112,7 +112,7 @@ Factory entry points:
 | Attention | `create_attention_layer(attention_type, name=None, **kw)` in `attention/factory.py` | 38 |
 | FFN | `create_ffn_layer(ffn_type, name=None, **kw)` in `ffn/factory.py` | 22 |
 | Embedding | `create_embedding_layer(embedding_type, name=None, **kw)` in `embedding/factory.py` | 16 |
-| Activation | `create_activation_layer(activation_type, name=None, **kw)` in `activations/factory.py` | 25 |
+| Activation | `create_activation_layer(activation_type, name=None, **kw)` in `activations/factory.py` | 26 |
 | Sequence pooling | `create_sequence_pooling_layer(pooling_type, name=None, **kw)` in `sequence_pooling/factory.py` | 4 |
 | Logic | `create_logic_layer(layer_type, name=None, **kw)` in `logic/factory.py` | 4 |
 | Mixtures | `create_mixture_layer(mixture_type, name=None, **kw)` in `mixtures/factory.py` | 4 |
@@ -128,7 +128,7 @@ Import shape, re-derived from each `__init__.py`:
 
 | Shape | Packages |
 | --- | --- |
-| Curated re-export with `__all__` (18) | `activations` (38 names), `adapters` (13), `attention` (46), `conv_blocks` (1), `dynamic_chunking` (3), `embedding` (11), `ffn` (27), `heads` (49), `logic` (10), `memory` (25), `mixtures` (11), `moe` (5), `norms` (24), `sequence_pooling` (14), `ssm` (15), `time_series` (29), `tokenizers` (8), `transformers` (34) |
+| Curated re-export with `__all__` (18) | `activations` (40 names), `adapters` (13), `attention` (46), `conv_blocks` (1), `dynamic_chunking` (3), `embedding` (11), `ffn` (27), `heads` (49), `logic` (10), `memory` (25), `mixtures` (11), `moe` (5), `norms` (24), `sequence_pooling` (14), `ssm` (15), `time_series` (29), `tokenizers` (8), `transformers` (34) |
 | Exports nothing (17) | `acc_unet`, `blt`, `complex`, `fusion`, `generative`, `geometric`, `graphs`, `matching`, `physics`, `pooling`, `reasoning`, `regularization`, `signal_processing`, `statistics`, `structured_linear`, `tabular`, `yolo12`, and the top-level modules |
 
 Exported without a registry key: `AxialRoPE2D` (embedding), `MambaResidualBlock` and `Mamba2ResidualBlock` (ssm), `GatedAdapter` (adapters), `PolarWeightNorm` (norms), `AttentionRoutingCapsule`, `CapsuleBlockV2`, `Ideogram4Attention`, `MMDiTJointAttention` (attention). Not exported by their curated package, so import from the module or `factory`: 21 of the 24 embedding classes (14 reachable through the factory, 7 without a key), `embedding.factory.get_embedding_info`, `attention.factory.assemble_attention_config`, and the transformers and moe items in the Key files table.

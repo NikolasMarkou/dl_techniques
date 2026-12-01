@@ -192,7 +192,7 @@ class GroupedQueryAttention(keras.layers.Layer):
     :param probability_type: String identifier for the attention-score
         normalization strategy, forwarded to :class:`ProbabilityOutput` as its
         ``probability_type``. One of ``"softmax"``, ``"sparsemax"``,
-        ``"threshmax"``, ``"adaptive"`` and their aliases. Defaults to
+        ``"threshmax"``, ``"adaptive"``, ``"ssmax"`` and their aliases. Defaults to
         ``"softmax"``. Routing/hierarchical variants are rejected: they consume
         features rather than logits.
     :type probability_type: str

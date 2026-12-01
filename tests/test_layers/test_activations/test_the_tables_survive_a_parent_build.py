@@ -61,6 +61,7 @@ from dl_techniques.layers.activations.probability_output import ProbabilityOutpu
 from dl_techniques.layers.activations.routing_probabilities import (
     RoutingProbabilitiesLayer,
 )
+from dl_techniques.layers.activations.scalable_softmax import ScalableSoftmax
 from dl_techniques.layers.activations.soft_value_range import SoftValueRange
 from dl_techniques.layers.activations.thresh_max import ThreshMax
 from tests.layer_naming import PublicAutoName
@@ -124,6 +125,11 @@ _RECIPES = {
     "RoutingProbabilitiesLayer": lambda: RoutingProbabilitiesLayer(
         output_dim=8,
         mode="trainable",
+        bias_initializer=keras.initializers.Constant(0.5),
+    ),
+    "ScalableSoftmax": lambda: ScalableSoftmax(
+        use_bias=True,
+        scale_initializer=keras.initializers.Constant(1.5),
         bias_initializer=keras.initializers.Constant(0.5),
     ),
     # STATELESS. `SoftValueRange` defines `build()` (for `self.built` bookkeeping)

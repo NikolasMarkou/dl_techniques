@@ -784,10 +784,11 @@ class TestActivationFactory:
 class TestExportContract:
     """The package's public surface after the four new names were added."""
 
-    def test_all_declares_thirty_eight_names(self) -> None:
+    def test_all_declares_forty_names(self) -> None:
         """``__all__`` grew from 31 to 35 (two functions and two layers), then
-        to 38 (``exact_gelu``, ``exact_leaky_relu``, ``ExactLeakyReLU``)."""
-        assert len(activations.__all__) == 38
+        to 38 (``exact_gelu``, ``exact_leaky_relu``, ``ExactLeakyReLU``), then
+        to 40 (``scalable_softmax``, ``ScalableSoftmax``)."""
+        assert len(activations.__all__) == 40
 
     def test_every_exported_name_resolves(self) -> None:
         """Every name in ``__all__`` is actually importable from the package.

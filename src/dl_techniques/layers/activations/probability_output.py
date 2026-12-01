@@ -1,14 +1,17 @@
 """
-One wrapper over seven ways to turn a tensor into a probability distribution.
+One wrapper over eight ways to turn a tensor into a probability distribution.
 
 ``ProbabilityOutput`` picks a strategy from a string and delegates to it, so
 swapping softmax for sparsemax is a config change rather than a model edit.
 Every strategy returns rows that sum to 1 over the chosen axis.
 
-The seven strategies, and what they eat:
+The eight strategies, and what they eat:
 
 - **softmax** -- ``keras.layers.Softmax``. Standard exponential
   normalization. Takes logits.
+- **ssmax** -- Scalable-Softmax, ``softmax((s * log(n) + b) * z)``. Keeps
+  the distribution sharp as the number of valid positions ``n`` grows.
+  Takes logits, and the only strategy besides softmax that uses ``mask``.
 - **sparsemax** -- Euclidean projection onto the simplex. Produces exact
   zeros. Takes logits.
 - **threshmax** -- confidence gating against ``1/N``, then renormalization.
@@ -23,7 +26,7 @@ The seven strategies, and what they eat:
 
 ``routing`` and ``hierarchical`` replace your final Dense layer, so the last
 dimension of the output is ``output_dim``, not the input width. The other
-five preserve the input shape.
+six preserve the input shape.
 """
 
 import keras
@@ -37,6 +40,7 @@ from .sparsemax import Sparsemax
 from .thresh_max import ThreshMax
 from .adaptive_softmax import AdaptiveTemperatureSoftmax
 from .harmax import HarMax
+from .scalable_softmax import ScalableSoftmax
 from .routing_probabilities import RoutingProbabilitiesLayer
 from dl_techniques.utils.keras_registration import register_dl_technique
 
@@ -44,6 +48,8 @@ from dl_techniques.utils.keras_registration import register_dl_technique
 # Type alias for supported probability types
 ProbabilityType = Literal[
     "softmax",
+    "ssmax",
+    "scalable_softmax",
     "sparsemax",
     "threshmax",
     "thresh_max",
@@ -83,7 +89,7 @@ class ProbabilityOutput(keras.layers.Layer):
                    │ logit/distance        │ routing strategies
                    ▼                         ▼
         ┌─────────────────────┐   ┌─────────────────────┐
-        │ Softmax             │   │ RoutingProbabili-   │
+        │ Softmax, SSMax      │   │ RoutingProbabili-   │
         │ Sparsemax           │   │ tiesLayer, mode     │
         │ ThreshMax           │   │ deterministic or    │
         │ AdaptiveTempSoftmax │   │ trainable           │
@@ -103,6 +109,8 @@ class ProbabilityOutput(keras.layers.Layer):
 
         key                     builds
         softmax                 keras.layers.Softmax
+        ssmax                   ScalableSoftmax
+        scalable_softmax        ScalableSoftmax
         sparsemax               Sparsemax
         threshmax               ThreshMax
         thresh_max              ThreshMax
@@ -119,24 +127,32 @@ class ProbabilityOutput(keras.layers.Layer):
 
     Everything in ``type_config`` is forwarded to the strategy's constructor
     unchanged, except for ``softmax``, where only ``axis`` is read and any
-    other key is dropped.
+    other key is dropped. For ``ssmax`` that means ``head_axis`` (one scale
+    per attention head, ``1`` for ``(B, H, Q, K)`` scores), ``use_bias`` and
+    the rest of :class:`ScalableSoftmax` are passed through.
 
-    Three behaviours to know before you rely on them, all measured:
+    Four behaviours to know before you rely on them, all measured:
 
-    - **``mask`` reaches the softmax strategy only.** For every other type
-      ``call`` drops it silently -- no warning, no error. Measured: a
-      ``sparsemax`` instance returns bit-identical output with and without a
-      mask.
+    - **``mask`` reaches the softmax and ssmax strategies only.** For every
+      other type ``call`` drops it silently -- no warning, no error.
+      Measured: a ``sparsemax`` instance returns bit-identical output with
+      and without a mask.
+    - **``ssmax`` counts ``n`` from the mask, and only from the mask.** With
+      ``mask`` the scale is ``log`` of the number of kept positions per row.
+      Without it, ``n`` is the size of the axis, padding included. The
+      attention layers mask their score logits themselves and call this
+      layer without ``mask``, so inside them ``n`` is the key length of the
+      (padded) score tensor.
     - **Only ``hierarchical`` validates ``output_dim``.** Constructing
       ``routing`` without it raises nothing; ``RoutingProbabilitiesLayer``
       defaults ``output_dim`` to the input width, so a ``(4, 16)`` input
       gives a ``(4, 16)`` output instead of the class count you meant.
     - **Routing strategies change the last dimension.** Measured with
       ``type_config={"output_dim": 5}``, a ``(4, 16)`` input gives ``(4, 5)``
-      for both ``routing`` and ``hierarchical``, while all five
+      for both ``routing`` and ``hierarchical``, while all six
       logit/distance strategies give ``(4, 16)``.
 
-    :param probability_type: Which strategy to build. One of the eleven keys in
+    :param probability_type: Which strategy to build. One of the thirteen keys in
         the table above. Defaults to ``"softmax"``.
     :type probability_type: ProbabilityType
     :param type_config: Constructor arguments for the chosen strategy.
@@ -145,7 +161,7 @@ class ProbabilityOutput(keras.layers.Layer):
     :type type_config: Optional[Dict[str, Any]]
     :param kwargs: Additional keyword arguments for the Layer base class.
 
-    :raises ValueError: If ``probability_type`` is not one of the eleven keys,
+    :raises ValueError: If ``probability_type`` is not one of the thirteen keys,
         or if it is ``"hierarchical"`` / ``"hierarchical_routing"`` and
         ``type_config`` has no ``"output_dim"``.
 
@@ -156,6 +172,8 @@ class ProbabilityOutput(keras.layers.Layer):
     #: Every accepted ``probability_type`` spelling, checked in ``__init__``.
     _SUPPORTED_TYPES: tuple[str, ...] = (
         "softmax",
+        "ssmax",
+        "scalable_softmax",
         "sparsemax",
         "threshmax",
         "thresh_max",
@@ -187,7 +205,7 @@ class ProbabilityOutput(keras.layers.Layer):
         :type type_config: Optional[Dict[str, Any]]
         :param kwargs: Additional keyword arguments for the Layer base class.
 
-        :raises ValueError: If ``probability_type`` is not one of the eleven
+        :raises ValueError: If ``probability_type`` is not one of the thirteen
             accepted keys, or if a hierarchical type is asked for without
             ``"output_dim"`` in ``type_config``. Note that ``routing`` is
             **not** checked for ``output_dim``.
@@ -236,6 +254,9 @@ class ProbabilityOutput(keras.layers.Layer):
         if self._probability_type == "softmax":
             axis = self._type_config.get("axis", -1)
             return keras.layers.Softmax(axis=axis, name="softmax", dtype=config["dtype"])
+
+        elif self._probability_type in ("ssmax", "scalable_softmax"):
+            return ScalableSoftmax(name="scalable_softmax", **config)
 
         elif self._probability_type == "sparsemax":
             return Sparsemax(name="sparsemax", **config)
@@ -295,10 +316,11 @@ class ProbabilityOutput(keras.layers.Layer):
         :param training: Training or inference mode. Forwarded to every
             strategy except ``softmax``.
         :type training: Optional[bool]
-        :param mask: Mask tensor. Forwarded to ``softmax`` only. For any
-            other strategy it is **dropped without a warning** -- measured,
-            a ``sparsemax`` instance returns identical values with and
-            without it.
+        :param mask: Mask tensor, ``True`` / 1 for a kept position. Forwarded
+            to ``softmax`` and ``ssmax`` only; for ``ssmax`` it also defines
+            ``n``. For any other strategy it is **dropped without a
+            warning** -- measured, a ``sparsemax`` instance returns identical
+            values with and without it.
         :type mask: Optional[keras.KerasTensor]
         :return: Probabilities summing to 1 over the strategy's axis. Same
             shape as ``inputs``, except for the routing strategies, which
@@ -308,13 +330,16 @@ class ProbabilityOutput(keras.layers.Layer):
         if self._probability_type == "softmax":
             return self.strategy_layer(inputs, mask=mask)
 
+        if self._probability_type in ("ssmax", "scalable_softmax"):
+            return self.strategy_layer(inputs, training=training, mask=mask)
+
         return self.strategy_layer(inputs, training=training)
 
     def compute_output_shape(self, input_shape: tuple) -> tuple:
         """Return the strategy layer's output shape.
 
         Delegated, because the routing strategies change the last dimension
-        and the other five do not.
+        and the other six do not.
 
         :param input_shape: Shape of the input tensor.
         :type input_shape: tuple

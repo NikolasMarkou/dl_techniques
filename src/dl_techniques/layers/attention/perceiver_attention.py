@@ -157,7 +157,7 @@ class PerceiverAttention(keras.layers.Layer):
     :param probability_type: String identifier for the attention-score
         normalization strategy, forwarded unchanged to the wrapped
         ``MultiHeadCrossAttention``. One of ``"softmax"``, ``"sparsemax"``,
-        ``"threshmax"``, ``"adaptive"`` and their aliases. Defaults to
+        ``"threshmax"``, ``"adaptive"``, ``"ssmax"`` and their aliases. Defaults to
         ``"softmax"``. Routing/hierarchical variants are rejected by the wrapped
         layer and therefore raise from this constructor too.
     :type probability_type: str

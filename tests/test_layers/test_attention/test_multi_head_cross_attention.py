@@ -611,6 +611,25 @@ class TestMultiHeadCrossAttention:
             assert layer.probability_type == ptype
             assert layer.attn_prob is not None
 
+    def test_ssmax_probability_type_runs_with_one_scale_per_head(self, query_input, kv_input):
+        """``ssmax`` plugs in through ``probability_type`` and learns a scale per head."""
+        layer = MultiHeadCrossAttention(
+            dim=64,
+            num_heads=8,
+            probability_type="ssmax",
+            probability_config={"head_axis": 1, "use_bias": True},
+        )
+        output = layer(query_input, kv_input)
+        assert output.shape[:-1] == query_input.shape[:-1]
+        assert np.all(np.isfinite(keras.ops.convert_to_numpy(output)))
+
+        per_head = [w for w in layer.weights if w.path.endswith("scale") and tuple(w.shape) == (8,)]
+        assert len(per_head) == 1
+
+        clone = MultiHeadCrossAttention.from_config(layer.get_config())
+        assert clone.probability_type == "ssmax"
+        assert clone.probability_config == {"head_axis": 1, "use_bias": True}
+
     # ==================== Build Process Tests ====================
 
     def test_build_cross_attention(self, query_input, kv_input):

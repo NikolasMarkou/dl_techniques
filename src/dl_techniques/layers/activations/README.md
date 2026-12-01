@@ -13,13 +13,13 @@ Every layer here has full `get_config()` serialization and is registered with Ke
 Three groups of code:
 
 - **Layers**, one module per family (`golu.py`, `mish.py`, `sparsemax.py`, ...). Most are stateless and element-wise. A few have weights (`DifferentiableStep`, `ThreshMax`, the `x*` variants, `RoutingProbabilitiesLayer` in trainable mode).
-- **Registered functions**: `exact_gelu`, `exact_leaky_relu`, `gelu_tanh`, `sigsoftmax`, `log_sigsoftmax`, `soft_value_range`. Plain callables that survive a `.keras` round trip, which a lambda or `functools.partial` would not.
+- **Registered functions**: `exact_gelu`, `exact_leaky_relu`, `gelu_tanh`, `scalable_softmax`, `sigsoftmax`, `log_sigsoftmax`, `soft_value_range`. Plain callables that survive a `.keras` round trip, which a lambda or `functools.partial` would not.
 - **Helpers and factory**: `factory.py` builds layers from string keys; `common.py` handles a layer's `activation=` argument (string, `None`, callable or serialized dict) and axis arithmetic.
 
 ```mermaid
 flowchart LR
     key["string key + kwargs"] --> F["factory.create_activation_layer"]
-    F --> R["ACTIVATION_REGISTRY<br/>25 keys"]
+    F --> R["ACTIVATION_REGISTRY<br/>26 keys"]
     R --> L["layer class"]
     spec["activation= argument<br/>of another layer"] --> C["common.resolve_activation"]
     C --> E["exact_activations<br/>EXACT_ACTIVATIONS"]
@@ -31,8 +31,8 @@ The factory rejects any keyword the key does not declare, checks values (for exa
 
 ## Files
 
-- `__init__.py` - public surface. `__all__` has 38 names: 6 factory names, 7 functions, 25 layer classes.
-- `factory.py` - `ACTIVATION_REGISTRY` (25 keys), `ActivationType`, `create_activation_layer`, `resolve_activation_layer`, `create_activation_from_config`, `validate_activation_config`, `get_activation_info`.
+- `__init__.py` - public surface. `__all__` has 40 names: 6 factory names, 8 functions, 26 layer classes.
+- `factory.py` - `ACTIVATION_REGISTRY` (26 keys), `ActivationType`, `create_activation_layer`, `resolve_activation_layer`, `create_activation_from_config`, `validate_activation_config`, `get_activation_info`.
 - `common.py` - `activation_spec`, `resolve_activation`, `serialize_activation` (a layer's `activation` argument), and `axis_is_in_range`, `normalize_axis`.
 - `exact_activations.py` - `exact_gelu`, `exact_leaky_relu`, `ExactLeakyReLU`, the `EXACT_ACTIVATIONS` table, `substitute_exact`, `exact_name`.
 - `gelu_tanh.py` - `gelu_tanh` (tanh-approximate GELU) and its own `resolve_activation`, which knows the extra names `gelu_tanh`, `gelu_approximate`, `gelu_pytorch_tanh`.
@@ -46,6 +46,7 @@ The factory rejects any keyword the key does not declare, checks values (for exa
 - `squash.py` - `SquashLayer`, capsule-network vector squashing.
 - `sparsemax.py` - `Sparsemax`, projection onto the probability simplex (exact zeros).
 - `thresh_max.py` - `ThreshMax` and function `thresh_max`: softmax, smooth gate against `1/N`, renormalize.
+- `scalable_softmax.py` - `ScalableSoftmax`, `scalable_softmax`: Scalable-Softmax, `softmax((s * log(n) + b) * z)` with `n` the number of valid positions and `s`, `b` learnable (optionally per head via `head_axis`). Reachable through `ProbabilityOutput` as `ssmax`.
 - `sigsoftmax.py` - `SigSoftmax`, `sigsoftmax`, `log_sigsoftmax`: normalizes `exp(z) * sigmoid(z)` in log space.
 - `adaptive_softmax.py` - `AdaptiveTemperatureSoftmax`, softmax with an entropy-driven temperature.
 - `harmax.py` - `HarMax`, `d_i^-n / sum_j d_j^-n` for distances.
@@ -121,7 +122,7 @@ from dl_techniques.layers.activations.common import (
 # get_config:  "activation": serialize_activation(self.activation)
 ```
 
-Registry keys: `adaptive_softmax`, `basis_function`, `differentiable_step`, `elu_plus_one`, `gelu`, `golu`, `hard_sigmoid`, `hard_swish`, `harmax`, `hierarchical_routing`, `mish`, `monotonicity`, `relu`, `relu_k`, `routing_probabilities`, `saturated_mish`, `sigsoftmax`, `silu`, `soft_value_range`, `sparsemax`, `squash`, `thresh_max`, `xatlu`, `xgelu`, `xsilu`.
+Registry keys: `adaptive_softmax`, `basis_function`, `differentiable_step`, `elu_plus_one`, `gelu`, `golu`, `hard_sigmoid`, `hard_swish`, `harmax`, `hierarchical_routing`, `mish`, `monotonicity`, `relu`, `relu_k`, `routing_probabilities`, `saturated_mish`, `scalable_softmax`, `sigsoftmax`, `silu`, `soft_value_range`, `sparsemax`, `squash`, `thresh_max`, `xatlu`, `xgelu`, `xsilu`.
 
 ## Things to know
 

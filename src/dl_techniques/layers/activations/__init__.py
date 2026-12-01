@@ -1,7 +1,7 @@
 """
 Public surface of ``dl_techniques.layers.activations``.
 
-Re-exports every activation layer in the package, the seven serializable
+Re-exports every activation layer in the package, the eight serializable
 activation functions, and the six factory helpers. Import from here rather
 than from the individual modules::
 
@@ -13,7 +13,7 @@ Three groups, matching the sections of ``__all__`` below:
   or from a config dict. ``ActivationType`` is the ``Literal`` alias listing
   every valid key.
 - **Activation functions** (``exact_activations.py``, ``gelu_tanh.py``,
-  ``sigsoftmax.py``, ``soft_value_range.py``).
+  ``scalable_softmax.py``, ``sigsoftmax.py``, ``soft_value_range.py``).
   Plain callables, registered with Keras so they survive a ``.keras``
   round-trip. Everything else exported here is a Layer.
 - **Layer classes**. One entry per activation module.
@@ -25,7 +25,7 @@ which extends ``keras.activations.get`` with the tanh-GELU spellings.
 callable and rejects Layer instances, is **not** exported and must be
 imported as ``from .common import resolve_activation``.
 
-``__all__`` is a contract: 38 names. Every name in it must also appear in an
+``__all__`` is a contract: 40 names. Every name in it must also appear in an
 import above, or ``from ... import *`` raises ``AttributeError`` on that
 name. Add the import and the ``__all__`` entry in the same change.
 """
@@ -56,6 +56,7 @@ from .mish import Mish, SaturatedMish
 from .monotonicity_layer import MonotonicityLayer
 from .relu_k import ReLUK
 from .routing_probabilities import RoutingProbabilitiesLayer
+from .scalable_softmax import scalable_softmax, ScalableSoftmax
 from .sigsoftmax import log_sigsoftmax, sigsoftmax, SigSoftmax
 from .soft_value_range import soft_value_range, SoftValueRange
 from .sparsemax import Sparsemax
@@ -78,6 +79,7 @@ __all__ = [
     "gelu_tanh",
     "log_sigsoftmax",
     "resolve_activation",
+    "scalable_softmax",
     "sigsoftmax",
     "soft_value_range",
 
@@ -95,6 +97,7 @@ __all__ = [
     "MonotonicityLayer",
     "ReLUK",
     "RoutingProbabilitiesLayer",
+    "ScalableSoftmax",
     "SigSoftmax",
     "SoftValueRange",
     "Sparsemax",

@@ -195,7 +195,7 @@ class MultiHeadCrossAttention(keras.layers.Layer):
     :type bias_regularizer: Optional[keras.regularizers.Regularizer]
     :param probability_type: String identifier for the attention-score normalization
         strategy. Forwarded to :class:`ProbabilityOutput`. One of ``"softmax"``,
-        ``"sparsemax"``, ``"threshmax"``, ``"adaptive"`` (and their aliases).
+        ``"sparsemax"``, ``"threshmax"``, ``"adaptive"``, ``"ssmax"`` (and their aliases).
         Defaults to ``"softmax"`` (standard scaled dot-product attention).
         ``"routing"`` and ``"hierarchical"`` are rejected with a ``ValueError``
         because they require a fixed ``output_dim`` and consume features rather

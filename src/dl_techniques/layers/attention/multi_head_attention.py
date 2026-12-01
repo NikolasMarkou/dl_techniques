@@ -117,7 +117,7 @@ class MultiHeadAttention(keras.layers.Layer):
         normalization strategy, forwarded unchanged to the wrapped
         ``MultiHeadCrossAttention`` (and from there to
         :class:`ProbabilityOutput`). One of ``"softmax"``, ``"sparsemax"``,
-        ``"threshmax"``, ``"adaptive"`` and their aliases. Defaults to
+        ``"threshmax"``, ``"adaptive"``, ``"ssmax"`` and their aliases. Defaults to
         ``"softmax"``. ``"routing"``/``"hierarchical"`` are rejected by the
         wrapped layer, so they raise from this constructor too.
     :type probability_type: str
