@@ -1256,6 +1256,45 @@ def test_a_filled_detection_block_states_a_restart_a_rerun_and_a_failed_phase_a_
         assert survivors and "the test-only fix round after the night" in flat, "the survivors are named"
 
 
+def say_once_what_changed_after_the_gate_head(flat: str) -> None:
+    """The reading of the filled block's sentences about what differs from the gate HEAD (plan d5e5ea4c step 14.1, hygiene pass 2 entries 4 and 5), raised as ``AssertionError``: the reason of the
+    test files of the fix round is written once (it was once per file), every test file is named once, the commits after the gate HEAD are stated once (it was a parenthetical and a closing
+    sentence), and the sentence about this test file says it holds a guard test of the block's own words (it said the flag and the status words only)."""
+    reason = "guard tests were strengthened in the test-only fix round after the night"
+    assert flat.count(reason) == 1, "the reason of the fix round's test files is written once, for all of them"
+    paths = re.findall(r"`(tests/[\w/]+\.py)`", flat)
+    assert paths and [p for p in set(paths) if paths.count(p) != 1] == [], "each test file is named once in the block"
+    commits = re.findall(r"commits? after (?:the gate HEAD|it)", flat)
+    assert commits == ["commits after the gate HEAD"] or commits == ["commit after the gate HEAD"], f"the commits after the gate HEAD are stated once: {commits}"
+    this_file = Path(__file__).resolve().relative_to(ROOT).as_posix()
+    mine = re.search(rf"`{re.escape(this_file)}` differs only in that (.+?)\. The ", flat)
+    assert mine and "a guard test of this block's own restart, rerun and failed-Phase-A words" in mine.group(1) and "the flag that says whether the detection gate has run" in mine.group(1), \
+        "the sentence about this file says it holds the flag, the status words and a guard test of the block's own words"
+
+
+def test_the_filled_detection_block_states_the_fix_rounds_reason_and_the_commits_after_the_gate_head_once(world):
+    """Plan d5e5ea4c step 14.1: the block is read for what it says once. The planted copies break each of the four rules: the old three-times reason, a test file named twice, the old
+    parenthetical about the commits next to the closing sentence, and the old sentence about this file (the flag and the status words only)."""
+    if not NIGHT_4M_HAS_RUN:
+        return
+    flat = " ".join(detection_block().split())
+    say_once_what_changed_after_the_gate_head(flat)
+    start = flat.index("The test files ")
+    sentence = flat[start:flat.index(" The test file `", start)]
+    this_file = Path(__file__).resolve().relative_to(ROOT).as_posix()
+    old_this = flat[flat.index(f"The test file `{this_file}`"):flat.index(" The ", flat.index(f"The test file `{this_file}`"))]
+    planted = {
+        "the reason once per file (the old block)": flat.replace(sentence, sentence + sentence.replace("The test files ", "The test file `tests/test_x.py` ", 1)),
+        "a test file named twice": flat + " `" + re.findall(r"`(tests/[\w/]+\.py)`", flat)[0] + "`",
+        "the old parenthetical about the commits": flat.replace("`train-api/phase-4m`, one job", "`train-api/phase-4m` (the two commits after it change `src/train/README.md`), one job", 1),
+        "the old sentence about this file": flat.replace(old_this, f"The test file `{this_file}` differs only in that it holds the flag that says whether the detection gate has run and the status words of the documents that state it, which the commit that writes this block sets."),
+    }
+    for why, text in planted.items():
+        assert text != flat, why
+        with pytest.raises(AssertionError):
+            say_once_what_changed_after_the_gate_head(text)
+
+
 def test_the_second_dino_block_is_the_4l_nights_record_byte_for_byte():
     """Plan d5e5ea4c step 9: the detection block extends the dino blocks and never rewrites them: the 4l night's text, marker to marker, has the sha256 it had at the base of this plan."""
     readme = README.read_text()
