@@ -866,7 +866,7 @@ python -m train beit_tokenizer out=results/beit_tok_c10 model=vq_vae_rotation/sm
   `energy_transformer` classifiers a pretrain run seeds through `init`, are in the code and their GPU gate has run (Phase 4h,
   plan 5c6cc105, with the gate under "Measured: the Phase 4h gate" below). `language_model_pretraining` and `text_classification`, the
   two language tasks, are in the code and their GPU gate has run (Phase 4i, with the gate under "Measured: the language gate" below). `beit_tokenizer`, the ninth task, trains
-  the tokenizer that `beit_mim` reads: it is in the code and its GPU gate has run (Phase 4j, plan fa94f59c, with the gate under "Measured: the tokenizer gate" below). `dino`, the tenth task, trains the DINOv1 self-supervised ViT and seeds a `vit` classifier: it is in the code and its GPU gate has run (Phase 4k, plan e3381378, with the gate under "Measured: the dino gate" below), and Phase 4l (plan e37ac803, branch `train-api/phase-4l`: code done, its GPU gate has run, numbers under "Measured: the dino gate of Phase 4l" below) extends that gate; which combinations and lengths it trained, and what each measured, is in that second block. `object_detection`, the eleventh task, trains a YOLOv12 detector on a seeded COCO subset and judges it by its AP50: it is in the code (Phase 4m, plan d5e5ea4c: code done, its detection GPU gate has not run, with the block "Measured: the detection gate" below, which holds the placeholder until a night has filled it). `load_model`, `export`, `list_models` and
+  the tokenizer that `beit_mim` reads: it is in the code and its GPU gate has run (Phase 4j, plan fa94f59c, with the gate under "Measured: the tokenizer gate" below). `dino`, the tenth task, trains the DINOv1 self-supervised ViT and seeds a `vit` classifier: it is in the code and its GPU gate has run (Phase 4k, plan e3381378, with the gate under "Measured: the dino gate" below), and Phase 4l (plan e37ac803, branch `train-api/phase-4l`: code done, its GPU gate has run, numbers under "Measured: the dino gate of Phase 4l" below) extends that gate; which combinations and lengths it trained, and what each measured, is in that second block. `object_detection`, the eleventh task, trains a YOLOv12 detector on a seeded COCO subset and judges it by its AP50: it is in the code (Phase 4m, plan d5e5ea4c: code done, its GPU gate has run, with the block "Measured: the detection gate" below, which holds its numbers). `load_model`, `export`, `list_models` and
   `list_tasks` were built in the earlier phases and stay on `train.api` (since plan 98c9aac5 `list_tasks` and `list_models` register the
   built-in tasks and families themselves, so they answer in a fresh process), and the repo map entry is `REPO_MAP.md`, section "Entry points".
 
@@ -2230,9 +2230,9 @@ seen, and nothing here says where a longer run would stop; every other dino run 
 an earlier epoch, so the epochs after their best did not score above it.
 <!-- dino-gate-4l:end -->
 
-**`object_detection`** (plan d5e5ea4c, Phase 4m: code done, its detection GPU gate has not run): trains the repository's YOLOv12 detector, detection head only, on a seeded 20,000-image subset of
+**`object_detection`** (plan d5e5ea4c, Phase 4m: code done, its GPU gate has run): trains the repository's YOLOv12 detector, detection head only, on a seeded 20,000-image subset of
 COCO 2017 train2017 stretched to 320 px, and judges it by the COCO AP at IoU 0.5 (AP50) of 500 other train2017 images; the mean AP over IoU 0.5 to 0.95 (AP50:95) is reported beside it. `out`, `model`
-and `data.dataset` are required. It is built and tested on a CPU. The block that ends this section holds what the GPU gate measured and the placeholder "Not run." until a night has filled it.
+and `data.dataset` are required. It is built and tested on a CPU. The block that ends this section holds what the GPU gate measured.
 
 ```bash
 python -m train list_models task=object_detection
@@ -2379,10 +2379,140 @@ build_cache(**cache_request(DetectionData(dataset="coco"), 320, 42))
   is read, through a cache that a user builds once and that is never deleted by the code. A detection run seeds only a detection run, and a detection model is no source of another task. The
   legacy trainers (`train/yolo12/train_coco.py`, `train/yolo12/train_multitask.py`) are unchanged, and their loss, decode and mAP callback are the ones this task calls.
 
-The block that ends this section, "Measured: the detection gate" (plan d5e5ea4c: its detection GPU gate has not run), holds the numbers of the Phase 4m gate and the HEAD they were measured on.
+The block that ends this section, "Measured: the detection gate" (plan d5e5ea4c: its GPU gate has run), holds the numbers of the Phase 4m gate and the HEAD they were measured on.
 
 <!-- detection-gate:begin -->
-**Measured: the detection gate** (plan d5e5ea4c: the gate of the detection task). Not run.
+**Measured: the detection gate** (plan d5e5ea4c: the gate of the detection task: a two-epoch control and a main run of
+`yolo12/n` on a COCO subset of 20,000 fit and 500 selection images at 320 px, a repeat of the main run at the next seed, a
+two-epoch run started from the main run, a two-epoch wiring run of `yolo12/s`, the refusal of a classification run as an `init`,
+and `predict` and `export` on the CPU). Run on the code HEAD `8f486fad35913561a65ff20a44c883e91cb5b756` of the branch
+`train-api/phase-4m` (the two commits after it change under `src/` only `src/train/AGENTS.md` and `src/train/README.md`, and 4
+files under `tests/`: `tests/test_callbacks/test_coco_map_callback.py`, `tests/test_train/test_api/test_detection_task.py`,
+`tests/test_train/test_api/test_detection_task_wiring.py` and
+`tests/test_train/test_api/test_the_forecasting_docs_state_the_numbers_of_the_code.py`), one job at a time, at the recipe's
+rates: no optimizer key and no batch key is on any command line, so the batch is 64 and the learning rate 0.002. The test file
+`tests/test_callbacks/test_coco_map_callback.py` differs only in that its guard tests were strengthened in the test-only fix
+round after the night: planted mutants had survived Phase A, and the files of that commit, run again on the CPU with the same
+mutants, make every one of them fail (the proof is recorded in this plan's `scratch_gate` directory), with no change under
+`src/`. The test file `tests/test_train/test_api/test_detection_task.py` differs only in that its guard tests were strengthened
+in the test-only fix round after the night: planted mutants had survived Phase A, and the files of that commit, run again on the
+CPU with the same mutants, make every one of them fail (the proof is recorded in this plan's `scratch_gate` directory), with no
+change under `src/`. The test file `tests/test_train/test_api/test_detection_task_wiring.py` differs only in that its guard
+tests were strengthened in the test-only fix round after the night: planted mutants had survived Phase A, and the files of that
+commit, run again on the CPU with the same mutants, make every one of them fail (the proof is recorded in this plan's
+`scratch_gate` directory), with no change under `src/`. The test file
+`tests/test_train/test_api/test_the_forecasting_docs_state_the_numbers_of_the_code.py` differs only in that it holds the flag
+that says whether the detection gate has run and the status words of the documents that state it, which the commit that writes
+this block sets. The two commits after the gate HEAD change documents and, under `tests/`, only the four files named above: they
+also changed `REPO_MAP.md`, `research/roadmap/20261117_train_api_init_from.md` and `research/roadmap/2026_train_scripts.md`
+outside `src/`. The runs ran on an NVIDIA GeForce RTX 4090 (`CUDA_VISIBLE_DEVICES=0`, no `--gpu`), the refusal, `predict` and
+`export` on the CPU; every GPU job started only with the free GPU memory of its own arm (13,312 MiB for `n`, 21,504 MiB for
+`s`), which exceeds the peak measured for its variant. The data were the caches of seed 42 and seed 43
+(`coco320_b1c0264e1fa91e1d` and `coco320_eba70a32109ce529`), whose complete marker and digest were checked before the first job
+and again at the end. Each log names the HEAD and the worktree `src` as the origin of `dl_techniques` and `train`; the
+`best_model.keras` and the `final_model.keras` of every source run kept their sha256 through every job. With none of the new
+rows used nothing changed: three CPU reference runs (API classification, the legacy convnext trainer, API segmentation)
+reproduce the runs recorded before Phase 4g exactly (`GOLDEN: EXACT for api, convnext, seg`), the `checkpoint` key that Phase 4g
+renamed `init` aside. Before those, the same night ran this work's targeted tests on the CPU at that HEAD: 92 pytest commands,
+which overlap, so 5,739 test executions (5,736 passed, 0 failed, 3 skipped) of 5,622 distinct tests, of which 5,619 passed, 0
+failed and 3 were skipped, and 142 of 146 planted mutants made their tests fail (4 survived, 0 specs stale, not run), so the
+Phase A verdict was FAIL, the night's own verdict, which stays: four planted mutants survived, S12, B1, B9 and T5, because their
+guard tests were too weak to fail under them, and the test-only fix round after the night (its test files are named above) makes
+all four of them RED on the CPU, with no change under `src/`. Of the gate's claims, 132 hold, none misses and none lacks data (3
+further checks, marked extra in `plans/plan-*-d5e5ea4c/scratch_gate/gate_numbers.md`, hold too); those claims are the checks of
+the files and the code predictions only, and the result predictions are not among them (see the paragraph on the predictions
+below). Every number is read by script from the runs' own files and the night's logs.
+
+**The restart.** The night did not run in one piece: `night_status.txt` holds 3 `START night batch` lines for the HEAD
+`8f486fad`, so the batch was launched that many times on the same HEAD, and a later launch skips by their done markers the jobs
+that had finished. The first launch was stopped while `det_init` was running: its `start` line has no `ended` line in that
+launch, and the directory it had claimed, `p4m_gate_det_init_8f486fad`, holds no `results_summary.json` and no
+`best_model.keras`; `gate.sh` never reuses or deletes a claimed directory, so it was kept as it is and the finished run is
+`p4m_gate_det_init_8f486fad_r2`, the one every number of `det_init` in this block is read from. The second launch was refused by
+the pre-claim validation (`validate_arms.sh`) before any job started: its check `det_init_future` failed. That check expects
+`det_init` to refuse an `init` that names a run directory which does not exist yet, which cannot hold once the directory of
+`det_main` exists; the validation of the restart skips it when the source's directory exists and says so in a NOTE line of its
+log, and the validation as a whole, that check included, had passed on this HEAD before the first job of the night ran. The last
+launch ran `det_init` and `det_s_e2` and skipped, by their done markers, `det_e2`, `det_main`, `det_init_cross_refused`,
+`predict_export` and `det_repeat`.
+
+**How the length was chosen.** The wall rule, written before any run, took the steady epoch of `det_e2` (119.5 s, the median of
+the epochs after the first), its first-epoch extra (352.3 s: the trace and the compile) and its overhead (393.7 s: the
+epoch-zero reading, the best epoch read again and the two test passes), priced one run at 30 epochs at 4,330 s, and two runs
+with `det_init`, `det_s_e2` and a slack of 1,200 s at 12,996 s of the 14,400 s ceiling of Phase C's own clock, and chose 30
+epochs, and the repeat ran. `det_main` took 4,823 s, 1.11 times the projection.
+
+| Arm | Run | Best `val_map50` (epoch of) | Epoch zero | Prior detector | Margin | Threshold | Classes above zero (floor) | First part, second part | Verdict | Test AP50 (best checkpoint) | Step wall | Peak GPU memory (nvidia-smi, the process) | Wall | Recompute gap |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| `det_e2` | `yolo12/n`, the two-epoch control, seed 42, 2 epochs | 0.0011 (2 of 2) | 0.0000 | 0.0001 | 0.0050 | 0.0051 | 6 of 25 | missed, missed | missed, exit 1 | 0.0006 | 382.9 ms | 18,856 MiB | 985 s | 0.00000 |
+| `det_main` | `yolo12/n`, the main run, seed 42, 30 epochs | 0.0411 (24 of 30) | 0.0000 | 0.0001 | 0.0050 | 0.0051 | 40 of 25 | met, met | met, exit 0 | 0.0271 | 427.6 ms | 18,856 MiB | 4,823 s | 0.00003 |
+| `det_repeat` | `yolo12/n`, the repeat at the next seed, seed 43, 30 epochs | 0.0444 (23 of 30) | 0.0002 | 0.0002 | 0.0050 | 0.0052 | 38 of 25 | met, met | met, exit 0 | 0.0231 | 407.5 ms | 18,856 MiB | 4,750 s | 0.00002 |
+| `det_init` | `yolo12/n`, the run started from `det_main`, seed 42, 2 epochs | 0.0378 (1 of 2) | 0.0411 | 0.0001 | 0.0050 | 0.0461 | 43 of 25 | missed, met | missed, exit 1 | 0.0256 | 462.7 ms | 18,856 MiB | 1,270 s | 0.00000 |
+| `det_s_e2` | `yolo12/s`, the wiring run of the larger variant, seed 42, 2 epochs | 0.0018 (2 of 2) | 0.0001 | 0.0001 | 0.0050 | 0.0051 | 13 of 25 | missed, missed | missed, exit 1 | 0.0011 | 583.9 ms | 20,144 MiB | 1,032 s | 0.00001 |
+
+**Outcomes.** `det_e2` missed both parts of the bar: its best `val_map50` 0.0011 (epoch 2 of 2) is not above the threshold
+0.0051, the larger of the prior detector's 0.0001 and the epoch-zero 0.0000 plus the margin 0.0050, and 6 of the 79 classes with
+ground truth have an AP50 above zero, below the floor of 25. `det_main` met the bar: its best `val_map50` 0.0411 (epoch 24 of 30)
+is above the threshold 0.0051, the larger of the prior detector's 0.0001 and the epoch-zero 0.0000 plus the margin 0.0050,
+and 40 of the 79 classes with ground truth in the selection images have an AP50 above zero at the best epoch, against the floor
+of 25. `det_repeat` met the bar: its best `val_map50` 0.0444 (epoch 23 of 30) is above the threshold 0.0052, the larger of the
+prior detector's 0.0002 and the epoch-zero 0.0002 plus the margin 0.0050, and 38 of the 80 classes with ground truth in the
+selection images have an AP50 above zero at the best epoch, against the floor of 25. `det_init` missed the first part of the
+bar: its best `val_map50` 0.0378 (epoch 1 of 2) is not above the threshold 0.0461, the larger of the prior detector's 0.0001 and
+the epoch-zero 0.0411 plus the margin 0.0050; 43 of the 79 classes with ground truth have an AP50 above zero at the best epoch,
+against the floor of 25. `det_s_e2` missed both parts of the bar: its best `val_map50` 0.0018 (epoch 2 of 2) is not above the
+threshold 0.0051, the larger of the prior detector's 0.0001 and the epoch-zero 0.0001 plus the margin 0.0050, and 13 of the 79
+classes with ground truth have an AP50 above zero, below the floor of 25.
+
+**On val2017.** On val2017, which selected nothing, the best checkpoint of `det_main` scores AP50 0.0271 and `map5095` 0.0154,
+below its selection AP50 by 0.0139; its last weights score 0.0281. On val2017, which selected nothing, the best checkpoint of
+`det_repeat` scores AP50 0.0231 and `map5095` 0.0128, below its selection AP50 by 0.0213; its last weights score 0.0252.
+
+**The instrument's own checks.** For each of the 5 arms that trained, `check_detection_run.py` read the best checkpoint again in
+a fresh CPU process and found the class count of the second part of the bar equal to the run's own, and an independent numpy
+decode of the raw output, written in that script from the head and sharing no code with the library decode (it shares the
+library's conventions, which a test of the repository ties to the loss's own), equal to the library decode on all 500 selection
+images of every arm: the same candidates and classes (a class that ties with the best within the score bound counts as the
+same), the largest box difference 8.23e-5 px against a bound of 0.01 and the largest score difference 9.10e-8 against 1e-5; the
+recomputed AP50 against the CSV's is the last column of the table.
+
+**The init arm.** `det_init` (2 epochs) started from the best weights of `det_main`: it copied 682 of 682 weights and reset 0,
+its relation to the source was same_task with the split same_split, and its epoch-zero `val_map50` 0.0411 is `det_main`'s best
+0.0411, 0.00000 apart (the loaded weights, read as they are).
+
+**The wiring run.** `det_s_e2` trained `yolo12/s` (10,413,504 parameters, the count of the built model) for 2 epochs against the
+margin 0.0050 and the floor 25 of its own row; it claims wiring only, and it missed the bar.
+
+**On the CPU.** `det_init_cross_refused` (a classification run as the `init` of a detection run) exited 2 before any run
+directory existed, with the sentence that names both sides and what a detector takes. `predict` and `export` of `det_main` ran 5
+commands and 7 checks, all holding: the detections of 8 val2017 images, at their native sizes, equal an independent forward,
+decode and stretch inverse to within 0.01 px (the largest difference 0) and 0.0001 in score, and each of the three exported
+files equals an independent numpy decode of the raw head to within the bound (0.00012 on the boxes, 0.0001 on the scores), the
+largest differences being 1.31e-6 and 1.95e-6; the `onnx` request exited 2 with its cause, nothing written. The gate added only
+`p4m_gate_<arm>_8f486fad` run directories (and, for an arm whose first attempt was stopped, the directory of its rerun, which
+has the suffix `_r<N>`) to `results/`, and nothing was removed: it held 58 entries before and 64 after, the six added being
+`p4m_gate_det_e2_8f486fad`, `p4m_gate_det_init_8f486fad`, `p4m_gate_det_init_8f486fad_r2`, `p4m_gate_det_main_8f486fad`,
+`p4m_gate_det_repeat_8f486fad` and `p4m_gate_det_s_e2_8f486fad`.
+
+**Predictions** (written in `arms.sh` before any run, reported and never retuned). About the code, held to claims: `task.json`
+before `fit` and the CSV with its three metrics in every row held; epoch zero inside the widened range of its controls held; the
+recomputed best epoch within the band of the CSV and the perfect control held; each exit code following the bar held; the
+summaries carrying both parts, the row of the variant and the threshold as the sum of its terms held; the init arm copying every
+weight, same split, its epoch zero equal to the source's best held; the parameter count of the wiring run held; the refusal of a
+classification run as an init held; each export within its check and the refused onnx request held; every GPU job under its
+floor held; the HEAD of every log, the growth of `results/` by gate runs only and the cache as recorded held. About the results:
+the two-epoch control missing the bar held; the wiring run of `s` missing it held; the main run meeting both parts held; its
+best value at least twice the margin held; the spread of the repeat held; the val2017 AP50 near the selection value held; the
+init arm missing the bar held; the steady epoch of the control in its range held; the main run's wall within the band of the
+rule's projection held.
+
+**What the gate did not measure.** A from-scratch YOLOv12 was trained here at 320 px on 20,000 images, at one learning rate that
+a probe chose at 128 px on 10 classes, for the lengths printed above and at two seeds at most. The gate did not measure a longer
+schedule, a larger subset, the reference's larger input size, mosaic or letterbox augmentation, mixed precision, a second
+dataset, a detector with a pretrained backbone or any comparison with a published AP. The best of the epochs is optimistic by
+its distance from the last epochs, which this block does not print; the margin 0.0050 is set by the rounding step of its grid
+and not by the noise, and the floor 25 is one that random models nearly reach, so a run that clears both shows that the metric
+moves and the wiring holds, not that the detector is good.
 <!-- detection-gate:end -->
 
 **Keys**: `key=value` tokens; a dot reaches a group (`optim_args.lr=3e-4`, `data.dataset=cifar10`);

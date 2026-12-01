@@ -1163,7 +1163,7 @@ DINO_GATE_2_SHA256 = "1e9344f3c83ff571fa1352313bab826221af7a346e934f00ac31dcc4e7
 # names the task because "its GPU gate has not run" is a stale phrase of the tokenizer's, which another test forbids. Do NOT flip the flag before the README holds the night's record
 # (the block test then asks for a digit and "Run on the code HEAD"), do NOT edit the phrase in one document only, and do NOT put a figure, a variant or an epoch count in the heading.
 #: Step 14 of plan d5e5ea4c sets this to True when the README holds the detection gate's numbers; it is the only edit the flip needs in this file.
-NIGHT_4M_HAS_RUN = False
+NIGHT_4M_HAS_RUN = True
 #: The one phrase every site that states the Phase 4m status uses (4k D-115, 4l D-028): the placeholder until the night, the repository's phrase after it. The placeholder names the
 #: task because "its GPU gate has not run" is a stale phrase of the tokenizer's (`test_no_document_says_the_tokenizer_gate_has_not_run`).
 PHASE_4M_STATUS = "its GPU gate has run" if NIGHT_4M_HAS_RUN else "its detection GPU gate has not run"
@@ -1226,7 +1226,34 @@ def test_the_detection_gate_block_exists_once_after_both_dino_blocks_with_the_he
     else:
         flat = " ".join(block.split())
         assert flat.endswith(" Not run.") and "Run on the code HEAD" not in flat and not detection_block_is_filled(block), "the placeholder until the night"
-    assert block.count("\n") <= 3, "the placeholder is one paragraph between its markers (the night's record is written by a script)"
+        assert block.count("\n") <= 3, "the placeholder is one paragraph between its markers (the night's record is written by a script)"
+
+
+def test_a_filled_detection_block_states_a_restart_a_rerun_and_a_failed_phase_a_where_the_night_had_them(world):
+    """Plan d5e5ea4c step 14 (D-111, D-112): the night's record says what happened to it. A rerun directory (`..._r<N>`) named anywhere in the block goes with the restart paragraph that says
+    which launch was stopped and which run replaced it, with the sentence about `results/` that lists the entries added, and with each rerun named once as the finished run; a Phase A verdict of
+    FAIL goes with the statement that the fix round makes the survivors RED, and a verdict of PASS has neither. A night launched once has none of these words."""
+    if not NIGHT_4M_HAS_RUN:
+        return
+    flat = " ".join(detection_block().split())
+    head8 = re.search(r"Run on the code HEAD `([0-9a-f]{8})", flat).group(1)
+    reruns = sorted(set(re.findall(rf"`(p4m_gate_\w+?_{head8}_r\d+)`", flat)))
+    restart = "**The restart.**" in flat
+    assert bool(reruns) == restart == ("the directory of its rerun" in flat) == ("the entries added" in flat or "added being" in flat), (reruns, restart)
+    if restart:
+        paragraph = flat.split("**The restart.**", 1)[1].split("**", 1)[0]
+        assert "was stopped while" in paragraph and "no `results_summary.json`" in paragraph and "`START night batch` lines" in paragraph
+        assert [name for name in reruns if f"the finished run is `{name}`" not in paragraph] == [], "each rerun is named as the run that replaced a stopped attempt"
+        listed = flat.split("added being", 1)[1].split(".", 1)[0]
+        assert [name for name in reruns if f"`{name}`" not in listed] == [] and all(f"`{replaced}`" in listed for replaced in (re.sub(r"_r\d+$", "", name) for name in reruns)), "the rerun and the attempt it replaced are both listed as added to results/"
+    else:
+        assert "added only" in flat and "was stopped while" not in flat
+    failed = "the Phase A verdict was FAIL" in flat
+    assert failed != ("the Phase A verdict was PASS" in flat), "the block says Phase A's verdict once"
+    assert failed == ("RED on the CPU" in flat), "a FAIL names the fix round that makes the survivors RED; a PASS names no survivors"
+    if failed:
+        survivors = re.search(r"mutants survived, ([A-Za-z0-9, ]+?), because their guard tests", flat)
+        assert survivors and "the test-only fix round after the night" in flat, "the survivors are named"
 
 
 def test_the_second_dino_block_is_the_4l_nights_record_byte_for_byte():

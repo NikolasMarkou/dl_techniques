@@ -970,7 +970,7 @@ classification task calls the same `train.common.classification_run` helpers as 
   `test_common_dino_data.py`, `test_dino_run_callbacks.py` and `test_the_validation_stream_seam.py`, sharing `_dino_world.py`. The user-facing description is in [`README.md`](README.md); its GPU gate has run, and the README holds the numbers of its GPU gate in its own block
   ("Measured: the dino gate"). Phase 4l (plan e37ac803: code done, its GPU gate has run) adds a second block, "Measured: the dino gate of Phase 4l",
   and leaves the first as the 4k night wrote it (`test_the_first_dino_block_is_the_4k_nights_record_byte_for_byte`).
-- **The `object_detection` task** (plan d5e5ea4c, Phase 4m: code done, its detection GPU gate has not run; the D-NNN below are that plan's): `ObjectDetectionTrainer` (`api/tasks/object_detection.py`) supplies the ten required hooks and no stage,
+- **The `object_detection` task** (plan d5e5ea4c, Phase 4m: code done, its GPU gate has run; the D-NNN below are that plan's): `ObjectDetectionTrainer` (`api/tasks/object_detection.py`) supplies the ten required hooks and no stage,
   and overrides `fit_kwargs`, `resume_stream`, `compile_options`, `_callbacks`, `initial_loss_check`, `loaded_baseline`, `init_identity` and `init_overlap`. One family, `yolo12` (`n` and `s`): `api/detection_models.py` holds the adapter
   `create_yolo12_detector` (the library `YOLOv12MultiTask` with its detection head only, its anchors and width PROVED against the built graph, D-049), the flat tables `ALLOWED` (empty), `REFUSED` and `SUPPLIED`, `RECIPE`,
   `MARGIN_ROWS`, `observe_yolo12` and `builtin_detection_models`; `api/detection_args.py` the groups, the multiple-of-32 rule and the pre-claim `detection_facts`; `api/detection_predictor.py` the predictor, the export row and the
@@ -1007,7 +1007,7 @@ classification task calls the same `train.common.classification_run` helpers as 
   `test_the_default_is_the_old_call_with_the_models_data_and_the_tasks_hint`, `test_no_shipped_task_overrides_the_hook_but_the_ones_named`). The recipe notice states the recipe and where the gate's numbers are and quotes no
   figure of a gate (D-050: `test_the_recipe_notice_states_the_recipe_and_points_at_the_block_and_quotes_no_figure_of_any_gate`). Tests, in `tests/test_train/test_api/`:
   `test_{common_detection_data,detection_families,detection_run,detection_task,detection_task_wiring,detection_resume,detection_predictor_and_export,detection_init}.py` and `test_the_loaded_baseline_seam.py`, sharing
-  `_detection_world.py`. The user-facing description is in [`README.md`](README.md), which holds the block "Measured: the detection gate" for the numbers of its GPU gate (the placeholder "Not run." until a night has filled it).
+  `_detection_world.py`. The user-facing description is in [`README.md`](README.md), which holds the block "Measured: the detection gate" for the numbers of its GPU gate.
 - **Per-task tables, not `if task ==` branches** (D-006). `train.api.predictor` holds one table per concern, each keyed by the task
   word: `RECORD_KEYS`, `DATA_KEYS`, `GEOMETRY_CHECKS`, `TAIL_CHECKS`, `INPUT_SHAPE_OF`, `INPUT_KEY`, `MODEL_CHECKS`, `OUTPUT_CHECKS`,
   `PREDICTORS` and `EXPORT_RULES` (an `ExportRule(shape_of, check, note, served, sample)`: the shape `export` traces, the cells it refuses, the
