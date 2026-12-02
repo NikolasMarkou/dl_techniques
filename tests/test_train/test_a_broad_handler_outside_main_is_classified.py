@@ -147,7 +147,7 @@ _OPTIONAL_OUTPUT = {
         ('attempt', 'Visualization', 'draw()',
          'a figure, recorded in failed'),
     ],
-    'train/convunext/segmentation_viz.py': [
+    'train/common/segmentation_viz.py': [
         ('_draw', 'Segmentation grid', 'plot_segmentation_grid(self.images, self.mask',
          'segmentation grid figure, recorded in failed'),
     ],

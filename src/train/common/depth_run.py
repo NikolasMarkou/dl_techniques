@@ -1,7 +1,8 @@
 """The scoring of the ``depth_estimation`` task: loss, metrics, the two constant baselines, per-crop Pearson and the
 held-out report.
 
-The loss and the metrics are the legacy trainer's (``train.depth_anything.train_depth_anything``): Depth Anything
+The loss and the metrics are the legacy trainer's (written here since plan 0cf2bb0d, Step 2; ``train.depth_anything`` imports
+them back): Depth Anything
 V1's masked affine-invariant loss and five depth metrics aligned per image by scale and shift, each reading the
 WHOLE target ``y = [disparity, mask]``. The constant and layout baselines are the ``val_loss`` of a weightless
 :class:`train.common.pretrain_run.ConstantPredictor` evaluated under that compiled loss, so a baseline and
@@ -30,10 +31,18 @@ Interface contract
     Plain floats and ints: ``n``; ``loss``, ``pearson``, ``layout``, ``layout_pearson``, ``model_minus_layout``,
     each a mean over the test crops with its ``*_sem`` (sample standard deviation over the square root of the
     count); ``pearson_n`` and ``layout_pearson_n`` (crops with a finite coefficient); ``constant``.
+``build_depth_loss() -> keras.losses.Loss`` and ``build_depth_metrics() -> [keras.metrics.Metric]``
+    The functions behind ``loss_and_metrics`` (same objects, fresh each call): ``AffineInvariantLoss(masked=True)`` and the five
+    scale-and-shift-aligned metrics ``abs_rel``, ``sq_rel``, ``rmse``, ``rmse_log``, ``delta_1.25``. Each takes the two-channel
+    ``y_true = concat([disparity, mask], -1)``. Moved here from ``train.depth_anything.train_depth_anything``.
+``decoder_lr_multipliers(model, pretrained_start) -> {variable path: multiplier}``
+    :param model: the built ``DepthAnything``. :param pretrained_start: whether the encoder starts from trained weights.
+    :return: from a pretrained start every trainable variable of ``model.decoder`` -> :data:`DECODER_LR_MULTIPLIER`; from a random
+        start ``{}`` (a stock optimizer). Reads variable paths only; never raises for a built model.
 ``prediction_grid(data, vis_dir) -> DepthPredictionGridCallback``
     The per-epoch figure: rgb, target and aligned prediction of :data:`GRID_CROPS` selection crops spread evenly over
     the set (crop ``i * n_select // GRID_CROPS``), every
-    ``monitor_every_n_epochs`` epochs of the legacy trainer's config, written under ``vis_dir``; row 1 shows the
+    :data:`MONITOR_EVERY_N_EPOCHS` epochs (the legacy trainer's cadence), written under ``vis_dir``; row 1 shows the
     crops un-standardized (the inverse of ``standardize_imagenet``).
 
 This module imports Keras and TensorFlow; ``train.api`` imports it inside functions only.
@@ -47,7 +56,15 @@ import numpy as np
 
 from train.common.pretrain_run import ConstantPredictor
 from train.common.stats import mean_std
-from train.depth_anything.train_depth_anything import build_depth_loss, build_depth_metrics
+from dl_techniques.losses.affine_invariant_loss import AffineInvariantLoss
+from dl_techniques.metrics.depth_metrics import (
+    align_scale_and_shift,
+    AbsRelMetric,
+    DeltaThresholdMetric,
+    RMSELogMetric,
+    RMSEMetric,
+    SqRelMetric,
+)
 
 # ---------------------------------------------------------------------
 
@@ -55,6 +72,112 @@ from train.depth_anything.train_depth_anything import build_depth_loss, build_de
 LOSS_CHUNK = 32
 #: Selection crops the per-epoch prediction grid draws.
 GRID_CROPS = 8
+#: "the randomly initialized decoder uses a 10x larger learning rate" (arXiv
+#: 2401.10891, section 4.1): the decoder's multiplier from a pretrained start.
+DECODER_LR_MULTIPLIER = 10.0
+#: Epochs between two prediction grids: the value of ``DepthAnythingTrainingConfig.monitor_every_n_epochs`` of the legacy trainer
+#: (which now reads it from here), so the task's grid draws at the cadence the legacy trainer did.
+MONITOR_EVERY_N_EPOCHS = 5
+
+# ---------------------------------------------------------------------
+# LOSS, METRICS AND THE DECODER'S LEARNING-RATE TABLE (moved verbatim from ``train.depth_anything.train_depth_anything``)
+# ---------------------------------------------------------------------
+
+
+def build_depth_loss() -> keras.losses.Loss:
+    """The loss the trainer compiles: Depth Anything V1's affine-invariant MAE.
+
+    Interface contract: returns a fresh ``AffineInvariantLoss(masked=True)``.
+    It takes ``y_true = concat([disparity, mask], -1)`` from
+    ``MegaDepthDataset`` and the model's ``(B, H, W, 1)`` output; per map, the
+    prediction and the target are each shifted by their median and divided by
+    their mean absolute deviation over the valid pixels, and the loss is the
+    mean absolute difference there (arXiv 2401.10891, eq. 1-3). It is invariant
+    to a positive scale and any shift of the prediction.
+
+    :return: The loss for ``model.compile``.
+    """
+    # DECISION plan-2026-10-14T062616-81938e81/D-108
+    # Do NOT go back to an L1 on the raw prediction against a fixed-range
+    # target: DepthAnything's output is ReLU'd (D-031), so a [-1, 1] target
+    # had a half no prediction could reach. The reference loss compares the
+    # median/MAD-normalized maps, which a non-negative output can match.
+    return AffineInvariantLoss(masked=True)
+
+
+def _scale_shift_aligned(metric_cls):
+    """A subclass of a ``depth_metrics`` metric that scores the aligned prediction.
+
+    The prediction is first aligned to the target by per-image least squares
+    (``align_scale_and_shift``), since the affine-invariant loss leaves its
+    scale and shift free. The shared metrics take values in ``[-1, 1]`` and
+    shift them to ``[0, 1]`` themselves, so the ``[0, 1]`` target and the
+    aligned prediction are handed over as ``2 x - 1``.
+    """
+
+    class Aligned(metric_cls):
+        def update_state(self, y_true_and_mask, y_pred, sample_weight=None):
+            target = y_true_and_mask[..., :1]
+            mask = y_true_and_mask[..., 1:]
+            aligned = align_scale_and_shift(y_pred, target, mask)
+            super().update_state(
+                keras.ops.concatenate([target * 2.0 - 1.0, mask], axis=-1),
+                aligned * 2.0 - 1.0,
+                sample_weight,
+            )
+
+    Aligned.__name__ = Aligned.__qualname__ = f"ScaleShiftAligned{metric_cls.__name__}"
+    return Aligned
+
+
+def build_depth_metrics() -> List[keras.metrics.Metric]:
+    """The five depth metrics the trainer compiles, under their history keys.
+
+    Interface contract: returns fresh metric objects named ``abs_rel``,
+    ``sq_rel``, ``rmse``, ``rmse_log`` and ``delta_1.25``. Each takes the
+    two-channel ``y_true = concat([disparity, mask], -1)`` that
+    ``MegaDepthDataset`` yields, masks invalid pixels itself, and scores the
+    prediction after per-image least-squares scale-and-shift alignment to the
+    target, so the values are on the ``[0, 1]`` normalized-disparity scale (not
+    metric depth, and not comparable with the paper's depth-space numbers).
+
+    :return: The metric list for ``model.compile``.
+    """
+    # DECISION plan-2026-10-14T062616-81938e81/D-100
+    # Do NOT slice the mask channel off before these metrics (the old
+    # `_DepthOnlyMetricWrapper`): they read the mask from `y_true[..., 1:]`, so
+    # a depth-only `y_true` leaves no valid pixel and every metric reads 0.0.
+    return [
+        _scale_shift_aligned(AbsRelMetric)(name="abs_rel"),
+        _scale_shift_aligned(SqRelMetric)(name="sq_rel"),
+        _scale_shift_aligned(RMSEMetric)(name="rmse"),
+        _scale_shift_aligned(RMSELogMetric)(name="rmse_log"),
+        _scale_shift_aligned(DeltaThresholdMetric)(threshold=1.25, name="delta_1.25"),
+    ]
+
+
+def decoder_lr_multipliers(model: "keras.Model", pretrained_start: bool) -> Dict[str, float]:
+    """The optimizer's per-variable learning-rate table.
+
+    Interface contract (callers: the ``depth_estimation`` task's ``optimizer_options`` and the legacy ``train_depth_anything``): from a
+    pretrained start, every trainable variable of ``model.decoder`` (the DPT
+    head) by path -> :data:`DECODER_LR_MULTIPLIER`; from a random start an
+    empty table (every variable at the base rate, a stock ``AdamW``). Reads
+    variable paths only; never raises for a built model.
+
+    :param model: The built ``DepthAnything`` (anything with ``.decoder.trainable_variables``).
+    :param pretrained_start: whether the encoder starts from trained weights.
+    :return: ``{variable path: multiplier}`` for ``optimizer_builder``.
+    """
+    # DECISION plan-2026-10-14T062616-81938e81/D-138
+    # Do NOT give a random start the 10x head: the paper's 10x is for a
+    # randomly initialized decoder on a PRETRAINED encoder, and every
+    # from-scratch measurement here (D-115, D-132) trained one rate.
+    if not pretrained_start:
+        return {}
+    return {v.path: DECODER_LR_MULTIPLIER for v in model.decoder.trainable_variables}
+
+# ---------------------------------------------------------------------
 
 # ---------------------------------------------------------------------
 
@@ -151,7 +274,6 @@ def prediction_grid(data: Any, vis_dir: Any) -> Any:
     """The per-epoch prediction grid of selection crops spread over the set; see the module contract."""
     from dl_techniques.callbacks.depth_visualization import DepthPredictionGridCallback
     from dl_techniques.datasets.vision.imagenet2012 import IMAGENET_MEAN, IMAGENET_STD
-    from train.depth_anything.train_depth_anything import DepthAnythingTrainingConfig
 
     n = min(GRID_CROPS, int(data.n_select))
     # The crops are in scene order (about 13 a scene at the defaults): crop i * n_select // n, not n of one scene.
@@ -162,5 +284,5 @@ def prediction_grid(data: Any, vis_dir: Any) -> Any:
     display = (x * np.asarray(IMAGENET_STD, np.float32) + np.asarray(IMAGENET_MEAN, np.float32)) * 2.0 - 1.0
     return DepthPredictionGridCallback(
         val_rgb=x, val_depth=y[..., :1], val_mask=y[..., 1:], output_dir=vis_dir,
-        frequency=DepthAnythingTrainingConfig().monitor_every_n_epochs, max_samples=n,
+        frequency=MONITOR_EVERY_N_EPOCHS, max_samples=n,
         title="Depth Anything, selection crops", display_rgb=display.astype(np.float32))

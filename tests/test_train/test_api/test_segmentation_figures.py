@@ -2,9 +2,9 @@
 
 Three layers, each observed where a reader of the figure would see it:
 
-* **The drawing functions** (``train.convunext.segmentation_viz``) take a colour table and a void value
+* **The drawing functions** (``train.common.segmentation_viz``) take a colour table and a void value
   as optional arguments. With neither they are the legacy 3-class functions to the pixel (the legacy
-  ``tests/test_train/test_convunext/test_segmentation_viz.py`` runs unchanged, including the
+  ``tests/test_train/test_common_segmentation_viz.py`` runs unchanged, including the
   ``too_many_names`` refusal); with ``extended_palette(C)`` they draw 150 classes, and a void pixel is
   drawn in its own named colour and counted in no row's accuracy (a hand fixture with a void quarter,
   where counting void as wrong gives another number).
@@ -28,7 +28,7 @@ import pytest
 from train.api.config import validate
 from train.api.tasks.image_segmentation import ImageSegmentationConfig, ImageSegmentationTrainer
 from train.common import segmentation_run
-from train.convunext import segmentation_viz as viz
+from train.common import segmentation_viz as viz
 
 from .test_image_segmentation_task import (
     SIZE,

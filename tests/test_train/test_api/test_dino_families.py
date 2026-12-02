@@ -747,7 +747,7 @@ def test_the_legacy_default_patch_of_16_on_cifar10_is_refused_for_its_four_token
 
 def test_the_metric_group_watches_the_k20_probe_and_maximises_it():
     from train.common.callbacks import resolve_monitor_mode
-    from train.dino.knn_eval import DEFAULT_KS
+    from train.common.knn_eval import DEFAULT_KS
 
     assert da.WATCH_METRIC == "dino_knn_top1_k20" and da.WATCH_MODE == "max"
     assert da.WATCH_METRIC == f"dino_knn_top1_k{max(DEFAULT_KS)}", "the key the probe writes into every epoch's logs"

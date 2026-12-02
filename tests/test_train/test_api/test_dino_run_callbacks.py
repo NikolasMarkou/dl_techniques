@@ -36,7 +36,7 @@ import tensorflow as tf
 from dl_techniques.losses.dino_loss import DINOLoss
 from dl_techniques.models.vision.depth_anything.teacher_ema import TeacherEMACallback, cosine_ema_schedule
 from train.common import classification_run, dino_run
-from train.dino.knn_eval import KNNEvalCallback, knn_top1_accuracy
+from train.common.knn_eval import KNNEvalCallback, knn_top1_accuracy
 
 from ._dino_world import (  # noqa: F401  (``fake_rows`` is a fixture)
     BANK_BATCHES, BATCH, OUT_DIM, QUERY_BATCHES, build, compile_model, fake_rows, labels_of, make_loss, make_model,

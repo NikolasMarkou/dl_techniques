@@ -234,7 +234,7 @@ CUDA_VISIBLE_DEVICES=1 .venv/bin/python -m pytest tests/test_train/test_convunex
 # one real tiny end-to-end run on synthetic band images (loader stubbed), artifact, split and last-epoch guards
 CUDA_VISIBLE_DEVICES=1 .venv/bin/python -m pytest tests/test_train/test_convunext/test_run.py -q
 # the figures and the grid callback
-CUDA_VISIBLE_DEVICES=1 .venv/bin/python -m pytest tests/test_train/test_convunext/test_segmentation_viz.py -q
+CUDA_VISIBLE_DEVICES=1 .venv/bin/python -m pytest tests/test_train/test_common_segmentation_viz.py -q
 # the shared analysis (run and read back) and the shared dashboard with its optional best-epoch marker
 CUDA_VISIBLE_DEVICES=1 .venv/bin/python -m pytest tests/test_train/test_common_run_summary.py tests/test_train/test_common_classification_viz.py -q
 ```

@@ -340,7 +340,7 @@ class DepthEstimationTrainer(TaskTrainer):
 
     def optimizer_options(self, config: DepthEstimationConfig, model: Any) -> Dict[str, Any]:
         """Return the head's 10x table from a warm start (the official weights or ``init``), nothing from random weights."""
-        from train.depth_anything.train_depth_anything import decoder_lr_multipliers
+        from train.common.depth_run import decoder_lr_multipliers
 
         if self._built_kwargs is None:
             raise RuntimeError("optimizer_options reads the start build_model resolved; it was asked for before it")

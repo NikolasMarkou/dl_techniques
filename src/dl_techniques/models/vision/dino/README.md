@@ -440,7 +440,7 @@ mean/std-normalized images and both operators need a `[0, 1]` domain.
 ## 6. Running a training job: the trainer, its flags, and what was measured
 
 This package is the **library**. The runnable trainer is `src/train/dino/train_dino.py` and
-its validation probe is `src/train/dino/knn_eval.py`; read those two module docstrings
+its validation probe is `src/train/common/knn_eval.py`; read those two module docstrings
 before launching anything, and `research/2026_dino_ssl_measurements.md` for the evidence.
 
 ```
@@ -507,7 +507,7 @@ Neither is a bug; both silently produce a number that is not the one you think y
 and `--smoke --epochs 40` trains for 200 steps, not ~11 800; a run meant to *train* must
 also pass `--max-steps 100000`. And **`--smoke` leaves `--knn-bank-batches 16
 --knn-query-batches 8`** (512 bank images) while every k-NN number in the record, and the
-control band in `src/train/dino/knn_eval.py`'s docstring, was measured at **64 / 32** (2048
+control band in `src/train/common/knn_eval.py`'s docstring, was measured at **64 / 32** (2048
 images) — a different estimator.
 
 ---

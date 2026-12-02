@@ -78,7 +78,7 @@ rather than validate shapes must pass ``--max-steps 100000`` (or an explicit bud
 
 **TRAP 2: ``--smoke`` leaves ``knn_bank_batches=16`` / ``knn_query_batches=8``** (512
 bank images), while the k-NN figures in ``research/2026_dino_ssl_measurements.md`` and
-`train.dino.knn_eval`'s zero-step control band were measured at **64 / 32** (2048
+`train.common.knn_eval`'s zero-step control band were measured at **64 / 32** (2048
 images). A top-1 over a 4x smaller bank is a DIFFERENT ESTIMATOR, not a noisier reading
 of the same one. Pass ``--knn-bank-batches 64 --knn-query-batches 32`` to compare against
 one of those figures.
@@ -92,7 +92,7 @@ as every ``Usage`` line below does.
 -------------------------------------------------------------------------------
 Validation, and the reason a decreasing loss is not enough
 -------------------------------------------------------------------------------
-`train.dino.knn_eval.KNNEvalCallback` is this run's ONLY validation signal (frozen
+`train.common.knn_eval.KNNEvalCallback` is this run's ONLY validation signal (frozen
 student-backbone features, a weighted k-NN top-1, and two collapse numbers; README § 6
 describes it). Its memory bank is drawn from the fit rows and its queries from the selection
 slice; :meth:`KNNEvalCallback.evaluate_split` scores the test split once after ``fit``. It is INSERTED BEFORE ``CSVLogger`` -- appending it after would silently
@@ -248,7 +248,7 @@ from dl_techniques.models.vision.depth_anything.teacher_ema import (
     cosine_ema_schedule,
     linear_ema_schedule,
 )
-from train.dino.knn_eval import (
+from train.common.knn_eval import (
     DEFAULT_KNN_TEMPERATURE,
     KNNEvalCallback,
 )
@@ -465,7 +465,7 @@ class TrainingConfig:
     early_stopping_patience: int = 30
 
     # k-NN probe on frozen features -- the ONLY validation signal this run has, plus
-    # the collapse diagnostic (`train.dino.knn_eval`). `knn_eval_every=0` disables it,
+    # the collapse diagnostic (`train.common.knn_eval`). `knn_eval_every=0` disables it,
     # which also disables Pre-Mortem 3's detection: a decreasing loss then proves
     # nothing about the representation.
     knn_eval_every: int = 1  # epochs between evaluations; 0 = off
@@ -901,7 +901,7 @@ def create_callbacks(
         # on every epoch, `nan` on skipped ones). Both failures are silent: the run
         # completes, the CSV looks well-formed, and the only validation signal this
         # trainer has is gone. Pinned by
-        # tests/test_train/test_dino/test_knn_eval.py::TestCallbackOrdering.
+        # tests/test_train/test_common_knn_eval.py::TestCallbackOrdering.
         csv_index = next(
             (index for index, callback in enumerate(callbacks)
              if isinstance(callback, keras.callbacks.CSVLogger)),

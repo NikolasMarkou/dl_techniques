@@ -1,4 +1,4 @@
-"""Guards for ``train.convunext.segmentation_viz``: the figures and the per-epoch grid callback.
+"""Guards for ``train.common.segmentation_viz``: the figures and the per-epoch grid callback.
 
 Every plot function is fed a hand-built input whose correct picture is known:
 
@@ -34,7 +34,7 @@ import numpy as np  # noqa: E402
 import pytest  # noqa: E402
 
 import train.convunext.common as common  # noqa: E402
-import train.convunext.segmentation_viz as viz  # noqa: E402
+import train.common.segmentation_viz as viz  # noqa: E402
 
 NAMES = ["pet", "background", "border"]
 PNG_MAGIC = b"\x89PNG\r\n\x1a\n"

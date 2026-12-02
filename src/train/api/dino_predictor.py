@@ -4,7 +4,7 @@
 TRAINING model (a student, an EMA teacher, both with projection heads, taking a view set: ``(batch, 2 + n_local_crops, H, W, C)``), and what a
 user wants of it is a feature extractor: image in, the student's CLS embedding out (the post-final-norm token, ``embedding_dim`` wide, the vector
 the k-NN probe scores; never the projection head's output, which is a training-time device). The feature model is DERIVED on every load, as
-``train.dino.knn_eval`` derives it. The image goes through what the pretrain evaluation stream applies, by the pretrain predictor's own reader and
+``train.common.knn_eval`` derives it. The image goes through what the pretrain evaluation stream applies, by the pretrain predictor's own reader and
 transform (a file decoded by TensorFlow, the bytes divided by 255, a bilinear resize to the trained side and the record's standardization), so the
 model sees what the probe showed it.
 
@@ -76,7 +76,7 @@ def feature_model(model: Any) -> Any:
             "boundary to read the CLS embedding from; it is not the file of a dino run")
     # DECISION plan-2026-11-26T224507-e3381378/D-012
     # The embedding is `student.head.input`, the post-final-norm CLS token, NEVER `student.output` (the `dino_out_dim`-wide projection) and
-    # never the teacher: `train.dino.knn_eval._build_feature_model` reads the same tensor, so a prediction is what the probe scored. A swap to
+    # never the teacher: `train.common.knn_eval._build_feature_model` reads the same tensor, so a prediction is what the probe scored. A swap to
     # the output is silent (plausible numbers of another width). Do NOT cache the model across loads: it is bound to the loaded student.
     return keras.Model(inputs=student.inputs[0], outputs=head.input)
 

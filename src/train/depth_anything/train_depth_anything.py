@@ -57,6 +57,15 @@ from train.common import (
     save_config_json,
 )
 from train.common.run_io import save_training_history_json
+# Moved to `train.common.depth_run` (plan 0cf2bb0d, Step 2: `train.api` and `train.common` import no legacy trainer); imported back,
+# one direction, until this module is deleted. Each name resolves to the SAME object.
+from train.common.depth_run import (  # re-exported
+    DECODER_LR_MULTIPLIER,
+    MONITOR_EVERY_N_EPOCHS,
+    build_depth_loss,
+    build_depth_metrics,
+    decoder_lr_multipliers,
+)
 from train.common.megadepth import (
     split_megadepth_pairs,
     load_and_process_pair as _load_and_process_pair,
@@ -80,15 +89,6 @@ from dl_techniques.models.vision.depth_anything.teacher_ema import (
     cosine_ema_schedule,
     linear_ema_schedule,
 )
-from dl_techniques.losses.affine_invariant_loss import AffineInvariantLoss
-from dl_techniques.metrics.depth_metrics import (
-    align_scale_and_shift,
-    AbsRelMetric,
-    DeltaThresholdMetric,
-    RMSELogMetric,
-    RMSEMetric,
-    SqRelMetric,
-)
 from dl_techniques.utils.weight_transfer import (
     TransferReport,
     load_weights_from_checkpoint,
@@ -110,10 +110,6 @@ from dl_techniques.callbacks.depth_visualization import (
 #: 0.593 / 0.588 and Pearson 0.81 on 64 crops of 19 unseen scenes, against
 #: 1.000 for a constant and 1.045 for the average training layout.
 PRETRAINED_LEARNING_RATE = 5e-6
-
-#: "the randomly initialized decoder uses a 10x larger learning rate" (arXiv
-#: 2401.10891, section 4.1): the decoder's multiplier from a pretrained start.
-DECODER_LR_MULTIPLIER = 10.0
 
 #: The default when the encoder starts from random weights. From scratch the
 #: model learns the average depth layout at smoke budgets (D-132). Measured, Step 13.6 (plan-2026-10-14T062616-81938e81 D-115):
@@ -163,27 +159,6 @@ def default_learning_rate(
         return PRETRAINED_LEARNING_RATE
     return FROM_SCRATCH_LEARNING_RATE
 
-
-def decoder_lr_multipliers(model: DepthAnything, pretrained_start: bool) -> Dict[str, float]:
-    """The optimizer's per-variable learning-rate table.
-
-    Interface contract (caller: :func:`train_depth_anything`): from a
-    pretrained start, every trainable variable of ``model.decoder`` (the DPT
-    head) by path -> :data:`DECODER_LR_MULTIPLIER`; from a random start an
-    empty table (every variable at the base rate, a stock ``AdamW``). Reads
-    variable paths only; never raises for a built model.
-
-    :param model: The built model.
-    :param pretrained_start: :func:`is_pretrained_start` of the run.
-    :return: ``{variable path: multiplier}`` for ``optimizer_builder``.
-    """
-    # DECISION plan-2026-10-14T062616-81938e81/D-138
-    # Do NOT give a random start the 10x head: the paper's 10x is for a
-    # randomly initialized decoder on a PRETRAINED encoder, and every
-    # from-scratch measurement here (D-115, D-132) trained one rate.
-    if not pretrained_start:
-        return {}
-    return {v.path: DECODER_LR_MULTIPLIER for v in model.decoder.trainable_variables}
 
 
 
@@ -237,7 +212,7 @@ class DepthAnythingTrainingConfig:
     gradient_clipping: float = 1.0
 
     # Monitoring
-    monitor_every_n_epochs: int = 5
+    monitor_every_n_epochs: int = MONITOR_EVERY_N_EPOCHS
     early_stopping_patience: int = 20
     validation_steps: Optional[int] = 200
 
@@ -279,88 +254,6 @@ class DepthAnythingTrainingConfig:
         if self.learning_rate is None:
             self.learning_rate = default_learning_rate(
                 self.init_from, self.pretrained_encoder_weights, self.pretrained_encoder)
-
-
-# ---------------------------------------------------------------------
-# LOSS
-# ---------------------------------------------------------------------
-
-
-def build_depth_loss() -> keras.losses.Loss:
-    """The loss the trainer compiles: Depth Anything V1's affine-invariant MAE.
-
-    Interface contract: returns a fresh ``AffineInvariantLoss(masked=True)``.
-    It takes ``y_true = concat([disparity, mask], -1)`` from
-    ``MegaDepthDataset`` and the model's ``(B, H, W, 1)`` output; per map, the
-    prediction and the target are each shifted by their median and divided by
-    their mean absolute deviation over the valid pixels, and the loss is the
-    mean absolute difference there (arXiv 2401.10891, eq. 1-3). It is invariant
-    to a positive scale and any shift of the prediction.
-
-    :return: The loss for ``model.compile``.
-    """
-    # DECISION plan-2026-10-14T062616-81938e81/D-108
-    # Do NOT go back to an L1 on the raw prediction against a fixed-range
-    # target: DepthAnything's output is ReLU'd (D-031), so a [-1, 1] target
-    # had a half no prediction could reach. The reference loss compares the
-    # median/MAD-normalized maps, which a non-negative output can match.
-    return AffineInvariantLoss(masked=True)
-
-
-# ---------------------------------------------------------------------
-# DEPTH METRICS
-# ---------------------------------------------------------------------
-
-
-def _scale_shift_aligned(metric_cls):
-    """A subclass of a ``depth_metrics`` metric that scores the aligned prediction.
-
-    The prediction is first aligned to the target by per-image least squares
-    (``align_scale_and_shift``), since the affine-invariant loss leaves its
-    scale and shift free. The shared metrics take values in ``[-1, 1]`` and
-    shift them to ``[0, 1]`` themselves, so the ``[0, 1]`` target and the
-    aligned prediction are handed over as ``2 x - 1``.
-    """
-
-    class Aligned(metric_cls):
-        def update_state(self, y_true_and_mask, y_pred, sample_weight=None):
-            target = y_true_and_mask[..., :1]
-            mask = y_true_and_mask[..., 1:]
-            aligned = align_scale_and_shift(y_pred, target, mask)
-            super().update_state(
-                keras.ops.concatenate([target * 2.0 - 1.0, mask], axis=-1),
-                aligned * 2.0 - 1.0,
-                sample_weight,
-            )
-
-    Aligned.__name__ = Aligned.__qualname__ = f"ScaleShiftAligned{metric_cls.__name__}"
-    return Aligned
-
-
-def build_depth_metrics() -> List[keras.metrics.Metric]:
-    """The five depth metrics the trainer compiles, under their history keys.
-
-    Interface contract: returns fresh metric objects named ``abs_rel``,
-    ``sq_rel``, ``rmse``, ``rmse_log`` and ``delta_1.25``. Each takes the
-    two-channel ``y_true = concat([disparity, mask], -1)`` that
-    ``MegaDepthDataset`` yields, masks invalid pixels itself, and scores the
-    prediction after per-image least-squares scale-and-shift alignment to the
-    target, so the values are on the ``[0, 1]`` normalized-disparity scale (not
-    metric depth, and not comparable with the paper's depth-space numbers).
-
-    :return: The metric list for ``model.compile``.
-    """
-    # DECISION plan-2026-10-14T062616-81938e81/D-100
-    # Do NOT slice the mask channel off before these metrics (the old
-    # `_DepthOnlyMetricWrapper`): they read the mask from `y_true[..., 1:]`, so
-    # a depth-only `y_true` leaves no valid pixel and every metric reads 0.0.
-    return [
-        _scale_shift_aligned(AbsRelMetric)(name="abs_rel"),
-        _scale_shift_aligned(SqRelMetric)(name="sq_rel"),
-        _scale_shift_aligned(RMSEMetric)(name="rmse"),
-        _scale_shift_aligned(RMSELogMetric)(name="rmse_log"),
-        _scale_shift_aligned(DeltaThresholdMetric)(threshold=1.25, name="delta_1.25"),
-    ]
 
 
 # ---------------------------------------------------------------------

@@ -1,6 +1,6 @@
 """The end-of-run figures and report of a segmentation run.
 
-The per-epoch grid is a Keras callback (``train.convunext.segmentation_viz.SegmentationGridCallback``,
+The per-epoch grid is a Keras callback (``train.common.segmentation_viz.SegmentationGridCallback``,
 which the task attaches through its ``figure_callbacks`` hook); this module writes what is drawn once,
 after training, from the BEST weights: the predictions of the first test pairs, the per-class scores and the
 report of the pooled test confusion, and the mIoU curve of the whole run. It is the segmentation sibling of
@@ -34,7 +34,7 @@ from typing import Any, Callable, Dict, List, Optional, Sequence
 import numpy as np
 
 from dl_techniques.utils.logger import logger
-from train.convunext import segmentation_viz as viz
+from train.common import segmentation_viz as viz
 
 
 def write_segmentation_figures(

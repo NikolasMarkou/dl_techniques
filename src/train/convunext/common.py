@@ -100,7 +100,7 @@ from train.convnext.common import (
 )
 from dl_techniques.datasets.vision.splits import split_sizes
 from train.common.classification_data import steps_per_epoch_for
-from train.convunext.segmentation_viz import (
+from train.common.segmentation_viz import (
     SegmentationGridCallback,
     class_scores,
     plot_best_vs_final_predictions,

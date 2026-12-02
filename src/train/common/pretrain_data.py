@@ -23,7 +23,7 @@ min_mask_patches_per_block, tokenizer_fn)``
     :param seed: the split seed, and the key of the select and test masks.
     :param stream_seed: the seed of the train shuffle, the train augmentation and the train mask;
         ``None`` means ``seed``. Never reaches the split.
-    :param tokenizer_fn: BATCHED, as ``train.beit.common.load_frozen_tokenizer`` returns it:
+    :param tokenizer_fn: BATCHED, as ``train.common.pretrain_run.load_frozen_tokenizer`` returns it:
         ``(B, H, W, C)`` images to ``(B, gh, gw)`` integer code ids.
     :return: a :class:`PretrainBatches`.
     :raises ValueError: for an unknown method, a missing or foreign mask argument, an image size the

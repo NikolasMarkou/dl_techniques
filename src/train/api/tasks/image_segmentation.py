@@ -436,7 +436,7 @@ class ImageSegmentationTrainer(TaskTrainer):
         """
         import numpy as np
 
-        from train.convunext import segmentation_viz as viz
+        from train.common import segmentation_viz as viz
 
         if len(data.x_fig) == 0:
             return []

@@ -75,7 +75,7 @@ from dl_techniques.losses.dino_loss import DINOLoss
 from dl_techniques.utils.logger import logger
 from train.common.callbacks import partial_path, promote_partial
 from train.common.dino_data import DinoBatches
-from train.dino.knn_eval import DEFAULT_KS, DEFAULT_KNN_TEMPERATURE, KNNEvalCallback, knn_top1_accuracy
+from train.common.knn_eval import DEFAULT_KS, DEFAULT_KNN_TEMPERATURE, KNNEvalCallback, knn_top1_accuracy
 
 
 class CompiledTeacherEMA(keras.callbacks.Callback):

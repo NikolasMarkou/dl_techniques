@@ -1,4 +1,4 @@
-"""Guards for the DINO k-NN probe and the collapse diagnostic (``train.dino.knn_eval``).
+"""Guards for the DINO k-NN probe and the collapse diagnostic (``train.common.knn_eval``).
 
 This is the only validation signal a DINO run has, and every way it can be wrong is
 SILENT. The five things pinned here are exactly the five silent failures:
@@ -26,7 +26,7 @@ SILENT. The five things pinned here are exactly the five silent failures:
 
 Run:
     CUDA_VISIBLE_DEVICES=1 MPLBACKEND=Agg .venv/bin/python -m pytest \\
-        tests/test_train/test_dino/test_knn_eval.py -q
+        tests/test_train/test_common_knn_eval.py -q
 """
 
 import csv
@@ -42,7 +42,7 @@ from dl_techniques.losses.dino_loss import DINOLoss
 from tests.classification_fakes import use_tiny_raw
 from dl_techniques.models.vision.dino.training import create_dino_training_model
 from train.dino import train_dino as trainer
-from train.dino.knn_eval import (
+from train.common.knn_eval import (
     COLLAPSE_COSINE_THRESHOLD,
     COLLAPSE_ENTROPY_FRACTION,
     DEFAULT_KNN_TEMPERATURE,

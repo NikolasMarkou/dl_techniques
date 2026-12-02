@@ -782,7 +782,7 @@ def test_the_dino_section_states_the_numbers_of_the_code(world):
     refusals of the ``dino`` section are the code's, derived here and never typed."""
     from train.api import dino_args as da, dino_models as dm, recipes
     from train.api.tasks import dino as dino_task
-    from train.dino.knn_eval import DEFAULT_KS
+    from train.common.knn_eval import DEFAULT_KS
 
     section = dino_section()
     tiny, small = dm.VARIANTS["tiny"], dm.VARIANTS["small"]

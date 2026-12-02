@@ -174,7 +174,7 @@ Two things about this callback that are load-bearing, not cosmetic
 Run the guards (47 tests at the time of writing)::
 
     CUDA_VISIBLE_DEVICES=1 MPLBACKEND=Agg .venv/bin/python -m pytest \\
-        tests/test_train/test_dino/test_knn_eval.py -q
+        tests/test_train/test_common_knn_eval.py -q
 """
 
 import json
@@ -633,7 +633,7 @@ class KNNEvalCallback(keras.callbacks.Callback):
         # the callback checks, raises nothing, and still produces a plausible accuracy.
         # MEASURED at the smoke scale: backbone width 192, head width 32.
         # RED-proven -- swapping to `head.output` fails two tests in
-        # tests/test_train/test_dino/test_knn_eval.py::TestBackboneFeatures.
+        # tests/test_train/test_common_knn_eval.py::TestBackboneFeatures.
         model = self.model
         student = getattr(model, "student", None)
         if student is None:

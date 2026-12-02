@@ -146,7 +146,7 @@ def build_callbacks(
     if analysis_cfg.figures:
         # The task's own per-epoch figures: after every callback that edits `logs`,
         # before the dashboard (`SegmentationGridCallback` in
-        # `train.convunext.segmentation_viz` documents the same order).
+        # `train.common.segmentation_viz` documents the same order).
         callbacks.extend(trainer.figure_callbacks(config, data, vis_dir))
         # DECISION plan-2026-10-31T180033-2faf890a/D-022: the dashboard stays HERE, not
         # behind `figure_callbacks`. It reads only the keys the logs hold (`loss`,

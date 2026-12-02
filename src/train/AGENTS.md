@@ -463,7 +463,7 @@ train, and the TEST split never selects.
   segmentation `data`; a conformal level is refused. The verdict is `val_miou` (`success_metric`) against the mIoU of
   predicting the majority class of the selection split for every valid pixel (`majority_class_baseline` in the summary:
   `segmentation_run.class_pixel_counts` and `majority_class_baseline`, which reuse the one IoU implementation of
-  `train.convunext.segmentation_viz.class_scores`); the best `val_miou` must be STRICTLY above it, compared in `float32` with a band of
+  `train.common.segmentation_viz.class_scores`); the best `val_miou` must be STRICTLY above it, compared in `float32` with a band of
   `segmentation_run.TIE_ULPS` steps (`TaskTrainer.bar_is_met`, D-087: the constant majority model scores the baseline and a bare
   `>=` of `float32` against `float64` passed it in 8 of 20 cases); `metric_args.success_threshold` overrides it and keeps `>=`. The monitor defaults to
   `val_miou`, NOT to the legacy trainers' `val_loss`: the loss Keras reports is a mean over batches of per-batch valid-pixel

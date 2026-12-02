@@ -48,7 +48,7 @@ import pytest  # noqa: E402
 import tensorflow as tf  # noqa: E402
 
 import train.convunext.common as common  # noqa: E402
-import train.convunext.segmentation_viz as viz  # noqa: E402
+import train.common.segmentation_viz as viz  # noqa: E402
 from train.common import json_numpy_default, run_summary  # noqa: E402
 
 SIZE = 32
