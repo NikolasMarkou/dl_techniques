@@ -71,7 +71,8 @@ Interface contract
 
     The figures (``analysis_args.figures``). ``figure_callbacks`` is a per-epoch triptych
     (:class:`~train.common.denoising_run.DenoisingTriptychCallback`: noisy, denoised, clean and the removed residual of
-    a fixed batch); at the end ``psnr_vs_sigma.png`` (one panel per held-out set) and ``residual_whiteness.png`` (the
+    a fixed batch) and, for a family in :data:`FAMILY_FIGURES` (the two ConvUNext denoisers), the bottleneck monitor
+    (:class:`~train.common.denoising_run.BottleneckProbeMonitor`) on the same noisy patches; at the end ``psnr_vs_sigma.png`` (one panel per held-out set) and ``residual_whiteness.png`` (the
     autocorrelation of the residual of the best weights) are drawn, and the dashboard of ``fit_callbacks`` has an
     additive PSNR panel. With the switch false none is written and ``visualizations`` says ``skipped``.
 
@@ -129,7 +130,7 @@ name is imported inside a method.
 import dataclasses
 import functools
 from pathlib import Path
-from typing import Any, Dict, List, Mapping, Optional, Tuple, Union
+from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple, Union
 
 from .. import init_from, recipes, registry
 from ..args import (
@@ -171,6 +172,35 @@ from ..errors import ConfigError
 from ..predictor import build_denoising_record, overrides_of_variant, unit_domain_stamp
 from ..segmentation_models import check_image_size
 from ..trainer import Evaluation, FitState, TaskTrainer, TrainResult, check_holds_no_classes, config_problems
+
+# ---------------------------------------------------------------------
+
+
+def _bottleneck_monitor(config: Any, noisy: Any, vis_dir: Path) -> List[Any]:
+    """Return the ConvUNext bottleneck monitor on the fixed noisy patches, drawn on the dashboard's cadence.
+
+    :param config: the RESOLVED config (``epochs`` sets the cadence, ``epochs // DASHBOARD_TARGET_DRAWS``, 5 at the
+        recipe's 100 epochs: the legacy ``viz_freq`` default of ``train.bfunet``).
+    :param noisy: the ``(N, H, W, C)`` noisy validation patches the triptych already drew: the model's own input.
+    :param vis_dir: the figures' directory; the monitor writes into it directly.
+    :return: one :class:`~train.common.denoising_run.BottleneckProbeMonitor`.
+    """
+    from train.common import denoising_run
+    from train.common.classification_viz import DASHBOARD_TARGET_DRAWS
+
+    return [denoising_run.BottleneckProbeMonitor(noisy, vis_dir, max(1, config.epochs // DASHBOARD_TARGET_DRAWS))]
+
+
+# DECISION plan-2026-12-02T123554-0cf2bb0d/D-022
+# The per-family figures of this task are a TABLE, `{family: builder(config, noisy, vis_dir) -> [callbacks]}`, read by
+# `figure_callbacks`. Only the two ConvUNext denoisers have a row: the library monitor reads a ConvUNext's bottleneck
+# and `bfunet` (whose own bottleneck the legacy trainer did not monitor), `bfcnn` and `scunet` have no such stage. Do NOT
+# add `bfunet` here without a probe for its bottleneck (its decoder layers are not named like a ConvUNext's), and do NOT
+# turn the table into an `if` on the family name: a third family is a third row.
+FAMILY_FIGURES: Dict[str, Callable[[Any, Any, Path], List[Any]]] = {
+    "bfconvunext": _bottleneck_monitor,
+    "convunext_biased": _bottleneck_monitor,
+}
 
 # ---------------------------------------------------------------------
 
@@ -566,11 +596,20 @@ class ImageDenoisingTrainer(TaskTrainer):
         return [curriculum_callback(config.data, data.sigma_max_var)]
 
     def figure_callbacks(self, config: ImageDenoisingConfig, data: Any, vis_dir: Path) -> List[Any]:
-        """Return the per-epoch triptych of the first fixed validation patches (noisy, denoised, clean, residual)."""
+        """Return the per-epoch triptych of the first fixed validation patches (noisy, denoised, clean, residual).
+
+        A family with a row in :data:`FAMILY_FIGURES` adds its own callbacks, built from the same noisy patches (the
+        selection split is read once). A builder that raises costs its figure and not the run.
+        """
         from train.common import denoising_run
+        from train.common.classification_viz import soft_figure_callbacks
 
         noisy, clean = denoising_run.first_pairs(data.select_ds, denoising_run.TRIPTYCH_PATCHES)
-        return [denoising_run.DenoisingTriptychCallback(noisy, clean, vis_dir, title=vis_dir.parent.name)]
+        callbacks: List[Any] = [denoising_run.DenoisingTriptychCallback(noisy, clean, vis_dir, title=vis_dir.parent.name)]
+        build = FAMILY_FIGURES.get(config.model.partition("/")[0])
+        if build is not None:
+            callbacks.extend(soft_figure_callbacks(config.model, build, config, noisy, vis_dir))
+        return callbacks
 
     def success_value(self, hist: Dict[str, List[float]]) -> float:
         """Return the best ``val_psnr`` of the selection window minus the PSNR of the noisy input, in dB."""

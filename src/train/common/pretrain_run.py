@@ -82,6 +82,7 @@ Interface contract
 import csv
 import math
 import os
+import random
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Dict, Optional, Sequence, Tuple
@@ -411,6 +412,10 @@ class EnergyTraceCallback(keras.callbacks.Callback):
             process holds a new callback on the file the earlier process wrote) writes no header when
             the file already holds something, so the file keeps its one header; an empty or missing
             file still gets one.
+        as_figure: ``False`` (the default; the legacy trainers and the pretrain task) lets an error of the probe
+            propagate and leaves Python's ``random`` state wherever the probe moved it. ``True`` (the classification
+            task's figure) logs an error as a warning and never raises into the fit, and puts Python's ``random``
+            state back after every epoch's probe.
     """
 
     def __init__(
@@ -419,8 +424,10 @@ class EnergyTraceCallback(keras.callbacks.Callback):
             csv_path: str,
             backbone_attr: str = "backbone",
             skip_header_if_file_exists: bool = False,
+            as_figure: bool = False,
     ) -> None:
         super().__init__()
+        self.as_figure = bool(as_figure)
         self.probe_inputs = probe_inputs
         self.csv_path = str(csv_path)
         self.backbone_attr = backbone_attr
@@ -436,6 +443,25 @@ class EnergyTraceCallback(keras.callbacks.Callback):
         return probe
 
     def on_epoch_end(self, epoch: int, logs: Optional[Dict[str, Any]] = None) -> None:
+        if not self.as_figure:
+            self._write_trace(epoch)
+            return
+        # DECISION plan-2026-12-02T123554-0cf2bb0d/D-021
+        # As a FIGURE the probe must not move the run it draws. `_build_probe` makes fresh layers, and every initializer
+        # with no seed draws one from Python's global `random` (measured: the state differs after one build), so the
+        # state is put back after each probe. Do NOT reuse one probe across epochs to avoid the draw: the per-epoch
+        # rebuild plus the weight re-sync is what keeps the trace honest (see the class docstring). An error is a
+        # logged warning here, never a raise into `fit`.
+        python_state = random.getstate()
+        try:
+            self._write_trace(epoch)
+        except Exception as exc:  # noqa: BLE001 - a figure must not fail the run
+            logger.warning(f"energy trace (epoch {epoch}) failed: {type(exc).__name__}: {exc}")
+        finally:
+            random.setstate(python_state)
+
+    def _write_trace(self, epoch: int) -> None:
+        """Probe the live backbone on the fixed batch and append the epoch's row; see the class docstring."""
         live_backbone = getattr(self.model, self.backbone_attr, None)
         if live_backbone is None:
             raise AttributeError(

@@ -88,12 +88,17 @@ _OPTIONAL_OUTPUT = {
          'per-epoch metric figures and latest_metrics.json'),
     ],
     'train/common/classification_viz.py': [
+        ('soft_figure_callbacks', 'The figures of', 'return list(build(*arguments))',
+         'the per-family figure builders of the classification and denoising tasks (the ET energy trace, the ConvUNext '
+         'bottleneck monitor): not set up when the builder raises, the run goes on (plan 0cf2bb0d step 5, D-021)'),
         ('_draw', 'Dashboard render failed at epoch', 'render_training_dashboard(self.history, self.',
          'dashboard figure'),
         ('on_epoch_end', 'Dashboard accumulation failed at epoch', 'self.epoch_times.append(time.perf_counter() -',
          'dashboard history'),
     ],
     'train/common/denoising_run.py': [
+        ('set_model', 'Bottleneck monitor off', 'self.full_model = bottleneck_probe(model)',
+         'the ConvUNext bottleneck monitor, off for a model with no bottleneck to read (plan 0cf2bb0d step 5, D-022)'),
         ('_draw', 'Triptych', 'denoised = self.model(self.noisy, training=Fa',
          'the per-epoch denoising triptych, recorded in failed (plan d483ffab step 10)'),
         ('attempt', 'Visualization', 'draw()',
@@ -117,6 +122,11 @@ _OPTIONAL_OUTPUT = {
         ('on_epoch_end', 'LightGlueVizCallback: failed at epoch', 'batch = {k: keras.ops.convert_to_tensor(v[:se',
          'match figures'),
     ],
+    'train/common/pretrain_run.py': [
+        ('on_epoch_end', 'energy trace (epoch', 'self._write_trace(epoch)',
+         'the energy trace figure of the classification task (`as_figure`), a logged warning that never raises into '
+         'the fit (plan 0cf2bb0d step 5, D-021)'),
+    ],
     'train/common/run_summary.py': [
         ('run_data_free_analysis', 'Analyzer raised', 'with threadpool_limits(limits=limits):',
          'the analyzer report, recorded as status error in the summary'),
@@ -126,6 +136,9 @@ _OPTIONAL_OUTPUT = {
          'classification_report.json, recorded in failed'),
     ],
     'train/common/segmentation_figures.py': [
+        ('last_epoch_predictions', 'Visualization', 'model.set_weights(weights)',
+         'the last-epoch pass of the best-versus-final figure, recorded in failed; the best weights are put back in a '
+         '`finally` (plan 0cf2bb0d step 5, D-020)'),
         ('attempt', 'Visualization', 'draw()',
          'a segmentation figure or the per-class report, recorded in failed (plan 2faf890a step 29, D-079)'),
     ],
@@ -561,6 +574,13 @@ def test_the_census_counts_are_pinned():
     figure) and its end-of-run figure writer (``attempt``, the segmentation figures' shape: a failed figure is
     listed in ``failed``); neither try body calls ``fit``, ``evaluate`` or a save.
 
+    Optional 61 -> 65 at plan-2026-12-02T123554-0cf2bb0d step 5: the four figure handlers of the task figures, each a
+    logged warning around a try body that calls neither ``fit``, ``evaluate`` nor a save: the per-family figure
+    builder call of the classification and denoising tasks (``soft_figure_callbacks``; ``train/api`` may hold no broad
+    handler, so it lives in ``train.common``), the ET energy trace
+    (``EnergyTraceCallback.on_epoch_end`` as a figure), the ConvUNext bottleneck monitor's probe
+    (``BottleneckProbeMonitor.set_model``) and the last-epoch pass of the segmentation best-versus-final figure.
+
     Raises 8 -> 9 at plan-2026-10-31T180033-2faf890a step 25: ``train/common/segmentation_data.py``
     ``load_oxford_pet_arrays`` wraps ``tfds.load(..., download=False)`` in the legacy Pet loader's
     ``except Exception`` and re-raises a ``RuntimeError`` that names the cache directory (TFDS
@@ -570,8 +590,8 @@ def test_the_census_counts_are_pinned():
     counts = {kind: verdicts.count(kind)
               for kind in ("raises", "exits", "records", "optional", "exempt", None)}
     assert counts == {"raises": 9, "exits": 4, "records": 2,
-                      "optional": 61, "exempt": 48, None: 0}
-    assert sum(len(entries) for entries in _OPTIONAL_OUTPUT.values()) == 61
+                      "optional": 65, "exempt": 48, None: 0}
+    assert sum(len(entries) for entries in _OPTIONAL_OUTPUT.values()) == 65
     assert sum(len(entries) for entries in _EXEMPT.values()) == 48
 
 

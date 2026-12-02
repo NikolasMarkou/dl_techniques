@@ -189,7 +189,7 @@ def test_the_verdict_is_val_miou_against_the_baseline(finished):
 
 
 def test_the_summary_says_what_it_trained_and_what_val_loss_is(finished):
-    model, kind, size, analysis, _, summary, _ = finished
+    model, kind, size, analysis, _, summary, history = finished
     family, variant = model.split("/")
     assert summary["task"] == "image_segmentation"
     assert (summary["model_family"], summary["variant"]) == (family, variant)
@@ -212,8 +212,14 @@ def test_the_summary_says_what_it_trained_and_what_val_loss_is(finished):
     # Step 29: the figures are drawn where the run asks for them (convunext, with a test split) and the record
     # of a run that did not is the skipped one (accunet here: its figures are off).
     if analysis:
-        assert sorted(summary["visualizations"]["files"]) == [
-            "miou_curve.png", "per_class_scores.png", "predictions_best.png", "segmentation_report.json"]
+        # ``confusion_matrix.png`` always; ``best_vs_final_predictions.png`` only when the best epoch is not the last
+        # (plan 0cf2bb0d step 5): the expectation is read from the run's own history.
+        epochs = len(history["val_miou"])
+        expected = ["confusion_matrix.png", "miou_curve.png", "per_class_scores.png", "predictions_best.png",
+                    "segmentation_report.json"]
+        if summary["best_epoch"] != epochs:
+            expected = sorted([*expected, "best_vs_final_predictions.png"])
+        assert sorted(summary["visualizations"]["files"]) == expected
         assert summary["visualizations"]["failed"] == [] and summary["visualizations"]["skipped"] is False
     else:
         assert summary["visualizations"] == {"files": [], "failed": [], "skipped": True}

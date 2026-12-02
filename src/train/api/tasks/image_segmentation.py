@@ -624,7 +624,9 @@ class ImageSegmentationTrainer(TaskTrainer):
         """Draw the end-of-run figures of the BEST weights (still in the model) and return the record.
 
         One prediction pass over the whole test split builds the pooled confusion; the grid of
-        predictions is the first :data:`FINAL_GRID_ROWS` test pairs.
+        predictions is the first :data:`FINAL_GRID_ROWS` test pairs, and a second pass with the LAST
+        epoch's weights draws the best-versus-final comparison of the same pairs (never when the best
+        epoch is the last; ``not_drawn`` of the record says so).
         """
         import numpy as np
 
@@ -633,9 +635,19 @@ class ImageSegmentationTrainer(TaskTrainer):
         metric_cfg: SegMetricArgs = config.metric_args
         hist = {key: [float(v) for v in values] for key, values in fit.history.history.items()}
         best_epoch = run_summary.best_epoch(hist, metric_cfg.watch_metric, metric_cfg.watch_mode)
+        epochs_run = len(hist[metric_cfg.watch_metric])
         rows = min(FINAL_GRID_ROWS, len(data.x_fig))
-        logits = fit.model(np.asarray(data.x_fig[:rows]), training=False)
-        return segmentation_figures.write_segmentation_figures(
+        images = np.asarray(data.x_fig[:rows])
+        logits = fit.model(images, training=False)
+        final_predictions, not_drawn = None, {}
+        if best_epoch == epochs_run:
+            not_drawn[segmentation_figures.BEST_VS_FINAL] = segmentation_figures.BEST_IS_LAST
+        elif fit.last_weights.weights is None:
+            not_drawn[segmentation_figures.BEST_VS_FINAL] = "no last-epoch weights were kept"
+        else:
+            final_predictions = segmentation_figures.last_epoch_predictions(
+                fit.model, fit.last_weights.weights, images)
+        record = segmentation_figures.write_segmentation_figures(
             fit.vis_dir,
             data.x_fig[:rows],
             data.y_fig[:rows],
@@ -648,7 +660,13 @@ class ImageSegmentationTrainer(TaskTrainer):
             list(data.class_names),
             data.ignore_index,
             metric_cfg.watch_metric,
+            final_predictions=final_predictions,
+            final_epoch=epochs_run,
         )
+        record["not_drawn"].update(not_drawn)
+        if final_predictions is None and not not_drawn:
+            record["failed"].append(segmentation_figures.BEST_VS_FINAL)
+        return record
 
     def evaluate_and_report(
         self, config: ImageSegmentationConfig, data: Any, fit: FitState

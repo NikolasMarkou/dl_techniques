@@ -456,3 +456,148 @@ def test_a_resumed_run_draws_the_epochs_before_the_resume(tmp_path):
     callback.on_epoch_end(2, {"loss": 0.5})
     assert callback._epochs == [1, 2, 3]
     assert fit_callbacks.curves_callback(types.SimpleNamespace(epochs=4), tmp_path)._initial_rows == ()
+
+
+# ---------------------------------------------------------------------
+# The per-family figures of the classification task (plan 0cf2bb0d step 5)
+# ---------------------------------------------------------------------
+
+
+def _et_config(out, **changes):
+    return make_config(out, model="energy_transformer/et_tiny", **changes)
+
+
+def _read_rows(path):
+    import csv
+
+    with open(path, newline="") as handle:
+        return list(csv.reader(handle))
+
+
+@pytest.fixture(scope="module")
+def et_runs(world, tmp_path_factory):
+    """Two real fits of ``energy_transformer/et_tiny``, figures on and figures off, and the figures-off run once more."""
+    root = tmp_path_factory.mktemp("et_runs")
+    out = {}
+    for label, figures in (("on", True), ("off", False), ("off_again", False)):
+        config = _et_config(root / label, **{"analysis_args.figures": figures})
+        out[label] = ImageClassificationTrainer(config).run()
+    return out
+
+
+def test_the_family_table_names_exactly_the_energy_transformer_classifier():
+    from train.api.tasks import image_classification
+
+    assert sorted(image_classification.FAMILY_FIGURES) == ["energy_transformer"]
+    assert image_classification.FAMILY_FIGURES["energy_transformer"] is not None
+
+
+def test_a_family_with_no_row_gets_no_figure_callback_and_the_energy_transformer_gets_the_trace(world, tmp_path):
+    import numpy as np
+    import tensorflow as tf
+
+    from train.common.pretrain_run import EnergyTraceCallback
+
+    data = types.SimpleNamespace(
+        select_ds=tf.data.Dataset.from_tensor_slices(
+            (np.zeros((4, 32, 32, 3), np.float32), np.zeros(4, np.int64))).batch(2))
+    vit = ImageClassificationTrainer(make_config(tmp_path / "a"))
+    assert vit.figure_callbacks(vit.config, data, tmp_path) == []
+    et = ImageClassificationTrainer(_et_config(tmp_path / "b"))
+    (trace,) = et.figure_callbacks(et.config, data, tmp_path)
+    assert isinstance(trace, EnergyTraceCallback) and trace.csv_path == str(tmp_path / "energy_trace.csv")
+    assert trace.probe_inputs.shape == (2, 32, 32, 3), "the first batch of the selection split"
+    assert trace.as_figure is True and trace.skip_header_if_file_exists is False
+    resumed = ImageClassificationTrainer(_et_config(tmp_path / "c", resume_interrupted=True))
+    assert resumed.figure_callbacks(resumed.config, data, tmp_path)[0].skip_header_if_file_exists is True
+
+
+def test_a_selection_split_that_cannot_be_read_costs_the_figure_and_not_the_run(world, tmp_path, caplog):
+    class Broken:
+        def __iter__(self):
+            raise OSError("the selection split cannot be read")
+
+    et = ImageClassificationTrainer(_et_config(tmp_path / "run"))
+    assert et.figure_callbacks(et.config, types.SimpleNamespace(select_ds=Broken()), tmp_path) == []
+
+
+def test_an_energy_transformer_run_writes_the_energy_trace_one_row_per_epoch(et_runs):
+    vis = et_runs["on"].run_dir / "visualizations"
+    rows = _read_rows(vis / "energy_trace.csv")
+    header, body = rows[0], rows[1:]
+    assert header[0] == "epoch" and header[1:] == [f"step_{i}" for i in range(len(header) - 1)] and len(header) > 2
+    assert [row[0] for row in body] == ["0", "1"], "one row per epoch, written once, the header once"
+    # The probe is re-synced to the live weights every epoch: the trace of epoch 2 is not the trace of epoch 1.
+    assert body[0][1:] != body[1][1:]
+    assert all(float(value) == float(value) and abs(float(value)) < 1e12 for row in body for value in row[1:])
+    assert not list((et_runs["off"].run_dir).rglob("energy_trace.csv")), "figures off writes none"
+
+
+def test_a_vit_run_writes_no_energy_trace(world, tmp_path):
+    result = ImageClassificationTrainer(make_config(tmp_path / "run", epochs=1)).run()
+    assert not list(result.run_dir.rglob("energy_trace.csv"))
+
+
+def test_the_energy_trace_does_not_move_the_run_it_draws(et_runs):
+    on, off, again = (et_runs[label].run_dir / "training_log.csv" for label in ("on", "off", "off_again"))
+    # The control: two runs of the same request without the figure are byte equal, so a difference would be the figure's.
+    assert off.read_bytes() == again.read_bytes()
+    assert on.read_bytes() == off.read_bytes()
+    numbers = [
+        {key: value for key, value in json.loads((et_runs[label].run_dir / "results_summary.json").read_text()).items()
+         if key in ("best_epoch", "test_metrics_best", "test_metrics_final", "success_value", "initial_loss")}
+        for label in ("on", "off")
+    ]
+    assert numbers[0] == numbers[1] and numbers[0]["test_metrics_best"]
+
+
+def _tiny_et_classifier():
+    from dl_techniques.models.vision.energy_transformer.model import create_energy_transformer_classifier
+
+    model = create_energy_transformer_classifier("tiny", (32, 32, 3), 4, 10)
+    model.build((None, 32, 32, 3))
+    return model
+
+
+def test_the_trace_as_a_figure_restores_the_python_random_state_the_probe_build_advances(tmp_path):
+    import random
+
+    import numpy as np
+
+    from train.common.pretrain_run import EnergyTraceCallback
+
+    model = _tiny_et_classifier()
+    batch = np.random.default_rng(0).uniform(0, 1, (2, 32, 32, 3)).astype("float32")
+
+    def state_change(as_figure):
+        callback = EnergyTraceCallback(batch, str(tmp_path / f"{as_figure}.csv"), as_figure=as_figure)
+        callback.set_model(model)
+        random.seed(1234)
+        before = random.getstate()
+        callback.on_epoch_end(0)
+        return random.getstate() != before
+
+    assert state_change(False) is True, "the control: the probe's fresh initialisers draw from Python's random"
+    assert state_change(True) is False
+
+
+def test_the_trace_as_a_figure_logs_a_failed_probe_and_the_default_still_raises(tmp_path, monkeypatch):
+    import numpy as np
+
+    from train.common.pretrain_run import EnergyTraceCallback
+
+    model = _tiny_et_classifier()
+    batch = np.zeros((2, 32, 32, 3), np.float32)
+
+    def boom(self, backbone):
+        raise RuntimeError("the probe cannot be built")
+
+    monkeypatch.setattr(EnergyTraceCallback, "_build_probe", boom)
+    soft = EnergyTraceCallback(batch, str(tmp_path / "soft.csv"), as_figure=True)
+    soft.set_model(model)
+    soft.on_epoch_end(0)  # logged, not raised
+    assert not (tmp_path / "soft.csv").exists()
+    hard = EnergyTraceCallback(batch, str(tmp_path / "hard.csv"))
+    hard.set_model(model)
+    with pytest.raises(RuntimeError, match="cannot be built"):
+        hard.on_epoch_end(0)

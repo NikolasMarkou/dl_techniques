@@ -19,6 +19,8 @@ Contents:
   level, and its grid lines cut through the cell annotations.
 - :func:`plot_per_class_metrics`, :func:`plot_calibration`,
   :func:`plot_confident_errors` - post-training evaluation figures.
+- :func:`soft_figure_callbacks` - the call of a task's per-family figure builder that costs the figure and not the
+  run when it raises (``train.api`` holds no broad handler, so the handler lives here).
 
 The ``plot_*`` functions raise on bad input (the caller decides whether a missing
 figure is fatal); the dashboard callback never raises, so a plotting bug cannot
@@ -1267,3 +1269,31 @@ def plot_confident_errors(
         return _save_and_close(fig, out_path)
     finally:
         plt.close(fig)
+
+
+# ---------------------------------------------------------------------
+# The per-family figures of a task: a builder call that cannot fail the run
+# ---------------------------------------------------------------------
+
+def soft_figure_callbacks(label: str, build: Callable[..., List[Any]], *arguments: Any) -> List[Any]:
+    """Return ``build(*arguments)``, or ``[]`` after one logged warning when it raises.
+
+    Interface contract. ``build`` is a row of a task's ``FAMILY_FIGURES`` table (``(config, data_or_batch, vis_dir) ->
+    [callbacks]``) and ``arguments`` are passed to it unchanged; ``label`` names the figures in the warning (the model,
+    ``family/variant``). The result is a new list. Failure mode: an ``Exception`` of ``build`` is logged and swallowed
+    (a figure costs itself, never the run); anything that is not an ``Exception`` propagates.
+
+    :param label: what the warning calls the figures, e.g. ``"energy_transformer/et_tiny"``.
+    :param build: the family's builder.
+    :param arguments: its positional arguments.
+    :return: the callbacks, or ``[]``.
+    """
+    # DECISION plan-2026-12-02T123554-0cf2bb0d/D-021
+    # The handler is HERE and not in the task modules: `test_the_api_source_rules` forbids a broad handler anywhere
+    # under `train/api/`. Do NOT move it back into a task's `figure_callbacks`, and do NOT narrow it to the errors seen
+    # so far: a builder reads data and builds callbacks, and what it raises is not a list the author can know.
+    try:
+        return list(build(*arguments))
+    except Exception as exc:  # noqa: BLE001 - a figure must not fail the run
+        logger.warning(f"The figures of {label} were not set up: {type(exc).__name__}: {exc}")
+        return []
