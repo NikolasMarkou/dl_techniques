@@ -231,7 +231,7 @@ class OptimArgs(StrictConfig):
 
     optimizer: Auto[str] = dataclasses.field(
         default=AUTO,
-        metadata={"help": "optimizer name: adamw, adam or sgd; auto takes the family's"},
+        metadata={"help": "optimizer name: adamw, adam, sgd or rmsprop; auto takes the family's"},
     )
     lr: Auto[float] = dataclasses.field(
         default=AUTO, metadata={"help": "peak learning rate"}
@@ -256,8 +256,12 @@ class OptimArgs(StrictConfig):
     epsilon: Auto[Optional[float]] = dataclasses.field(
         default=AUTO, metadata={"help": "Adam epsilon; null for the optimizer's own"}
     )
-    schedule: Auto[Literal["cosine_decay", "constant"]] = dataclasses.field(
-        default=AUTO, metadata={"help": "learning-rate schedule after warmup"}
+    schedule: Auto[Literal["cosine_decay", "exponential_decay", "constant"]] = dataclasses.field(
+        default=AUTO,
+        metadata={
+            "help": "learning-rate schedule after warmup: cosine_decay, exponential_decay (lr times "
+            "min_lr_ratio ** (step / decay length)) or constant"
+        },
     )
     warmup_epochs: Auto[int] = dataclasses.field(
         default=AUTO, metadata={"help": "epochs of linear warmup; 0 for none"}
@@ -267,12 +271,15 @@ class OptimArgs(StrictConfig):
     )
     min_lr_ratio: Auto[float] = dataclasses.field(
         default=AUTO,
-        metadata={"help": "final cosine learning rate as a fraction of lr"},
+        metadata={
+            "help": "final learning rate as a fraction of lr: the cosine's floor, and the exponential's "
+            "decay_rate over the decay length (above 0 for exponential_decay)"
+        },
     )
     decay_over: Auto[Literal["total", "post_warmup"]] = dataclasses.field(
         default=AUTO,
         metadata={
-            "help": "cosine length: the whole run (total) or the steps after "
+            "help": "decay length: the whole run (total) or the steps after "
             "warmup (post_warmup)"
         },
     )

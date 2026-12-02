@@ -17,7 +17,7 @@ from typing import Any, Mapping
 import pytest
 
 from train.api.args import AutoContext, OptimArgs
-from train.api.errors import ConfigValidationError
+from train.api.errors import ConfigError, ConfigValidationError
 from train.api.optim import build_optimizer_and_schedule
 
 PEAK = 3e-4
@@ -130,6 +130,40 @@ def test_min_lr_ratio_is_the_floor_of_the_cosine():
     assert float(schedule(4 * STEPS_PER_EPOCH)) == pytest.approx(PEAK * 0.2, rel=1e-4)
 
 
+def exponential(step: int, steps: int, rate: float = 0.01) -> float:
+    """The exponential-decay formula, written out: ``lr * rate ** (step / steps)``."""
+    return PEAK * rate ** (step / steps)
+
+
+@pytest.mark.parametrize("decay_over, warmup", [("total", 0), ("total", 5), ("post_warmup", 5)])
+def test_exponential_decay_ends_at_min_lr_ratio_of_the_peak_over_its_decay_length(decay_over, warmup):
+    """``min_lr_ratio`` is the decay rate: after ``decay_steps`` the rate is ``lr * min_lr_ratio``."""
+    epochs = 10
+    _, schedule = build(adamw(schedule="exponential_decay", warmup_epochs=warmup, min_lr_ratio=0.05, decay_over=decay_over), epochs)
+    total = STEPS_PER_EPOCH * epochs
+    warmup_steps = warmup * STEPS_PER_EPOCH
+    length = total - (warmup_steps if decay_over == "post_warmup" else 0)
+    # The decay runs from the end of the warmup (the cosine test above reads the schedule the same way).
+    assert float(schedule(warmup_steps + length)) == pytest.approx(PEAK * 0.05, rel=1e-4)
+    last = warmup_steps + length // 2
+    assert float(schedule(last)) == pytest.approx(exponential(last - warmup_steps, length, 0.05), rel=1e-4)
+
+
+def test_exponential_decay_is_not_the_cosine():
+    _, cosine_schedule = build(adamw(warmup_epochs=0), 10)
+    _, decaying = build(adamw(schedule="exponential_decay", warmup_epochs=0), 10)
+    middle = 5 * STEPS_PER_EPOCH
+    assert float(decaying(middle)) == pytest.approx(PEAK * 0.1, rel=1e-4)
+    assert float(cosine_schedule(middle)) == pytest.approx(cosine(middle, 10 * STEPS_PER_EPOCH), rel=1e-4)
+    assert float(decaying(middle)) < 0.25 * float(cosine_schedule(middle))
+
+
+def test_exponential_decay_keeps_the_warmup():
+    _, schedule = build(adamw(schedule="exponential_decay", warmup_epochs=2, warmup_start_lr=1e-6))
+    assert float(schedule(0)) == pytest.approx(1e-6, rel=1e-4)
+    assert float(schedule(2 * STEPS_PER_EPOCH)) == pytest.approx(PEAK, rel=1e-4)
+
+
 def test_zero_warmup_starts_at_the_peak():
     _, schedule = build(adamw(warmup_epochs=0))
     assert float(schedule(0)) == pytest.approx(PEAK, rel=1e-6)
@@ -189,6 +223,30 @@ def test_sgd_takes_the_momentum_and_never_the_weight_decay():
     assert optimizer.weight_decay is None
 
 
+def rmsprop(**changes: Any) -> OptimArgs:
+    return dataclasses.replace(ADAMW, **{"optimizer": "rmsprop", "weight_decay": None, **changes})
+
+
+def test_rmsprop_builds_an_rmsprop_with_the_builders_own_rho_and_no_decay():
+    """What the legacy ``--optimizer rmsprop`` built: the builder's defaults, a global clip, no decay."""
+    optimizer, _ = build(rmsprop())
+    assert type(optimizer).__name__ == "RMSprop"
+    assert (optimizer.rho, optimizer.momentum, optimizer.epsilon, optimizer.centered) == (0.9, 0.0, 1e-7, False)
+    assert optimizer.global_clipnorm == 1.0
+    assert optimizer.weight_decay is None
+
+
+def test_rmsprop_takes_the_momentum_and_the_epsilon():
+    optimizer, _ = build(rmsprop(momentum=0.5, epsilon=1e-5))
+    assert (optimizer.momentum, optimizer.epsilon) == (0.5, 1e-5)
+
+
+@pytest.mark.parametrize("option, value", [("beta_1", 0.9), ("beta_2", 0.99), ("weight_decay", 0.05)])
+def test_rmsprop_with_an_option_it_cannot_apply_is_refused(option, value):
+    with pytest.raises(ConfigValidationError, match=f"optim_args.{option}"):
+        build(rmsprop(**{option: value}))
+
+
 def test_an_optimizer_name_is_read_without_case_or_padding():
     optimizer, _ = build(adamw(optimizer=" AdamW "))
     assert type(optimizer).__name__ == "AdamW"
@@ -220,6 +278,7 @@ def test_an_optimizer_name_is_read_without_case_or_padding():
         ({"epsilon": 0.0}, "optim_args.epsilon"),
         ({"beta_1": 1.0}, "optim_args.beta_1"),
         ({"momentum": 0.9}, "optim_args.momentum"),
+        ({"schedule": "exponential_decay", "min_lr_ratio": 0.0}, "optim_args.min_lr_ratio"),
     ],
 )
 def test_a_value_the_optimizer_cannot_use_is_refused_naming_its_key(changes, field):
@@ -378,3 +437,30 @@ def test_an_explicit_warmup_with_a_constant_schedule_survives_resolution_and_is_
     assert args.warmup_epochs == 2
     with pytest.raises(ConfigValidationError, match="optim_args.warmup_epochs"):
         build(args)
+
+
+def test_rmsprop_on_an_adamw_recipe_takes_none_of_the_adamw_options():
+    args = resolve(ADAMW_RECIPE, optimizer="rmsprop", lr=1e-3)
+    assert (args.beta_1, args.beta_2, args.epsilon, args.weight_decay, args.momentum) == (None,) * 5
+    optimizer, _ = build(args)
+    assert type(optimizer).__name__ == "RMSprop"
+    assert optimizer.weight_decay is None
+
+
+def test_rmsprop_on_an_sgd_recipe_takes_neither_the_momentum_nor_the_l2_strength():
+    args = resolve(SGD_RECIPE, optimizer="rmsprop", lr=1e-3)
+    assert (args.momentum, args.weight_decay) == (None, None)
+    optimizer, _ = build(args)
+    assert (type(optimizer).__name__, optimizer.momentum) == ("RMSprop", 0.0)
+
+
+def test_rmsprop_on_a_recipe_needs_its_own_learning_rate():
+    with pytest.raises(ConfigError, match="optim_args.lr"):
+        resolve(ADAMW_RECIPE, optimizer="rmsprop")
+
+
+def test_the_exponential_schedule_on_a_recipe_keeps_the_recipe_floor_as_its_rate():
+    args = resolve(ADAMW_RECIPE, schedule="exponential_decay")
+    assert (args.schedule, args.min_lr_ratio) == ("exponential_decay", 0.01)
+    _, schedule = build(args)
+    assert float(schedule(STEPS_PER_EPOCH * 10)) == pytest.approx(ADAMW_RECIPE["lr"] * 0.01, rel=1e-4)

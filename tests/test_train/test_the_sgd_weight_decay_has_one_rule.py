@@ -33,6 +33,8 @@ import train.api.recipes as recipes
 import train.rbf_protonet.train_rbf_protonet as train_rbf_protonet
 import train.vit.train_vit as train_vit
 from train.api.args import OptimArgs
+from train.api.errors import ConfigValidationError
+from train.api.optim import check_optim_args
 from train.common.optimizer import build_optimizer, refuse_a_dropped_weight_decay, sgd_weight_decay_regularizer
 
 from tests.classification_fakes import use_tiny_raw
@@ -73,6 +75,22 @@ def test_the_api_rule_hands_the_model_the_same_penalty_for_sgd_and_none_for_adam
     assert_is_the_sgd_weight_decay(api, decay)
     assert keras.regularizers.serialize(api) == keras.regularizers.serialize(sgd_weight_decay_regularizer(decay))
     assert recipes._weight_decay_regularizer(OptimArgs(optimizer="adamw", weight_decay=decay)) is None
+
+
+@pytest.mark.parametrize("decay", WEIGHT_DECAYS)
+def test_an_rmsprop_decay_is_neither_an_l2_penalty_nor_dropped_without_a_word(decay):
+    """The API gives the L2 to sgd only; an rmsprop decay would then vanish, so the optimizer layer refuses it.
+
+    The legacy ``train.common.optimizer.build_optimizer`` refused it the same way (``test_the_shared_build_optimizer_*``).
+    """
+    args = OptimArgs(
+        optimizer="rmsprop", lr=1e-3, weight_decay=decay, momentum=None, beta_1=None, beta_2=None, epsilon=None,
+        schedule="cosine_decay", warmup_epochs=0, warmup_start_lr=1e-8, min_lr_ratio=0.01, decay_over="total",
+        clipnorm=None, global_clipnorm=None,
+    )
+    assert recipes._weight_decay_regularizer(args) is None
+    with pytest.raises(ConfigValidationError, match="optim_args.weight_decay"):
+        check_optim_args(args, 10)
 
 
 class Stopped(Exception):
