@@ -949,10 +949,16 @@ def test_a_run_with_no_test_split_skips_what_needs_test_images_and_says_so(no_te
     assert summary["best_checkpoint_load_error"] is None
     assert summary["best_checkpoint_max_abs_diff"] is not None
     assert summary["model_loading_validated"] is True
-    # The files: no figure but the dashboard, no analysis directory, no conformal output.
+    # The files: no figure but the dashboard and the curves of the logged keys (neither needs test images), no analysis
+    # directory, no conformal output.
     written = sorted(p.relative_to(run_dir).as_posix() for p in run_dir.rglob("*") if p.is_file())
     assert "visualizations/training_dashboard.png" in written
-    assert not [p for p in written if p.startswith("visualizations/") and p != "visualizations/training_dashboard.png"]
+    assert not [
+        p for p in written
+        if p.startswith("visualizations/")
+        and p != "visualizations/training_dashboard.png"
+        and not p.startswith("visualizations/curves_")
+    ]
     assert not [p for p in written if p.startswith("model_analysis") or "conformal" in p]
     assert {"best_model.keras", "final_model.keras", "results_summary.json"} <= set(written)
     log = (run_dir / "run.log").read_text()

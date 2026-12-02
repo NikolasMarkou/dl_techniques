@@ -370,8 +370,8 @@ def test_the_default_callback_list_has_no_selection_start(default_run):
     assert stopper.start_from_epoch == 0 and checkpoint.start_from_epoch == 0
     assert [type(c).__name__ for c in task.seen_callbacks] == [
         "LearningRateLogger", "ScriptedMonitor", "TerminateOnNaN", "EarlyStopping", "AtomicModelCheckpoint",
-        "EpochCSVLogger", "TensorBoard", "LastEpochWeights", "EpochLogLine", "TrainingDashboardCallback",
-        "FitStateSidecar", "BackupAndRestore", "SeeBest",
+        "EpochCSVLogger", "TensorBoard", "LastEpochWeights", "EpochLogLine", "TrainingCurvesCallback",
+        "TrainingDashboardCallback", "FitStateSidecar", "BackupAndRestore", "SeeBest",
     ]
 
 

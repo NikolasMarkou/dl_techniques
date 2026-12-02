@@ -62,6 +62,8 @@ MAIN_FILES = {
     "visualizations/classification_report.json",
     "visualizations/confidence_calibration.png",
     "visualizations/confusion_matrix.png",
+    "visualizations/curves_loss.png",
+    "visualizations/curves_other.png",
     "visualizations/misclassifications.png",
     "visualizations/per_class_metrics.png",
     "visualizations/training_dashboard.png",

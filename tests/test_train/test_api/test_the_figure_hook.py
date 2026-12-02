@@ -12,24 +12,32 @@ reporter are given and writes one file from each) proves, on real one- and two-e
 * a task whose figure record has no ``ece`` finishes: the summary writes no ``ece`` key instead of
   raising ``KeyError``, while a classification summary keeps the key where it was;
 * the dashboard needs no accuracy key (a segmentation history has ``miou`` and no ``accuracy``),
-  and importing its module initialises no TensorFlow device (D-055).
+  and importing its module initialises no TensorFlow device (D-055);
+* the generic curves (plan 0cf2bb0d step 4) are written by every fit, sit between the task's figures
+  and the dashboard, and draw EVERY key each of the eleven tasks logs: the keys are derived from the
+  real task code (``epoch_line_metrics`` of each family's resolved config), not typed here.
 
 The tests write only under ``tmp_path``.
 """
 
 import dataclasses
+import inspect
 import json
 import os
 import subprocess
 import sys
 import textwrap
+import types
+import typing
 from pathlib import Path
 
 import keras
 import pytest
+from dl_techniques.callbacks.training_curves import TrainingCurvesCallback
 
 import train.api.recipes as recipes
-from train.api import registry
+from train.api import fit_callbacks, registry
+from train.api.tasks import register_builtin_tasks
 from train.api.config import validate
 from train.api.tasks.image_classification import (
     ImageClassificationConfig,
@@ -136,7 +144,11 @@ def figures_on(world, tmp_path_factory):
     notes = Notes()
     run_dir = tmp_path_factory.mktemp("on") / "run"
     with pytest.MonkeyPatch.context() as patch:
-        for cls, name in ((EpochLogLine, "epoch_line"), (TrainingDashboardCallback, "dashboard")):
+        for cls, name in (
+            (EpochLogLine, "epoch_line"),
+            (TrainingCurvesCallback, "curves"),
+            (TrainingDashboardCallback, "dashboard"),
+        ):
             original = cls.on_epoch_end
 
             def wrapped(self, epoch, logs=None, _original=original, _name=name):
@@ -191,11 +203,15 @@ def test_the_files_the_hook_and_the_reporter_write_land_under_vis_dir(figures_on
     # The classification figures the reporter writes are unchanged.
     for name in ("training_dashboard.png", "confusion_matrix.png", "classification_report.json"):
         assert (vis / name).is_file(), name
+    # The generic curves: a classification run logs a loss and the accuracies.
+    for name in ("curves_loss.png", "curves_other.png"):
+        assert (vis / name).stat().st_size > 0, name
 
 
 def test_the_task_figure_callbacks_run_after_the_epoch_line_and_before_the_dashboard(figures_on):
     _, _, _, notes = figures_on
-    assert notes.order == ["epoch_line", "figure", "dashboard"] * 2
+    # The curves callback follows the task's figures (they may add keys to `logs`) and precedes the dashboard.
+    assert notes.order == ["epoch_line", "figure", "curves", "dashboard"] * 2
 
 
 # ---------------------------------------------------------------------
@@ -208,6 +224,7 @@ def test_figures_off_does_not_call_the_hook_and_writes_nothing_under_vis_dir(fig
     assert notes.hook_calls == []
     assert notes.reporter_calls == [{"figures": False, "vis_dir": run_dir / "visualizations"}]
     assert not (run_dir / "visualizations").exists()
+    assert not [p for p in run_dir.rglob("curves_*")], "figures=False writes no curve either"
     assert not [p for p in run_dir.rglob("recorded_*")]
     summary = json.loads((run_dir / "results_summary.json").read_text())
     assert summary["visualizations"]["files"] == [] and summary["ece"] is None
@@ -324,3 +341,118 @@ def test_importing_the_dashboard_module_initialises_no_tensorflow_device():
     # Before the import, after it, and after a real op (the control: the probe can see an
     # initialised context, so the middle `False` is a measurement and not a blind spot).
     assert done.stdout.split()[-3:] == ["False", "False", "True"], done.stdout + done.stderr
+
+
+# ---------------------------------------------------------------------
+# The curves of every logged key (plan 0cf2bb0d step 4)
+# ---------------------------------------------------------------------
+
+
+def _data_mapping(data_type, tmp_path):
+    """The smallest ``data`` mapping a task config accepts: its required keys, first choice each."""
+    if typing.get_origin(data_type) is typing.Union:
+        data_type = typing.get_args(data_type)[0]
+    hints = typing.get_type_hints(data_type)
+    mapping = {}
+    for field in dataclasses.fields(data_type):
+        if field.default is dataclasses.MISSING and field.default_factory is dataclasses.MISSING:
+            kind = hints[field.name]
+            if typing.get_origin(kind) is typing.Literal:
+                mapping[field.name] = typing.get_args(kind)[0]
+            else:  # a list of directories (denoising): one real directory each, distinct
+                directory = tmp_path / field.name
+                directory.mkdir(parents=True, exist_ok=True)
+                mapping[field.name] = [str(directory)]
+    return mapping
+
+
+def _logged_keys_by_task_and_family(tmp_path):
+    """``{(task, family): the keys its trainer logs}``, read from the real task code.
+
+    For each family of each registered task: a validated config (the family's first variant, the data
+    keys the task requires), and ``epoch_line_metrics`` of the task's trainer class on it. The method
+    reads only its config, so it is called on an uninitialised instance, no data and no model built.
+    """
+    register_builtin_tasks()
+    found = {}
+    for task, spec in sorted(registry.TASKS.items()):
+        config_class = spec.load_config_class()
+        trainer = next(
+            cls
+            for _, cls in inspect.getmembers(inspect.getmodule(config_class), inspect.isclass)
+            if issubclass(cls, TaskTrainer) and cls.__module__ == config_class.__module__
+        )
+        data = _data_mapping(typing.get_type_hints(config_class)["data"], tmp_path / task)
+        for model in registry.MODELS.values():
+            if task not in model.tasks:
+                continue
+            variant = sorted(model.load_variants())[0]
+            config = validate(
+                config_class, {"out": str(tmp_path / "run"), "model": f"{model.family}/{variant}", "data": data}
+            )
+            found[(task, model.family)] = tuple(trainer.epoch_line_metrics(object.__new__(trainer), config))
+    return found
+
+
+def _columns_drawn(callback, rows):
+    """Drive ``callback`` over ``rows`` and return the set of ``log`` keys its figures plot, and the files."""
+    drawn = set()
+    original = callback._plot_group
+
+    def recording(plt, group_name, columns):
+        drawn.update(columns)
+        drawn.update(f"val_{column}" for column in columns)
+        return original(plt, group_name, columns)
+
+    callback._plot_group = recording
+    callback.on_train_begin()
+    for epoch, logs in enumerate(rows):
+        callback.on_epoch_end(epoch, logs)
+    callback.on_train_end()
+    return drawn
+
+
+def test_every_key_every_task_logs_is_drawn_by_the_curves_callback(world, tmp_path):
+    keys_by_task_and_family = _logged_keys_by_task_and_family(tmp_path)
+    # Every registered task was visited (a task added later without a trainer would fail the derivation).
+    assert {task for task, _ in keys_by_task_and_family} == set(registry.TASKS)
+    assert len(registry.TASKS) >= 11
+    problems = []
+    for (task, family), keys in keys_by_task_and_family.items():
+        config = types.SimpleNamespace(epochs=3)
+        out = tmp_path / "curves" / task / family
+        callback = fit_callbacks.curves_callback(config, out)
+        rows = [{key: 0.5 + 0.1 * epoch for key in keys} for epoch in range(3)]
+        drawn = _columns_drawn(callback, rows)
+        problems.extend(f"{task}/{family}: `{key}` is logged and not drawn" for key in keys if key not in drawn)
+        if not list(out.glob(f"{fit_callbacks.CURVES_PREFIX}*.png")):
+            problems.append(f"{task}/{family}: no curves file written")
+    assert problems == []
+
+
+def test_the_derivation_finds_a_val_only_key_in_the_detection_task(world, tmp_path):
+    # The control of the test above: it can see the one kind of key the callback's default drops.
+    keys = _logged_keys_by_task_and_family(tmp_path)[("object_detection", "yolo12")]
+    assert "val_map50" in keys and "map50" not in keys
+    default = TrainingCurvesCallback(str(tmp_path / "default"))
+    assert "val_map50" not in _columns_drawn(default, [{key: 0.5 for key in keys}] * 2)
+
+
+def test_the_curves_of_a_run_longer_than_the_cadence_end_on_its_last_epoch(tmp_path, monkeypatch):
+    draws = []
+    monkeypatch.setattr(
+        TrainingCurvesCallback, "_save_groups", lambda self: draws.append(len(self._history))
+    )
+    callback = fit_callbacks.curves_callback(types.SimpleNamespace(epochs=45), tmp_path)
+    assert callback.frequency == 2  # 45 // 20, the dashboard's cadence
+    _columns_drawn(callback, [{"loss": 1.0}] * 3)  # an early stop after epoch 3
+    assert draws == [2, 3]
+
+
+def test_a_resumed_run_draws_the_epochs_before_the_resume(tmp_path):
+    resume = types.SimpleNamespace(rows=((0, {"loss": 2.0}), (1, {"loss": 1.0})))
+    callback = fit_callbacks.curves_callback(types.SimpleNamespace(epochs=4), tmp_path, resume)
+    callback.on_train_begin()
+    callback.on_epoch_end(2, {"loss": 0.5})
+    assert callback._epochs == [1, 2, 3]
+    assert fit_callbacks.curves_callback(types.SimpleNamespace(epochs=4), tmp_path)._initial_rows == ()

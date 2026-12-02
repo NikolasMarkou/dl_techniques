@@ -857,7 +857,9 @@ RUN_FILES = {
 RUN_DIRS = {"checkpoints", "tensorboard", "visualizations"}
 #: The dashboard of the callbacks; the prediction grid draws every ``monitor_every_n_epochs`` epochs of the legacy
 #: config, which a 2-epoch run does not reach.
-FIGURES = {"training_dashboard.png"}
+#: The generic curves of the keys the task logs (plan 0cf2bb0d step 4): the loss, the depth metrics
+#: (``abs_rel``, ``delta_1.25``, ...) and the learning rate.
+FIGURES = {"training_dashboard.png", "curves_loss.png", "curves_depth.png", "curves_other.png"}
 
 
 @pytest.mark.parametrize("which", ["function", "cli"])

@@ -1550,9 +1550,10 @@ def test_the_figures_switch_on_writes_the_triptychs_the_sigma_panel_and_the_whit
     _, result, summary = held_run
     visualizations = Path(result.run_dir) / "visualizations"
     names = sorted(path.name for path in visualizations.iterdir())
+    # ``curves_*``: the generic curves of the logged keys (loss; mae, psnr, ssim and lr under ``other``), plan 0cf2bb0d step 4.
     assert names == [
-        "epoch_001_triptych.png", "epoch_002_triptych.png", "psnr_vs_sigma.png", "residual_whiteness.png",
-        "training_dashboard.png",
+        "curves_loss.png", "curves_other.png", "epoch_001_triptych.png", "epoch_002_triptych.png", "psnr_vs_sigma.png",
+        "residual_whiteness.png", "training_dashboard.png",
     ]
     assert summary["visualizations"] == {
         "files": ["psnr_vs_sigma.png", "residual_whiteness.png"], "failed": [], "skipped": False, "not_drawn": {},

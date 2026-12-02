@@ -952,8 +952,9 @@ RUN_FILES = {
     "run.lock", "run.log", "task.json", "training_history.json", "training_log.csv",
 }
 RUN_DIRS = {"checkpoints", "model_analysis", "tensorboard", "visualizations"}
-#: The figures of every run: the dashboard of the callbacks and the forecast figure of ``evaluate_and_report``.
-FIGURES = {"forecast_test.png", "training_dashboard.png"}
+#: The figures of every run: the dashboard of the callbacks, the generic curves of the logged keys (the loss, and the
+#: ``mae`` and the learning rate under ``other``; plan 0cf2bb0d step 4) and the forecast figure of ``evaluate_and_report``.
+FIGURES = {"forecast_test.png", "training_dashboard.png", "curves_loss.png", "curves_other.png"}
 #: ``model_analysis/`` holds what the data-free analysis drew. The json and the weight figure are always there; the spectral
 #: figures need a layer with at least ``spectral_min_evals`` = 10 eigenvalues, which the tiny prism quantile head (a 3-level
 #: head on a horizon of 8) has not (status ``partial``, the failed analysis named in the summary), and the one-parameter ets
