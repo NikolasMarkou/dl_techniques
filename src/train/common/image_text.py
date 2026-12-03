@@ -12,7 +12,7 @@ scripts share:
   - Synthetic random pairs (smoke tests).
   - MS-COCO 2017 from a locally-extracted tree.
   - Conceptual Captions 3M from the layout once written by
-    ``train/cliffordnet/prepare_cc3m.py`` (removed from the tree; see its git history).
+    the script ``prepare_cc3m.py`` (removed in commit ``8b94188fd``; see its git history).
 
 - :func:`hold_out_images`, the selection cut of a path-list train split:
   a seeded set of IMAGES (never pairs) leaves the fit set, with one caption
@@ -289,7 +289,7 @@ def load_coco2017_local_split(
 def _cc3m_shard_of(img_id: str) -> str:
     """Deterministic byte-hash shard for a CC3M image id.
 
-    Matches the layout written by the removed ``train/cliffordnet/prepare_cc3m.py``
+    Matches the layout written by the removed ``prepare_cc3m.py`` (commit ``8b94188fd``)
     so the loader can rebuild the image path from the id alone.
     """
     h = 0
@@ -335,7 +335,7 @@ def load_cc3m_local_split(
         raise FileNotFoundError(
             f"CC3M captions file not found: {jsonl_path}. "
             f"Prepare the CC3M layout under {cc3m_root} first (the removed "
-            f"train/cliffordnet/prepare_cc3m.py wrote it; see its git history)."
+            f"prepare_cc3m.py wrote it, removed in commit 8b94188fd; see its git history)."
         )
     if not os.path.isdir(img_root):
         raise FileNotFoundError(f"CC3M image dir not found: {img_root}")

@@ -26,7 +26,7 @@ measured, not assumed: from the official DINOv2-small encoder, 3,000 steps on Me
 held-out masked affine-invariant loss of 0.57 to 0.59 on three seeds, against 1.0 for a constant
 prediction and 1.045 for the average training layout, with a per-crop Pearson correlation of 0.80
 to 0.81 (the layout: 0.42). From a random encoder the same task only ties the average layout.
-The table and settings are in `src/train/depth_anything/README.md`, "Learning rate". The decoder is `DPTHead`, a port of the reference V1 head that fuses the encoder's
+The table and settings are in `src/train/models/depth_anything/README.md`, "Learning rate". The decoder is `DPTHead`, a port of the reference V1 head that fuses the encoder's
 last four layers, and it ends in a ReLU, as the reference heads do (see "DPT head" and "Output
 range" below). `train_step` dispatches to a
 clean labeled-only path or a semi-supervised path that adds FAL on pooled features **and**
@@ -75,7 +75,7 @@ Until 2026-10-15 the decoder was linear and received `min_depth=0.1`, `max_depth
 replaced by `DPTHead` on 2026-10-17 (no archive saved before then loads, see "DPT head"), and the
 shared head's DPT mode was deleted on 2026-10-20.
 
-The `depth_estimation` task of `python -m train` (the legacy `src/train/depth_anything/` scripts were deleted by plan 0cf2bb0d; its README stays as the config guide) supervises the paper's target and loss: per-map normalized
+The `depth_estimation` task of `python -m train` (the legacy Depth Anything scripts were deleted by plan 0cf2bb0d; `src/train/models/depth_anything/README.md` stays as the config guide) supervises the paper's target and loss: per-map normalized
 MegaDepth disparity in `[0, 1]` and the masked affine-invariant MAE (`AffineInvariantLoss(masked=True)`).
 
 ### DPT head
@@ -535,7 +535,7 @@ Guards: `tests/test_models/test_depth_anything/test_train_step.py`.
 
 ## See also
 
-- `src/train/configs/depth_estimation/depth_anything_megadepth.yaml` and `src/train/depth_anything/README.md` — the run config and its guide for this model
+- `src/train/configs/depth_estimation/depth_anything_megadepth.yaml` and `src/train/models/depth_anything/README.md` — the run config and its guide for this model
   (MegaDepth + masked depth loss + visualization callbacks, through `python -m train depth_estimation`).
 - `src/train/AGENTS.md` § "Pattern 5: Depth Estimation (MegaDepth)" — the pattern
   the depth task implements (the script `train_depth_anything.py` was deleted by plan 0cf2bb0d; the task is the only Pattern-5 trainer).

@@ -118,7 +118,7 @@ direct-child count, because those two nest one level further. Re-derive with the
 | `ptrm/` | *(present on disk, absent from this table)* — a token-sequence model, hence the heading count of 20. Add its row when someone next documents it; the count and the table are kept from disagreeing in the meantime. |
 | `bert/` | BERT — `bert/model.py` is the normative exemplar for a new model package |
 | `blt/` | Byte Latent Transformer (BLT) |
-| `cliffordlm/` | CliffordNetLM — attention-free causal LM: `CausalCliffordNetBlock` stack with left-only depthwise padding, tied embeddings, five variants (`nano`..`xl`) via `from_variant`. No `include_top`; the output is the dict `{"logits"}`. Trained by `src/train/cliffordnet/`. No pretrained weights |
+| `cliffordlm/` | CliffordNetLM — attention-free causal LM: `CausalCliffordNetBlock` stack with left-only depthwise padding, tied embeddings, five variants (`nano`..`xl`) via `from_variant`. No `include_top`; the output is the dict `{"logits"}`. Trained by `src/train/models/cliffordnet/`. No pretrained weights |
 | `colbert/` | ColBERT v1/v2, late-interaction retrieval |
 | `distilbert/` | DistilBERT |
 | `fnet/` | FNet, Fourier token mixing |

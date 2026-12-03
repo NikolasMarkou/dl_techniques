@@ -218,7 +218,7 @@ _OPTIONAL_OUTPUT = {
         ('_close_with_validation', 'Live topography: the closing valida', 'self._publish_curve(self._append_row(row))',
          'the closing metrics-only row and the curve redraw after the run is over'),
     ],
-    'train/yolo12/train_multitask.py': [
+    'train/models/yolo12/train_multitask.py': [
         ('save_training_results', 'Failed to save model architecture plot:', 'keras.utils.plot_model(model, to_file=os.path',
          'architecture figure'),
         ('_prepare_visualization_samples', 'Failed to prepare visualization samples:', 'sample_batch = next(iter(self.validation_data',
@@ -374,7 +374,7 @@ _EXEMPT = {
         ('_reset_peak_mem', 'pass', "tf.config.experimental.reset_memory_stats('GP",
          'resetting peak-memory telemetry'),
     ],
-    'train/yolo12/train_multitask.py': [
+    'train/models/yolo12/train_multitask.py': [
         ('test_model_compilation', 'Model compilation test failed:', 'sample_batch = next(iter(train_dataset))',
          'a graph-mode probe; a failure switches to eager execution and is logged'),
         ('on_epoch_end', 'pass', 'lr = float(self.model.optimizer.learning_rate',
@@ -540,7 +540,7 @@ def test_the_census_counts_are_pinned():
     ``get_class_names`` went with it.
 
     Optional 59 -> 58, exempt 59 -> 50 and records 3 -> 2 when the CliffordCLIP trainer, its
-    CC3M preparation scripts and the downsampling sweep (``train/cliffordnet/train_clip.py``,
+    CC3M preparation scripts and the downsampling sweep (``train_clip.py``,
     ``prepare_cc3m.py``, ``resize_cc3m_to_ssd.py``, ``train_downsampling_techniques.py``) left
     the tree with their handlers.
 

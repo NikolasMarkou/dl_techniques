@@ -457,7 +457,7 @@ interpreter, `MPLBACKEND=Agg`, and `CUDA_VISIBLE_DEVICES` (or `--gpu`) choosing 
 | Task | Module | What it builds |
 |---|---|---|
 | Bias-free denoising | `python -m train.bfunet.train_convunext_denoiser` (`src/train/bfunet/`) | the bias-free arm through `bfconvunext` (`use_bias=False`), noisy image in and clean image out; README `src/train/bfunet/README.md` |
-| 3-class segmentation on Oxford-IIIT Pet | `python -m train image_segmentation model=convunext/tiny data.dataset=oxford_pet` (config `src/train/configs/image_segmentation/convunext_oxford_pet.yaml`) | `create_convunext` with `use_bias=True`, `output_channels=3` and a linear head that emits logits, trained with the sparse cross-entropy on logits; README `src/train/convunext/README.md` |
+| 3-class segmentation on Oxford-IIIT Pet | `python -m train image_segmentation model=convunext/tiny data.dataset=oxford_pet` (config `src/train/configs/image_segmentation/convunext_oxford_pet.yaml`) | `create_convunext` with `use_bias=True`, `output_channels=3` and a linear head that emits logits, trained with the sparse cross-entropy on logits; README `src/train/models/convunext/README.md` |
 
 ```bash
 MPLBACKEND=Agg CUDA_VISIBLE_DEVICES=1 .venv/bin/python -m train.bfunet.train_convunext_denoiser --help

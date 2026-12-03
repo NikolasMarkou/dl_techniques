@@ -654,7 +654,7 @@ def _segmentation_recipe(
     # DECISION plan-2026-10-31T180033-2faf890a/D-077
     # The monitor is `val_miou`, NOT the legacy trainers' `val_loss`. Do NOT copy their default
     # "for parity": Keras' `val_loss` is a mean of per-batch valid-pixel means weighted by IMAGES
-    # (D-076), not the pooled pixel cross-entropy, and the README of the ConvUNext trainer (`src/train/convunext/README.md`, history) measured the
+    # (D-076), not the pooled pixel cross-entropy, and the README of the ConvUNext trainer (`src/train/models/convunext/README.md`, history) measured the
     # final weights beating the `val_loss` checkpoint in all three seeds (the `val_miou` peak came 8
     # to 9 epochs after the `val_loss` best). The success verdict is `val_miou` too, so the epoch
     # kept and the number judged are one metric. The parity gate (step 32) runs the legacy trainer

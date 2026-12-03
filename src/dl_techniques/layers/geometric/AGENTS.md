@@ -7,7 +7,7 @@ Purpose: Keras 3 layers for Clifford-algebra feature mixing (block and RNN) and 
 
 In this directory: the CliffordNet block and its primitives, the Clifford recurrent cell and layer, a DGCNN point cloud autoencoder with its correspondence head, supernode pooling, a ray/distance combiner, a sparse depth densifier.
 
-Not here: the models that use these layers (`models/vision/cliffordnet/`, `models/language/cliffordlm/`, `models/vision_language/clifford_clip/`, `models/world_models/video_jepa/`, `models/vision/rbf_protonet/`, `models/vision/omnipoint/`, `models/point_cloud/latent_gmm_registration/`), and the trainers (`src/train/cliffordnet/`). `__init__.py` is empty: no curated exports, no factory. Import from the submodule.
+Not here: the models that use these layers (`models/vision/cliffordnet/`, `models/language/cliffordlm/`, `models/vision_language/clifford_clip/`, `models/world_models/video_jepa/`, `models/vision/rbf_protonet/`, `models/vision/omnipoint/`, `models/point_cloud/latent_gmm_registration/`), and the trainers (`src/train/models/cliffordnet/`). `__init__.py` is empty: no curated exports, no factory. Import from the submodule.
 
 There is no `fields/` subpackage and no other subdirectory here: the directory is flat.
 
@@ -126,7 +126,7 @@ Internal:
 
 External: `keras` (3.x, `keras.ops` only for tensor math), plus the private `keras.src.layers.rnn.dropout_rnn_cell.DropoutRNNCell` in `clifford_rnn.py`.
 
-Consumers (import these classes): `CliffordNetBlock` and variants in the cliffordnet, cliffordlm, clifford_clip, video_jepa and rbf_protonet models and in `src/train/cliffordnet/`; `PointCloudAutoencoder` and `CorrespondenceNetwork` in `latent_gmm_registration`; `SparseDepthSplat` in omnipoint `conditioning.py`; `RayPointCombinator` in omnipoint `heads.py`. No source file other than tests imports `SupernodePooling` or `CliffordRNN`.
+Consumers (import these classes): `CliffordNetBlock` and variants in the cliffordnet, cliffordlm, clifford_clip, video_jepa and rbf_protonet models and in `src/train/models/cliffordnet/`; `PointCloudAutoencoder` and `CorrespondenceNetwork` in `latent_gmm_registration`; `SparseDepthSplat` in omnipoint `conditioning.py`; `RayPointCombinator` in omnipoint `heads.py`. No source file other than tests imports `SupernodePooling` or `CliffordRNN`.
 
 ## Failure modes
 

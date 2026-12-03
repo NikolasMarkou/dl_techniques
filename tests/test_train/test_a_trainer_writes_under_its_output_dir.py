@@ -5,7 +5,7 @@ Guard for plan-2026-10-14T062616-81938e81 step 13 (D-094). At 561e02165:
 - ``train/mobilenet/train_mobilenet.py`` and ``train/darkir/train_darkir.py`` built their parser on
   ``create_base_argument_parser()`` (no output flag) and called ``create_callbacks()`` with its default
   ``output_root="results"``, as did ``train/cliffordnet/train_cliffordnet.py`` (deleted by plan 0cf2bb0d, with its test
-  arm), and ``train/cliffordnet/train_downsampling_techniques.py`` hardcoded ``os.path.join("results", ...)``: a run could
+  arm), and ``train_downsampling_techniques.py`` (removed in commit ``8b94188fd``) hardcoded ``os.path.join("results", ...)``: a run could
   only write into ``results/`` under the working directory.
 - ``train/depth_anything/train_depth_anything.py`` (deleted by plan 0cf2bb0d, D-049, with its test arm) took ``--output-dir`` but built its callbacks without it, as did
   ``train/resnet/train_resnet.py`` (deleted by plan 0cf2bb0d, with its test arm), so the checkpoint, the CSV log and the

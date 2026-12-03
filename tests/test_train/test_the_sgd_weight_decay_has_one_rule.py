@@ -232,7 +232,7 @@ def _run_siamfc_family(name, data_factory):
 def _run_yolo12_multitask(monkeypatch, out):
     """``train_model`` makes ``<--output-dir>/yolov12_multitask_...``; ``main`` would turn the ValueError into
     ``sys.exit(1)``, so its training function is called."""
-    module = _trainer(monkeypatch, "train.yolo12.train_multitask")
+    module = _trainer(monkeypatch, "train.models.yolo12.train_multitask")
     for name in ("create_dataset_splits", "create_model_and_loss"):
         monkeypatch.setattr(module, name, _reached(name))
     module.train_model(argparse.Namespace(optimizer="sgd", weight_decay=5e-4, tasks=["detection"], scale="n",

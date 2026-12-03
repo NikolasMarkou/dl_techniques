@@ -68,7 +68,7 @@ grep -rnE "(layers\.statistics|\.\.statistics)[.a-z_]* import" src --include=*.p
   | grep -v "^src/dl_techniques/layers/statistics/"
 ```
 
-Today: `MDNLayer` (`models/time_series/mdn`; its old trainer under `train/time_series/mdn` was deleted in plan 0cf2bb0d), `ProbabilityLogits` (`train/capsnet/train_capsnet.py`), `LocalSupportGate` (`layers/adapters/gated_adapter.py`), `ConformalQuantileHead` (`layers/time_series/forecasting_layers.py`) and the conformal classes (`train/common/conformal.py`, which trainers under `src/train/` use). The others have no importer outside tests.
+Today: `MDNLayer` (`models/time_series/mdn`; its old trainer was deleted in plan 0cf2bb0d; `src/train/models/mdn/README.md` is the config guide that replaced it), `ProbabilityLogits` (`train/capsnet/train_capsnet.py`), `LocalSupportGate` (`layers/adapters/gated_adapter.py`), `ConformalQuantileHead` (`layers/time_series/forecasting_layers.py`) and the conformal classes (`train/common/conformal.py`, which trainers under `src/train/` use). The others have no importer outside tests.
 
 ## Public interface
 

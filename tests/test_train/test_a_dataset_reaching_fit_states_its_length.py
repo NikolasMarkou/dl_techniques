@@ -97,7 +97,7 @@ EXEMPT: Dict[str, Tuple[str, Tuple[str, ...]]] = {
         "consumer repeats the train split under steps_per_epoch and evaluates the "
         "val split whole with a DYNAMIC batch axis (drop_remainder=False), whose "
         "sample count is data-dependent, so its logged mean is true",
-        ("src/train/yolo12/train_multitask.py::train_model",),
+        ("src/train/models/yolo12/train_multitask.py::train_model",),
     ),
     "src/dl_techniques/datasets/universal_dataset_loader.py::UniversalDatasetLoader.to_tf_dataset": (
         "a streaming Hub source, filter_fn and skip_errors make the count unknowable; "

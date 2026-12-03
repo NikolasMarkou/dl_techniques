@@ -51,7 +51,7 @@ Results: the shared run directory (`config.json`, `run.log`, `training_log.csv` 
 and has no run config; it is run by file path:
 
 ```bash
-MPLBACKEND=Agg .venv/bin/python src/train/yolo12/train_multitask.py --data-dir <the SUT directory> --scale n --epochs 100 --batch-size 16
+MPLBACKEND=Agg .venv/bin/python src/train/models/yolo12/train_multitask.py --data-dir <the SUT directory> --scale n --epochs 100 --batch-size 16
 ```
 
 Its flags: `--data-dir` (required), `--tasks` (default all three), `--scale` (`n`), `--patch-size` (256), `--epochs` (100), `--batch-size` (16), `--learning-rate` (0.001), `--weight-decay` (1e-4),

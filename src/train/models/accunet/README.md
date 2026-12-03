@@ -78,7 +78,7 @@ model with `data.format=folder` or `csv` (`src/train/README.md`).
   family, class list or input shape it does not take (`src/train/README.md`, "Starting from an earlier run"). A bare `.keras` file from the old script is not read.
 - **The grid shows TEST pairs and `--grid-every-n-epochs` is not a key**; the run directory is the shared one of every task, not the old
   `results/accunet_<model_name>_<timestamp>/` with `training.csv`, `model_best.keras`, `tensorboard/` and `viz/`. Artifacts of a run are listed in
-  `src/train/README.md`; the segmentation-specific ones are those of `src/train/convunext/README.md` ("What a run writes").
+  `src/train/README.md`; the segmentation-specific ones are those of `src/train/models/convunext/README.md` ("What a run writes").
 
 ## Input-size contract
 

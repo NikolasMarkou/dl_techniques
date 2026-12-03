@@ -1,7 +1,9 @@
 # Training Scripts
 
-Training pipelines for models in `dl_techniques/models/`. One directory per runnable pipeline; the
-two family containers `time_series/` and `language/` keep their trainers one level further down. The key=value
+Training pipelines for models in `dl_techniques/models/`. One directory per runnable pipeline. The 18 directories that plan 0cf2bb0d
+emptied sit in the package `models/` (python path `train.models.<name>`, flat by leaf name); every other trainer directory is
+still at the top level of `src/train/` until a later plan moves it, and the two family containers `time_series/` and
+`language/` keep their trainers one level further down. The key=value
 front door, `python -m train` and `from train.api import ...`, lives in `api/`: see "Front door" below.
 `REPO_MAP.md` maps the model/trainer/test triangle, including the trainers whose directory name
 differs from the model package they train.
@@ -58,15 +60,15 @@ trained without an epoch loop: a purpose-built parser, `refuse_existing_run` + `
 `write_summary_json`, repeats with derived seeds, median and IQR in `results_summary.json`. Its README
 lists the flags, the per-mode run directory and the measured runs.
 
-**Every replaced trainer directory keeps a README.** The directories `vit/`, `resnet/`, `beit/`, `energy_transformer/`, `dino/`, `yolo12/` and `time_series/{nbeats,prism,xlstm,ets,tirex,timestral,mdn}/` hold a README each and no trainer
-(`yolo12/` also holds the retained multi-task trainer): the config command, what the config sets, the old-flag to new-key table, what is refused, and the files a run writes. Each is a DOCUMENT of
+**Every replaced trainer directory keeps a README.** The 18 directories of `src/train/models/` (`vit/`, `resnet/`, `beit/`, `energy_transformer/`, `dino/`, `convunext/`, `accunet/`, `cliffordnet/`, `depth_anything/`, `convnext/`, `yolo12/`, `nbeats/`, `prism/`, `xlstm/`, `ets/`, `tirex/`, `timestral/`, `mdn/`) hold a README each and no trainer
+(`convnext/` and `yolo12/` also hold one retained trainer each, `train_convnext_v2_mae.py` and `train_multitask.py`): the config command, what the config sets, the old-flag to new-key table, what is refused, and the files a run writes. Each is a DOCUMENT of
 `tests/test_train/test_api/test_the_readme_commands_run_to_the_claim.py`, so its commands are run up to the claim; a new replaced directory adds its README there.
 
 **ConvUNext segmentation is trained through the front door, not by a script of its own.** Its two scripts and its
-orchestrator (`src/train/convunext/`) were replaced in plan 0cf2bb0d by the run config
+orchestrator were replaced in plan 0cf2bb0d by the run config
 `src/train/configs/image_segmentation/convunext_oxford_pet.yaml`, run as
-`python -m train image_segmentation config=src/train/configs/image_segmentation/convunext_oxford_pet.yaml`; the
-directory keeps its README (the key table that replaces the old flags, what is refused and the measured history). Its
+`python -m train image_segmentation config=src/train/configs/image_segmentation/convunext_oxford_pet.yaml`; its
+directory, `src/train/models/convunext/`, keeps its README (the key table that replaces the old flags, what is refused and the measured history). Its
 denoiser counterpart stays in `src/train/bfunet/` (`train_convunext_denoiser.py`). Notes that hold for the denoiser: it
 writes the Keras layer table to `model_summary.txt`, records `test_eval.final_reused_best` when its last epoch is the
 best, writes one `Visualizations: N written (...)` line to `run.log` with `visualizations.{files, failed, seconds}`
@@ -93,7 +95,7 @@ model-specific arguments on top of it.
 >
 > **A decay only AdamW would receive is refused, not dropped.** A trainer that hands `weight_decay` to the optimizer for AdamW only
 > (`if adamw: opt_config["weight_decay"] = ...`) and builds no sgd penalty trained `--optimizer sgd --weight-decay 5e-4` with no decay
-> and said nothing (`dasiamrpn`, `deepsort`, `mambalct`, `siamfc`, `yolo12/train_coco` (deleted, plan 0cf2bb0d), `yolo12/train_multitask`, `dit`, and
+> and said nothing (`dasiamrpn`, `deepsort`, `mambalct`, `siamfc`, `yolo12/train_coco` (deleted, plan 0cf2bb0d), `models/yolo12/train_multitask`, `dit`, and
 > `train.common.build_optimizer` for every trainer behind it; D-049, D-063 of plan 98b866fb). Such a function calls
 > `train.common.optimizer.refuse_a_dropped_weight_decay(optimizer_type, weight_decay, trainer=...)`, which raises for a positive decay
 > beside any other optimizer; `tests/test_train/test_the_sgd_weight_decay_has_one_rule.py` finds, by AST, any function with that shape
@@ -506,7 +508,7 @@ Conformal prediction sets for a trained classifier: `train.common.conformal` (`a
 |--------|--------|
 | `bert/wikipedia/*` | MirroredStrategy distributed training, BackupAndRestore for fault tolerance |
 | `blt` | Multi-stage pipeline (entropy pretraining + main training), class-based trainer |
-| `yolo12/train_multitask` | Per-task callbacks, losses and visualization |
+| `models/yolo12/train_multitask` | Per-task callbacks, losses and visualization |
 | `tabm` | Custom `TabMTrainer`, not standard Keras `fit()` |
 | `lewm` | Dict-shaped inputs (`{"pixels", "action"}`) + add_loss-only training; `EpochAnalyzerCallback` doesn't understand either |
 | `hkan` | Three training modes, one of them closed-form least squares with no epochs; `create_callbacks()` always adds early stopping, which would stop repeats at different epochs. The backprop modes hand-assemble `ModelCheckpoint` + `CSVLogger` |

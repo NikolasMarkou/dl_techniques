@@ -101,7 +101,7 @@ The old script took 38 flags (the shared base parser's included). Each is a key 
 - **No label smoothing (`--label-smoothing`).** The task builds a plain sparse cross-entropy on logits, a loss with no key to change it
   (`test_the_loss_the_task_builds_has_no_smoothing`). The old script offered an opt-in smoothing (default 0, the paper's recipe uses none)
   through the ConvNeXt trainer's `SmoothedSparseCategoricalCrossentropy`, which is deleted with that trainer. The measured effect of
-  smoothing on the ConvNeXt trainer is in `src/train/convnext/README.md` (no attributable accuracy change on CIFAR-10).
+  smoothing on the ConvNeXt trainer is in `src/train/models/convnext/README.md` (no attributable accuracy change on CIFAR-10).
 - **Conformal prediction sets are off unless asked for.** The old script fitted them by default on ImageNet only; the task fits them for any
   dataset when `analysis_args.conformal_alpha` is given, on the whole test split (the model was selected on a held-out slice of train).
   They land in `conformal.json` and `conformal_model.keras`.

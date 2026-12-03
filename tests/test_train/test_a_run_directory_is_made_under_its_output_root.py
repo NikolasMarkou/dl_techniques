@@ -1,6 +1,6 @@
 """Two trainers that made their run directory under a cwd-relative ``results/`` whatever they were told (step 13.9.2 of plan
 98b866fb, review-iter-2-pass2 follow-up): ``som_nd_soft/train_cifar.py`` never handed ``config.output_dir`` to
-``create_callbacks``, and ``yolo12/train_multitask.py`` hardcoded ``results/`` with no flag to change it. Each run here starts
+``create_callbacks``, and ``models/yolo12/train_multitask.py`` hardcoded ``results/`` with no flag to change it. Each run here starts
 in an empty working directory and is given a separate output root; the run directory must appear under the root and nothing
 under the working directory. The default root of both stays ``results`` (relative to the cwd, as in every trainer here).
 """
@@ -13,7 +13,7 @@ import numpy as np
 import pytest
 
 import train.som_nd_soft.train_cifar as som_cifar
-import train.yolo12.train_multitask as yolo12_multitask
+import train.models.yolo12.train_multitask as yolo12_multitask
 
 
 class Stopped(Exception):

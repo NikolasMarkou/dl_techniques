@@ -957,7 +957,7 @@ class TestOutputChannels:
 
 
 class TestSegmentationHead:
-    """The builder as the SEGMENTATION trainer uses it (``src/train/convunext``).
+    """The builder as the SEGMENTATION trainer uses it (``src/train/models/convunext``).
 
     No other test here builds ``output_channels=3`` with ``use_bias=True`` at odd input
     sizes, which is the whole segmentation contract: a 3-class linear head whose output

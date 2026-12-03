@@ -187,10 +187,10 @@ Three trees are meant to line up **by name**, and they have three different shap
 | Tree | Shape |
 |---|---|
 | `src/dl_techniques/models/` | two levels (`models/<family>/<name>/`), sometimes three (`models/<family>/<subfamily>/<name>/`) |
-| `src/train/` | mostly one level (`train/<name>/`); `train/time_series/` and `train/language/` nest one further |
+| `src/train/` | the front door (`api/`, `common/`, `configs/`); `train/models/<name>/` (python path `train.models.<name>`) for the 18 trainer directories moved there; every other trainer still one level (`train/<name>/`), and `train/time_series/` and `train/language/` nest one further |
 | `tests/test_models/` | always one level (`tests/test_models/test_<name>/`) |
 
-So `models/vision/alexnet/` is trained by `src/train/alexnet/` and tested by
+So `models/vision/alexnet/` is trained by `src/train/alexnet/` (or, for one of the 18 moved directories, `src/train/models/<name>/`) and tested by
 `tests/test_models/test_alexnet/`. **A name-to-name comparison works; a path-to-path
 comparison never did.** In particular, a one-level listing of `models/` returns the
 families and *not one model package*; a naive comparison built on it reports every test
@@ -207,14 +207,18 @@ same-named trainer is usually still trained, under another name:
 | Model package | Actual trainer |
 |---|---|
 | `models/vision/bias_free_denoisers/` | `src/train/bfunet/` — several `train_*.py` scripts |
-| `models/vision/convunext/` | TWO trainers: the bias-free denoiser arm is `src/train/bfunet/train_convunext_denoiser.py` (it stays under `bfunet/` because it shares `common.py` with the unet and bfcnn denoisers); the segmentation arm (`use_bias=True`, Oxford-IIIT Pet) is trained by `python -m train image_segmentation config=src/train/configs/image_segmentation/convunext_oxford_pet.yaml` (its script was replaced by that config in plan 0cf2bb0d; `src/train/convunext/` keeps only its README) |
+| `models/vision/convunext/` | TWO trainers: the bias-free denoiser arm is `src/train/bfunet/train_convunext_denoiser.py` (it stays under `bfunet/` because it shares `common.py` with the unet and bfcnn denoisers); the segmentation arm (`use_bias=True`, Oxford-IIIT Pet) is trained by `python -m train image_segmentation config=src/train/configs/image_segmentation/convunext_oxford_pet.yaml` (its script was replaced by that config in plan 0cf2bb0d; `src/train/models/convunext/` keeps only its README) |
 | `models/language/blt/` | `src/train/blt/train_blt.py` |
 | `models/language/hrm/` | `src/train/hrm/train_hrm.py` |
-| `models/vision/{vit,resnet,beit,energy_transformer,dino,yolo12}/`, `models/time_series/{nbeats,prism,xlstm,ets,tirex,timestral,mdn}/` | no script: a run config under `src/train/configs/<task>/` run by `python -m train <task> config=...`; the same-named `src/train/` directory keeps only its `README.md` (the old-flag table, what is refused), plus `train_multitask.py` for `yolo12/` |
+| `models/vision/{vit,resnet,beit,energy_transformer,dino,yolo12}/`, `models/time_series/{nbeats,prism,xlstm,ets,tirex,timestral,mdn}/` | no script: a run config under `src/train/configs/<task>/` run by `python -m train <task> config=...`; the same-named directory under `src/train/models/` keeps only its `README.md` (the old-flag table, what is refused), plus `train_multitask.py` for `yolo12/` |
 
-**2. Some entries under `src/train/` are not model trainers.** `src/train/time_series/` and
+**2. Some entries under `src/train/` are not model trainers.** `src/train/models/` is the package
+for the 18 trainer directories that plan 0cf2bb0d emptied (`vit`, `resnet`, `beit`, `energy_transformer`,
+`dino`, `convunext`, `accunet`, `cliffordnet`, `depth_anything`, `convnext`, `yolo12` and the seven
+forecasting ones): flat by leaf name, python path `train.models.<name>`, its `__init__.py` empty.
+The other trainer directories have not moved yet. `src/train/time_series/` and
 `src/train/language/` are family containers whose own `__init__.py` is a marker and whose
-trainers live one level down. `src/train/logic/` is a boolean-circuit and rule-learning
+trainers live one level down (`time_series/` still holds `adaptive_ema/` and `deepar/`). `src/train/logic/` is a boolean-circuit and rule-learning
 research harness (numbered experiment scripts plus its own `PAPER.md`), and
 `src/train/rms_variants_train/` is a normalization-layer ablation sweep (`sweep.py`,
 `RESULTS.md`), and `src/train/mean_shift/` is the harness for the Mode Pooling and MeanShift
@@ -267,6 +271,8 @@ Concretely, `MPLBACKEND=Agg .venv/bin/python -m train.bfunet.train_convunext_den
 or, for a model trained through the front door, `MPLBACKEND=Agg .venv/bin/python -m train image_segmentation` (every key of the task).
 For a nested family the module path carries an extra segment —
 `-m train.language.colbert.train_colbert_v1`.
+A trainer in a moved directory carries the `models` segment: `-m train.models.yolo12.train_multitask` and
+`-m train.models.convnext.train_convnext_v2_mae` are the two scripts that survive there.
 `MPLBACKEND=Agg` is mandatory; matplotlib's interactive backend crashes headless.
 
 **Front door.** Beside the per-model scripts, `python -m train <command|task> key=value` trains,

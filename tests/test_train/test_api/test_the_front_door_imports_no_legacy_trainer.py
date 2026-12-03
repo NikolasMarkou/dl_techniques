@@ -39,6 +39,15 @@ them as if it existed is a stale pointer, and nothing else reads prose.
 * **Not vacuous.** ``test_the_citation_scan_*`` plant each form that must and must not match and ``test_the_judge_*`` plant an
   untagged citation, a tagged line in an unlisted file, a tagged line past a listed file's count, a prose total past the bound, and
   the control (a tagged line inside its file's count passes).
+
+The move to ``train.models`` (plan 3567d959)
+--------------------------------------------
+The 18 emptied trainer directories moved to ``src/train/models/<name>`` (:data:`MOVED_DIRS`), so a deleted module never existed at the new
+path and a live pointer at the old one is stale. The module forms therefore also match the moved twin of every deleted module
+(:func:`moved_twin`); the package forms stay derived from the old directories, which flags the old form of every moved directory, live or
+history, and never the live ``train.models.<name>``. A ``git show <rev>:<path>`` address is not a citation: it names a path of a pinned
+commit. ``test_the_moved_trainers_sit_where_the_map_says`` holds the layout (old directories empty, new ones with their README, exactly
+the 18 names, no ``__file__`` read: a ``Path(__file__).parents[N]`` depth would silently point one level too high).
 """
 
 import ast
@@ -166,6 +175,11 @@ def test_the_scan_reads_the_front_door() -> None:
         "from ...dino.knn_eval import KNNEvalCallback\n",
         "import importlib\nimportlib.import_module('train.accunet.train_accunet')\n",
         "x = __import__('train.yolo12.train_coco')\n",
+        # DECISION plan-2026-12-03T123011-3567d959/D-006
+        # ``ALLOWED`` stays {api, common}: the moved trainer directories (``train.models.<name>``) are as forbidden to the front door as the old ones were.
+        # Do NOT add ``models`` to the allowed set, and do NOT narrow the check to the old directory names.
+        "from train.models.vit import x\n",
+        "from train import models\n",
     ],
 )
 def test_the_scan_flags_each_shape_of_a_legacy_import(source: str) -> None:
@@ -243,6 +257,46 @@ DELETED_MODULES: Tuple[str, ...] = (
     "src/train/dino/knn_eval.py",
     "src/train/convunext/segmentation_viz.py",
 )
+
+# DECISION plan-2026-12-03T123011-3567d959/D-005
+# The 18 trainer directories plan 3567d959 moved, old path to new, a frozen literal like ``DELETED_MODULES`` (the twin of a deleted module is built from it, so the map must not
+# be read from the tree). ``DELETED_MODULES`` is NOT rewritten to the new paths: a module deleted at ``src/train/vit/train_vit.py`` never existed at ``src/train/models/vit/``, and
+# rewriting the table would leave every tagged history line unmatched (87 of 234 in the measurement) while the bound still passed. Do NOT derive the package forms from the new
+# directories either: they would flag the live ``train.models.vit``.
+MOVED_DIRS: Mapping[str, str] = {
+    "src/train/vit": "src/train/models/vit",
+    "src/train/resnet": "src/train/models/resnet",
+    "src/train/beit": "src/train/models/beit",
+    "src/train/energy_transformer": "src/train/models/energy_transformer",
+    "src/train/dino": "src/train/models/dino",
+    "src/train/convunext": "src/train/models/convunext",
+    "src/train/accunet": "src/train/models/accunet",
+    "src/train/cliffordnet": "src/train/models/cliffordnet",
+    "src/train/depth_anything": "src/train/models/depth_anything",
+    "src/train/convnext": "src/train/models/convnext",
+    "src/train/yolo12": "src/train/models/yolo12",
+    "src/train/time_series/nbeats": "src/train/models/nbeats",
+    "src/train/time_series/prism": "src/train/models/prism",
+    "src/train/time_series/xlstm": "src/train/models/xlstm",
+    "src/train/time_series/ets": "src/train/models/ets",
+    "src/train/time_series/tirex": "src/train/models/tirex",
+    "src/train/time_series/timestral": "src/train/models/timestral",
+    "src/train/time_series/mdn": "src/train/models/mdn",
+}
+
+
+def moved_twin(text: str) -> str:
+    """Return ``text`` with every moved directory named at its new place, in slash form and dotted form.
+
+    :param text: a path (``src/train/vit/train_vit.py``), a dotted module or a command line naming one.
+    :return: the same text with each ``MOVED_DIRS`` old directory replaced by its new one; a text that names none comes back unchanged
+        (so a module outside the 18 directories is its own twin). Word-boundary match: ``train/dino_extra`` and ``pretrain/beit_mim`` are not ``train/dino`` and ``train/beit``.
+    """
+    for old, new in MOVED_DIRS.items():
+        for sep in ("/", "."):
+            old_form, new_form = (path[len("src/"):].replace("/", sep) for path in (old, new))
+            text = re.sub(r"(?<![\w.])" + re.escape(old_form) + r"(?![\w-])", new_form, text)
+    return text
 
 #: A name still used as an identifier at HEAD: ``train_dino`` is the api function (``train.api.tasks.dino``), ``train_tokenizer`` the
 #: package name of a registered Keras class. They count as a bare citation only as a file name (``train_dino.py``).
@@ -335,7 +389,7 @@ def _is_record_file(path: str) -> bool:
 def citation_patterns(modules: Sequence[str], tracked: Iterable[str]) -> Tuple[List[Tuple[str, "re.Pattern[str]"]], Tuple[str, ...]]:
     """Build the citation regexes of the deleted modules.
 
-    :param modules: repo-relative paths of the deleted modules (``src/train/<dir>/<mod>.py``).
+    :param modules: repo-relative paths of the deleted modules (``src/train/<dir>/<mod>.py``); the module forms also match their :func:`moved_twin`.
     :param tracked: the tracked file paths of the tree being scanned (to find the directories whose files are all gone and the file
         names that are still real).
     :return: ``(patterns, prefilter)``: ``(form, compiled regex)`` pairs with the forms ``command``, ``dotted``, ``slash``,
@@ -352,7 +406,7 @@ def citation_patterns(modules: Sequence[str], tracked: Iterable[str]) -> Tuple[L
     def alt(parts: Iterable[str]) -> str:
         return "(?:" + "|".join(sorted((re.escape(p) for p in parts), key=len, reverse=True)) + ")"
 
-    rels = [module[len("src/"):-3] for module in modules]          # train/<dir>/<mod>
+    rels = sorted({m[len("src/"):-3] for module in modules for m in (module, moved_twin(module))})   # train/<dir>/<mod>, old and moved twin
     plain = [n for n in bare if n not in LIVE_IDENTIFIERS]
     live = [n for n in bare if n in LIVE_IDENTIFIERS]
     bare_core = ("(?:" + alt(plain) + r"(?![\w])" + (("|" + alt(live) + r"\.py(?![\w])") if live else "") + ")") if plain else alt(live) + r"\.py(?![\w])"
@@ -374,14 +428,19 @@ def citation_patterns(modules: Sequence[str], tracked: Iterable[str]) -> Tuple[L
     return patterns, prefilter
 
 
+#: ``git show <rev>:<path>``: an address of a file at a pinned commit, not a pointer into the tree (the rest of its line is still scanned).
+GIT_ADDRESS = re.compile(r"git show \S+:\S+")
+
+
 def citing_lines(text: str, patterns, prefilter: Sequence[str]) -> List[Tuple[int, str, str, bool]]:
     """Return ``(line number, form, matched text, carries the plan tag)`` for each line that cites a deleted module (one row per line)."""
     found = []
     for number, line in enumerate(text.split("\n"), 1):
-        if not any(key in line for key in prefilter):
+        scanned = GIT_ADDRESS.sub(" ", line)
+        if not any(key in scanned for key in prefilter):
             continue
         for form, pattern in patterns:
-            match = pattern.search(line)
+            match = pattern.search(scanned)
             if match:
                 found.append((number, form, match.group(0), PLAN_TAG in line))
                 break
@@ -489,7 +548,7 @@ def test_a_bare_name_that_is_a_real_file_is_not_a_citation() -> None:
         assert any(name in path.read_text(encoding="utf-8") for path in (SRC / "train" / "api").rglob("*.py")), f"{name} is not a live identifier any more"
 
 
-_FAKE_TREE = ["src/train/gpt2/pretrain.py", "src/train/convnext/train_convnext_v2_mae.py", "src/train/dino_extra/train_dino_extra.py",
+_FAKE_TREE = ["src/train/gpt2/pretrain.py", "src/train/models/convnext/train_convnext_v2_mae.py", "src/train/models/yolo12/train_multitask.py", "src/train/dino_extra/train_dino_extra.py",
               "src/train/graph_energy_transformer/train_classification.py", "src/train/time_series/deepar/export.py", "src/train/common/knn_eval.py",
               "src/dl_techniques/models/vision/convnext/common.py"]
 
@@ -510,6 +569,13 @@ _FAKE_TREE = ["src/train/gpt2/pretrain.py", "src/train/convnext/train_convnext_v
         ("under src/train/resnet/ lives", "pkg_slash"),
         ("src/train/dino/knn_eval.py moved", "slash"),
         ("python -m train.time_series.nbeats.export", "command"),
+        ("run python -m train.models.vit.train_vit --epochs 3", "command"),                     # the moved twin of a deleted module: it never existed there
+        ("import train.models.convnext.train_convnext_v1 as t", "dotted"),
+        ("see src/train/models/depth_anything/train_depth_anything.py:12", "slash"),
+        ("the file models/beit/train_tokenizer.py", "slash_rel"),
+        ("python -m train.convnext.train_convnext_v2_mae --epochs 3", "pkg_dotted"),            # the OLD form of a live moved module
+        ("src/train/convnext/README.md", "pkg_slash"),
+        ("git show 8b94188fd^:src/train/vit/train_vit.py, then src/train/vit/train_vit.py", "slash"),   # a git address hides nothing else on its line
     ],
 )
 def test_the_citation_scan_flags_each_form(line: str, form: str) -> None:
@@ -522,7 +588,10 @@ def test_the_citation_scan_flags_each_form(line: str, form: str) -> None:
 @pytest.mark.parametrize(
     "line",
     [
-        "python -m train.convnext.train_convnext_v2_mae --epochs 3",
+        "python -m train.models.convnext.train_convnext_v2_mae --epochs 3",                     # the NEW form of a live moved module
+        "python -m train.models.yolo12.train_multitask --help",
+        "src/train/models/vit/README.md and the package train.models.vit",
+        "dict: `git show 8b94188fd^:src/train/cliffordnet/train_cliffordnet_nlp.py`.",           # a git address names a pinned commit, not a path of the tree
         "the file train_convnext_v2_mae.py",
         "python -m train.graph_energy_transformer.train_classification",
         "src/train/graph_energy_transformer/train_classification.py",
@@ -534,12 +603,12 @@ def test_the_citation_scan_flags_each_form(line: str, form: str) -> None:
         "src/dl_techniques/models/vision/vit/model.py and models/vision/convnext/common.py",
         "the file train_dino_extra.py",
         "python -m train image_classification config=src/train/configs/image_classification/vit_cifar10.yaml",
-        "src/train/convnext/README.md",
+        "src/train/models/convnext/README.md",
     ],
 )
 def test_the_citation_scan_passes_what_is_live(line: str) -> None:
-    """The retained trainer that shares a prefix, the live identifiers, the real file names and the front door's own commands are not citations."""
-    patterns, prefilter = citation_patterns(DELETED_MODULES, _FAKE_TREE + ["src/train/convnext/README.md"])
+    """The retained trainer that shares a prefix, the live identifiers, the real file names, the moved directories at their new place and the front door's own commands are not citations."""
+    patterns, prefilter = citation_patterns(DELETED_MODULES, _FAKE_TREE + ["src/train/models/convnext/README.md"])
     assert citing_lines(line, patterns, prefilter) == [], line
 
 
@@ -553,3 +622,34 @@ def test_the_judge_flags_an_untagged_citation_and_passes_a_tagged_one_inside_its
     assert judge(ok + [("tests/a.py", 3, "bare", "train_vit", True)], allowance, 1)           # tagged line past a listed file's count
     assert judge(ok + [("README.md", 5, "bare", "train_vit", True)], allowance, 1)            # prose past its bound
     assert judge([("src/train/configs/x.yaml", 1, "bare", "train_vit", True)], allowance, 1)  # a config is a record file, not prose
+
+
+def test_every_deleted_module_is_flagged_at_its_old_path_and_at_its_moved_twin() -> None:
+    """A module deleted at ``src/train/vit/train_vit.py`` never existed at ``src/train/models/vit/``: all 35, in their path and dotted forms, at both places."""
+    patterns, prefilter = citation_patterns(DELETED_MODULES, _FAKE_TREE)
+    for module in DELETED_MODULES:
+        twin = moved_twin(module)
+        assert twin != module, module
+        for line in (module, twin, twin[len("src/"):-3].replace("/", ".")):
+            assert citing_lines(line, patterns, prefilter), line
+    assert moved_twin("python -m train.time_series.nbeats.export") == "python -m train.models.nbeats.export"
+    assert moved_twin(moved_twin("src/train/vit/train_vit.py")) == "src/train/models/vit/train_vit.py"
+    for unmoved in ("src/train/dino_extra/x.py", "pretrain/beit_mim", "src/train/time_series/deepar/export.py", "dl_techniques.train.vit", "train.convunext_x"):
+        assert moved_twin(unmoved) == unmoved
+
+
+def test_the_moved_trainers_sit_where_the_map_says() -> None:
+    """The 18 old directories hold no tracked file, each new one holds its README, ``src/train/models`` holds exactly those 18 names and no ``.py`` there reads ``__file__``."""
+    # DECISION plan-2026-12-03T123011-3567d959/D-012
+    # Twelve ``Path(__file__).parents[N]`` chains in eight other trainer directories find the repo root by depth, and one level deeper they resolve to ``src/`` and write
+    # their results to ``src/results/`` without an error. None of them lives in the 18 moved directories; this test keeps it so: a new directory under ``src/train/models`` or a
+    # ``__file__`` read in one of its scripts fails here, and the later plan that moves those eight units must change this pin on purpose. Do NOT relax it to "no parents[N]".
+    tracked = _tracked_files()
+    assert len(MOVED_DIRS) == 18 and len(set(MOVED_DIRS.values())) == 18
+    assert [t for t in tracked for old in MOVED_DIRS if t.startswith(old + "/")] == [], "a tracked file is left in an old trainer directory"
+    assert [new for new in MOVED_DIRS.values() if f"{new}/README.md" not in set(tracked)] == [], "a moved trainer directory lost its README"
+    below = [t[len("src/train/models/"):] for t in tracked if t.startswith("src/train/models/")]
+    assert {p.split("/")[0] for p in below if "/" in p} == {new.rsplit("/", 1)[1] for new in MOVED_DIRS.values()}, "src/train/models holds a directory the map does not name"
+    assert [p for p in below if "/" not in p] == ["__init__.py"] and (REPO_ROOT / "src/train/models/__init__.py").read_bytes() == b""
+    reads = [t for t in tracked if t.startswith("src/train/models/") and t.endswith(".py") and "__file__" in (REPO_ROOT / t).read_text(encoding="utf-8")]
+    assert reads == [], f"a script under src/train/models reads __file__ (a depth that moves with the directory): {reads}"

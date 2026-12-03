@@ -246,7 +246,7 @@ for bad in ({"global_context_period": 0}, {"normalization_type": "batch_norm"}):
 
 ### Training
 
-The pipeline was `src/train/cliffordnet/train_cliffordnet_nlp.py`, removed in commit `8b94188fd`
+The pipeline was the script `train_cliffordnet_nlp.py`, removed in commit `8b94188fd`
 (2026-10-29); no training script for this model is in the tree now, and `python -m train` has no
 task that builds it. It trained on English Wikipedia or a TFDS text dataset with the tiktoken GPT-2
 tokenizer, compiled `AdamW` with a warmup plus cosine schedule, and keyed the loss on the output
@@ -275,7 +275,7 @@ print(sorted(history.history))  # ['loss']
 
 The class has no `generate()`. Two routes exist:
 
-- `src/train/cliffordnet/infer_cliffordnet_nlp.py` (removed from the tree; see its git history)
+- `infer_cliffordnet_nlp.py` (removed in commit `8b94188fd`, with the pipeline above; see its git history)
   loaded a `.keras` checkpoint and runs nucleus sampling, MCMC power sampling or max-swap
   (`--method standard|power|max_swap`, `--compare` for all three).
 - [`models/common/power_sampling`](../../common/power_sampling/) holds the sampler itself
