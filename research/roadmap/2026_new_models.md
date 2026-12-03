@@ -346,7 +346,7 @@ Feed-forward multi-view 3D reconstruction. From 1 to hundreds of images, predict
 
 ## 11. ConvNeXt
 
-**Status: exists.** `models/vision/convnext/` (V1, V2), `conv_blocks/convnext_v1_block.py`, `convnext_v2_block.py`, trainers in `src/train/convnext/`.
+**Status: exists.** `models/vision/convnext/` (V1, V2), `conv_blocks/convnext_v1_block.py`, `convnext_v2_block.py`, trainers in `src/train/models/convnext/`.
 
 | Gap check | Action |
 | --- | --- |

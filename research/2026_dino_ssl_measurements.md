@@ -483,7 +483,7 @@ separate them.
 
 That option is **deliberately not shipped**. `TeacherEMACallback`
 (`src/dl_techniques/models/vision/depth_anything/teacher_ema.py`) is shared with
-`src/train/depth_anything/`, and adding an unmeasured knob to shared code for an experiment nobody
+`src/train/models/depth_anything/`, and adding an unmeasured knob to shared code for an experiment nobody
 has scheduled is speculative surface. The question is recorded here so the option survives without
 the code existing. Before any claim of the form "freezing the teacher early helps" is made, this
 must be separated.

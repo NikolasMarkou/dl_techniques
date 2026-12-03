@@ -599,7 +599,7 @@ Why this shape:
 - Import rule unchanged: `from dl_techniques.models.general_purpose.ebm_lm import create_ebm_lm` (leaf import; never
   from the family or container). Container `__init__.py` stays docstring-only so importing one member does not construct
   the whole family (the `vision/` 50-package eager-import reason in `models/README.md`).
-- Trainer precedent: `src/train/bfunet/` holds several `train_*.py` scripts sharing `common.py`; `src/train/convunext/`
+- Trainer precedent: `src/train/bfunet/` holds several `train_*.py` scripts sharing `common.py`; `src/train/models/convunext/`
   vs `bfunet/train_convunext_denoiser.py` shows when to split (shared `common.py` keeps it together). All EBM members
   share the energy loss/metric/sampler substrate, so one `train/ebm/` dir. Script naming obeys `train_<model>.py`, never
   `train.py` (shadows the `train` package). Runner: `MPLBACKEND=Agg .venv/bin/python -m train.ebm.train_ebm_lm`.

@@ -149,7 +149,7 @@ if __name__ == "__main__":
 > that is deliberate: every pipeline under `src/train/` defines its **own** `TrainingConfig`
 > dataclass and its own `train_model(args)` entry point. The `TrainingConfig` and `train_model`
 > used throughout this guide are therefore **yours to define in the experiment script**, exactly
-> as `src/train/convnext/`, `src/train/capsnet/` and the rest do — copy the shape from any of them.
+> as `src/train/models/convnext/`, `src/train/capsnet/` and the rest do — copy the shape from any of them.
 >
 > **`dl_techniques.utils.visualization_manager` no longer exists either.** The live
 > `VisualizationManager` is `dl_techniques.visualization.VisualizationManager`, and its config

@@ -10,7 +10,7 @@ what the front door does not offer and why, the data, and the measured runs of t
 
 ## How it relates to its neighbours
 
-- **`src/train/convnext/` (the classifier).** A separate trainer of the same ConvNeXt family. The segmentation task shares the
+- **`src/train/models/convnext/` (the classifier).** A separate trainer of the same ConvNeXt family. The segmentation task shares the
   run-directory contract, the callbacks and the summary helpers with every other task of `python -m train` through
   `src/train/common/`, and does not reuse the classification figures, which read probabilities per image.
 - **`src/train/bfunet/` (the denoiser).** The bias-free ConvUNeXt DENOISER (`use_bias=False`,

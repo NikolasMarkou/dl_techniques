@@ -463,7 +463,7 @@ Trains `create_convunext_denoiser` — a bias-free ConvNeXt U-Net. Variants: `ti
 `base` (default), `large`, `xlarge`. The same model's biased segmentation arm is trained by the
 front door (`python -m train image_segmentation model=convunext/tiny`, run config
 `src/train/configs/image_segmentation/convunext_oxford_pet.yaml`; its script was replaced in plan 0cf2bb0d, see
-`src/train/convunext/README.md`); this denoiser stays under `bfunet/` because it shares `common.py` with the
+`src/train/models/convunext/README.md`); this denoiser stays under `bfunet/` because it shares `common.py` with the
 unet and bfcnn denoisers. Model-specific flags beyond the shared set:
 
 | Flag | Default | Meaning |

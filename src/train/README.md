@@ -2601,7 +2601,7 @@ so the config files are not package data.
 What a config does not carry, each with its reason: ResNet deep supervision (the classification task's model has one logits output for
 `predict`, `export` and the record, and the legacy loss-weight schedule is not offered); CliffordNet step-based training (`--train-steps`;
 the api trains in epochs only); ConvNeXt `--stochastic-mode gradient` (measured 1.8 points below depth mode and 12 percent slower, in the
-5-epoch CIFAR-10 pair of `src/train/convnext/README.md`); the AccUNet synthetic data mode (a smoke device; `data.max_samples` serves smoke
+5-epoch CIFAR-10 pair of `src/train/models/convnext/README.md`); the AccUNet synthetic data mode (a smoke device; `data.max_samples` serves smoke
 runs) and its binary Pet mask: the legacy `oxford_pets` mode collapsed Oxford-IIIT Pet to one foreground class, the api's `oxford_pet` has
 the three classes `pet`, `background` and `border`; DINO variants base, large and giant (no measured margin row); YOLOv12 scales m, l and x
 (memory not measured) and its segmentation head (the detection task trains detection only); the MDN multi-task embedding (no multi-task
@@ -2611,12 +2611,12 @@ and five paper scripts import their modules); `gpt2/pretrain.py` (two retained p
 `.keras` of that trainer, which `init` cannot read); `bert/finetune.py` (`deploy.py` imports it) and `bert/wikipedia/finetune.py` (both
 fine-tune an encoder that only the legacy masked-language pretrainers produce, and the api has no such task).
 
-**A README in every replaced directory.** A directory whose trainer a run config replaced keeps a `README.md` that says how to train that model through the config: the one command, the config and what it sets, a table from each old flag to its new key (or to the reason it is refused), what is not carried over, and the files a run writes. They are `src/train/vit/`, `resnet/`, `beit/`, `energy_transformer/`, `dino/`, `yolo12/` (which also documents the retained multi-task trainer, run by file path) and `time_series/<nbeats, prism, xlstm, ets, tirex, timestral or mdn>/`, beside the older `convnext/`, `convunext/`, `accunet/`, `cliffordnet/` and `depth_anything/`. Their commands are run up to the claim by `tests/test_train/test_api/test_the_readme_commands_run_to_the_claim.py`, as the commands of this file are.
+**A README in every replaced directory.** A directory whose trainer a run config replaced keeps a `README.md` that says how to train that model through the config: the one command, the config and what it sets, a table from each old flag to its new key (or to the reason it is refused), what is not carried over, and the files a run writes. They are `src/train/models/vit/`, `resnet/`, `beit/`, `energy_transformer/`, `dino/`, `yolo12/` (which also documents the retained multi-task trainer, run by file path) and `time_series/<nbeats, prism, xlstm, ets, tirex, timestral or mdn>/`, beside the older `convnext/`, `convunext/`, `accunet/`, `cliffordnet/` and `depth_anything/`. Their commands are run up to the claim by `tests/test_train/test_api/test_the_readme_commands_run_to_the_claim.py`, as the commands of this file are.
 
 **The BEiT, Energy Transformer and DINO scripts, flag by flag (plan 0cf2bb0d).** The six scripts of the `beit`, `energy_transformer` and `dino`
 trainer directories (their classification, MIM, tokenizer, masked-completion and DINO trainers) are deleted, and with them the two shared
 `common` modules of the first two directories (the pieces other code used, `load_frozen_tokenizer`, `EnergyTraceCallback`, the optimizer builder and the
-dataset constants, live in `train.common`). Each of the three directories keeps a README of its own (`src/train/beit/README.md`, `src/train/energy_transformer/README.md`, `src/train/dino/README.md`) that carries the flag table of its scripts beside its commands; the tables here are the same. The `--flag`
+dataset constants, live in `train.common`). Each of the three directories keeps a README of its own (`src/train/models/beit/README.md`, `src/train/models/energy_transformer/README.md`, `src/train/models/dino/README.md`) that carries the flag table of its scripts beside its commands; the tables here are the same. The `--flag`
 column is the script's flag as of BASE `ba16da8fb`; the defaults the new commands take are the configs', not the scripts', where the "Keys
 that differ" column above says so. Frozen copies of the scripts' defaults, each with the source line and the file's sha256, are literals of
 `tests/test_train/test_api/test_the_imagenet_and_imagenette_recipes.py`, `test_beit_tokenizer_families.py`, `test_pretrain_families.py` and
@@ -2694,10 +2694,10 @@ The refusals of `dino` are `REFUSED` and `SUPPLIED` in `src/train/api/dino_model
 and with them the six exporters of the first six forecasting families (`python -m train export model=<a run's directory> out=<path> format=<keras|saved_model|tflite|onnx>`
 writes the same four formats for every family and refuses the cells that do not work, by name and with the measured reason: `tflite` of `timestral`, `onnx` of
 `timestral`, `xlstm` and `ets`). The pieces other code used (the depth loss, metrics and head table in `train.common.depth_run`, the detection overlay in
-`train.common.detection_run`, `seasonal_naive` in `train.common.forecast_run`) already lived in `train.common`. `src/train/depth_anything/README.md` is the depth config guide.
+`train.common.detection_run`, `seasonal_naive` in `train.common.forecast_run`) already lived in `train.common`. `src/train/models/depth_anything/README.md` is the depth config guide.
 The `--flag` column is the script's flag as of BASE `ba16da8fb`. Frozen copies of the scripts' defaults, each with the source line and the file's sha256, are literals
 of `tests/test_train/test_api/test_depth_task.py` (`FROZEN_DEPTH_LINES`), `test_forecast_families.py` (`FROZEN_FORECAST_LINES`, `FROZEN_FORECAST_CLI`) and
-`test_detection_families.py` (`FROZEN_COCO_LINES`). Retained and untouched: `time_series/adaptive_ema/`, `time_series/deepar/` (with their `export.py`) and `yolo12/train_multitask.py`.
+`test_detection_families.py` (`FROZEN_COCO_LINES`). Retained and untouched: `time_series/adaptive_ema/`, `time_series/deepar/` (with their `export.py`) and `models/yolo12/train_multitask.py`.
 
 The depth script (task `depth_estimation`, `src/train/configs/depth_estimation/depth_anything_megadepth.yaml`):
 

@@ -166,7 +166,7 @@ The default head (`head_kind="learned_query_residual"`) keeps the canonical CLIP
 training begins indistinguishable from plain CLIP and only introduces wedge/inner
 content as it measurably helps — the same `GatedGeometricResidual` pattern the backbone
 blocks use internally. Three other `head_kind` values (`plain`, `mean_max`,
-`learned_query`) exist for A/B comparison; see `src/train/cliffordnet/README.md` for the
+`learned_query`) exist for A/B comparison; see `src/train/models/cliffordnet/README.md` for the
 CC3M-smoke sweep that motivated the default.
 
 ---
@@ -323,7 +323,7 @@ results/cliffordclip_<variant>_<timestamp>/
 `src/train/clip/train_clip.py` (`compile_for_contrastive_training`), and every `.keras` it
 writes, step checkpoints included, is the bare `CliffordCLIP`, never the training wrapper.
 
-See `src/train/cliffordnet/README.md` for the full protocol, flags and CC3M-smoke
+See `src/train/models/cliffordnet/README.md` for the full protocol, flags and CC3M-smoke
 head-variant sweep results.
 
 ---

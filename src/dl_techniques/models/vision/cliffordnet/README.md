@@ -337,7 +337,7 @@ Plain CLIP pools the backbone output to a single vector and uses cosine similari
 
 The default Clifford projection head (`head_kind="learned_query_residual"`) runs the canonical CLIP anchor (GAP for vision, last-non-pad-token for text) through a LayerScale-gated residual path that adds a Clifford geometric product of (anchor, learned-query-pool) on top. LayerScale γ initialises to 1e-5, so the head starts out behaving like plain CLIP and only introduces wedge/inner content where it measurably helps — mirroring the GGR pattern used inside the Clifford backbone itself.
 
-Three other head variants are kept for A/B comparisons (`plain`, `mean_max`, `learned_query`, plus `learned_query_residual` with `cli_mode=wedge`). See `src/train/cliffordnet/README.md` for the full sweep table on CC3M-smoke at 12,500 steps; the residual variant is the empirical winner.
+Three other head variants are kept for A/B comparisons (`plain`, `mean_max`, `learned_query`, plus `learned_query_residual` with `cli_mode=wedge`). See `src/train/models/cliffordnet/README.md` for the full sweep table on CC3M-smoke at 12,500 steps; the residual variant is the empirical winner.
 
 This design preserves:
 - O(|S| · D) parameter cost (no O(D²) full bivector tensor),
@@ -478,4 +478,4 @@ backbone = CliffordNet.from_variant("nano", include_top=False)
 features = backbone(images)
 ```
 
-See `src/train/cliffordnet/README.md` for the full protocol, flags and results.
+See `src/train/models/cliffordnet/README.md` for the full protocol, flags and results.

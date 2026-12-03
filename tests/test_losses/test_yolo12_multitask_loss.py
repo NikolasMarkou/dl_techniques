@@ -21,7 +21,7 @@ import keras
 import numpy as np
 import pytest
 
-import train.yolo12.train_multitask as train_multitask
+import train.models.yolo12.train_multitask as train_multitask
 from dl_techniques.losses.yolo12_multitask_loss import (
     ClassificationFocalLoss,
     DiceFocalSegmentationLoss,
