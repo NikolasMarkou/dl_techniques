@@ -8,8 +8,8 @@
   model (the parameter count is read off the built model and pinned, with the grid);
 * the tables, held equal to the constructor's signature by a census in both directions (the denoising pattern), every refused key
   refused by name with its reason before the run directory exists, a key of the library or of the task refused as such;
-* the recipe, equal to the legacy ``train.beit.train_tokenizer.TrainingConfig`` defaults READ FROM that module (never typed here),
-  with the two numbers the CIFAR-10 row changes on purpose (patch 4 and 512 codes, the pairing ``beit_mim`` reads) stated and held;
+* the recipe, equal to the deleted legacy trainer's ``TrainingConfig`` defaults (``train.beit.train_tokenizer``, deleted by plan 0cf2bb0d), FROZEN as
+  literals with their BASE line (``FROZEN_TOKENIZER_LINES``, D-040), with the two numbers the CIFAR-10 row changes on purpose (patch 4 and 512 codes, the pairing ``beit_mim`` reads) stated and held;
 * the data group (geometry from the shared table), the metric group (``val_reconstruction_loss`` only), the geometry and codebook
   checks (a patch of 3, 5 or 6, a patch that does not divide, a codebook under the floor) and the precision refusal;
 * the family row: its task, its variant table, a transfer declaration, refused under every other task and every other family refused
@@ -28,6 +28,7 @@ import subprocess
 import sys
 import typing
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Dict
 
 import keras
@@ -51,18 +52,35 @@ SPEC = tm.builtin_tokenizer_models()[0]
 TINY = {"num_embeddings": 16, "embedding_dim": 4, "hidden_channels": 8, "num_res_blocks": 1}
 
 
-def legacy_defaults() -> Dict[str, Any]:
-    """``{field: default}`` of the legacy trainer's ``TrainingConfig``, read by looking (it imports TensorFlow)."""
-    from train.beit import train_tokenizer
+# DECISION plan-2026-12-02T123554-0cf2bb0d/D-040
+# The legacy tokenizer trainer's defaults are LITERALS, each with the line it was read from at BASE ba16da8fb of plan 0cf2bb0d (D-005;
+# `scratch_step1/frozen_legacy_table.tsv`, written by script from the constructed dataclass and from `config_from_args(parse_arguments([...]))`).
+# src/train/beit/train_tokenizer.py (plan 0cf2bb0d), file sha256 e7c1ea1e9dad07a2a287c440c1851c04c1365e14f39baabe8255ffa6ce29df1f, `TrainingConfig`
+# :81-120, `config_from_args` :433. The file is deleted; do NOT re-import it, restore it or "refresh" a literal from the recipe: the numbers are what the
+# recipe is held to, and a literal that follows the recipe holds nothing. Do NOT turn a literal into a read of the code under test.
+FROZEN_TOKENIZER_LINES = {
+    "dataset": ("imagenette", 81), "image_size": (224, 82), "batch_size": (32, 83), "augment_data": (True, 84), "validation_split": (None, 87),
+    "max_samples": (None, 88), "downsample_factor": (16, 91), "num_embeddings": (8192, 92), "embedding_dim": (32, 93), "hidden_channels": (128, 94),
+    "num_res_blocks": (2, 95), "commitment_cost": (0.25, 96), "use_ema": (False, 97), "epochs": (50, 100), "learning_rate": (0.0005, 101),
+    "optimizer_type": ("adamw", 102), "lr_schedule_type": ("cosine_decay", 103), "warmup_epochs": (2, 104), "weight_decay": (0.05, 105),
+    "gradient_clipping": (1.0, 106), "early_stopping_patience": (15, 109), "max_steps": (None, 112), "output_dir": ("results", 115),
+    "experiment_name": (None, 116), "seed": (42, 119), "gpu": (None, 120),
+}
+#: What the legacy command line (``--dataset <d>``, every other flag at its default) resolved to, ``(value, line)``; the auto rule of the image size and the
+#: down-sample is the dataset's (``--image-size`` :383, ``--downsample-factor`` :390), the 8,192 codes are the flag's default (:394).
+FROZEN_TOKENIZER_COMMAND_LINE = {
+    "cifar10": {"image_size": (32, 433), "downsample_factor": (8, 433), "num_embeddings": (8192, 433)},
+}
 
-    return {f.name: f.default for f in dataclasses.fields(train_tokenizer.TrainingConfig) if f.default is not dataclasses.MISSING}
+
+def legacy_defaults() -> Dict[str, Any]:
+    """``{field: default}`` of the deleted legacy trainer's ``TrainingConfig``, from the frozen literals above."""
+    return {name: value for name, (value, _) in FROZEN_TOKENIZER_LINES.items()}
 
 
 def legacy_command_line(dataset: str) -> Any:
-    """The legacy trainer's ``TrainingConfig`` for ``--dataset <dataset>``: what its command line resolves."""
-    from train.beit import train_tokenizer
-
-    return train_tokenizer.config_from_args(train_tokenizer.parse_arguments(["--dataset", dataset]))
+    """What the deleted legacy trainer's command line ``--dataset <dataset>`` resolved to (``image_size``, ``downsample_factor``, ``num_embeddings``)."""
+    return SimpleNamespace(**{name: value for name, (value, _) in FROZEN_TOKENIZER_COMMAND_LINE[dataset].items()})
 
 
 def context(dataset: str = "cifar10", variant: str = "small", image_size: int = None) -> AutoContext:

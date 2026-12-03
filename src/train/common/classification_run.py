@@ -1,7 +1,7 @@
 """
 The reusable parts of a labelled-image classification run.
 
-``train.convnext.common.train`` is the reference sequence: fit, divergence check,
+``train.convnext.common.train`` (deleted by plan 0cf2bb0d) was the reference sequence: fit, divergence check,
 best-checkpoint evaluation, conformal sets, figures, analysis, restore of the last
 epoch's weights, final evaluation, final save, history, load check, summary. The blocks
 below are that sequence cut at its seams, moved here without a change of behaviour so a
@@ -78,7 +78,7 @@ def evaluate_dict(model: keras.Model, dataset: "tf.data.Dataset") -> Dict[str, f
     """``model.evaluate`` over a batched dataset as a plain ``{metric: float}`` dict.
 
     The default :data:`Evaluate` seam. A caller whose tests patch the seam by name on
-    their own module (``train.convnext.common._evaluate``) binds this under that name.
+    their own module (``train.convnext.common._evaluate``, deleted by plan 0cf2bb0d) bound this under that name.
 
     :param model: A compiled model.
     :param dataset: A batched dataset of ``(x, y)``.

@@ -274,20 +274,20 @@ pred = restored.predict(X[:1], verbose=0)
 
 ## 10. Training & Best Practices
 
-A ready-to-run trainer lives at [`src/train/time_series/prism/train_prism.py`](../../../../train/time_series/prism/train_prism.py). It supports both modes via `--use_quantile_head`.
+PRISM trains through the front door (`src/train/configs/time_series_forecasting/prism.yaml`; the per-model script `train_prism.py` was deleted by plan 0cf2bb0d). A point head is the default and `model_args.quantile_levels` gives a quantile head.
 
 ```bash
-MPLBACKEND=Agg .venv/bin/python -m train.time_series.prism.train_prism \
-    --epochs 1 --steps_per_epoch 50 --batch_size 32 --gpu 0
+MPLBACKEND=Agg .venv/bin/python -m train time_series_forecasting \
+    config=src/train/configs/time_series_forecasting/prism.yaml epochs=1
 ```
 
-- **Normalize inputs.** PRISM has internal LayerNorm but no instance-level (RevIN) normalization. The bundled trainer does per-instance Z-scoring (`--no-normalize` to disable); a custom pipeline must do its own.
+- **Normalize inputs.** PRISM has internal LayerNorm but no instance-level (RevIN) normalization. The front door's task standardizes each window by its context (`data/forecast_data.py`); a custom pipeline must do its own.
 - **Single-feature default.** `num_features=1` is the trainer default and the exercised path. Multivariate is supported by the architecture but lightly tested — validate point mode with a small `forecast_len` first.
 - **Context length.** PRISM benefits from long context because of the hierarchical splitting. `168` -> `336` -> `512` is a good progression.
 - **Tree depth.** Depth `2` (4 segments per layer) is the sweet spot. No depth is safe on its own — it is bounded by `min_band_len` jointly with `context_len` and `num_wavelet_levels` (L-4). Deepen the tree and the context window together.
 - **Overlap ratio.** `0.25` is robust. Raise to `0.3`-`0.4` if predictions look jumpy at segment boundaries.
 - **Quantiles.** Use `dl_techniques.losses.QuantileLoss` and leave `enforce_monotonicity=True`.
-- **Single GPU.** Pass `--gpu 0` or `--gpu 1`; do not run two trainers in parallel. `MPLBACKEND=Agg` is mandatory on headless boxes — the visualization callback writes PNGs.
+- **Single GPU.** Select it with `CUDA_VISIBLE_DEVICES`; do not run two trainers in parallel. `MPLBACKEND=Agg` is mandatory on headless boxes — the visualization callback writes PNGs.
 
 ---
 
@@ -306,15 +306,13 @@ restored = keras.models.load_model("prism.keras")     # no custom_objects
 
 ### ONNX
 
-A standalone exporter is at [`src/train/time_series/prism/export.py`](../../../../train/time_series/prism/export.py). It pins CPU (`CUDA_VISIBLE_DEVICES=""` before `import keras`, to keep CudnnRNN ops out of the trace), auto-detects `context_len` from `model.get_config()`, and verifies Keras against the ONNX runtime at `rtol=atol=1e-4`.
+The standalone exporter `train/time_series/prism/export.py` was deleted by plan 0cf2bb0d; `python -m train export` replaces it and writes `keras`, `saved_model`, `tflite` and `onnx`, each held to the run's own forecast:
 
 ```bash
-.venv/bin/python -m train.time_series.prism.export \
-    --model_path results/prism_small_point_xxx/best_model.keras \
-    --opset_version 17 --verify
+MPLBACKEND=Agg .venv/bin/python -m train export run=<a prism run's out> format=onnx
 ```
 
-PRISM emits a single dense tensor, so the exporter has no `--output_key` flag; it handles rank-3 and rank-4 outputs alike. Export is off by default in the trainer.
+PRISM emits a single dense tensor, so there is no output key to choose.
 
 ---
 
@@ -390,7 +388,7 @@ Run a forward pass and pull the router's intermediate output through a `keras.Mo
 - Blocks: `dl_techniques/layers/time_series/prism_blocks.py` (`PRISMLayer`, `PRISMTimeTree`, `PRISMNode`, `FrequencyBandRouter`, `FrequencyBandStatistics`)
 - Quantile head: `dl_techniques/layers/heads/time_series/quantile_head_fixed_io.py`
 - Loss: `dl_techniques/losses/quantile_loss.py`
-- Trainer: `train/time_series/prism/train_prism.py`; ONNX export: `train/time_series/prism/export.py`
+- Trainer: `train/configs/time_series_forecasting/prism.yaml` through `python -m train time_series_forecasting`; export: `python -m train export`
 - Tests: `tests/test_models/test_prism/test_model.py`
 
 ```bibtex

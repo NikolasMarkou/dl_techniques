@@ -1550,9 +1550,10 @@ def test_the_figures_switch_on_writes_the_triptychs_the_sigma_panel_and_the_whit
     _, result, summary = held_run
     visualizations = Path(result.run_dir) / "visualizations"
     names = sorted(path.name for path in visualizations.iterdir())
+    # ``curves_*``: the generic curves of the logged keys (loss; mae, psnr, ssim and lr under ``other``), plan 0cf2bb0d step 4.
     assert names == [
-        "epoch_001_triptych.png", "epoch_002_triptych.png", "psnr_vs_sigma.png", "residual_whiteness.png",
-        "training_dashboard.png",
+        "curves_loss.png", "curves_other.png", "epoch_001_triptych.png", "epoch_002_triptych.png", "psnr_vs_sigma.png",
+        "residual_whiteness.png", "training_dashboard.png",
     ]
     assert summary["visualizations"] == {
         "files": ["psnr_vs_sigma.png", "residual_whiteness.png"], "failed": [], "skipped": False, "not_drawn": {},
@@ -1651,6 +1652,107 @@ def test_the_triptych_callback_draws_on_its_cadence_never_stops_a_run_and_lists_
     assert list(broken.failed) == ["epoch_001_triptych.png"] and broken.written == []
     with pytest.raises(ValueError, match="equal, non-zero"):
         dr.DenoisingTriptychCallback(clean, clean[:1], tmp_path)
+
+
+# -- the ConvUNext bottleneck monitor (plan 0cf2bb0d step 5) --------------------------------------------------------------
+
+BOTTLENECK_FAMILIES = ("bfconvunext", "convunext_biased")
+
+
+def figures_request(out, folders, family, epochs=2):
+    request = mapping(out, folders, family, epochs=epochs)
+    request["analysis_args"] = {"figures": True, "model_analysis": False}
+    return request
+
+
+def bottleneck_files(run_dir):
+    return sorted(path.name for path in (Path(run_dir) / "visualizations").glob("*bottleneck*"))
+
+
+def test_the_family_table_names_the_two_convunext_denoisers_and_no_other():
+    from train.api.tasks import image_denoising
+
+    assert sorted(image_denoising.FAMILY_FIGURES) == sorted(BOTTLENECK_FAMILIES)
+
+
+@pytest.mark.parametrize("family", FAMILIES)
+def test_a_convunext_run_writes_the_bottleneck_figures_and_every_other_family_none(family, world, folders, tmp_path):
+    result = train_image_denoising(**figures_request(tmp_path / "run", folders, family))
+    names = bottleneck_files(result.run_dir)
+    if family in BOTTLENECK_FAMILIES:
+        assert names == [
+            "bottleneck_health.png",
+            "epoch_0001_bottleneck_energy.png", "epoch_0001_bottleneck_first.png",
+            "epoch_0002_bottleneck_energy.png", "epoch_0002_bottleneck_first.png",
+            "epoch_final_bottleneck_energy.png", "epoch_final_bottleneck_first.png",
+        ]
+        for name in names:
+            assert (Path(result.run_dir) / "visualizations" / name).stat().st_size > 2000, name
+    else:
+        assert names == [], f"{family} has no row in the family table"
+
+
+def test_the_bottleneck_monitor_does_not_move_the_run_it_draws(world, folders, tmp_path, monkeypatch):
+    from train.api.tasks import image_denoising
+
+    logs = {}
+    for label, table in (("on", dict(image_denoising.FAMILY_FIGURES)), ("off", {}), ("off_again", {})):
+        monkeypatch.setattr(image_denoising, "FAMILY_FIGURES", table)
+        result = train_image_denoising(**figures_request(tmp_path / label, folders, "bfconvunext"))
+        logs[label] = (Path(result.run_dir) / "training_log.csv").read_bytes()
+        assert bool(bottleneck_files(result.run_dir)) is (label == "on")
+    # The control: the same request without the figure twice is byte equal, so a difference would be the figure's.
+    assert logs["off"] == logs["off_again"]
+    assert logs["on"] == logs["off"]
+
+
+def test_the_probe_is_the_latent_the_factorys_own_bottleneck_tap_would_return(world):
+    """The oracle is the library factory with ``expose_bottleneck=True`` and the same weights, not the probe's own code."""
+    from dl_techniques.models.vision.convunext.model import create_convunext_variant
+    from train.api.denoising_models import create_convunext_biased
+
+    live = create_convunext_biased(variant="tiny", input_shape=(None, None, 3))
+    exposed = create_convunext_variant(
+        "tiny", (None, None, 3), use_bias=True, enable_deep_supervision=False, include_top=True, output_channels=3,
+        expose_bottleneck=True)
+    live_weights = [w for w in live.get_weights()]
+    exposed.set_weights(live_weights)
+    batch = np.random.default_rng(4).uniform(0, 1, (2, SIZE, SIZE, 3)).astype("float32")
+    tap = np.asarray(exposed(batch, training=False)[-1])
+    probe = dr.bottleneck_probe(live)
+    latent = np.asarray(probe(batch, training=False))
+    assert latent.shape == tap.shape == (2, SIZE // 8, SIZE // 8, 256)
+    assert np.array_equal(latent, tap)
+    # The probe shares the live layers (a second copy of the weights would go stale): the model is untouched.
+    before = [np.array(w) for w in live.get_weights()]
+    probe(batch, training=False)
+    assert all(np.array_equal(a, b) for a, b in zip(before, live.get_weights()))
+    assert probe.weights and all(any(w is v for v in live.weights) for w in probe.weights)
+
+
+def test_a_model_with_no_decoder_upsample_costs_the_figure_and_not_the_run(tmp_path):
+    batch = np.zeros((2, 16, 16, 3), np.float32)
+    model = keras.Sequential([keras.layers.Input((16, 16, 3)), keras.layers.Conv2D(3, 1)])
+    with pytest.raises(ValueError, match="decoder_upsample"):
+        dr.bottleneck_probe(model)
+    monitor = dr.BottleneckProbeMonitor(batch, tmp_path / "figs", monitor_freq=1)
+    monitor.set_model(model)  # logged, not raised
+    monitor.on_epoch_end(0, {})
+    monitor.on_train_end()
+    assert not list((tmp_path / "figs").iterdir())
+
+
+@pytest.mark.parametrize("epochs, every", [(3, 1), (39, 1), (40, 2), (100, 5)])
+def test_the_monitor_draws_on_the_dashboards_cadence_and_reads_the_noisy_patches_of_the_triptych(
+    epochs, every, world, folders, tmp_path
+):
+    from train.api.tasks import image_denoising
+
+    config = config_of(tmp_path / "run", folders, "bfconvunext", epochs=epochs)
+    noisy = np.random.default_rng(6).uniform(0, 1, (4, SIZE, SIZE, 3)).astype("float32")
+    (monitor,) = image_denoising.FAMILY_FIGURES["bfconvunext"](config, noisy, tmp_path / "vis")
+    assert isinstance(monitor, dr.BottleneckProbeMonitor) and monitor.monitor_freq == every
+    assert np.array_equal(monitor.val_batch, noisy), "the model's own input, the batch the triptych already drew"
 
 
 # -- data.test_dirs ---------------------------------------------------------------------------------------------------

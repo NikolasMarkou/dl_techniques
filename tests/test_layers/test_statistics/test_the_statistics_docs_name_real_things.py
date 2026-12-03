@@ -204,8 +204,6 @@ def test_the_stated_outside_importers_are_the_derived_ones():
         "src/dl_techniques/models/time_series/mdn/model.py",
         "src/train/capsnet/train_capsnet.py",
         "src/train/common/conformal.py",
-        "src/train/time_series/mdn/export.py",
-        "src/train/time_series/mdn/train_mdn.py",
     }
     assert found == expected, (
         f"outside importers changed: added {sorted(found - expected)}, "

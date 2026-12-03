@@ -94,7 +94,7 @@ config's keys and must stay free of TensorFlow. Every ``keras`` and
 import dataclasses
 import functools
 from pathlib import Path
-from typing import Any, ClassVar, Dict, List, Mapping, Optional, Sequence, Tuple, Union
+from typing import Any, Callable, ClassVar, Dict, List, Mapping, Optional, Sequence, Tuple, Union
 
 # ---------------------------------------------------------------------
 # local imports
@@ -140,6 +140,38 @@ LARGE_IMAGE_SIDE = 224
 # ---------------------------------------------------------------------
 
 TASK = recipes.TASK
+
+# ---------------------------------------------------------------------
+
+
+def _energy_trace(config: Any, data: Any, vis_dir: Path) -> List[Any]:
+    """Return the energy trace of the ET classifier: the energy descent of one fixed selection batch, per epoch.
+
+    :param config: the RESOLVED config (``resume_interrupted`` keeps the file's one header across a resume).
+    :param data: the loaded data; the first batch of ``select_ds`` is the probe's input, fixed for the whole run.
+    :param vis_dir: the figures' directory; ``energy_trace.csv`` is written into it.
+    :return: one :class:`~train.common.pretrain_run.EnergyTraceCallback` built as a figure (it logs an error and
+        restores Python's ``random`` state, D-021).
+    """
+    from train.common.pretrain_run import EnergyTraceCallback
+
+    return [
+        EnergyTraceCallback(
+            probe_inputs=next(iter(data.select_ds))[0],
+            csv_path=str(vis_dir / "energy_trace.csv"),
+            skip_header_if_file_exists=bool(config.resume_interrupted),
+            as_figure=True,
+        )
+    ]
+
+
+# DECISION plan-2026-12-02T123554-0cf2bb0d/D-021
+# The per-family figures of this task are a TABLE, `{family: builder(config, data, vis_dir) -> [callbacks]}`, read by
+# `figure_callbacks`: a family that has a figure of its own is one row, and a second one is a second row, not a
+# second `if` in the hook. Only `energy_transformer` has one (the legacy ET classifier's trace). Do NOT key the table
+# by a property of the model or test `isinstance` on it: the family is the registry's unit and the one name the
+# legacy trainers keyed their extras by.
+FAMILY_FIGURES: Dict[str, Callable[[Any, Any, Path], List[Any]]] = {recipes.ET_CLASSIFIER: _energy_trace}
 
 # ---------------------------------------------------------------------
 
@@ -219,7 +251,7 @@ class ImageClassificationTrainer(TaskTrainer):
 
         def hook(fill: Any) -> Any:
             # DECISION plan-2026-10-30T132432-a865fa08/D-049: random erasing paints the
-            # dataset's per-channel MEAN, as ``train_cliffordnet.py`` does. Do NOT leave
+            # dataset's per-channel MEAN, as ``train_cliffordnet.py`` (deleted by plan 0cf2bb0d) did. Do NOT leave
             # ``fill`` at ``build_op``'s default of zero: it erases to black on the [0, 1]
             # image, which is -1.99 after standardize, where the legacy trainer erases to 0.
             return build_augment(
@@ -420,6 +452,18 @@ class ImageClassificationTrainer(TaskTrainer):
             "val_accuracy",
             f"val_top{top_k}_accuracy",
         )
+
+    def figure_callbacks(self, config: ImageClassificationConfig, data: Any, vis_dir: Path) -> List[Any]:
+        """Return the family's figure callbacks from :data:`FAMILY_FIGURES`; none for a family with no row.
+
+        A builder that raises costs its figure and not the run: the error is logged and no callback is returned.
+        """
+        from train.common.classification_viz import soft_figure_callbacks
+
+        build = FAMILY_FIGURES.get(config.model.partition("/")[0])
+        if build is None:
+            return []
+        return soft_figure_callbacks(config.model, build, config, data, vis_dir)
 
     def summary_fields(self, config: ImageClassificationConfig, data: Any) -> Dict[str, Any]:
         return {

@@ -2188,3 +2188,40 @@ class TestEdgeCases:
         assert gabor.use_bias is False
         assert gabor.output.shape[-1] == 4
         assert model.get_layer(name='gabor_stem_projection') is not None
+
+
+# ---------------------------------------------------------------------
+# The minimum image size (moved here from the deleted segmentation trainer's tests, plan 0cf2bb0d step 8)
+# ---------------------------------------------------------------------
+
+# DECISION plan-2026-12-02T123554-0cf2bb0d/D-033
+# This guard is the MODEL's (its README cites it); it lived in the per-trainer test file of the deleted ConvUNext trainer and moves here instead of
+# going with it. Do NOT delete it with the trainer's tests, and do NOT let `minimum` read a trainer or a task: it is the formula `2 ** depth`.
+@pytest.mark.parametrize("variant", ["tiny", "base", "xlarge"])
+def test_min_image_size_is_the_measured_forward_boundary(variant: str) -> None:
+    """The forward pass runs at ``2 ** depth`` and at one pixel above it (an odd size) and fails one below.
+
+    Moved from ``tests/test_train/test_convunext/test_config_and_cli.py``, which went with the deleted ConvUNext
+    segmentation trainer: the README of the model (``Minimum image size``) cites this guard and the claim is
+    about the MODEL, not the trainer. ``create_convunext`` builds at every size (measured down to 1 px); the
+    forward pass is what fails, so the probe runs the model, never a build. Widths are cut to 4 channels and one
+    block per level to keep this cheap: the boundary depends on the depth alone. ``minimum`` is the formula
+    ``2 ** depth`` written here, not read from a trainer (do NOT replace it with a lookup of the code under test).
+    """
+    depth = CONVUNEXT_CONFIGS[variant]["depth"]
+    minimum = 2 ** depth
+
+    def forward(size: int) -> tuple:
+        with tf.device("/CPU:0"):
+            model = create_convunext(
+                input_shape=(size, size, 3), use_bias=True, output_channels=3,
+                final_activation="linear", depth=depth, initial_filters=4,
+                blocks_per_level=1, drop_path_rate=0.0,
+            )
+            out = model(np.zeros((1, size, size, 3), "float32"), training=False)
+        return tuple(out.shape)
+
+    assert forward(minimum) == (1, minimum, minimum, 3)
+    assert forward(minimum + 1) == (1, minimum + 1, minimum + 1, 3)
+    with pytest.raises(tf.errors.InvalidArgumentError):
+        forward(minimum - 1)

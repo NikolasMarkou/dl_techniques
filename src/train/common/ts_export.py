@@ -1,107 +1,27 @@
 #!/usr/bin/env python3
 """
-Shared ONNX export helpers for standard single-tensor-input time-series models.
+Window-length detection shared by the time-series ``export.py`` scripts that remain.
 
-This module factors the ~95%-identical export core shared by the per-trainer
-``export.py`` scripts (``tirex``, ``prism``, and the soon-to-be-added ``mdn`` /
-``nbeats`` / ``xlstm``). All three steps of the standard export flow are exposed
-as standalone functions:
+This module once held the ~95%-identical ONNX export core of the per-trainer ``export.py`` scripts for the standard
+single-tensor models (``tirex``, ``prism``, ``mdn``, ``nbeats``, ``xlstm``, ``ets``) as three functions: an argument parser, an
+export-to-ONNX function and a Keras-versus-ONNX-Runtime verifier. Plan 0cf2bb0d deleted those six exporters (``python -m train
+export`` covers every family, D-044) and with them the three functions, which had no other caller and no test (D-053). One
+function stays:
 
-  - :func:`detect_input_length` — recover the context/window length from a loaded
-    model (input shape + a caller-supplied ordered list of config keys).
-  - :func:`export_standard_ts_model` — load a ``.keras`` model, run a dummy
-    forward to materialize shapes, and ``model.export`` it to ONNX with an
-    explicit single-tensor ``(batch, input_length, num_features)`` input
-    signature.
-  - :func:`verify_standard_ts_model` — feed a single random input tensor through
-    both Keras and ONNX Runtime and compare with :func:`numpy.allclose`.
-
-Scope: the STANDARD single-tensor-input case only. Model-specific divergences
-stay in the per-trainer ``export.py``:
-  - ``deepar`` uses a dict ``input_signature`` (``{'target','covariates'}``);
-  - ``adaptive_ema`` exports a scan-unrolled graph (``_ema_unrolled_for_export``)
-    because tf2onnx cannot convert ``keras.ops.scan``.
-Those scripts reuse only the pieces of this module that fit (e.g.
-:func:`detect_input_length`, :func:`verify_standard_ts_model`'s comparison
-logic where applicable).
+  - :func:`detect_input_length` -- recover the context/window length from a loaded model (its input shape, then a caller-supplied
+    ordered list of config keys, then a default). The one caller is ``train.time_series.deepar.export``; ``deepar`` consumes a
+    dict input and ``adaptive_ema`` exports a scan-unrolled graph, so both keep their own export and verify bodies.
 
 Design notes:
-  - This is a shared library: it does NOT mutate global process state on import.
-    In particular it does NOT set ``CUDA_VISIBLE_DEVICES``. CPU-pinning (needed
-    to avoid non-portable CudnnRNN ops) remains the caller's ``export.py``
-    responsibility — those scripts call ``train.common.gpu.hide_gpus()`` (the
-    one writer of the variable, D-116) as the first statement of ``main()``,
-    never at import (D-235), before TensorFlow lists a device.
-  - ``onnxruntime`` is an optional dependency: it is imported lazily inside
-    :func:`verify_standard_ts_model` so that ``import ts_export`` (and therefore
-    the export-only path) never hard-requires it.
-  - All messaging goes through ``dl_techniques.utils.logger`` (no ``print``),
-    per repo convention.
+  - This is a shared library: it does NOT mutate global process state on import (it does not set ``CUDA_VISIBLE_DEVICES``).
+  - All messaging goes through ``dl_techniques.utils.logger`` (no ``print``), per repo convention.
 """
 
-import argparse
 from typing import List, Optional
-
-import numpy as np
 
 import keras
 
 from dl_techniques.utils.logger import logger
-
-
-def create_ts_export_argument_parser(description: str) -> argparse.ArgumentParser:
-    """Build the shared argument parser for standard ONNX export scripts.
-
-    Factors the byte-identical 7-argument ``argparse`` block previously copied
-    verbatim across the standard single-tensor export scripts (``tirex``,
-    ``prism``, ``xlstm``, ``mdn``, ``nbeats``). Each script passes its own
-    ``description`` and keeps its bespoke bits (``DEFAULT_INPUT_LENGTH`` constant,
-    ``config_keys`` list, custom-object ``noqa`` imports). The bespoke exporters
-    (``deepar``, ``adaptive_ema``) do NOT use this parser.
-
-    The ``--input_length`` flag defaults to ``None`` (a user OVERRIDE): when not
-    provided, each script resolves the length itself via
-    :func:`detect_input_length` against its own ``DEFAULT_INPUT_LENGTH``.
-
-    Args:
-        description: The ``argparse`` program description (per-script).
-
-    Returns:
-        An :class:`argparse.ArgumentParser` exposing the 7 standard export args:
-        ``--model_path``, ``--output_path``, ``--opset_version``,
-        ``--input_length``, ``--num_features``, ``--verify``,
-        ``--num_verify_samples``.
-    """
-    parser = argparse.ArgumentParser(description=description)
-    parser.add_argument(
-        "--model_path", type=str, required=True,
-        help="Path to the .keras model file"
-    )
-    parser.add_argument(
-        "--output_path", type=str, default=None,
-        help="Output path for ONNX file. Defaults to model directory."
-    )
-    parser.add_argument(
-        "--opset_version", type=int, default=17,
-        help="ONNX opset version (default: 17)"
-    )
-    parser.add_argument(
-        "--input_length", type=int, default=None,
-        help="Input sequence length. Auto-detected if not specified."
-    )
-    parser.add_argument(
-        "--num_features", type=int, default=1,
-        help="Number of input features (default: 1)"
-    )
-    parser.add_argument(
-        "--verify", action="store_true",
-        help="Verify ONNX output matches Keras output"
-    )
-    parser.add_argument(
-        "--num_verify_samples", type=int, default=100,
-        help="Number of samples for verification (default: 100)"
-    )
-    return parser
 
 
 def detect_input_length(
@@ -164,167 +84,3 @@ def detect_input_length(
         f"dimension and none of the config keys {config_keys} are present in "
         f"model.get_config(). Pass an explicit input_length or a default."
     )
-
-
-def export_standard_ts_model(
-        model_path: str,
-        output_path: str,
-        opset_version: int,
-        input_length: int,
-        num_features: int,
-) -> str:
-    """Export a standard single-input time-series Keras model to ONNX.
-
-    Loads the model, runs a dummy forward pass to materialize internal shapes,
-    builds an explicit single-tensor ``(batch, input_length, num_features)``
-    input signature (avoiding symbolic-shape issues during tracing), and writes
-    the ONNX graph via ``model.export(format="onnx", ...)``.
-
-    This is the standard single-input flow shared by tirex / prism / mdn /
-    nbeats / xlstm. Models with non-standard input signatures (deepar's dict
-    input, adaptive_ema's scan-unroll) must NOT use this function.
-
-    Args:
-        model_path: Path to the ``.keras`` model file.
-        output_path: Destination path for the ONNX file.
-        opset_version: ONNX opset version to target.
-        input_length: Concrete input sequence length for the input signature.
-        num_features: Number of input features (last axis).
-
-    Returns:
-        The ``output_path`` the ONNX model was written to.
-    """
-    logger.info("Loading model from: %s", model_path)
-    model = keras.saving.load_model(model_path, compile=False)
-
-    logger.info(
-        "Using input_length: %d, num_features: %d", input_length, num_features
-    )
-
-    # Dummy forward pass to set internal shapes for tracing.
-    dummy_input = np.zeros((1, input_length, num_features), dtype=np.float32)
-    _ = model(dummy_input, training=False)
-
-    # Explicit input signature avoids symbolic-shape issues during tracing.
-    input_signature = [
-        keras.InputSpec(
-            shape=(None, input_length, num_features),
-            dtype="float32",
-        )
-    ]
-
-    logger.info(
-        "Exporting to ONNX (opset %d): %s", opset_version, output_path
-    )
-    model.export(
-        output_path,
-        format="onnx",
-        input_signature=input_signature,
-        opset_version=opset_version,
-    )
-
-    logger.info("ONNX export successful: %s", output_path)
-    return output_path
-
-
-def verify_standard_ts_model(
-        model_path: str,
-        onnx_path: str,
-        input_length: int,
-        num_features: int,
-        num_samples: int,
-        rtol: float = 1e-4,
-        atol: float = 1e-4,
-) -> bool:
-    """Verify an exported ONNX model matches its Keras source on random input.
-
-    Runs a single random ``(num_samples, input_length, num_features)`` tensor
-    through both the Keras model and an ONNX Runtime ``CPUExecutionProvider``
-    session and compares the primary output with :func:`numpy.allclose`. Any
-    auxiliary ONNX inputs (e.g. shape tensors emitted by Reshape ops) are fed
-    with zeros.
-
-    ``onnxruntime`` is imported lazily here so that importing this module does
-    not require it.
-
-    Args:
-        model_path: Path to the ``.keras`` model file.
-        onnx_path: Path to the exported ONNX file.
-        input_length: Input sequence length used to build the test tensor.
-        num_features: Number of input features (last axis).
-        num_samples: Batch size of the random verification tensor.
-        rtol: Relative tolerance for :func:`numpy.allclose`.
-        atol: Absolute tolerance for :func:`numpy.allclose`.
-
-    Returns:
-        ``True`` if the outputs match within tolerance, ``False`` otherwise
-        (including when ``onnxruntime`` is not installed).
-    """
-    try:
-        import onnxruntime as ort
-    except ImportError:
-        logger.warning(
-            "onnxruntime not installed. Skipping verification. "
-            "Install with: pip install onnxruntime"
-        )
-        return False
-
-    logger.info("Verifying ONNX model: %s", onnx_path)
-
-    keras_model = keras.saving.load_model(model_path, compile=False)
-    ort_session = ort.InferenceSession(
-        onnx_path,
-        providers=["CPUExecutionProvider"],
-    )
-
-    logger.info("ONNX model inputs:")
-    for inp in ort_session.get_inputs():
-        logger.info("  - %s: %s (%s)", inp.name, inp.shape, inp.type)
-
-    logger.info("ONNX model outputs:")
-    for out in ort_session.get_outputs():
-        logger.info("  - %s: %s (%s)", out.name, out.shape, out.type)
-
-    onnx_inputs = ort_session.get_inputs()
-    output_name = ort_session.get_outputs()[0].name
-
-    test_input = np.random.randn(
-        num_samples, input_length, num_features
-    ).astype(np.float32)
-
-    # Primary data input + any auxiliary shape tensors (fed with zeros).
-    input_feed = {onnx_inputs[0].name: test_input}
-    for inp in onnx_inputs[1:]:
-        inp_shape = [d if isinstance(d, int) else 1 for d in inp.shape]
-        if inp.type == "tensor(int32)":
-            input_feed[inp.name] = np.zeros(inp_shape, dtype=np.int32)
-        elif inp.type == "tensor(int64)":
-            input_feed[inp.name] = np.zeros(inp_shape, dtype=np.int64)
-        else:
-            input_feed[inp.name] = np.zeros(inp_shape, dtype=np.float32)
-        logger.info(
-            "  Feeding auxiliary input '%s': shape=%s", inp.name, inp_shape
-        )
-
-    keras_preds = keras_model.predict(test_input, verbose=0)
-    onnx_preds = ort_session.run([output_name], input_feed)[0]
-
-    abs_diff = np.abs(keras_preds - onnx_preds)
-    max_diff = float(np.max(abs_diff))
-    mean_diff = float(np.mean(abs_diff))
-
-    outputs_match = np.allclose(keras_preds, onnx_preds, rtol=rtol, atol=atol)
-
-    logger.info("Keras output shape: %s", keras_preds.shape)
-    logger.info("ONNX output shape:  %s", onnx_preds.shape)
-    logger.info("Max absolute diff:  %.2e", max_diff)
-    logger.info("Mean absolute diff: %.2e", mean_diff)
-
-    if outputs_match:
-        logger.info("VERIFICATION PASSED")
-    else:
-        logger.error(
-            "VERIFICATION FAILED (tolerance: rtol=%s, atol=%s)", rtol, atol
-        )
-
-    return outputs_match

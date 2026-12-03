@@ -145,7 +145,7 @@ OTHER_LENGTH_LOSING_SITES: Dict[str, str] = {
         "see EXEMPT for the same function",
     "src/dl_techniques/datasets/vision/coco.py::COCODatasetBuilder.create_datasets::filter":
         "train repeat() under steps_per_epoch; val padded_batch with a DYNAMIC "
-        "batch axis and validation_steps=50 (train_coco.py)",
+        "batch axis and validation_steps=50 (the trainer that fit it, train_coco.py, was deleted by plan 0cf2bb0d step 11 and no trainer calls it now)",
     "src/train/bfunet/common.py::create_dataset::filter":
         "after repeat(): an infinite stream; fit passes steps_per_epoch and validation_steps",
     "src/train/bfunet/common.py::create_dataset::flat_map":

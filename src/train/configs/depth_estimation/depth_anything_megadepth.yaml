@@ -1,0 +1,16 @@
+# Replaces src/train/depth_anything/train_depth_anything.py (as of BASE ba16da8fb of plan 0cf2bb0d), run as
+#   MPLBACKEND=Agg .venv/bin/python -m train depth_estimation config=src/train/configs/depth_estimation/depth_anything_megadepth.yaml
+# Taken from the script's own defaults: --encoder-type vit_l (:699) and MegaDepth (--megadepth-root :678, the data key
+# data.root defaults to the same path).
+# Every other value is the recipe's (train/api/recipes.py): weight decay 1e-5 :755, clip 1.0 :756, cosine_decay :758, seed 42 :828, 10000 train files :688.
+# Differs on purpose from the script's defaults: the recipe is the setting the legacy gate measured, on a pretrained start: 252 px (legacy 518),
+# batch 8 (legacy 16 :740), 30 epochs (legacy 100 :739), 1 warmup epoch (legacy 5 :757), patience 30 (legacy 20 :763), lr 5e-6 (legacy
+# from scratch 2e-4); src/train/README.md, "What differs from the legacy trainer" of the depth task. The measurement was made on vit_s; vit_l under
+# the same recipe is the script's default model and has no measured batch of its own (the GPU smoke of this plan is its first run).
+# NOT carried: the semi-supervised branch and feature alignment (refused by name by the task).
+# DECISION plan-2026-12-02T123554-0cf2bb0d/D-030
+# vit_l is the script's default variant (:699); the measured api recipe is vit_s, which the README row names. Do NOT switch the variant to the measured one: a config replaces the script.
+out: auto
+model: depth_anything/vit_l
+data:
+  format: builtin

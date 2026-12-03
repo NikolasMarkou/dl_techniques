@@ -132,6 +132,13 @@ ROWS: Tuple[Row, ...] = (
     Row("debug_args.smoke", "true", True),
 )
 
+#: The values of a key that ``ROWS`` drives with one value, which a second value adds a name to (plan 0cf2bb0d step 3: the
+#: ``rmsprop`` optimizer and the ``exponential_decay`` schedule). Each is driven through the same two lines as a row.
+VALUE_ROWS: Tuple[Row, ...] = (
+    Row("optim_args.optimizer", "rmsprop", "rmsprop", {"optim_args.lr": "0.05"}),
+    Row("optim_args.schedule", "exponential_decay", "exponential_decay"),
+)
+
 #: Keys with a single legal value: no second value exists to drive, so no row can differ.
 SINGLE_VALUED = ("data.format",)
 
@@ -433,6 +440,33 @@ def test_the_key_survives_resolve_auto(row):
     )
     # Resolution leaves nothing automatic behind.
     assert AUTO not in [read(resolved, key) for key in leaf_keys(Config)]
+
+
+@pytest.mark.parametrize("row", VALUE_ROWS, ids=[f"{row.key}={row.text}" for row in VALUE_ROWS])
+def test_a_second_value_of_a_key_reaches_its_field_and_only_its_field(row):
+    assert row.key in {r.key for r in ROWS}, "a value row belongs to a key the main table drives"
+    config, resolved = drive(tokens(row, with_fragment=True))
+    control, control_resolved = drive(tokens(row, with_fragment=False))
+    assert read(config, row.key) == row.expected
+    assert read(resolved, row.key) == row.expected, "the recipe replaced the explicit value"
+    assert read(control, row.key) != row.expected
+    assert read(control_resolved, row.key) != row.expected
+    for other in set(leaf_keys(Config)) - {row.key}:
+        assert read(config, other) == read(control, other), other
+
+
+@pytest.mark.parametrize("row", VALUE_ROWS, ids=[f"{row.key}={row.text}" for row in VALUE_ROWS])
+def test_a_second_value_reaches_the_object_the_run_builds(row):
+    """From the command line to the optimizer or the schedule the run compiles with, not only to the field."""
+    from train.api.optim import build_optimizer_and_schedule
+
+    _, resolved = drive(tokens(row, with_fragment=True))
+    optimizer, schedule = build_optimizer_and_schedule(resolved.optim_args, steps_per_epoch=5, epochs=4)
+    if row.key == "optim_args.optimizer":
+        assert type(optimizer).__name__ == "RMSprop"
+    else:
+        assert type(schedule.primary_schedule).__name__ == "ExponentialDecay"
+        assert schedule.primary_schedule.decay_rate == resolved.optim_args.min_lr_ratio
 
 
 @pytest.mark.parametrize("fmt, key", FILE_KEYS, ids=[f"{f}:{k}" for f, k in FILE_KEYS])

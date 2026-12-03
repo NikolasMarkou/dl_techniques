@@ -65,7 +65,7 @@ Interface contract
 
     The BEiT tokenizer (D-007). ``model_args.tokenizer_checkpoint`` is required for a ``beit_mim`` run and is read by the TASK,
     never by the model (the resolver strips it). Before the claim ``check_model_args`` refuses a missing key, a path that does
-    not exist and one that does not end in ``.keras``; at build time ``train.beit.common.load_frozen_tokenizer`` proves the
+    not exist and one that does not end in ``.keras``; at build time ``train.common.pretrain_run.load_frozen_tokenizer`` proves the
     code grid by a forward pass at the run's image size and refuses a file that is not a ``VQVAERotationTrick`` (these are
     found after the claim, and the message says so). When the file sits beside the ``task.json`` of a ``beit_tokenizer`` run (the
     task that makes one, ``python -m train beit_tokenizer``), the run's patch, image size and input statistics are held to that record
@@ -95,8 +95,7 @@ Interface contract
 Import rule
 -----------
 Module scope imports only the standard library and ``train.api``: ``python -m train pretrain help`` imports this module to
-print the config's keys and must stay free of TensorFlow. Every ``keras`` and ``train.common`` name (and the two trainer
-packages ``train.energy_transformer.common`` and ``train.beit.common``) is imported inside a method.
+print the config's keys and must stay free of TensorFlow. Every ``keras`` and ``train.common`` name is imported inside a method.
 """
 
 import dataclasses
@@ -314,13 +313,13 @@ class PretrainTrainer(TaskTrainer):
     def _frozen_tokenizer(self, config: PretrainConfig) -> Tuple[Any, int]:
         """Return ``(tokenizer_fn, vocab_size)`` of the BEiT run's frozen tokenizer.
 
-        The legacy loader (``train.beit.common.load_frozen_tokenizer``) proves the code grid by a forward pass at the run's
+        The loader (``train.common.pretrain_run.load_frozen_tokenizer``) proves the code grid by a forward pass at the run's
         image size, so a tokenizer built at another size (or a down-sample that lands on another grid) is refused, naming
         the file, and a file that is not a ``VQVAERotationTrick`` is a named ``TypeError``; ``load_data`` turns both into a
         ``ConfigError`` that says ``out`` is claimed. The path's existence and suffix are checked before the claim
         (:meth:`check_model_args`).
         """
-        from train.beit.common import load_frozen_tokenizer
+        from train.common.pretrain_run import load_frozen_tokenizer
 
         path = config.model_args.get(TOKENIZER_KEY)
         if path is None:
@@ -684,7 +683,7 @@ class PretrainTrainer(TaskTrainer):
         """Return the energy trace of ET (none for BEiT): the energy descent of one fixed selection batch per epoch."""
         if data.request["method"] != METHOD_OF[ET]:
             return []
-        from train.energy_transformer.common import EnergyTraceCallback
+        from train.common.pretrain_run import EnergyTraceCallback
 
         # DECISION plan-2026-11-12T015747-46e5318f/D-010
         # The trace is attached HERE (it needs the directory, which `extra_callbacks` is not given) and a resume appends

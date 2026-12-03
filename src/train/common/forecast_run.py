@@ -49,6 +49,16 @@ Interface contract
     ``quantiles (N, H, C, Q)``. ``canonical_report(model, decoder, ds)`` decodes a ``(x, y)`` dataset and calls
     ``canonical_metrics``. ``plot_forecasts(path, ...)`` writes one PNG.
 
+``forecast_epoch_figure(decoder, windows, out_dir, title)``
+    :param decoder: the :class:`Decoder` of the run's model. :param windows: a ``(x, y)`` batch of fixed windows, the first batch of the
+        SELECTION split (never the test split: a figure the user watches during training must not show the windows the run is judged
+        on; a static-batch family such as timestral sees exactly one full batch). :param out_dir: the figures' directory. :param title:
+        the run's model name.
+    :return: a :class:`~train.common.classification_viz.EpochFigureCallback` that writes ``epoch_NNN_forecast.png`` (the first six windows,
+        channel 0: context, target, the point forecast and, for a quantile head, the band) after epoch 1, every ``max(1, epochs // 20)``
+        epochs and at the end, the title carrying the epoch and that epoch's ``val_mae``. It reads the model with ``training=False`` and
+        draws no random number, so the run's numbers do not move (the task's test compares ``training_log.csv`` with and without it).
+
 Layering
 --------
 ``train.common`` otherwise never imports ``train.api``; this module and ``forecast_data`` do, on purpose (D-044): the errors
@@ -94,8 +104,8 @@ def seasonal_naive(context: np.ndarray, horizon: int, max_period: Optional[int] 
     Only context values are read. Returns (B, horizon).
     """
     # DECISION plan-2026-11-13T105600-3a8319ef/D-015
-    # This function MOVED here from src/train/time_series/timestral/train_timestral.py, body and signature
-    # unchanged; that file imports it. Do NOT copy it back or import the trainer script from here (a script
+    # This function MOVED here from the TimeStral trainer script, body and signature
+    # unchanged; that script imported it and was deleted by plan 0cf2bb0d. Do NOT copy it back or import the trainer script from here (a script
     # that loads argparse and TensorFlow for one function, and a second definition that drifts): the bar of
     # the forecasting task and the legacy timestral held-out metrics must read one implementation.
     context = np.asarray(context, dtype=np.float64)
@@ -559,3 +569,29 @@ def plot_forecasts(
     fig.savefig(str(path), dpi=100)
     plt.close(fig)
     return str(path)
+
+
+def forecast_epoch_figure(decoder: Decoder, windows: Tuple[Any, Any], out_dir: Any, title: str) -> Any:
+    """Return the per-epoch forecast figure callback of a run; see the module contract."""
+    from pathlib import Path
+
+    from train.common.classification_viz import EpochFigureCallback
+
+    # DECISION plan-2026-12-02T123554-0cf2bb0d/D-024
+    # The per-epoch figure draws FIXED SELECTION windows through the run's own decode row (`decode_dataset` and `plot_forecasts`, the
+    # functions the end-of-run `forecast_test.png` uses), not the legacy trainers' per-model `_plot_predictions` (nine copies, each tied to its
+    # own processor and output layout) and not the test windows: the selection split is what the checkpoint is chosen on, the test split is
+    # looked at once, at the end. Do NOT add a model-specific plot (the mixture PDF of mdn, the 4-D bands of prism): the decode row already
+    # turns every family into (point, quantile cube), and a second drawing path would drift from it.
+    x, y = (np.asarray(array) for array in windows)
+    directory = Path(out_dir)
+
+    def draw(model: Any, completed: int, logs: Dict[str, Any]) -> str:
+        context, target, point, cube = decode_dataset(model, decoder, [(x, y)])
+        name = f"epoch_{completed:03d}_forecast.png"
+        mae = logs.get("val_mae")
+        suffix = f"after epoch {completed}" + ("" if mae is None else f", val MAE {float(mae):.4g}")
+        plot_forecasts(directory / name, context, target, point, cube, decoder.levels, title=f"{title}: {suffix} (selection windows)")
+        return name
+
+    return EpochFigureCallback(draw, "forecast")

@@ -57,7 +57,7 @@ Interface contract
     :return: the scores of predicting the most frequent class (the lowest id on a tie) for every
         valid pixel: ``{"class", "class_name", "miou", "pixel_accuracy", "per_class_iou",
         "pixels"}``. ``miou`` is ``keras.metrics.MeanIoU``'s, which leaves a class with no true and
-        no predicted pixel out of the mean (``train.convunext.segmentation_viz.class_scores`` is
+        no predicted pixel out of the mean (``train.common.segmentation_viz.class_scores`` is
         the one implementation of that rule). It is the floor a segmenter must clear, and the
         default ``metric_args.success_threshold`` of the segmentation task.
     :raises ValueError: when ``counts`` holds no pixel (every pixel void, or no pixel).
@@ -185,12 +185,12 @@ def confusion_from_dataset(
 def majority_class_baseline(counts: np.ndarray, class_names: Sequence[str]) -> Dict[str, Any]:
     """The scores of the constant majority-class predictor; see the module contract."""
     # DECISION plan-2026-10-31T180033-2faf890a/D-077
-    # Imported here: train.convunext.segmentation_viz is a standalone module (keras, numpy and
+    # Imported here: train.common.segmentation_viz is a standalone module (keras, numpy and
     # matplotlib only) that holds the ONE implementation of IoU in the package (its docstring).
     # Do NOT re-derive the formula (`n_majority / N / C` is wrong whenever a class is absent from
     # the selection split): Keras leaves a class with an empty union out of the mean, and
     # `test_the_baseline_equals_keras_mean_iou_of_the_constant_prediction` holds the two equal.
-    from train.convunext.segmentation_viz import class_scores
+    from train.common.segmentation_viz import class_scores
 
     counts = np.asarray(counts, dtype=np.int64)
     if counts.sum() == 0:

@@ -782,7 +782,7 @@ def test_the_dino_section_states_the_numbers_of_the_code(world):
     refusals of the ``dino`` section are the code's, derived here and never typed."""
     from train.api import dino_args as da, dino_models as dm, recipes
     from train.api.tasks import dino as dino_task
-    from train.dino.knn_eval import DEFAULT_KS
+    from train.common.knn_eval import DEFAULT_KS
 
     section = dino_section()
     tiny, small = dm.VARIANTS["tiny"], dm.VARIANTS["small"]
@@ -1048,7 +1048,11 @@ TRUE_UNMEASURED = (
     "do not list was not trained by a gate", "the restore of the best weights), is not trained again", "`beit` and `energy_transformer` are not measured",
     "(`vit_tiny` and up, `resnet101`, `convnext` above `tiny`) were not measured.", "It is not measured for the shipped `cliffordnet` recipe",
     "no longer say a recipe is unmeasured", "Everything marked UNMEASURED was to be settled", "UNMEASURED:", "authors' statement, not measured here", "not measured here).", "whose effect on transferred features is unmeasured",
-    "Fine-tune learning-rate defaults per family", "Recipe rates are adequate starting points for a fine-tune (unmeasured;")
+    "Fine-tune learning-rate defaults per family", "Recipe rates are adequate starting points for a fine-tune (unmeasured;",
+    # DECISION plan-2026-12-02T123554-0cf2bb0d/D-035
+    # The refusal list of "Run configs" (Step 7) says the YOLOv12 scales m, l and x are not offered because their memory was never measured: true until
+    # a night measures them, and the sentence is the reason a config does not carry them. Do NOT reword it to dodge the stems; it would hide the reason.
+    "YOLOv12 scales m, l and x (memory not measured)")
 
 
 def paragraphs_outside_the_gate_blocks():
@@ -1473,7 +1477,7 @@ def test_the_detection_section_states_the_numbers_of_the_code(world):
     assert "recorded measurements of the two probes, which no test repeats" in text
     assert "person and dining table" in text
     # the departures a reader meets
-    assert "a per-variable gradient clip of 1.0 (the legacy trainer `train.yolo12.train_coco`'s clip, not a global-norm one)" in text and optim["clipnorm"] == 1.0
+    assert "a per-variable gradient clip of 1.0 (the legacy trainer `train.yolo12.train_coco`'s clip, deleted by plan 0cf2bb0d, not a global-norm one)" in text and optim["clipnorm"] == 1.0
     assert "is not comparable to this task's on a model that emits such boxes" in text
     # every source path the section names exists
     cited = sorted(set(re.findall(r"`((?:train|dl_techniques)/[A-Za-z0-9_./\-]+\.py)`", text)))

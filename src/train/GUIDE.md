@@ -83,8 +83,8 @@ Moved from `models/GUIDE.md` § 10.3 (iteration 1 of that plan).
   `--gpu` defaults to `None` everywhere. *Detected:* stubbing TensorFlow's device list. *Guard:*
   `tests/test_train/test_common_setup_gpu_respects_visible_devices.py`,
   `tests/test_train/test_an_in_process_setup_gpu_does_not_depend_on_test_order.py`,
-  `tests/test_train/test_dino/test_importing_the_trainer_leaves_tensorflow_uninitialised.py`.
-  *Example:* D-234.
+  `tests/test_train/test_api/test_no_check_before_setup_gpu_initialises_tensorflow.py` (it replaced the guard of the deleted legacy DINO
+  trainer's import, plan 0cf2bb0d). *Example:* D-234.
 - **CSV logs with phantom or missing validation columns.** Keras' `CSVLogger` pads `val_` columns
   at epoch 0, so every run without validation logged `NA` columns; fixing the header at epoch 0
   then dropped the `val_` columns when `validation_freq > 1`. *Rule:* one `EpochCSVLogger`

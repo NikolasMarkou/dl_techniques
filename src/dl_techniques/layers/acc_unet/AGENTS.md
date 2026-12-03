@@ -13,7 +13,7 @@ In this directory:
 
 Not here:
 - The full network `AccUNet` and its `create_acc_unet*` factories (`src/dl_techniques/models/vision/accunet/model.py`).
-- The trainer (`src/train/accunet/train_accunet.py`).
+- The trainer: `python -m train image_segmentation model=accunet/base` (config `src/train/configs/image_segmentation/accunet_oxford_pet.yaml`; its script was replaced by that config in plan 0cf2bb0d).
 - `ResPath` (`src/dl_techniques/layers/conv_blocks/res_path.py`); it only imports `reference_batch_norm` from here.
 - `SqueezeExcitation` (`layers/conv_blocks/squeeze_excitation.py`) and `ExactLeakyReLU` (`layers/activations/exact_activations.py`); both are used, not defined, here.
 
@@ -110,7 +110,7 @@ Internal:
 Consumers:
 - `src/dl_techniques/models/vision/accunet/model.py` imports `HANCBlock` and `MLFCLayer`.
 - `src/dl_techniques/layers/conv_blocks/res_path.py` imports `reference_batch_norm`.
-- `src/train/accunet/train_accunet.py` uses it only indirectly, through `create_acc_unet_binary` and `create_acc_unet_multiclass`.
+- The `image_segmentation` task's `accunet` family (`src/train/api/segmentation_models.py`) uses it only indirectly, through `create_acc_unet_multiclass`.
 
 External: `keras` (Keras 3; ops used are `keras.ops.shape`, `keras.ops.image.resize`, `keras.ops.concatenate`).
 

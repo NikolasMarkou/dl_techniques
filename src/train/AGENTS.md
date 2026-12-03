@@ -26,11 +26,11 @@ Six shapes. Pick the closest exemplar and copy it; do not re-derive the scaffold
 
 | Pattern | Used by | Exemplar to copy | Monitor |
 |---|---|---|---|
-| **Pattern 1: Vision classification** — `train.common.classification_data` (`load_classification_data` / `load_split_arrays`) + `create_base_argument_parser()` + the full evaluation pipeline | ConvNeXt, CapsNet, CoshNet, CliffordNet, ResNet (ImageNet only), AlexNet, PowerMLP (the loader and the evaluation pipeline, but its own parser, not `create_base_argument_parser()`; see `src/train/power_mlp/README.md`), ViT, SOM, MobileNet, RBF-ProtoNet, MothNet, VAE; KAN is synthetic tabular; DeepSORT embedding (`deepsort/`: PK identity batches over synthetic/Market1501 data, cosine-softmax or triplet loss, CMC/mAP retrieval eval; own parser since the loader has no ReID source) | `src/train/vit/train_vit.py` | `val_accuracy` |
-| **Pattern 2: Time-series / probabilistic** — synthetic generators, local argparse (the base parser's `--dataset` choices do not apply), `include_terminate_on_nan=True`, analyzer behind a `--deep-analysis` flag | N-BEATS, PRISM, TiRex, MDN | `src/train/time_series/nbeats/` | `val_loss` |
+| **Pattern 1: Vision classification** — `train.common.classification_data` (`load_classification_data` / `load_split_arrays`) + `create_base_argument_parser()` + the full evaluation pipeline | ConvNeXt, CapsNet, CoshNet, CliffordNet, ResNet (ImageNet only), AlexNet, PowerMLP (the loader and the evaluation pipeline, but its own parser, not `create_base_argument_parser()`; see `src/train/power_mlp/README.md`), ViT, SOM, MobileNet, RBF-ProtoNet, MothNet, VAE; KAN is synthetic tabular; DeepSORT embedding (`deepsort/`: PK identity batches over synthetic/Market1501 data, cosine-softmax or triplet loss, CMC/mAP retrieval eval; own parser since the loader has no ReID source) | `src/train/alexnet/train_alexnet.py` (the ViT, ResNet, ConvNeXt and CliffordNet scripts it once followed were replaced by run configs of `python -m train image_classification`, plan 0cf2bb0d) | `val_accuracy` |
+| **Pattern 2: Time-series / probabilistic** — synthetic generators, local argparse (the base parser's `--dataset` choices do not apply), `include_terminate_on_nan=True`, analyzer behind a `--deep-analysis` flag | AdaptiveEMA, DeepAR (N-BEATS, PRISM, xLSTM, ETS, TiRex, TimeStral and MDN moved to `python -m train time_series_forecasting`, plan 0cf2bb0d) | `src/train/time_series/deepar/` | `val_loss` |
 | **Pattern 3: NLP pretrain/finetune** — `train.common.nlp` for tokenization, text datasets, warmup LR, callbacks; model code stays local | BERT, FNet, tree_transformer, GPT-2, wave_field | `src/train/bert/pretrain.py`, `src/train/bert/finetune.py` | `val_loss` |
 | **Pattern 4: Denoising / detection / dense prediction** — file-based (or in-memory dense-label) datasets, domain callbacks appended to a `create_callbacks()` wrapper | BFCNN, BFUNet, ConvUNeXt denoiser (`bfunet/`), ConvUNext segmentation (`convunext/`), YOLO12-COCO, ResNet, DarkIR, LightGlue (`lightglue/`: frozen SuperPoint front end, loss through `add_loss`, README lists the run directory and the flags), SiamFC (`siamfc/`: centered COCO/synthetic pairs, radius-label logistic loss), DaSiamRPN (`dasiamrpn/`: per-anchor cls/reg losses over the reference anchor grid) | `src/train/bfunet/train_bfcnn_denoiser.py` | `val_loss` / `val_psnr` |
-| **Pattern 5: Depth estimation** — `train.common.megadepth` pipeline, depth metrics + visualization callbacks from `dl_techniques` | Depth Anything | `src/train/depth_anything/train_depth_anything.py` | `val_loss` |
+| **Pattern 5: Depth estimation** — `train.common.megadepth` pipeline, depth metrics + visualization callbacks from `dl_techniques` | Depth Anything (run config `src/train/configs/depth_estimation/depth_anything_megadepth.yaml` of `python -m train depth_estimation`; the script was deleted, plan 0cf2bb0d) | `src/train/common/depth_run.py` | `val_loss` |
 | **Pattern 6: Byte-level LM pretrain** — no tokenizer at all: `dl_techniques.datasets.byte_lm` packs raw UTF-8 into causal windows, and the auxiliary loss arrives through the model's `add_loss` rather than a custom `train_step` | H-Net | `src/train/hnet/common.py` | `val_loss` |
 | **Pattern 7: Sequence-generative with a paper's own metrics** — a GENERATOR over unlabelled sequences, so the validation signal is the objective and the run's real output is a set of paper columns rather than a single monitor. `dl_techniques.datasets` owns the data semantics, the model owns a dict output, a `keras.losses.Loss` composes the ELBO, and the trainer evaluates with domain metrics that no stock callback provides | Topographic VAE (`topographic_vae/`): transformation sequences from `datasets/vision/transform_sequences.py`, `TopographicVAELoss`, and an evaluation block carrying `log p(x)` (IWAE) + `equivariance_error` + `capcorr` — the last two kept together because the first cannot distinguish equivariance from invariance | `src/train/topographic_vae/train_topographic_vae.py` | `val_loss` |
 
@@ -58,19 +58,15 @@ trained without an epoch loop: a purpose-built parser, `refuse_existing_run` + `
 `write_summary_json`, repeats with derived seeds, median and IQR in `results_summary.json`. Its README
 lists the flags, the per-mode run directory and the measured runs.
 
-**`src/train/convunext/` (ConvUNext segmentation) is a sibling of `src/train/convnext/`, not a task switch inside it.**
-It writes the same run-directory contract (`config.json`, `run.log`, `training_log.csv`,
-`training_history.json`, `best_model.keras`, `final_model.keras`, `results_summary.json`,
-`visualizations/`, `model_analysis/`) from the shared `train.common` pieces, with segmentation's own
-orchestrator (`common.py`), figures (`segmentation_viz.py`) and `SegTrainingConfig`; its README lists
-the flags and every summary key. Run it with `python -m train.convunext.train_convunext_segmentation`.
-Its denoiser counterpart stays in `src/train/bfunet/` (`train_convunext_denoiser.py`). Notes that hold
-for both ConvUNext trainers: neither puts the Keras layer table in `run.log` (the denoiser writes it to
-`model_summary.txt`); a run whose last epoch is the best epoch scores its test data once and records it
-(`final_reused_best` at the top level of the segmentation summary, `test_eval.final_reused_best` for the
-denoiser); both write one `Visualizations: N written (...)` line to `run.log` and record `visualizations.{files, failed, seconds}` (`failed` is a list of figure names in both)
-(the segmentation block also has `skipped`, the figures deliberately not drawn); the denoiser redraws its dashboard on
-the shared cadence (every epoch up to 39 epochs), the segmentation trainer through `TrainingDashboardCallback`.
+**ConvUNext segmentation is trained through the front door, not by a script of its own.** Its two scripts and its
+orchestrator (`src/train/convunext/`) were replaced in plan 0cf2bb0d by the run config
+`src/train/configs/image_segmentation/convunext_oxford_pet.yaml`, run as
+`python -m train image_segmentation config=src/train/configs/image_segmentation/convunext_oxford_pet.yaml`; the
+directory keeps its README (the key table that replaces the old flags, what is refused and the measured history). Its
+denoiser counterpart stays in `src/train/bfunet/` (`train_convunext_denoiser.py`). Notes that hold for the denoiser: it
+writes the Keras layer table to `model_summary.txt`, records `test_eval.final_reused_best` when its last epoch is the
+best, writes one `Visualizations: N written (...)` line to `run.log` with `visualizations.{files, failed, seconds}`
+(`failed` is a list of figure names), and redraws its dashboard on the shared cadence (every epoch up to 39 epochs).
 
 `create_base_argument_parser()` supplies `--dataset`, `--image-size`, `--epochs`, `--batch-size`,
 `--learning-rate`, `--weight-decay`, `--lr-schedule`, `--patience`, `--gpu` and `--show-plots`; add
@@ -84,7 +80,7 @@ model-specific arguments on top of it.
 > **`L2(wd)` is twice the SGD weight decay `wd`.** Keras `L2(l)` adds `l * sum(w^2)` to the loss, whose gradient is
 > `2 * l * w`; the SGD weight decay of He et al. 2015 and of `torch.optim.SGD(weight_decay=wd)` adds `wd * w`. To give an SGD
 > model the paper's decay, pass `kernel_regularizer=train.common.optimizer.sgd_weight_decay_regularizer(wd)`, which is `L2(wd / 2)`:
-> `train_resnet.py`, `train_vit.py`, `train_rbf_protonet.py` and `api/recipes.py:_weight_decay_regularizer` do (D-042 and D-048 of plan
+> `train_resnet.py` and `train_vit.py` (both deleted, plan 0cf2bb0d), `train_rbf_protonet.py` and `api/recipes.py:_weight_decay_regularizer` do (D-042 and D-048 of plan
 > 98b866fb; D-042 measured a real SGD step shrinking a weight 2.0000 times as far under `L2(wd)`; `vit` and `rbf_protonet` passed
 > `L2(weight_decay)` under `--optimizer sgd` until D-048). Do not build an `L2` from a decay inline:
 > `tests/test_train/test_the_sgd_weight_decay_has_one_rule.py` fails any module under `src/train` or `src/applications` that does.
@@ -93,7 +89,7 @@ model-specific arguments on top of it.
 >
 > **A decay only AdamW would receive is refused, not dropped.** A trainer that hands `weight_decay` to the optimizer for AdamW only
 > (`if adamw: opt_config["weight_decay"] = ...`) and builds no sgd penalty trained `--optimizer sgd --weight-decay 5e-4` with no decay
-> and said nothing (`dasiamrpn`, `deepsort`, `mambalct`, `siamfc`, `yolo12/train_coco`, `yolo12/train_multitask`, `dit`, and
+> and said nothing (`dasiamrpn`, `deepsort`, `mambalct`, `siamfc`, `yolo12/train_coco` (deleted, plan 0cf2bb0d), `yolo12/train_multitask`, `dit`, and
 > `train.common.build_optimizer` for every trainer behind it; D-049, D-063 of plan 98b866fb). Such a function calls
 > `train.common.optimizer.refuse_a_dropped_weight_decay(optimizer_type, weight_decay, trainer=...)`, which raises for a positive decay
 > beside any other optimizer; `tests/test_train/test_the_sgd_weight_decay_has_one_rule.py` finds, by AST, any function with that shape
@@ -204,7 +200,8 @@ substitute, because it resolves at epoch end by matching a compiled metric objec
 ## Image classification trainers: required analysis and visualizations
 
 Every image classification trainer follows this pattern. Reference implementations:
-`src/train/convnext/common.py` (v1/v2) and `src/train/cliffordnet/train_cliffordnet.py`. Both use
+`train.api.tasks.image_classification` (the `image_classification` task of `python -m train`). It replaced the ConvNeXt and CliffordNet
+classification scripts in plan 0cf2bb0d and uses
 only shared helpers; do not write per-trainer plotting code.
 
 **1. Model analysis schedule (the standard).** The epoch analyzer (data-free weight and spectral
@@ -241,8 +238,8 @@ read `failed` in the helper's return value.
 
 **Not yet conforming.** From a grep for `write_classification_figures` and
 `TrainingDashboardCallback` (not an audit), these image classification trainers do not follow the
-pattern yet: `alexnet`, `beit/train_classification.py`, `coshnet`,
-`energy_transformer/train_classification.py`, `mobilenet`, `resnet`, `vit`,
+pattern yet: `alexnet`, `coshnet`,
+`mobilenet`, `resnet`, `vit`,
 `som_nd_soft/train_cifar.py`. `power_mlp` already writes the
 figures and gets the schedule from the defaults whenever its `epoch_analysis` option is on. Bring a trainer up to the pattern when you touch it, and delete it
 from this list in the same commit. No test enforces this list.
@@ -384,7 +381,7 @@ train, and the TEST split never selects.
   seed; `cifar10` is torchvision's `AutoAugmentPolicy.CIFAR10`: its 25 sub-policies, 10 magnitude bins
   per operation, fill 0, pinned by literals in the test) and `compose`. `build_augment(preset)` returns the loader hook (`as_hook`), `build_op` the
   bare op, `unseeded(op)` an `image -> image` map for a pipeline with no per-element seed (CLIP
-  image-text, DTD), `add_augmentation_arguments` declares `--augment`. Presets: `none`, `flip`,
+  image-text, DTD). Presets: `none`, `flip`,
   `flip_pad_crop`, `cifar_light` (vit), `cifar_autoaugment` (cliffordnet, the paper recipe, with
   `random_erasing_prob`), `photometric` (clip). A seeded hook is `(seed, image, label)`
   (`dl_techniques.datasets.vision.augment_hook.seeded`): the loader gives each element its seed from
@@ -456,14 +453,14 @@ train, and the TEST split never selects.
   the `LOSS_KNOBS` table of `api/segmentation_args.py` says which loss reads which knob (a test holds it equal to the builders); a knob the loss does not
   read is refused by key. For a loss other than `ce` `initial_loss_check` returns a null verdict and `TaskTrainer.unjudged_note`
   names the loss in the summary notes.
-  Oxford-IIIT Pet is read through `load_oxford_pet_arrays`, the one TFDS seam, byte-equal to `train.convunext.common.load_oxford_pet`,
+  Oxford-IIIT Pet is read through `load_oxford_pet_arrays`, the one TFDS seam (byte-equal to the loader of the ConvUNext trainer plan 0cf2bb0d deleted),
   at the ONE version `PET_TFDS_VERSION` (4.0.0) that the pre-claim check also looks for.
 - **The `image_segmentation` task** (D-077): `api/tasks/image_segmentation.py` supplies the hooks and nothing else, so the
   sequence is the shared one (D-070). Its config is the classification one with `SegTransformArgs`, `SegMetricArgs` and a
   segmentation `data`; a conformal level is refused. The verdict is `val_miou` (`success_metric`) against the mIoU of
   predicting the majority class of the selection split for every valid pixel (`majority_class_baseline` in the summary:
   `segmentation_run.class_pixel_counts` and `majority_class_baseline`, which reuse the one IoU implementation of
-  `train.convunext.segmentation_viz.class_scores`); the best `val_miou` must be STRICTLY above it, compared in `float32` with a band of
+  `train.common.segmentation_viz.class_scores`); the best `val_miou` must be STRICTLY above it, compared in `float32` with a band of
   `segmentation_run.TIE_ULPS` steps (`TaskTrainer.bar_is_met`, D-087: the constant majority model scores the baseline and a bare
   `>=` of `float32` against `float64` passed it in 8 of 20 cases); `metric_args.success_threshold` overrides it and keeps `>=`. The monitor defaults to
   `val_miou`, NOT to the legacy trainers' `val_loss`: the loss Keras reports is a mean over batches of per-batch valid-pixel
@@ -495,9 +492,9 @@ For text use `train.common.nlp`; for MegaDepth RGB+depth pairs `train.common.meg
 per-map normalized to `[0, 1]`); for image-file denoiser/restoration/matching data
 `train.common.datasets.collect_image_paths`. For anything else write local loading.
 
-ImageNet-1k from the extracted `train/<wnid>/` + `val/` layout: `dl_techniques.datasets.vision.imagenet2012.load_imagenet2012`, reached through `load_classification_data("imagenet", ...)` by `train_resnet`, `train_vit`, `train_cliffordnet`, `train_convnext`, `train_capsnet` and `train_alexnet` (`--imagenet-root` / `--devkit-dir`; val labels need the ILSVRC2012 devkit).
+ImageNet-1k from the extracted `train/<wnid>/` + `val/` layout: `dl_techniques.datasets.vision.imagenet2012.load_imagenet2012`, reached through `load_classification_data("imagenet", ...)` by `train_capsnet`, `train_alexnet` and the `image_classification` task (the `train_resnet`, `train_vit`, `train_cliffordnet` and `train_convnext` scripts it replaced were deleted, plan 0cf2bb0d) (`--imagenet-root` / `--devkit-dir`; val labels need the ILSVRC2012 devkit).
 
-Conformal prediction sets for a trained classifier: `train.common.conformal` (`add_conformal_arguments`, `run_conformal`, `load_conformal_model`) runs one ordered pass over a labelled calibration set, checks coverage on random 50/50 splits, fits the exported threshold on all of it, and writes `conformal.json` plus `conformal_model.keras` (outputs `(logits, probs, in_set)`) into the run directory. `run_conformal` requires `selection_overlaps_calibration`; every trainer now selects on a held-out slice of train and calibrates on the test split, so each passes `False` (the `True` record and its weaker caveat remain for a run that does select on the calibration data). `train_convnext` and `train_capsnet` run it for every dataset and it is OFF unless `--conformal-alpha [ALPHA]` is given (`add_conformal_arguments(parser, on_by_default=False)`). CapsNet emits capsule lengths in [0, 1], so it exports a wrapper that applies `ProbabilityLogits` first. The math lives in `dl_techniques/utils/conformal_classification.py`; the deterministic APS rule it reports is the one `ConformalPredictionSet` (`layers/statistics/conformal/`) runs.
+Conformal prediction sets for a trained classifier: `train.common.conformal` (`add_conformal_arguments`, `run_conformal`, `load_conformal_model`) runs one ordered pass over a labelled calibration set, checks coverage on random 50/50 splits, fits the exported threshold on all of it, and writes `conformal.json` plus `conformal_model.keras` (outputs `(logits, probs, in_set)`) into the run directory. `run_conformal` requires `selection_overlaps_calibration`; every trainer now selects on a held-out slice of train and calibrates on the test split, so each passes `False` (the `True` record and its weaker caveat remain for a run that does select on the calibration data). `train_capsnet` and the `image_classification` task (as `train_convnext` did until plan 0cf2bb0d) run it for every dataset and it is OFF unless `--conformal-alpha [ALPHA]` is given (`add_conformal_arguments(parser, on_by_default=False)`). CapsNet emits capsule lengths in [0, 1], so it exports a wrapper that applies `ProbabilityLogits` first. The math lives in `dl_techniques/utils/conformal_classification.py`; the deterministic APS rule it reports is the one `ConformalPredictionSet` (`layers/statistics/conformal/`) runs.
 
 ## Scripts that don't use `train.common` callbacks (and why)
 
@@ -544,7 +541,7 @@ per-model scripts (usage, keys, run directory, resume, `predict`, `export`, exit
 [`README.md`](README.md)). It has eleven tasks, `image_classification`, `image_segmentation`, `image_denoising`, `pretrain`,
 `time_series_forecasting`, `depth_estimation`, `language_model_pretraining`, `text_classification`, `beit_tokenizer`, `dino` and `object_detection` (`python -m train list_tasks` prints them), each
 a `TaskTrainer` subclass in `api/tasks/` (`api/trainer.py:TaskTrainer` holds the hooks and the shared sequence). The
-classification task calls the same `train.common.classification_run` helpers as `train.convnext.common` in the same order.
+classification task calls the same `train.common.classification_run` helpers as `train.convnext.common` (deleted, plan 0cf2bb0d) did, in the same order.
 
 **Adapter rules, as shipped.** Each names its code home and a test that fails when the rule is broken (`file`::`test`); a rule no test holds is not listed.
 - **Hooks, never stages.** A task is a `TaskTrainer` subclass (`api/trainer.py`) that overrides every name in `REQUIRED_HOOKS`: `tests/test_train/test_api/test_task_trainer.py`::`test_a_task_that_forgets_a_required_hook_is_refused_when_built_and_the_hook_is_named`. It overrides none of `run`, `_resolve`, `_callbacks`, `_summary_head`, `_notes`, `_refuse_before_the_claim`, pinned for six tasks only: `test_the_task_does_not_name_a_stage` in `test_pretrain_task.py`, `test_forecast_task.py`, `test_depth_task.py`, `test_language_model_pretraining_task.py`, `test_text_classification_task.py`, `test_beit_tokenizer_task.py`.
@@ -662,7 +659,7 @@ classification task calls the same `train.common.classification_run` helpers as 
   wrapper `train/common/pretrain_data.py` (`PretrainBatches`, `load_pretrain_batches`, `derive_stream_seed`, `masked_code_ids`,
   `TokenizerUsage`) and `train/common/pretrain_run.py` (the loss, `ConstantPredictor`, `constant_baseline`,
   `MIN_TOKENIZER_PERPLEXITY`, `checked_tokenizer_usage`, `epoch_zero_val_loss`) import TensorFlow, so `train.api` imports them, and
-  `train.energy_transformer.common` and `train.beit.common`, inside functions only; `train.bfunet` is never imported. The
+  inside functions only (the legacy `train.energy_transformer.common` and `train.beit.common` that used to import them were deleted by plan 0cf2bb0d); `train.bfunet` is never imported. The
   mask reaches the loss only as `sample_weight` (no custom `train_step`, the repo rule): ET `N / n_loss` on the loss patches, BEiT
   `mask * N / max(n_masked, 1)` (D-008), so `val_loss` is the mean over examples of the per-example masked-token cross-entropy.
   The bar (D-009): `success_value` is the minimum `val_loss` of the window, `success_threshold` is `min(baseline, epoch-zero
@@ -786,7 +783,7 @@ classification task calls the same `train.common.classification_run` helpers as 
   at `sys.setswitchinterval(1e-6)` and none at the default interval, so a concurrency test of that guard must set the interval and
   restore it). BEiT therefore passes an `rng=` per call to `BeitMaskingGenerator.__call__` (`None` keeps the stateful path and the
   old draw) and builds `random.Random(f"{seed}:{salt}:{index}")` per row inside `tf.numpy_function`. The legacy stateful
-  `make_masked_patch_map_fn` and `make_beit_mim_map_fn` stay, with their tests, for the two legacy trainers that call them, `train_mim` (BEiT) and `train_masked_completion` (energy transformer); the four trainers that read `load_image_streams` (those two, `train_tokenizer` and `train_dino`) are a different set.
+  `make_masked_patch_map_fn` and `make_beit_mim_map_fn` stay, with their tests, though the two legacy trainers that called them, `train_mim` (BEiT) and `train_masked_completion` (energy transformer), were deleted by plan 0cf2bb0d (the api tasks use the stateless path); the trainers that read `load_image_streams` are now `beit_tokenizer`, `pretrain` and `dino` of `python -m train`.
 - **The `time_series_forecasting` task** (plan 3a8319ef): `api/tasks/time_series_forecasting.py:TimeSeriesForecastingTrainer` supplies
   hooks and no stage, and is the second user of `fit_kwargs` and `resume_stream`. Seven families train it (`nbeats`, `prism`, `tirex`,
   `xlstm`, `ets`, `timestral`, `mdn`; `list_models task=time_series_forecasting` prints the variants); `deepar` and `adaptive_ema` are

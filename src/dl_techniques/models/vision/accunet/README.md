@@ -258,7 +258,7 @@ first call, rather than failing deeper with a concatenate mismatch.
 
 Dynamic (`None`) dimensions are accepted and unchecked. The contract still holds at run time; it
 simply cannot be verified at trace time. **Resize your inputs to a multiple of 16 before feeding
-the model** — the trainer in `src/train/accunet/` does this for you.
+the model** — the `image_segmentation` task (`python -m train image_segmentation model=accunet/base`) resizes every image to the `transform_args.image_size` you give and refuses a side that is not a multiple of 16.
 
 ### Choosing `base_filters`
 

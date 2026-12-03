@@ -1,0 +1,12 @@
+# Replaces src/train/dino/train_dino.py (as of BASE ba16da8fb of plan 0cf2bb0d), run as
+#   MPLBACKEND=Agg .venv/bin/python -m train dino config=src/train/configs/dino/dino_v1_imagenette.yaml
+# Taken from the script's own defaults: --dataset imagenette (:1070) and --variant small (:1112).
+# Every other value is the recipe's (train/api/recipes.py): batch 32 :1179, adamw lr 5e-4 :1181, weight decay 0.04 :1187, warmup 10 :1186, clip 3.0 :1188,
+# EMA warmup 1 epoch :1153, 4 local crops.
+# Differs on purpose from the script's defaults: epochs 60 (legacy 100 :1180), patience 70 (legacy 30 :1191), a 4096-wide head (legacy 65536) and a
+# 96 px crop (legacy 224); src/train/README.md, "Recipe" of the dino task ("the epochs, the patience, the crop size, the head's width and the
+# probe's sizes are the differences it lists"). NOT carried: the variants base, large and giant (no measured margin row).
+out: auto
+model: dino_v1/small
+data:
+  dataset: imagenette

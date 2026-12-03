@@ -18,13 +18,13 @@
 This is the git-tracked home for the DINO self-supervised-pretraining measurements produced by two
 planning sessions in this repository: `plan-2026-08-01T105809-dc0c402e` (which built
 `src/dl_techniques/models/vision/dino/`, `src/dl_techniques/losses/dino_loss.py` and
-`src/train/dino/`) and `plan-2026-08-01T195746-12a1f2db` (which produced the measurements below).
+`src/train/dino/`, deleted by plan 0cf2bb0d) and `plan-2026-08-01T195746-12a1f2db` (which produced the measurements below).
 
 Both of those plans' working directories live under `plans/`, and every training run they produced
 lives under `results/`. **Both directories are gitignored.** A fresh checkout of this repository
 therefore contains the code but none of the evidence for how the code's defaults were chosen. This
 file is that evidence. If a number in `src/dl_techniques/models/vision/dino/README.md`, in
-`src/train/dino/train_dino.py`'s docstring, or in `src/train/dino/knn_eval.py`'s docstring needs a
+`src/train/dino/train_dino.py`'s docstring (deleted by plan 0cf2bb0d, see git history), or in `src/train/common/knn_eval.py`'s docstring needs a
 provenance, it is here.
 
 Nothing in this file is reproducible from a checkout alone. Each figure below was measured once.
@@ -264,7 +264,7 @@ form.
 ### Both reproducibility flags are required together
 
 **Scope**: a 2-process, **CPU-only** probe. Each process built the real
-`train_dino.build_dataset` output and took the sha1 of the first 3 batches. No model was
+the legacy `train_dino.build_dataset` (deleted, plan 0cf2bb0d) output and took the sha1 of the first 3 batches. No model was
 constructed; no GPU was involved. Total cost about 6 CPU-minutes.
 
 | flags                            | run 1 sha1 | run 2 sha1 | identical?                                                        |
@@ -389,13 +389,13 @@ pre-existing `results/dino_smoke_step12/config.json` already recorded `max_steps
 earlier run needed the same workaround and nobody wrote it down.
 
 **(iv) The k-NN memory bank was not the same bank twice.**
-`train.energy_transformer.common.build_raw_image_dataset` opened the train split with
+`train.energy_transformer.common.build_raw_image_dataset` (deleted, plan 0cf2bb0d) opened the train split with
 `shuffle_files=True` and no `tfds.ReadConfig`, so the file interleave was non-deterministic across
 processes even at a fixed `--seed`. Four draws of the "same" bank were therefore four distinct
 banks, and the zero-step control read 0.2754 / 0.2900 / 0.2910 / 0.2949 (`k20`, range 0.0195) on
 the SAME untrained network. `dino_feat_mean_cos` was bit-identical at 0.2348 across all four,
 because the QUERY set comes from the unshuffled validation split — only the bank moved.
-`train_dino.build_knn_datasets` now passes `shuffle_files_seed=config.seed`; MEASURED after the
+`train_dino.build_knn_datasets` (deleted, plan 0cf2bb0d) now passes `shuffle_files_seed=config.seed`; MEASURED after the
 fix, four draws across two processes are byte-identical. That makes the instrument reproducible at
 a fixed seed. **It does NOT shrink the 0.2754-0.2949 band.** Note what that band is and is not: all
 four draws were at `--seed 42`, so 0.0195 is a WITHIN-seed spread. The genuine across-seed /
@@ -444,7 +444,7 @@ to within 1%.
 `tf.config.experimental.reset_memory_stats('GPU:0')` before, then
 `tf.config.experimental.get_memory_info('GPU:0')['peak']` after, around a SINGLE `train_on_batch`.
 One config per PROCESS: the peak is a non-resetting high-water mark, so a second config measured in
-the same process reports the maximum over both. Polling `nvidia-smi` while `train_dino.py` runs
+the same process reports the maximum over both. Polling `nvidia-smi` while the legacy `train_dino.py` (deleted, plan 0cf2bb0d) runs
 does NOT measure this — in that trainer's import order TF is initialized before
 `train.common.setup_gpu`, so `set_memory_growth` fails and TF pre-allocates ~85% of the device (~10 400 MiB polled).
 That number is TF's ARENA, not the working set. The three pre-committed
@@ -533,7 +533,7 @@ noise data are the two-seed spread and the single 0.0020 cross-process datum in 
 
 | item                                                                            | value                                                                              |
 |---------------------------------------------------------------------------------|------------------------------------------------------------------------------------|
-| plan that built `models/vision/dino/`, `losses/dino_loss.py`, `src/train/dino/` | `plan-2026-08-01T105809-dc0c402e`                                                  |
+| plan that built `models/vision/dino/`, `losses/dino_loss.py`, `src/train/dino/` (deleted, plan 0cf2bb0d) | `plan-2026-08-01T105809-dc0c402e`                                                  |
 | plan that produced every measurement in this file                               | `plan-2026-08-01T195746-12a1f2db`                                                  |
 | commit range of the measurement plan                                            | `355c70d5..3bca113d` (10 commits)                                                  |
 | plan that promoted these numbers into this git-tracked file                     | `plan-2026-08-02T132301-93deeae2`                                                  |

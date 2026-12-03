@@ -2,9 +2,9 @@
 
 Three layers, each observed where a reader of the figure would see it:
 
-* **The drawing functions** (``train.convunext.segmentation_viz``) take a colour table and a void value
+* **The drawing functions** (``train.common.segmentation_viz``) take a colour table and a void value
   as optional arguments. With neither they are the legacy 3-class functions to the pixel (the legacy
-  ``tests/test_train/test_convunext/test_segmentation_viz.py`` runs unchanged, including the
+  ``tests/test_train/test_common_segmentation_viz.py`` runs unchanged, including the
   ``too_many_names`` refusal); with ``extended_palette(C)`` they draw 150 classes, and a void pixel is
   drawn in its own named colour and counted in no row's accuracy (a hand fixture with a void quarter,
   where counting void as wrong gives another number).
@@ -28,7 +28,7 @@ import pytest
 from train.api.config import validate
 from train.api.tasks.image_segmentation import ImageSegmentationConfig, ImageSegmentationTrainer
 from train.common import segmentation_run
-from train.convunext import segmentation_viz as viz
+from train.common import segmentation_viz as viz
 
 from .test_image_segmentation_task import (
     SIZE,
@@ -226,6 +226,7 @@ def test_the_confusion_is_an_independent_count_with_void_left_out_and_its_miou_i
 # ---------------------------------------------------------------------
 
 GRID = "epoch_{:03d}_seg_grid.png"
+NOT_DRAWN_WHEN_BEST_IS_LAST = "the best epoch is the last one: both columns would be the same weights"
 
 
 def request(out, folders, kind="void", **changes):
@@ -245,10 +246,24 @@ def drawn(world, folders, tmp_path_factory):  # noqa: F811
     return out, read_json(result.summary_path)
 
 
-FINAL = ("predictions_best.png", "miou_curve.png", "per_class_scores.png", "segmentation_report.json")
+FINAL = (
+    "predictions_best.png", "miou_curve.png", "per_class_scores.png", "segmentation_report.json", "confusion_matrix.png",
+)
+BEST_VS_FINAL = "best_vs_final_predictions.png"
+WATCH = {"watch_metric": "val_miou", "watch_mode": "max"}
 
 
-def test_a_run_with_figures_writes_the_grid_per_epoch_and_the_four_final_files(drawn):
+def expected_final_files(summary, out):
+    """``FINAL`` plus the best-versus-final figure exactly when the best epoch is not the last (plan 0cf2bb0d step 5).
+
+    Read from the run's own history, so the expectation does not depend on which epoch a tiny fit happens to pick.
+    """
+    epochs = len(read_json(out / "training_history.json")["val_miou"])
+    drawn_when = summary["best_epoch"] != epochs
+    return sorted((*FINAL, BEST_VS_FINAL) if drawn_when else FINAL), drawn_when
+
+
+def test_a_run_with_figures_writes_the_grid_per_epoch_and_the_final_files(drawn):
     out, summary = drawn
     vis = out / "visualizations"
     grids = sorted(p.name for p in vis.glob("epoch_*_seg_grid.png"))
@@ -256,7 +271,10 @@ def test_a_run_with_figures_writes_the_grid_per_epoch_and_the_four_final_files(d
     for name in (*FINAL, "training_dashboard.png"):
         assert (vis / name).is_file(), name
     record = summary["visualizations"]
-    assert sorted(record["files"]) == sorted(FINAL)
+    expected, best_vs_final = expected_final_files(summary, out)
+    assert sorted(record["files"]) == expected
+    assert (vis / BEST_VS_FINAL).is_file() is best_vs_final
+    assert record["not_drawn"] == ({} if best_vs_final else {BEST_VS_FINAL: NOT_DRAWN_WHEN_BEST_IS_LAST})
     assert record["failed"] == [] and record["skipped"] is False
     assert "ece" not in record and "ece" not in summary
     assert not any("no segmentation figure" in note for note in summary["notes"])
@@ -290,6 +308,111 @@ def test_the_miou_curve_is_given_the_epoch_and_the_metric_the_run_kept(world, fo
     assert monitor == "val_miou" and best_epoch == summary["best_epoch"]
     assert val_miou == pytest.approx(json.loads(Path(result.run_dir / "training_history.json").read_text())["val_miou"])
     assert (result.run_dir / "visualizations" / "miou_curve.png").is_file()
+
+
+def test_the_confusion_figure_is_the_pooled_best_weights_confusion_of_the_report(world, folders, tmp_path, monkeypatch):  # noqa: F811
+    """``confusion_matrix.png`` is drawn from the count matrix of the report, not from labels (plan 0cf2bb0d step 5)."""
+    from train.common import classification_viz
+
+    seen = []
+    real = classification_viz.plot_confusion_counts
+
+    def spy(cm, class_names, out_path, subtitle=None):
+        seen.append((np.array(cm), list(class_names), Path(out_path).name, subtitle))
+        return real(cm, class_names, out_path, subtitle=subtitle)
+
+    monkeypatch.setattr(classification_viz, "plot_confusion_counts", spy)
+    result = ImageSegmentationTrainer(request(tmp_path / "confusion", folders, kind="clean")).run()
+    vis = result.run_dir / "visualizations"
+    (cm, names, name, subtitle), = seen
+    report = json.loads((vis / "segmentation_report.json").read_text())
+    assert name == "confusion_matrix.png" and (vis / name).stat().st_size > 2000
+    assert np.array_equal(cm, np.asarray(report["confusion"])), "the figure and the report are one matrix"
+    assert names == ["0", "1", "2"] and "best weights" in subtitle and "test" in subtitle
+    assert cm.sum() == 8 * 32 * 32, "8 test pairs of 32 x 32 pixels, no void in the clean fixture"
+
+
+class _Fit:
+    """What ``ImageSegmentationTrainer._figures`` reads of a finished fit: model, directory, history, last weights."""
+
+    def __init__(self, model, vis_dir, history, last_weights):
+        self.model, self.vis_dir = model, vis_dir
+        self.history = type("H", (), {"history": history})()
+        self.last_weights = type("L", (), {"weights": last_weights})()
+        self.epochs_run = len(history["val_miou"])
+
+
+def _stub_world(tmp_path, monkeypatch, val_miou):
+    """A one-layer segmenter (a 1 x 1 convolution 3 -> 3, so its prediction is an argmax of a matrix product).
+
+    Returns ``(data, fit, best_weights, last_weights, calls)``: the best weights send channel ``c`` to class ``c``,
+    the last ones send it to class ``(c + 1) % 3``, so the two columns of the figure differ on every pixel.
+    """
+    import tensorflow as tf
+
+    size, count = 8, 4
+    rng = np.random.default_rng(5)
+    images = rng.uniform(0.0, 1.0, (count, size, size, 3)).astype(np.float32)
+    truths = rng.integers(0, 3, (count, size, size)).astype(np.int32)
+    model = keras.Sequential([keras.layers.Input((size, size, 3)),
+                              keras.layers.Conv2D(3, 1, use_bias=False, name="head")])
+    best = [np.eye(3, dtype=np.float32).reshape(1, 1, 3, 3)]
+    last = [np.roll(np.eye(3, dtype=np.float32), 1, axis=1).reshape(1, 1, 3, 3)]
+    model.set_weights(best)
+    data = type("D", (), {})()
+    data.x_fig, data.y_fig, data.class_names, data.ignore_index, data.num_classes = images, truths, ["0", "1", "2"], None, 3
+    data.test_ds = tf.data.Dataset.from_tensor_slices((images, truths)).batch(2)
+    history = {"val_miou": val_miou, "miou": val_miou, "val_loss": [1.0] * len(val_miou)}
+    fit = _Fit(model, tmp_path / "vis", history, last)
+    fit.vis_dir.mkdir()
+    calls = []
+    real = viz.plot_best_vs_final_predictions
+
+    def spy(images, truths, best_pred, final_pred, names, out_path, **kwargs):
+        calls.append((np.array(best_pred), np.array(final_pred), kwargs))
+        return real(images, truths, best_pred, final_pred, names, out_path, **kwargs)
+
+    monkeypatch.setattr(viz, "plot_best_vs_final_predictions", spy)
+    return data, fit, best, last, calls
+
+
+def test_best_versus_final_draws_both_weights_and_leaves_the_model_holding_the_best_ones(world, folders, tmp_path, monkeypatch):  # noqa: F811
+    data, fit, best, last, calls = _stub_world(tmp_path, monkeypatch, [0.9, 0.2, 0.1])
+    trainer = ImageSegmentationTrainer(request(tmp_path / "unused", folders, kind="clean", metric_args=WATCH))
+    before = [np.array(w) for w in fit.model.get_weights()]
+    record = trainer._figures(trainer.config, data, fit)
+    after = fit.model.get_weights()
+    assert all(np.array_equal(a, b) for a, b in zip(before, after)), "the pass for the last weights is undone, bit for bit"
+    assert BEST_VS_FINAL in record["files"] and (fit.vis_dir / BEST_VS_FINAL).stat().st_size > 2000
+    assert record["failed"] == [] and record["not_drawn"] == {}
+    (best_pred, final_pred, kwargs), = calls
+    # The oracle is numpy: argmax over channels of the 1 x 1 convolution, per set of weights.
+    rows = min(6, len(data.x_fig))
+    expect_best = np.einsum("nhwc,cd->nhwd", data.x_fig[:rows], best[0][0, 0]).argmax(-1)
+    expect_final = np.einsum("nhwc,cd->nhwd", data.x_fig[:rows], last[0][0, 0]).argmax(-1)
+    assert np.array_equal(best_pred, expect_best) and np.array_equal(final_pred, expect_final)
+    assert not np.array_equal(best_pred, final_pred), "the control: the two sets of weights predict differently"
+    assert kwargs["best_label"] == "best (epoch 1)" and kwargs["final_label"] == "final (epoch 3)"
+
+
+def test_best_versus_final_is_not_drawn_when_the_best_epoch_is_the_last_and_the_record_says_why(world, folders, tmp_path, monkeypatch):  # noqa: F811
+    data, fit, _, _, calls = _stub_world(tmp_path, monkeypatch, [0.1, 0.2, 0.9])
+    trainer = ImageSegmentationTrainer(request(tmp_path / "unused", folders, kind="clean", metric_args=WATCH))
+    record = trainer._figures(trainer.config, data, fit)
+    assert calls == [] and BEST_VS_FINAL not in record["files"] and not (fit.vis_dir / BEST_VS_FINAL).exists()
+    assert record["not_drawn"] == {BEST_VS_FINAL: NOT_DRAWN_WHEN_BEST_IS_LAST}
+    assert "confusion_matrix.png" in record["files"], "the confusion does not depend on it"
+
+
+def test_a_failure_of_the_last_weights_pass_is_recorded_and_the_best_weights_are_still_restored(world, folders, tmp_path, monkeypatch):  # noqa: F811
+    data, fit, _, _, _ = _stub_world(tmp_path, monkeypatch, [0.9, 0.2, 0.1])
+    trainer = ImageSegmentationTrainer(request(tmp_path / "unused", folders, kind="clean", metric_args=WATCH))
+    before = [np.array(w) for w in fit.model.get_weights()]
+    fit.last_weights.weights = [np.zeros((2, 2), np.float32)]          # a shape the model cannot take
+    record = trainer._figures(trainer.config, data, fit)
+    assert record["failed"] == [BEST_VS_FINAL] and BEST_VS_FINAL not in record["files"]
+    assert all(np.array_equal(a, b) for a, b in zip(before, fit.model.get_weights()))
+    assert {"predictions_best.png", "confusion_matrix.png"} <= set(record["files"]), "the other figures still render"
 
 
 def test_figures_off_writes_none_and_does_not_create_the_directory(world, folders, tmp_path):  # noqa: F811

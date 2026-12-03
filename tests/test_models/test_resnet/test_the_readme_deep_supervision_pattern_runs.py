@@ -12,7 +12,7 @@ cannot run against this model, because ``ResNet`` is a **subclassed**
   ``model.input``.
 
 The list-indexed form the README now documents is the one
-``src/train/resnet/train_resnet.py`` already uses (its ``loss``/
+``src/train/resnet/train_resnet.py`` (deleted, plan 0cf2bb0d) used (its ``loss``/
 ``loss_weights``/``metrics`` construction), so this file pins the doc and the
 trainer to the same contract.
 

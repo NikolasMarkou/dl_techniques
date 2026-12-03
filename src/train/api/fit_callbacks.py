@@ -22,7 +22,8 @@ resume=None, best_weights=None)``
         (EarlyStopping, ModelCheckpoint unless ``save_best`` is false, CSV logger, TerminateOnNaN, ...;
         the first two start at ``trainer.selection_start_epoch(config)``, default 0);
         ``last_weights``; the task's ``extra_callbacks``; ``EpochLogLine``; the task's
-        ``figure_callbacks`` and the dashboard while ``analysis_args.figures``; the resume trio last
+        ``figure_callbacks``, the generic curves of every logged key (``TrainingCurvesCallback``,
+        ``curves_<group>.png``) and the dashboard while ``analysis_args.figures``; the resume trio last
         (``RestoreFitState`` on a resume only, ``FitStateSidecar``, the backup callback, and
         ``FinishKilledEpoch`` directly before EarlyStopping when ``backup_every_steps`` is set).
 
@@ -38,6 +39,44 @@ from typing import Any, Dict, List, Optional, Tuple
 from .args import AnalysisArgs, CheckpointArgs, DebugArgs, LoggerArgs, MetricArgs, OptimArgs
 from .config import StrictConfig
 from .run_dir import BACKUP_DIR, CHECKPOINTS_DIR
+
+# The curves callback writes `<prefix>loss.png`, `<prefix>other.png`, ... straight into the
+# figures' directory, so the prefix keeps them apart from every task figure and lists them in
+# `visualizations.files` beside the dashboard.
+CURVES_PREFIX = "curves_"
+
+
+def curves_callback(config: StrictConfig, vis_dir: Path, resume: Any = None) -> Any:
+    """Return the callback that draws the curves of EVERY key a task logs, ``curves_<group>.png``.
+
+    :param config: the RESOLVED config (``epochs`` sets the cadence).
+    :param vis_dir: the figures' directory; the PNGs are written straight into it.
+    :param resume: the :class:`~train.common.resume_state.ResumePoint` of a resumed run, else ``None``;
+        its rows seed the curves so a resumed run shows the whole run.
+    :return: a ``dl_techniques.callbacks.training_curves.TrainingCurvesCallback``. It reads only ``logs``
+        (it cannot move a number), and a failed draw is logged, never raised.
+    """
+    from dl_techniques.callbacks.training_curves import TrainingCurvesCallback
+    from train.common.classification_viz import DASHBOARD_TARGET_DRAWS
+
+    # DECISION plan-2026-12-02T123554-0cf2bb0d/D-019
+    # Every task gets the curves of EVERY key it logs from this one callback, not from a
+    # per-task figure: the dashboard draws a FIXED set of panels (loss, accuracy, top-k, miou,
+    # psnr, lr, gap, time), so `val_map50`, `val_mae`, the dino k-NN, abs_rel and delta would
+    # otherwise live in `training_log.csv` only. Do NOT teach the dashboard to draw any key
+    # (classification goldens and tests read it), and do NOT draw every epoch (D-027 of plan
+    # 68dcb72c: 40% of a run); the cadence is the dashboard's, with the last epoch always drawn.
+    # `include_val_only`: a key only the validation pass logs (`val_map50`) has no train twin and
+    # the callback's default grouping would skip it. Do NOT drop it: detection would lose its
+    # mAP curve with every other test still green.
+    return TrainingCurvesCallback(
+        output_dir=str(vis_dir),
+        frequency=max(1, config.epochs // DASHBOARD_TARGET_DRAWS),
+        file_prefix=CURVES_PREFIX,
+        include_val_only=True,
+        draw_at_end=True,
+        initial_rows=None if resume is None else resume.rows,
+    )
 
 
 def build_callbacks(
@@ -146,12 +185,14 @@ def build_callbacks(
     if analysis_cfg.figures:
         # The task's own per-epoch figures: after every callback that edits `logs`,
         # before the dashboard (`SegmentationGridCallback` in
-        # `train.convunext.segmentation_viz` documents the same order).
+        # `train.common.segmentation_viz` documents the same order).
         callbacks.extend(trainer.figure_callbacks(config, data, vis_dir))
+        callbacks.append(curves_callback(config, vis_dir, resume))
         # DECISION plan-2026-10-31T180033-2faf890a/D-022: the dashboard stays HERE, not
         # behind `figure_callbacks`. It reads only the keys the logs hold (`loss`,
-        # `accuracy`, `miou`, `lr`, ...) and draws a panel per key found, so a task
-        # without `accuracy` needs nothing; and it needs the baseline, the experiment
+        # `accuracy`, `miou`, `lr`, ...) and draws the fixed panel of each key it finds
+        # (a task without `accuracy` needs nothing; every other logged key is drawn by
+        # the curves callback above); and it needs the baseline, the experiment
         # name and the resumed rows, which the hook's signature does not carry. Do NOT
         # move it into the classification task: a second task would then have to
         # remember it, and its position (last, after `EpochLogLine`) would be each

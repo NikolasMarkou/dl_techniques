@@ -29,7 +29,7 @@
    "arm": "legacy",
    "batch": 16,
    "image": 128,
-   "model": "train.accunet.train_accunet, synthetic data, 3 classes, cross_entropy",
+   "model": "train.accunet.train_accunet (deleted by plan 0cf2bb0d), synthetic data, 3 classes, cross_entropy",
    "params": 13426282,
    "steps": 0,
    "completed": false,

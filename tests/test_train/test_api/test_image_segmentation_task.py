@@ -21,14 +21,15 @@ recomputed by hand rather than read back from the code under test:
   task and the reverse, a side that is not a multiple of the family's stride, a key the adapter sets,
   a conformal level, a ``watch_metric`` the task does not report.
 
-The recipes are compared with the legacy trainers' defaults, read from their config classes, and the
-two stated deviations (the monitor and AccUNet's loss) are asserted as deviations. The tests write only
-under ``tmp_path``.
+The recipes are compared with the legacy trainers' defaults, which are FROZEN in this file (the two trainers
+were deleted by plan 0cf2bb0d; see ``FROZEN_CONVUNEXT`` and ``FROZEN_ACCUNET``), and the two stated deviations
+(the monitor and AccUNet's loss) are asserted as deviations. The tests write only under ``tmp_path``.
 """
 
 import json
 import re
 from pathlib import Path
+from types import SimpleNamespace
 
 import keras
 import numpy as np
@@ -189,7 +190,7 @@ def test_the_verdict_is_val_miou_against_the_baseline(finished):
 
 
 def test_the_summary_says_what_it_trained_and_what_val_loss_is(finished):
-    model, kind, size, analysis, _, summary, _ = finished
+    model, kind, size, analysis, _, summary, history = finished
     family, variant = model.split("/")
     assert summary["task"] == "image_segmentation"
     assert (summary["model_family"], summary["variant"]) == (family, variant)
@@ -212,8 +213,14 @@ def test_the_summary_says_what_it_trained_and_what_val_loss_is(finished):
     # Step 29: the figures are drawn where the run asks for them (convunext, with a test split) and the record
     # of a run that did not is the skipped one (accunet here: its figures are off).
     if analysis:
-        assert sorted(summary["visualizations"]["files"]) == [
-            "miou_curve.png", "per_class_scores.png", "predictions_best.png", "segmentation_report.json"]
+        # ``confusion_matrix.png`` always; ``best_vs_final_predictions.png`` only when the best epoch is not the last
+        # (plan 0cf2bb0d step 5): the expectation is read from the run's own history.
+        epochs = len(history["val_miou"])
+        expected = ["confusion_matrix.png", "miou_curve.png", "per_class_scores.png", "predictions_best.png",
+                    "segmentation_report.json"]
+        if summary["best_epoch"] != epochs:
+            expected = sorted([*expected, "best_vs_final_predictions.png"])
+        assert sorted(summary["visualizations"]["files"]) == expected
         assert summary["visualizations"]["failed"] == [] and summary["visualizations"]["skipped"] is False
     else:
         assert summary["visualizations"] == {"files": [], "failed": [], "skipped": True}
@@ -504,11 +511,31 @@ def test_the_bar_is_the_explicit_threshold_else_the_baseline_and_never_a_guess(w
         ImageSegmentationTrainer(implicit).success_threshold(implicit)
 
 
-def legacy_defaults():
-    from train.accunet.train_accunet import AccUNetTrainingConfig
-    from train.convunext.common import SegTrainingConfig
+# DECISION plan-2026-12-02T123554-0cf2bb0d/D-031
+# The legacy trainers' defaults are LITERALS now, each with the line it was read from at BASE ba16da8fb of plan 0cf2bb0d (D-005, D-016;
+# `scratch_step1/frozen_legacy_table.tsv`, written by script from the constructed dataclasses). ConvUNext trainer, plan 0cf2bb0d, file
+# sha256 8ad3c19056043557bb9211163a6d4310f48834e6a4997925b6f14f7968e2600d, `SegTrainingConfig` :177-210; AccUNet trainer, plan 0cf2bb0d,
+# file sha256 77989d61266f03258c6eec590b366f44c2749bf72f5b9f1456d7f0bbe8c4e40f, `AccUNetTrainingConfig` :80-116. Both files are deleted; do NOT re-import them, restore them or "refresh" a literal from the recipe: the
+# numbers are what the recipes are held to, and a literal that follows the recipe holds nothing. Do NOT turn a literal into a read of the code under test.
+FROZEN_CONVUNEXT_LINES = {
+    "variant": ("tiny", 186), "image_size": (128, 187), "validation_split": (0.1, 190), "max_samples": (None, 191),
+    "epochs": (30, 194), "batch_size": (16, 195), "learning_rate": (1e-3, 196), "weight_decay": (1e-4, 197),
+    "warmup_epochs": (0, 198), "patience": (10, 199), "monitor": ("val_loss", 202), "seed": (42, 203),
+    "viz_freq": (1, 206), "viz_samples": (4, 207),
+}
+FROZEN_ACCUNET_LINES = {
+    "data_mode": ("synthetic", 84), "num_classes": (1, 85), "image_size": (128, 87), "base_filters": (32, 93),
+    "mlfc_iterations": (3, 94), "epochs": (30, 97), "batch_size": (16, 98), "lr": (1e-4, 99), "weight_decay": (1e-4, 100),
+    "warmup_epochs": (2.0, 101), "lr_schedule_type": ("cosine_decay", 102), "gradient_clipping": (1.0, 103),
+    "loss_name": ("combo", 104), "monitor": ("val_loss", 105), "early_stopping_patience": (15, 106),
+}
+FROZEN_CONVUNEXT = SimpleNamespace(**{name: value for name, (value, _) in FROZEN_CONVUNEXT_LINES.items()})
+FROZEN_ACCUNET = SimpleNamespace(**{name: value for name, (value, _) in FROZEN_ACCUNET_LINES.items()})
 
-    return SegTrainingConfig(), AccUNetTrainingConfig()
+
+def legacy_defaults():
+    """``(SegTrainingConfig(), AccUNetTrainingConfig())`` of the deleted trainers, as the frozen literals above (attribute access, no import)."""
+    return FROZEN_CONVUNEXT, FROZEN_ACCUNET
 
 
 def resolved_recipe(family, variant):

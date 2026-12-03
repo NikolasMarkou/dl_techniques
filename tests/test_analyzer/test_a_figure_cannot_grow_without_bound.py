@@ -4,7 +4,7 @@ Measured: a trained classifier whose confidences are all saturated near 1.0 gave
 calibration figure a 4,215 x 18,346,848 px tight bounding box, because the mean-confidence
 labels were placed at ``ylim[1] * 0.98`` in DATA coordinates and the y-range of that panel
 was about 1e-6. ``savefig(bbox_inches='tight')`` then allocated a ~37 GB Agg buffer and the
-kernel OOM-killed the trainer (``train_cliffordnet`` end-of-run analysis, about half of
+kernel OOM-killed the trainer (``train_cliffordnet`` (deleted, plan 0cf2bb0d) end-of-run analysis, about half of
 the runs of one tiny job).
 
 Two guards: the labels no longer depend on the data range, and

@@ -3,14 +3,14 @@
 Keras ``L2(l)`` adds ``l * sum(w^2)`` to the loss, whose gradient is ``2 * l * w``; the SGD weight decay of He et al. 2015 and of
 ``torch.optim.SGD(weight_decay=wd)`` adds ``wd * w`` to the gradient. ``L2(wd)`` is therefore twice the decay the number names
 (measured in D-042 of plan 98b866fb: a real SGD step shrinks a weight 2.0000 times as far). Step 10e fixed the ResNet trainer and
-the API recipes; ``train_vit`` and ``train_rbf_protonet`` kept ``L2(config.weight_decay)`` under ``--optimizer sgd`` until D-048.
+the API recipes; ``train_vit`` (deleted by plan 0cf2bb0d with its test arm) and ``train_rbf_protonet`` kept ``L2(config.weight_decay)`` under ``--optimizer sgd`` until D-048.
 
 What is pinned, each against a gradient and not against a spelling:
 
 * the shared function ``train.common.optimizer.sgd_weight_decay_regularizer``: gradient ``wd`` at ``w = 1`` and ``wd * w`` at a
   random ``w``, for three decays, and no penalty for ``None``, zero or a negative number;
 * the API rule ``recipes._weight_decay_regularizer`` hands the model that very penalty for sgd and none for adamw;
-* the real ``train_vit`` and ``train_rbf_protonet`` bodies, stopped at the model factory: under sgd the ``kernel_regularizer`` they
+* the real ``train_rbf_protonet`` body (and, before plan 0cf2bb0d deleted it, ``train_vit``), stopped at the model factory: under sgd the ``kernel_regularizer`` they
   pass has the gradient ``wd``, under adamw they pass none (the decay is the optimizer's: a penalty as well would apply it twice);
 * an AST guard over ``src/train`` and ``src/applications``: no module builds an ``L2`` from a name that mentions a decay except
   the shared function itself (the guard's own positive control is a planted source).
@@ -31,8 +31,9 @@ import tensorflow as tf
 
 import train.api.recipes as recipes
 import train.rbf_protonet.train_rbf_protonet as train_rbf_protonet
-import train.vit.train_vit as train_vit
 from train.api.args import OptimArgs
+from train.api.errors import ConfigValidationError
+from train.api.optim import check_optim_args
 from train.common.optimizer import build_optimizer, refuse_a_dropped_weight_decay, sgd_weight_decay_regularizer
 
 from tests.classification_fakes import use_tiny_raw
@@ -75,6 +76,22 @@ def test_the_api_rule_hands_the_model_the_same_penalty_for_sgd_and_none_for_adam
     assert recipes._weight_decay_regularizer(OptimArgs(optimizer="adamw", weight_decay=decay)) is None
 
 
+@pytest.mark.parametrize("decay", WEIGHT_DECAYS)
+def test_an_rmsprop_decay_is_neither_an_l2_penalty_nor_dropped_without_a_word(decay):
+    """The API gives the L2 to sgd only; an rmsprop decay would then vanish, so the optimizer layer refuses it.
+
+    The legacy ``train.common.optimizer.build_optimizer`` refused it the same way (``test_the_shared_build_optimizer_*``).
+    """
+    args = OptimArgs(
+        optimizer="rmsprop", lr=1e-3, weight_decay=decay, momentum=None, beta_1=None, beta_2=None, epsilon=None,
+        schedule="cosine_decay", warmup_epochs=0, warmup_start_lr=1e-8, min_lr_ratio=0.01, decay_over="total",
+        clipnorm=None, global_clipnorm=None,
+    )
+    assert recipes._weight_decay_regularizer(args) is None
+    with pytest.raises(ConfigValidationError, match="optim_args.weight_decay"):
+        check_optim_args(args, 10)
+
+
 class Stopped(Exception):
     """Raised by the model-factory spy: the trainer's regularizer is known, nothing needs to train."""
 
@@ -96,16 +113,11 @@ def regularizer_handed_to(monkeypatch, tmp_path, module, factory_name, build_con
     return seen["kernel_regularizer"]
 
 
-def vit_config(**settings):
-    return train_vit.TrainingConfig(dataset="cifar10", num_classes=10, model_variant="vit_pico", **settings)
-
-
 def rbf_config(**settings):
     return train_rbf_protonet.TrainingConfig(num_classes=100, **settings)
 
 
 TRAINERS = [
-    pytest.param(train_vit, "create_vit", vit_config, id="train_vit"),
     pytest.param(train_rbf_protonet, "create_rbf_protonet", rbf_config, id="train_rbf_protonet"),
 ]
 
@@ -182,8 +194,8 @@ def _shared_config(optimizer_type, decay):
 
 
 def test_the_shared_build_optimizer_refuses_what_it_would_drop_and_still_builds_adamw():
-    """Serves energy_transformer, beit, graph_energy_transformer, dino, colbert, qwen3_embeddings, bit_diffusion and mean_shift
-    (D-049); each of those trainers also refuses first, before its run directory (``test_a_refused_decay_leaves_nothing_behind``)."""
+    """Serves graph_energy_transformer, colbert, qwen3_embeddings, bit_diffusion and mean_shift (D-049; the legacy energy_transformer,
+    beit and dino trainers it served were deleted by plan 0cf2bb0d, D-040); each of those trainers also refuses first, before its run directory (``test_a_refused_decay_leaves_nothing_behind``)."""
     with pytest.raises(ValueError, match="train.common.build_optimizer"):
         build_optimizer(_shared_config("sgd", 1e-4), steps_per_epoch=10)
     adamw = build_optimizer(_shared_config("adamw", 0.03), steps_per_epoch=10)
@@ -215,16 +227,6 @@ def _run_siamfc_family(name, data_factory):
         monkeypatch.setattr(module, data_factory, _reached(data_factory))
         module.main(["--optimizer", "sgd", "--weight-decay", "5e-4", "--output-dir", str(out), "--experiment-name", "refused"])
     return run
-
-
-def _run_yolo12_coco(monkeypatch, out):
-    """``--save-dir`` is the root under which ``main`` makes ``yolov12_<scale>_coco_pretrain_<timestamp>``."""
-    module = _trainer(monkeypatch, "train.yolo12.train_coco")
-    for name in ("COCODatasetBuilder", "create_coco_model_and_loss"):
-        monkeypatch.setattr(module, name, _reached(name))
-    monkeypatch.setattr(module, "check_dependencies", lambda: True)
-    monkeypatch.setattr(sys, "argv", ["train_coco", "--optimizer", "sgd", "--weight-decay", "5e-4", "--save-dir", str(out)])
-    module.main()
 
 
 def _run_yolo12_multitask(monkeypatch, out):
@@ -266,29 +268,15 @@ _SGD_TYPE_OUTPUT_DIR = ("--optimizer-type", "sgd", "--weight-decay", "5e-4", "--
 _SGD_TYPE_OUTPUT_ROOT = ("--optimizer-type", "sgd", "--weight-decay", "5e-4", "--output-root")
 
 
-def _a_tokenizer_checkpoint(out):
-    """beit MIM's config refuses a missing ``--tokenizer-checkpoint``; an empty file beside the output root passes that check
-    (``load_frozen_tokenizer``, which would read it, is a spy)."""
-    path = out.parent / "tokenizer.keras"
-    path.touch()
-    return "--tokenizer-checkpoint", str(path)
-
+#: (The five BEiT and Energy Transformer trainers and ``train.dino.train_dino`` that were rows here are deleted by plan 0cf2bb0d, D-040: the api's
+#: ``train.api.optim`` refuses the same request before the claim, ``test_optim_mapping.py``. Likewise ``train.yolo12.train_coco``, deleted by plan 0cf2bb0d step 11 (D-049): the detection task refuses the same request, ``test_detection_families.py::test_an_sgd_weight_decay_is_refused_by_the_resolver_too_because_no_regularizer_is_built``.)
 #: Every trainer behind the shared ``train.common.optimizer.build_optimizer``, and dit (its own ``build_dit_optimizer``):
 #: both builders refuse, but only after the run directory or the data exist, so each trainer refuses first (step 13.9.2).
 #: mean_shift is the one other caller of the shared builder and is not here: its ``Recipe.for_epochs`` is the only recipe
 #: any entry builds, always adamw (pinned by ``tests/test_train/test_mean_shift/test_cells.py``), and no flag changes it.
 _SHARED_BUILDER_TRAINERS = [
-    ("train.beit.train_classification", _SGD_OUTPUT_DIR, ("build_datasets", "create_beit_classifier")),
-    ("train.beit.train_mim", _SGD_OUTPUT_DIR, ("load_frozen_tokenizer", "build_datasets", "create_beit_mim"),
-     _a_tokenizer_checkpoint),
-    ("train.beit.train_tokenizer", _SGD_OUTPUT_DIR, ("build_datasets", "build_tokenizer")),
-    ("train.energy_transformer.train_classification", _SGD_OUTPUT_DIR,
-     ("build_datasets", "create_energy_transformer_classifier")),
-    ("train.energy_transformer.train_masked_completion", _SGD_OUTPUT_DIR,
-     ("build_datasets", "create_energy_transformer_mim")),
     ("train.graph_energy_transformer.train_anomaly", _SGD_OUTPUT_DIR, ("build_datasets", "create_graph_anomaly_detector")),
     ("train.graph_energy_transformer.train_classification", _SGD_OUTPUT_DIR, ("build_datasets", "create_graph_classifier")),
-    ("train.dino.train_dino", _SGD_OUTPUT_DIR, ("build_dataset", "build_model_and_loss")),
     ("train.bit_diffusion.train_bit_diffusion", _SGD_TYPE_OUTPUT_DIR, ("build_sde", "create_model", "create_datasets")),
     ("train.dit.train_dit", _SGD_TYPE_OUTPUT_DIR, ("create_model", "create_datasets")),
     ("train.language.colbert.train_colbert_v1", _SGD_TYPE_OUTPUT_ROOT, ("build_datasets", "build_model")),
@@ -307,7 +295,6 @@ _SHARED_BUILDER_TRAINERS = [
     pytest.param(_run_siamfc_family("train.dasiamrpn.train_dasiamrpn", "create_pair_dataset"), id="dasiamrpn"),
     pytest.param(_run_siamfc_family("train.deepsort.train_deepsort", "load_split_arrays"), id="deepsort"),
     pytest.param(_run_siamfc_family("train.mambalct.train_mambalct", "create_clip_dataset"), id="mambalct"),
-    pytest.param(_run_yolo12_coco, id="yolo12_train_coco"),
     pytest.param(_run_yolo12_multitask, id="yolo12_train_multitask"),
     pytest.param(_run_som_cifar, id="som_nd_soft_train_cifar"),
 ])

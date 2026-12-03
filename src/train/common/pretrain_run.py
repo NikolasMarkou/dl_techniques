@@ -61,11 +61,31 @@ Interface contract
     :return: the ``val_<key>`` of the UNTRAINED model on the select stream, which the fresh run's epoch-zero
         evaluation wrote there (``initial.metrics.<key>``); a resume reads the same number.
     :raises ValueError: if the sidecar has no such value (a missing file, or a run that never evaluated epoch zero).
+
+``load_frozen_tokenizer(path, expected_grid, image_shape, custom_objects=None)``
+    :param path: a ``.keras`` file saved from a ``VQVAERotationTrick`` (stage 0 of BEiT). :param expected_grid: the ``(gh, gw)`` code
+        grid the encoder's patch grid requires. :param image_shape: the ``(H, W, C)`` the run feeds; the grid is proved by a forward
+        pass at it. :param custom_objects: forwarded to ``keras.models.load_model``.
+    :return: a callable ``(B, H, W, C) -> (B, gh, gw)`` int32 code ids, with the frozen model as ``.model`` and the grid as ``.grid_size``.
+    :raises FileNotFoundError: for a missing path. :raises ValueError: for a path that is not ``.keras``, a malformed ``expected_grid``
+        or ``image_shape``, a tokenizer built at another input shape, or a code grid other than ``expected_grid``. :raises TypeError:
+        for a loaded object that is not a ``VQVAERotationTrick``. Moved here from ``train.beit.common`` (plan 0cf2bb0d, Step 2); that
+        module was deleted in Step 10.
+
+``EnergyTraceCallback(probe_inputs, csv_path, backbone_attr="backbone", skip_header_if_file_exists=False)``
+    A Keras callback: once per epoch it rebuilds the backbone with ``return_energy=True``, re-syncs its weights from the live model, calls
+    it on ``probe_inputs`` out of graph and appends one row ``epoch, step_0 ... step_T`` (the mean energy per step) to ``csv_path``.
+    :raises AttributeError: when ``self.model`` has no ``backbone_attr``. A resumed run passes ``skip_header_if_file_exists=True`` so the
+    file keeps its one header. Moved here from ``train.energy_transformer.common``; that module was deleted in plan 0cf2bb0d Step 10.
 """
 
+import csv
 import math
+import os
+import random
 from dataclasses import dataclass
-from typing import Any, Optional, Tuple
+from pathlib import Path
+from typing import Any, Callable, Dict, Optional, Sequence, Tuple
 
 import keras
 import numpy as np
@@ -73,6 +93,7 @@ import tensorflow as tf
 
 from train.common.pretrain_data import BEIT_MIM, ET_MASKED, METHODS, TokenizerUsage, masked_code_ids, tokenizer_usage
 from train.common.resume_state import read_fit_state
+from dl_techniques.utils.logger import logger
 
 #: The floor of an in-sample probability before its log, so a code the select split never
 #: masks cannot give ``-inf`` logits. A masked target always has a positive in-sample count, so
@@ -219,3 +240,271 @@ def epoch_zero_val_loss(sidecar_path: Any, key: str = "loss") -> float:
             "success bar cannot be cut (a run writes it before its first epoch)"
         )
     return float(loss)
+
+
+# ---------------------------------------------------------------------
+# frozen discrete visual tokenizer (stage 0 -> stage 1); moved here from ``train.beit.common`` (deleted, plan 0cf2bb0d)
+# ---------------------------------------------------------------------
+
+def load_frozen_tokenizer(
+        path: str,
+        expected_grid: Sequence[int],
+        image_shape: Sequence[int],
+        custom_objects: Optional[dict] = None,
+) -> Callable[[Any], Any]:
+    """Load a stage-0 VQ-VAE tokenizer, freeze it, and verify its code grid.
+
+    The returned callable maps a BATCHED image tensor ``(B, H, W, C)`` to integer code
+    ids ``(B, gh, gw)`` via :meth:`VQVAERotationTrick.encode_to_indices`. The BEiT MIM
+    map function wants an UNBATCHED image, so wrap it at the call site::
+
+        tokenizer_fn = load_frozen_tokenizer(path, (14, 14), (224, 224, 3))
+        map_fn = make_beit_mim_map_fn(
+            tokenizer_fn=lambda img: tokenizer_fn(img[None])[0],
+            grid_size=(14, 14),
+        )
+
+    Every failure here is a LOUD raise, never a warning. A tokenizer whose code grid does
+    not line up with the encoder's patch grid produces a finite, plausible, completely
+    wrong MIM loss: every target would be read from the wrong spatial position with no
+    error anywhere in the pipeline.
+
+    The grid is verified by an ACTUAL forward pass at the caller's ``image_shape``, not
+    derived from ``expected_grid`` and the tokenizer's own ``downsample_factor``. Deriving
+    it would make the check self-referential — it would agree with the implementation by
+    construction and could never fail.
+
+    Args:
+        path: Path to a ``.keras`` file saved from a :class:`VQVAERotationTrick`.
+        expected_grid: The ``(gh, gw)`` code grid the caller requires — i.e. the BEiT
+            encoder's patch grid ``(H // patch_h, W // patch_w)``.
+        image_shape: The ``(H, W, C)`` image shape the trainer will actually feed. The
+            probe runs at this shape; a tokenizer that only produces ``expected_grid`` at
+            some OTHER resolution is rejected.
+        custom_objects: Forwarded to ``keras.models.load_model``.
+
+    Returns:
+        A callable ``(B, H, W, C) -> (B, gh, gw)`` int code ids. The frozen model itself
+        is attached as the ``.model`` attribute of the returned callable, so a caller (or
+        a test) can inspect ``fn.model.trainable`` without reaching into a closure.
+
+    Raises:
+        FileNotFoundError: If ``path`` does not exist.
+        ValueError: If ``path`` is not a ``.keras`` file, or ``expected_grid`` /
+            ``image_shape`` are malformed, or the tokenizer's code grid at
+            ``image_shape`` differs from ``expected_grid``.
+        TypeError: If the loaded object is not a :class:`VQVAERotationTrick`.
+    """
+    # DECISION plan-2026-12-02T123554-0cf2bb0d/D-017
+    # Imported HERE, not at module level: ``depth_run``, the dino and the detection tasks import this module and need no
+    # VQ-VAE. Do NOT hoist it "to match the other imports"; it must still run BEFORE ``keras.models.load_model`` below, which
+    # needs the class registered to rebuild the checkpoint.
+    from dl_techniques.models.vision.vq_vae_rotation.model import VQVAERotationTrick
+
+    if not os.path.exists(path):
+        raise FileNotFoundError(f"Tokenizer checkpoint not found: {path}")
+    if not str(path).endswith(".keras"):
+        raise ValueError(
+            f"load_frozen_tokenizer only supports .keras files; got {path!r}. "
+            "Re-save the stage-0 tokenizer via model.save('path.keras')."
+        )
+
+    expected_grid = tuple(int(v) for v in expected_grid)
+    if len(expected_grid) != 2 or expected_grid[0] <= 0 or expected_grid[1] <= 0:
+        raise ValueError(
+            f"expected_grid must be a positive 2-sequence (gh, gw), got {expected_grid}"
+        )
+    image_shape = tuple(int(v) for v in image_shape)
+    if len(image_shape) != 3 or any(v <= 0 for v in image_shape):
+        raise ValueError(
+            f"image_shape must be a positive 3-sequence (H, W, C), got {image_shape}"
+        )
+
+    tokenizer = keras.models.load_model(path, custom_objects=custom_objects)
+
+    # A plain `.keras` load happily returns whatever was saved. A Sequential, a
+    # classifier, or a plain VQ-VAE with a different API would fail LATER, inside the
+    # tf.data graph, with an AttributeError nobody can trace back to here.
+    if not isinstance(tokenizer, VQVAERotationTrick):
+        raise TypeError(
+            f"{path!r} holds a {type(tokenizer).__name__}, not a VQVAERotationTrick. "
+            "The BEiT MIM target is the code id of a vector-quantized tokenizer; only a "
+            "VQVAERotationTrick checkpoint (stage 0, `python -m train beit_tokenizer`) is accepted."
+        )
+
+    tokenizer.trainable = False
+
+    # The probe both VERIFIES the grid and builds the model eagerly, which matters: the
+    # returned callable runs inside a tf.data graph, and a lazily-built sub-layer would
+    # create its variables there.
+    probe = np.zeros((1,) + image_shape, dtype="float32")
+    try:
+        code_ids = tokenizer.encode_to_indices(probe)
+    except ValueError as exc:
+        # MEASURED: an auto-built VQVAERotationTrick pins its encoder's `InputSpec` to
+        # the `input_shape` it was constructed with, so a different resolution does not
+        # merely produce a different grid -- it REFUSES the call with `Input 0 of layer
+        # "vqvae_rotation_encoder" is incompatible ...`, a message naming neither this
+        # checkpoint nor what to do about it.
+        raise ValueError(
+            f"Tokenizer {path!r} cannot encode an image of shape {image_shape}: {exc}. "
+            "The stage-0 tokenizer was auto-built at a FIXED input shape; retrain it at "
+            "the trainer's image size, or run the trainer at the tokenizer's."
+        ) from exc
+    actual_grid = tuple(int(v) for v in keras.ops.shape(code_ids)[1:])
+
+    if actual_grid != expected_grid:
+        raise ValueError(
+            f"Tokenizer code-grid mismatch: {path!r} produces a {actual_grid} code grid "
+            f"at image_shape={image_shape} (downsample_factor="
+            f"{tokenizer.downsample_factor}), but the BEiT encoder's patch grid is "
+            f"{expected_grid}. Training would read every MIM target from the wrong "
+            "spatial position and still produce a finite, plausible loss. Retrain the "
+            "tokenizer at a downsample_factor that lands on the patch grid, or change "
+            "the encoder's patch_size / image_size to match."
+        )
+
+    logger.info(
+        f"frozen tokenizer: {path} -> grid {actual_grid} at image_shape={image_shape}, "
+        f"codebook={tokenizer.num_embeddings}, embedding_dim={tokenizer.embedding_dim}, "
+        f"downsample_factor={tokenizer.downsample_factor}, "
+        f"trainable={tokenizer.trainable}"
+    )
+
+    def tokenize(images: Any) -> Any:
+        """Map a BATCHED image tensor to ``(B, gh, gw)`` int code ids."""
+        return tf.cast(tokenizer.encode_to_indices(images), tf.int32)
+
+    # Exposed so callers/tests can assert on the frozen model without a closure hack.
+    tokenize.model = tokenizer  # type: ignore[attr-defined]
+    tokenize.grid_size = actual_grid  # type: ignore[attr-defined]
+    return tokenize
+
+
+# ---------------------------------------------------------------------
+# energy trace probe; moved here from ``train.energy_transformer.common`` (deleted, plan 0cf2bb0d)
+# ---------------------------------------------------------------------
+
+class EnergyTraceCallback(keras.callbacks.Callback):
+    """Log the ET block's energy descent trace, OUT OF GRAPH, once per epoch.
+
+    Invariant I5 (H4): the ``(B, T+1)`` energy trace is float32 by design and must NEVER be
+    consumed by a graph layer -- under ``mixed_float16`` a default-policy head would autocast
+    an O(-1e5) trace down to fp16 and overflow it to inf/nan. The models therefore refuse a
+    ``return_energy=True`` backbone outright (D-010), and the trace is read HERE instead: a
+    separate PROBE backbone is rebuilt from the live backbone's config with
+    ``return_energy=True``, its weights are re-synced from the live model, and it is called on
+    one fixed validation batch. The training graph is untouched (``return_energy=True`` costs
+    ~1.28x on the graph path; this costs one forward pass per epoch).
+
+    **The weight re-sync is load-bearing and happens EVERY epoch.** A probe whose weights are
+    not re-synced logs a stale, plausible, WRONG trace -- a silent lie that looks exactly like
+    a real one. The guard is that the epoch-2 trace must DIFFER from the epoch-1 trace.
+
+    Args:
+        probe_inputs: One fixed batch of model inputs -- ``(image, input_mask)`` for the MIM
+            model, ``image`` for the classifier. Held for the whole run so the traces are
+            comparable across epochs.
+        csv_path: Where to write the per-epoch trace.
+        backbone_attr: Attribute on ``self.model`` holding the live backbone.
+        skip_header_if_file_exists: ``False`` (the default, both legacy trainers) writes the header on
+            this callback's first epoch, whatever the file holds. ``True`` (a resumed run, whose new
+            process holds a new callback on the file the earlier process wrote) writes no header when
+            the file already holds something, so the file keeps its one header; an empty or missing
+            file still gets one.
+        as_figure: ``False`` (the default; the legacy trainers and the pretrain task) lets an error of the probe
+            propagate and leaves Python's ``random`` state wherever the probe moved it. ``True`` (the classification
+            task's figure) logs an error as a warning and never raises into the fit, and puts Python's ``random``
+            state back after every epoch's probe.
+    """
+
+    def __init__(
+            self,
+            probe_inputs: Any,
+            csv_path: str,
+            backbone_attr: str = "backbone",
+            skip_header_if_file_exists: bool = False,
+            as_figure: bool = False,
+    ) -> None:
+        super().__init__()
+        self.as_figure = bool(as_figure)
+        self.probe_inputs = probe_inputs
+        self.csv_path = str(csv_path)
+        self.backbone_attr = backbone_attr
+        self.skip_header_if_file_exists = bool(skip_header_if_file_exists)
+        self._header_written = False
+
+    def _build_probe(self, live_backbone: keras.Model) -> keras.Model:
+        """Rebuild the backbone from its config with the energy readout enabled."""
+        config = dict(live_backbone.get_config())
+        config["return_energy"] = True
+        probe = live_backbone.__class__.from_config(config)
+        probe.build((None,) + tuple(live_backbone.input_shape_config))
+        return probe
+
+    def on_epoch_end(self, epoch: int, logs: Optional[Dict[str, Any]] = None) -> None:
+        if not self.as_figure:
+            self._write_trace(epoch)
+            return
+        # DECISION plan-2026-12-02T123554-0cf2bb0d/D-021
+        # As a FIGURE the probe must not move the run it draws. `_build_probe` makes fresh layers, and every initializer
+        # with no seed draws one from Python's global `random` (measured: the state differs after one build), so the
+        # state is put back after each probe. Do NOT reuse one probe across epochs to avoid the draw: the per-epoch
+        # rebuild plus the weight re-sync is what keeps the trace honest (see the class docstring). An error is a
+        # logged warning here, never a raise into `fit`.
+        python_state = random.getstate()
+        try:
+            self._write_trace(epoch)
+        except Exception as exc:  # noqa: BLE001 - a figure must not fail the run
+            logger.warning(f"energy trace (epoch {epoch}) failed: {type(exc).__name__}: {exc}")
+        finally:
+            random.setstate(python_state)
+
+    def _write_trace(self, epoch: int) -> None:
+        """Probe the live backbone on the fixed batch and append the epoch's row; see the class docstring."""
+        live_backbone = getattr(self.model, self.backbone_attr, None)
+        if live_backbone is None:
+            raise AttributeError(
+                f"EnergyTraceCallback: model {type(self.model).__name__} has no "
+                f"'{self.backbone_attr}' attribute; cannot build the energy probe."
+            )
+
+        probe = self._build_probe(live_backbone)
+        # Re-synced EVERY epoch. Skipping this is the stale-probe failure mode.
+        probe.set_weights(live_backbone.get_weights())
+
+        _, energies = probe(self.probe_inputs, training=False)
+        # Out of graph, immediately: numpy from here on. Nothing downstream ever sees a tensor.
+        trace = np.asarray(keras.ops.convert_to_numpy(energies))
+        # The trace's OWN dtype (float32 by the block's design, even under mixed_float16) --
+        # logged before any cast, so the log cannot manufacture a dtype the tensor never had.
+        trace_dtype = trace.dtype
+        per_step = trace.astype(np.float64).mean(axis=0)  # (T+1,)
+
+        Path(self.csv_path).parent.mkdir(parents=True, exist_ok=True)
+        # DECISION plan-2026-11-12T015747-46e5318f/D-010
+        # The header of a RESUMED run is already in the file the earlier process wrote. Do NOT dedupe
+        # by reading the file back after the fact, and do NOT make the skip the default: the legacy
+        # trainers start a fresh run directory and rely on the header being written. Decide here,
+        # before the append opens the file, and only on a non-empty file (a kill between the create
+        # and the first write leaves an empty one, which still needs its header).
+        if self.skip_header_if_file_exists and not self._header_written:
+            csv_file = Path(self.csv_path)
+            if csv_file.exists() and csv_file.stat().st_size > 0:
+                self._header_written = True
+        with open(self.csv_path, "a", newline="") as handle:
+            writer = csv.writer(handle)
+            if not self._header_written:
+                writer.writerow(["epoch"] + [f"step_{i}" for i in range(per_step.shape[0])])
+                self._header_written = True
+            writer.writerow([epoch] + [f"{v:.6f}" for v in per_step.tolist()])
+
+        finite = bool(np.all(np.isfinite(per_step)))
+        max_rise = float(np.max(np.diff(per_step))) if per_step.shape[0] > 1 else 0.0
+        logger.info(
+            f"energy trace (epoch {epoch}, dtype={trace_dtype}): "
+            f"E_0={per_step[0]:.4f} -> E_T={per_step[-1]:.4f} "
+            f"(delta={per_step[-1] - per_step[0]:+.4f}, finite={finite}, max_rise={max_rise:+.3e})"
+        )
+        if not finite:
+            logger.warning("energy trace contains non-finite values -- the descent has diverged")

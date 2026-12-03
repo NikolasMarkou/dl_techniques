@@ -26,7 +26,7 @@ from __future__ import annotations
 
 import gc
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Set
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 
 import keras
 
@@ -39,12 +39,24 @@ from dl_techniques.utils.matplotlib_backend import import_pyplot
 
 # ------------------------------------------------------------------------------
 
-def _group_metrics(keys: List[str]) -> Dict[str, List[str]]:
+def _group_metrics(keys: List[str], include_val_only: bool = False) -> Dict[str, List[str]]:
     """Bucket metric keys into semantic groups based on name prefixes.
 
     Keys with a ``val_`` twin are detected automatically and plotted together.
+
+    :param keys: every key the history holds, train and ``val_``.
+    :param include_val_only: when true, a ``val_X`` key whose train twin ``X`` is not in ``keys`` (a metric
+        only the validation pass computes, such as ``val_map50``) is bucketed under the name ``X``, so its
+        curve is drawn. False (the default) leaves such a key undrawn: the grouping every existing caller
+        reads is unchanged.
+    :return: the non-empty groups, each a list of the TRAIN-side names (``X``); the plot adds ``val_X``.
     """
     train_keys = [k for k in keys if not k.startswith("val_") and k != "epoch"]
+    if include_val_only:
+        present = set(train_keys)
+        train_keys += sorted(
+            {k[4:] for k in keys if k.startswith("val_") and k != "val_epoch"} - present
+        )
     groups: Dict[str, List[str]] = {
         "loss": [],
         "classification": [],
@@ -90,6 +102,15 @@ class TrainingCurvesCallback(keras.callbacks.Callback):
     :param frequency: Save every N epochs.  Defaults to 1.  Must be >= 1.
     :param file_prefix: PNG filename prefix (useful when running multiple
         concurrent callbacks).  Defaults to empty string.
+    :param include_val_only: Also draw a ``val_X`` key that has no train twin ``X`` (``val_map50``, a metric
+        computed only on the validation pass), grouped by the name ``X``.  Defaults to ``False``, which
+        keeps the grouping of :func:`_group_metrics` exactly as it was.
+    :param draw_at_end: Also draw once in ``on_train_end`` when the last completed epoch is not the one
+        the PNGs on disk show (an early stop, or a run whose length is off the cadence), so the files always
+        show the final state.  Defaults to ``False`` (draw on the cadence only, as before).
+    :param initial_rows: ``(epoch_index, logs)`` pairs of the epochs a resumed run already finished (zero-based
+        epoch, as ``train.common.resume_state.ResumePoint.rows``).  The curves start from them instead of from
+        nothing.  Defaults to ``None`` (a fresh run).
 
     Emits one PNG per non-empty metric group:
       - ``loss.png`` — total & un-grouped losses
@@ -107,6 +128,9 @@ class TrainingCurvesCallback(keras.callbacks.Callback):
         output_dir: str,
         frequency: int = 1,
         file_prefix: str = "",
+        include_val_only: bool = False,
+        draw_at_end: bool = False,
+        initial_rows: Optional[Sequence[Tuple[int, Mapping[str, float]]]] = None,
     ) -> None:
         super().__init__()
         if frequency < 1:
@@ -115,6 +139,10 @@ class TrainingCurvesCallback(keras.callbacks.Callback):
         self.output_dir.mkdir(parents=True, exist_ok=True)
         self.frequency = int(frequency)
         self.file_prefix = file_prefix
+        self.include_val_only = bool(include_val_only)
+        self.draw_at_end = bool(draw_at_end)
+        self._drawn_epochs = 0
+        self._initial_rows = tuple((int(e), dict(r)) for e, r in (initial_rows or ()))
         # Accumulated per-epoch history.  Keras doesn't hand us the full
         # history via logs; we build it up ourselves.
         self._history: List[Dict[str, float]] = []
@@ -129,9 +157,10 @@ class TrainingCurvesCallback(keras.callbacks.Callback):
         # DECISION plan-2026-11-11T131349-13b28b37/D-021: reset per run. Do not
         # keep appending across fits: a second run then plots at epochs
         # [1, 2, 1, 2] as one curve. Pinned by test_state_resets_between_fits.py.
-        self._history = []
-        self._epochs = []
+        self._history = [dict(row) for _, row in self._initial_rows]
+        self._epochs = [epoch + 1 for epoch, _ in self._initial_rows]
         self._skipped_keys = set()
+        self._drawn_epochs = 0
 
     def on_epoch_end(
         self, epoch: int, logs: Optional[Dict[str, Any]] = None
@@ -157,8 +186,18 @@ class TrainingCurvesCallback(keras.callbacks.Callback):
 
         if (epoch + 1) % self.frequency != 0:
             return
+        self._draw()
+
+    def on_train_end(self, logs: Optional[Dict[str, Any]] = None) -> None:
+        """Draw the final state when asked to and the last epoch is not already on disk."""
+        if self.draw_at_end and len(self._history) != self._drawn_epochs:
+            self._draw()
+
+    def _draw(self) -> None:
+        """Write the PNGs from the history so far; a failure is logged, never raised."""
         try:
             self._save_groups()
+            self._drawn_epochs = len(self._history)
         except Exception as e:
             # Never crash training because of a visualization failure.
             logger.warning(f"TrainingCurvesCallback plot failed: {e}")
@@ -169,7 +208,7 @@ class TrainingCurvesCallback(keras.callbacks.Callback):
         plt = import_pyplot()
         # All keys ever seen (train and val) across history.
         all_keys = sorted({k for row in self._history for k in row.keys()})
-        groups = _group_metrics(all_keys)
+        groups = _group_metrics(all_keys, self.include_val_only)
 
         for group_name, columns in groups.items():
             self._plot_group(plt, group_name, columns)
@@ -200,10 +239,13 @@ class TrainingCurvesCallback(keras.callbacks.Callback):
                 ) else ([], [])
 
                 color = f"C{idx}"
+                # A one-point series (the first epoch) is a line of no length: give it a marker.
                 if tx:
-                    ax.plot(tx, ty, "-", color=color, label="train", linewidth=1.8)
+                    ax.plot(tx, ty, "-", color=color, label="train", linewidth=1.8,
+                            marker="o" if len(tx) == 1 else None)
                 if vx:
-                    ax.plot(vx, vy, "--", color=color, label="val", linewidth=1.8, alpha=0.85)
+                    ax.plot(vx, vy, "--", color=color, label="val", linewidth=1.8, alpha=0.85,
+                            marker="o" if len(vx) == 1 else None)
 
                 ax.set_xlabel("epoch")
                 ax.set_ylabel(col)

@@ -859,7 +859,11 @@ RUN_DIRS = {"checkpoints", "model_analysis", "tensorboard", "visualizations"}
 NESTED = {
     "checkpoints": {"backup", "fit_state.json"},
     "model_analysis": {"analysis_results.json", "spectral_funnel_diagram.png", "spectral_summary.png", "weight_learning_journey.png"},
-    "visualizations": {"et_mim": {"energy_trace.csv", "training_dashboard.png"}, "beit_mim": {"training_dashboard.png"}},
+    # The generic curves of the logged keys (plan 0cf2bb0d step 4): the loss, and the learning rate under ``other``.
+    "visualizations": {
+        "et_mim": {"energy_trace.csv", "training_dashboard.png", "curves_loss.png", "curves_other.png"},
+        "beit_mim": {"training_dashboard.png", "curves_loss.png", "curves_other.png"},
+    },
 }
 
 

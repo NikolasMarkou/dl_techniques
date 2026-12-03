@@ -3,7 +3,7 @@
 A DINO run reads four kinds of stream. The student and the teacher train on the multi-crop element ``(views, label)`` of
 :func:`dl_techniques.datasets.vision.multi_crop.make_stateless_multi_crop_map_fn`; the selection and test splits are plain ``(image, label)``
 batches (the probe scores the representation of a plain image, not of an augmented view); and the probe's memory bank and queries are
-``.take(n).cache()`` of the plain fit rows and of the selection rows. ``train.dino.train_dino.build_dataset`` and ``build_knn_datasets`` do this
+``.take(n).cache()`` of the plain fit rows and of the selection rows. the legacy ``train.dino.train_dino.build_dataset`` and ``build_knn_datasets`` (deleted, plan 0cf2bb0d) did this
 from the legacy 39-field ``TrainingConfig`` and seed the split, the shuffle and the crops from ONE seed, so they cannot give a resumed run a
 stream of its own. This module calls the same two primitives (``load_image_streams`` and the stateless multi-crop map) and adds what a
 resume needs: a batches object whose :meth:`DinoBatches.with_stream` moves the shuffle and the crops and nothing else. One difference from the legacy

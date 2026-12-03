@@ -3,7 +3,7 @@
 Pattern-5-shaped trainer (`src/train/AGENTS.md`) for
 `dl_techniques.models.vision.omnipoint.OmniPoint` on the combined KITTI-depth + MegaDepth
 pipeline built in Step 8 (`train.omnipoint.data.CombinedOmniPointDataset`). Structurally closest
-to `src/train/depth_anything/train_depth_anything.py` (dataclass config, `create_base_argument_
+to the legacy `src/train/depth_anything/train_depth_anything.py` (deleted, plan 0cf2bb0d; dataclass config, `create_base_argument_
 parser()` + model-specific flags on top, `create_callbacks()`, `save_config_json`), but with one
 load-bearing difference documented below (D-020): OmniPoint's model output is a 5-tuple over
 several heads, and Keras 3.8's `model.compile(loss=<single callable>)` broadcasts one loss
@@ -410,7 +410,7 @@ def _discover_and_split_pairs(
 ]:
     """Discover KITTI + MegaDepth pairs and split each source independently by `train_split`.
 
-    Mirrors `train_depth_anything.py`'s own explicit-slicing convention (discover once,
+    Mirrors the deleted `train_depth_anything.py`'s (plan 0cf2bb0d) explicit-slicing convention (discover once,
     slice by a fixed fraction) rather than a shuffled/streaming split. Each of the two
     sources is split independently (not the pooled list) so both sources contribute to
     both the train and validation sets regardless of their very different sizes (92,554

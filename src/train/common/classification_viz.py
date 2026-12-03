@@ -19,6 +19,11 @@ Contents:
   level, and its grid lines cut through the cell annotations.
 - :func:`plot_per_class_metrics`, :func:`plot_calibration`,
   :func:`plot_confident_errors` - post-training evaluation figures.
+- :func:`soft_figure_callbacks` - the call of a task's per-family figure builder that costs the figure and not the
+  run when it raises (``train.api`` holds no broad handler, so the handler lives here).
+- :class:`EpochFigureCallback` - one figure per call of a caller's ``draw`` on the dashboard's cadence (epoch 1, every
+  ``max(1, epochs // 20)``-th, the last), a draw that raises costs that figure and not the run. The forecasting and the
+  detection tasks draw their per-epoch figure through it.
 
 The ``plot_*`` functions raise on bad input (the caller decides whether a missing
 figure is fatal); the dashboard callback never raises, so a plotting bug cannot
@@ -1267,3 +1272,94 @@ def plot_confident_errors(
         return _save_and_close(fig, out_path)
     finally:
         plt.close(fig)
+
+
+# ---------------------------------------------------------------------
+# The per-family figures of a task: a builder call that cannot fail the run
+# ---------------------------------------------------------------------
+
+def soft_figure_callbacks(label: str, build: Callable[..., List[Any]], *arguments: Any) -> List[Any]:
+    """Return ``build(*arguments)``, or ``[]`` after one logged warning when it raises.
+
+    Interface contract. ``build`` is a row of a task's ``FAMILY_FIGURES`` table (``(config, data_or_batch, vis_dir) ->
+    [callbacks]``) and ``arguments`` are passed to it unchanged; ``label`` names the figures in the warning (the model,
+    ``family/variant``). The result is a new list. Failure mode: an ``Exception`` of ``build`` is logged and swallowed
+    (a figure costs itself, never the run); anything that is not an ``Exception`` propagates.
+
+    :param label: what the warning calls the figures, e.g. ``"energy_transformer/et_tiny"``.
+    :param build: the family's builder.
+    :param arguments: its positional arguments.
+    :return: the callbacks, or ``[]``.
+    """
+    # DECISION plan-2026-12-02T123554-0cf2bb0d/D-021
+    # The handler is HERE and not in the task modules: `test_the_api_source_rules` forbids a broad handler anywhere
+    # under `train/api/`. Do NOT move it back into a task's `figure_callbacks`, and do NOT narrow it to the errors seen
+    # so far: a builder reads data and builds callbacks, and what it raises is not a list the author can know.
+    try:
+        return list(build(*arguments))
+    except Exception as exc:  # noqa: BLE001 - a figure must not fail the run
+        logger.warning(f"The figures of {label} were not set up: {type(exc).__name__}: {exc}")
+        return []
+
+
+# ---------------------------------------------------------------------
+# A per-epoch figure of a task: the cadence and the fail-soft draw, once
+# ---------------------------------------------------------------------
+
+
+class EpochFigureCallback(keras.callbacks.Callback):
+    """Call ``draw`` after epoch 1, every ``max(1, planned_epochs // 20)``-th epoch and once more at the end; a draw that raises is logged.
+
+    Interface contract. ``draw(model, completed, logs) -> file name`` writes one figure and returns the name of the file it wrote;
+    ``completed`` is the number of finished epochs (1 for the first), ``logs`` a copy of the last epoch's logs (the end-of-run draw gets the
+    last epoch's, so ``val_`` keys are there when the callback sits after the callbacks that edit them). ``draw`` must not change the model, any
+    weight or any random state a fit reads: it runs ``model(x, training=False)`` on a fixed batch it holds, never ``fit`` or ``predict`` and
+    never a draw from a Keras ``SeedGenerator`` or Python's or numpy's global generator. Failure mode: any ``Exception`` of ``draw`` is logged
+    as a warning and kept in ``failed`` (``"epoch N": "Type: message"``); the run goes on. ``written`` lists the names returned, in order.
+
+    Place it AFTER the callbacks that edit ``logs`` and BEFORE the dashboard (the order ``build_callbacks`` gives a task's figures). The cadence
+    is the dashboard's, so a figure costs about as many draws as the dashboard does (:data:`DASHBOARD_TARGET_DRAWS`).
+
+    :param draw: the caller's drawing function.
+    :param label: what the warning calls the figure.
+    """
+
+    def __init__(self, draw: Callable[[Any, int, Dict[str, Any]], str], label: str) -> None:
+        super().__init__()
+        self._draw_one = draw
+        self.label = label
+        self.written: List[str] = []
+        self.failed: Dict[str, str] = {}
+        self._completed = 0
+        self._drawn_at = 0
+        self._logs: Dict[str, Any] = {}
+
+    def _interval(self) -> int:
+        planned = (self.params or {}).get("epochs")
+        try:
+            return max(1, int(planned) // DASHBOARD_TARGET_DRAWS)
+        except (TypeError, ValueError):
+            return 1
+
+    def _draw(self, completed: int) -> None:
+        # DECISION plan-2026-12-02T123554-0cf2bb0d/D-023
+        # The handler is HERE and broad on purpose: `draw` builds a figure from a model call and a plotting library, and what they raise is not a
+        # list the author can know. Do NOT narrow it to the errors seen so far and do NOT let one through "so a bug shows": a figure is a
+        # by-product, and a run that dies at epoch 80 of 100 for a plotting error loses what the figure was drawn to show.
+        try:
+            self.written.append(self._draw_one(self.model, completed, self._logs))
+            self.failed.pop(f"epoch {completed}", None)
+        except Exception as exc:  # noqa: BLE001 - a figure must not fail the run
+            logger.warning(f"The {self.label} figure of epoch {completed} failed: {type(exc).__name__}: {exc}")
+            self.failed[f"epoch {completed}"] = f"{type(exc).__name__}: {exc}"
+        self._drawn_at = completed
+
+    def on_epoch_end(self, epoch: int, logs: Optional[Dict[str, Any]] = None) -> None:
+        self._completed = epoch + 1
+        self._logs = dict(logs or {})
+        if self._completed == 1 or self._completed % self._interval() == 0:
+            self._draw(self._completed)
+
+    def on_train_end(self, logs: Optional[Dict[str, Any]] = None) -> None:
+        if self._completed and self._drawn_at != self._completed:
+            self._draw(self._completed)

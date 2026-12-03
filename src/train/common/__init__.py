@@ -157,8 +157,7 @@ from train.common.token_superposition import (
 
 # Explicit re-export surface. This package is a HUB: every name above is
 # imported solely to be re-exported, so `__all__` is what marks them as used
-# (pyflakes has no `noqa`), and it is the same idiom `train/beit/common.py` and
-# `train/graph_energy_transformer/common.py` already use for their re-exports.
+# (pyflakes has no `noqa`), and it is the same idiom `train/graph_energy_transformer/common.py` (and the deleted `train/beit/common.py`, plan 0cf2bb0d) used for re-exports.
 # A name added to an import above but NOT added here now shows up as a pyflakes
 # 'imported but unused' warning -- that is the intended enforcement, not noise.
 __all__ = [

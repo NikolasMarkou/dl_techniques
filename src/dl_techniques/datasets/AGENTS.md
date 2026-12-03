@@ -81,8 +81,8 @@ Data loading, generation, and preprocessing utilities for various domains.
     `FileNotFoundError` when the devkit is absent; train never needs it. The
     file list is cached under `<root>/.index/`. Finite dataset, no `repeat()`.
     `augment_color` adds brightness/contrast/saturation/hue on [0, 1] pixels.
-    Used through `train.common.imagenet` and `train.common.classification_data` by `train_resnet`,
-    `train_vit`, `train_cliffordnet`, `train_convnext`, `train_capsnet` and `train_alexnet`.
+    Used through `train.common.imagenet` and `train.common.classification_data` by `train_capsnet` and `train_alexnet`, and by the
+    `image_classification` task of `python -m train` (which replaced the `train_resnet`, `train_vit`, `train_cliffordnet` and `train_convnext` scripts in plan 0cf2bb0d).
     Tested by `tests/test_datasets/test_imagenet2012.py`. TensorFlow and
     SciPy at module scope.
   - `tracking.py` — Siamese-tracker pair pipeline over COCO boxes

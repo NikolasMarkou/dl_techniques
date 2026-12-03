@@ -10,11 +10,13 @@ Five things are pinned.
 * ``RECIPES``: the RESOLVED recipe of each of the twelve (family, dataset) pairs, every number the
   README's table lists (epochs, batch, the optimizer's 14 fields, augment, erasing, patience, watch
   metric, loader, model keywords), as literals. A change of one value is a changed test.
-* Where a legacy trainer exists, the recipe EQUALS the legacy trainer's own default, read from the
-  legacy module (``TrainingConfig`` of ``train_vit`` / ``train_resnet`` / ``convnext.common``), not
-  retyped here. The Imagenette pairs of vit, resnet and convnext have NO legacy source; a test pins
-  that fact (convnext refuses Imagenette) so that a legacy trainer that starts to support one turns
-  it red and the table's justification is reopened.
+* Where a legacy trainer existed, the recipe EQUALS the legacy trainer's own default. The five classifiers plan 0cf2bb0d deleted
+  (the ViT, ResNet and ConvNeXt trainers in step 9; the BEiT and Energy Transformer classification trainers in step 10) are FROZEN LITERALS with the line each was read from at BASE
+  ``ba16da8fb`` and the file's sha256 (``FROZEN_VIT_LINES`` and its siblings, D-036; ``FROZEN_BEIT_CLASSIFICATION_LINES`` and
+  ``FROZEN_ET_CLASSIFICATION_LINES``, D-040). The Imagenette pairs
+  of vit, resnet and convnext have NO legacy source; the convnext arm pins that fact (the deleted
+  trainer refused Imagenette) so that a recipe change that contradicts the table's justification turns it
+  red and the justification is reopened.
 * The notice: no pair warns, and a dataset with no entry still does (the control). The ``beit`` and
   ``energy_transformer`` rows (plan 5c6cc105 Step 5) log one info line naming what their recipe carries
   unmeasured, without the clauses a typed value made untrue (D-044).
@@ -27,7 +29,6 @@ Everything runs on the CPU and writes nothing.
 """
 
 import dataclasses
-import importlib
 
 import numpy as np
 import pytest
@@ -50,8 +51,8 @@ VARIANT = {
     "vit": "vit_pico", "resnet": "resnet18", "convnext_v1": "tiny", "convnext_v2": "atto",
     "cliffordnet": "nano", "cliffordnet_hier": "hier_345", "beit": "beit_tiny", "energy_transformer": "et_tiny",
 }
-#: The two classifiers whose trunk a pretrain row trains, and their legacy classification trainers.
-LEGACY = {"beit": "train.beit.train_classification", "energy_transformer": "train.energy_transformer.train_classification"}
+#: The two classifiers whose trunk a pretrain row trains: each had a legacy classification trainer (deleted by plan 0cf2bb0d, defaults frozen below).
+LEGACY = ("beit", "energy_transformer")
 
 ADAMW_FIELDS = dict(
     optimizer="adamw", momentum=None, beta_1=None, beta_2=None, epsilon=None, schedule="cosine_decay",
@@ -91,7 +92,7 @@ CLIFFORD_OPTIM = dict(
 
 #: (family, dataset) -> the resolved recipe. The sources are in the README's table and in D-035.
 RECIPES = {
-    # vit/imagenet: train_vit.py TrainingConfig (epochs 50, batch 128, 3e-4, wd 0.05, warmup 5, clip 1.0, patience 15).
+    # vit/imagenet: the deleted (plan 0cf2bb0d) train_vit.py TrainingConfig, FROZEN_VIT_LINES (epochs 50, batch 128, 3e-4, wd 0.05, warmup 5, clip 1.0, patience 15).
     ("vit", "imagenet"): row(
         epochs=50, batch_size=128, patience=15, watch="val_accuracy",
         optim={**VIT_OPTIM, "warmup_epochs": 5}, model_args=VIT_MODEL),
@@ -100,7 +101,7 @@ RECIPES = {
     ("vit", "imagenette"): row(
         epochs=200, batch_size=128, patience=15, watch="val_accuracy",
         optim={**VIT_OPTIM, "warmup_epochs": 20}, model_args=VIT_MODEL),
-    # resnet/imagenet: train_resnet.py TrainingConfig; the loader's colour jitter is the legacy augmentation.
+    # resnet/imagenet: the deleted (plan 0cf2bb0d) train_resnet.py TrainingConfig, FROZEN_RESNET_LINES; the loader's colour jitter is the legacy augmentation.
     ("resnet", "imagenet"): row(
         epochs=100, batch_size=256, patience=15, watch="val_loss",
         optim={**RESNET_OPTIM, "warmup_epochs": 5}, loader={"imagenet_augment_color": True},
@@ -111,7 +112,7 @@ RECIPES = {
         epochs=200, batch_size=128, patience=15, watch="val_loss",
         optim={**RESNET_OPTIM, "lr": 0.05, "warmup_epochs": 10},
         model_args={"stem_type": "imagenet"}, l2=RESNET_L2),
-    # convnext_v1 and v2 /imagenet: convnext/common.py (100, 64, 1e-3, 1e-4, 0, patience 50, strides 4, 0.1, 0.0).
+    # convnext_v1 and v2 /imagenet: the deleted (plan 0cf2bb0d) convnext/common.py, FROZEN_CONVNEXT_COMMON_LINES (100, 64, 1e-3, 1e-4, 0, patience 50, strides 4, 0.1, 0.0).
     ("convnext_v1", "imagenet"): row(
         epochs=100, batch_size=64, patience=50, watch="val_loss", optim=CONVNEXT_OPTIM, model_args=CONVNEXT_MODEL),
     ("convnext_v2", "imagenet"): row(
@@ -121,7 +122,7 @@ RECIPES = {
         epochs=100, batch_size=64, patience=50, watch="val_loss", optim=CONVNEXT_OPTIM, model_args=CONVNEXT_MODEL),
     ("convnext_v2", "imagenette"): row(
         epochs=100, batch_size=64, patience=50, watch="val_loss", optim=CONVNEXT_OPTIM, model_args=CONVNEXT_MODEL),
-    # cliffordnet and hier /imagenet and /imagenette: train_cliffordnet.py (200, 1e-3, wd 0.1, patience 30, augment none)
+    # cliffordnet and hier /imagenet and /imagenette: the deleted train_cliffordnet.py (plan 0cf2bb0d) (200, 1e-3, wd 0.1, patience 30, augment none)
     # with the BATCH from the step 17 memory measurement at 224 px (memory_fit_evidence.json): the legacy 128 asks
     # 147.6 GiB of an isotropic nano, so cliffordnet takes 8 and cliffordnet_hier 16. The learning rate is NOT scaled:
     # the legacy trainer has no batch rule (lr 1e-3 at batch 128 in the paper recipe and at batch 32 in its README).
@@ -232,7 +233,7 @@ def test_the_control_a_pair_whose_entry_is_deleted_warns_again(builtin, family, 
 @pytest.mark.parametrize("dataset, side", [("cifar10", 32), ("imagenette", IMAGE_SIZE)])
 @pytest.mark.parametrize("family", sorted(LEGACY))
 def test_the_mim_classifier_notice_names_each_unmeasured_number(builtin, family, dataset, side, tmp_path):
-    legacy = legacy_defaults(LEGACY[family])
+    legacy = legacy_defaults(family)
     (level, text), = trainer(tmp_path).recipe_notices(DataFacts(dataset=dataset, num_classes=10, image_size=side), family)
     assert level == "info" and text.startswith(f"{family}: ")
     assert f"lr {legacy['learning_rate']:g}" in text and f"batch of {legacy['batch_size']}" in text and "not scaled" in text
@@ -248,7 +249,7 @@ def test_the_mim_classifier_notice_names_each_unmeasured_number(builtin, family,
 def test_the_mim_classifier_notice_drops_each_clause_the_request_overrode(builtin, family, tmp_path):
     """plan 5c6cc105 D-044 (review R3): a typed batch and lr take the lr clause (and, at 224 px, the batch clause); typed
     epochs and augmentation take theirs; the recipe's optimizer stays named as the recipe's."""
-    legacy = legacy_defaults(LEGACY[family])
+    legacy = legacy_defaults(family)
 
     def notice(dataset, side, **typed):
         config = validate(ImageClassificationConfig, {"out": str(tmp_path / "run"), "model": f"{family}/{VARIANT[family]}",
@@ -333,14 +334,76 @@ def test_the_resnet_recipe_hands_the_model_the_penalty_of_its_weight_decay_and_b
 # ---------------------------------------------------------------------
 
 
-def legacy_defaults(module, name="TrainingConfig"):
-    """The default of every field of a legacy ``TrainingConfig`` dataclass, read from the module."""
-    cls = getattr(importlib.import_module(module), name)
-    return {field.name: field.default for field in dataclasses.fields(cls)}
+def legacy_defaults(family):
+    """``{field: default}`` of the deleted ``TrainingConfig`` of the ``beit`` or ``energy_transformer`` classification trainer, from the frozen
+    literals below (no import of a legacy module: both files are deleted)."""
+    return frozen({"beit": FROZEN_BEIT_CLASSIFICATION_LINES, "energy_transformer": FROZEN_ET_CLASSIFICATION_LINES}[family])
+
+
+# DECISION plan-2026-12-02T123554-0cf2bb0d/D-036
+# The three deleted classification trainers' defaults are LITERALS, each with the line it was read from at BASE ba16da8fb of plan 0cf2bb0d
+# (D-005; `scratch_step9/frozen9.tsv`, written by script from the constructed dataclasses, and `freeze9.py`). File sha256 of
+# src/train/vit/train_vit.py (plan 0cf2bb0d) ddbc4f57c2fa568b299588da3f02e72336c9fbeee72578bc13c4abc0555a0bc3 (`TrainingConfig` :68-98),
+# src/train/resnet/train_resnet.py (plan 0cf2bb0d) 5daea79133bc01867d15466d25599d8265d127372f7c18ab4447abc47a5da655 (`TrainingConfig` :62-88),
+# src/train/convnext/common.py (plan 0cf2bb0d) be0a931a949546c01f77fc9ef00e97b74626b12101d40cc542c1e1d5333084f9 (`TrainingConfig` :241-273, constants
+# :140-160). The files are deleted; do NOT re-import them, restore them or "refresh" a literal from the recipe: the numbers are what the
+# recipes are held to, and a literal that follows the recipe holds nothing. Do NOT turn a literal into a read of the code under test.
+FROZEN_VIT_LINES = {
+    "batch_size": (128, 68), "patch_size": (4, 79), "dropout_rate": (0.1, 80), "attention_dropout_rate": (0.1, 81),
+    "epochs": (50, 84), "learning_rate": (3e-4, 85), "optimizer_type": ("adamw", 86), "lr_schedule_type": ("cosine_decay", 87),
+    "warmup_epochs": (5, 88), "weight_decay": (0.05, 89), "gradient_clipping": (1.0, 90), "early_stopping_patience": (15, 98),
+}
+#: The ImageNet branch of ``main()`` (`train_vit.py` :426-428, plan 0cf2bb0d): patch 16 where the dataclass default (:79) is the CIFAR 4.
+FROZEN_VIT_IMAGENET_PATCH_SIZE = (16, 428)
+FROZEN_RESNET_LINES = {
+    "batch_size": (256, 62), "epochs": (100, 75), "learning_rate": (0.1, 76), "optimizer_type": ("sgd", 77),
+    "lr_schedule_type": ("cosine_decay", 78), "warmup_epochs": (5, 79), "weight_decay": (1e-4, 80), "momentum": (0.9, 81),
+    "early_stopping_patience": (15, 88),
+}
+FROZEN_CONVNEXT_COMMON_LINES = {
+    "epochs": (100, 266), "batch_size": (64, 267), "learning_rate": (1e-3, 268), "weight_decay": (1e-4, 269),
+    "label_smoothing": (0.0, 270), "warmup_epochs": (0, 272), "patience": (50, 273),
+}
+#: ``common.py`` :155 and :160 (the ImageNet row of each table), :140 (``UNSUPPORTED_DATASETS``) and :146 (``DATASETS``, derived from
+#: the supported datasets: the loader's minus ``UNSUPPORTED_DATASETS``).
+FROZEN_CONVNEXT_IMAGENET_STRIDES = (4, 155)
+FROZEN_CONVNEXT_IMAGENET_REGULARIZATION = ({"drop_path_rate": 0.1, "dropout_rate": 0.0}, 160)
+FROZEN_CONVNEXT_UNSUPPORTED_DATASETS = (("imagenette",), 140)
+FROZEN_CONVNEXT_DATASETS = (("mnist", "cifar10", "cifar100", "imagenet"), 146)
+
+
+# DECISION plan-2026-12-02T123554-0cf2bb0d/D-040
+# The BEiT and Energy Transformer classification trainers' defaults are LITERALS too, each with the line it was read from at BASE ba16da8fb of
+# plan 0cf2bb0d (D-005; `scratch_step10/frozen10.tsv`, written by `freeze10.py` from the constructed dataclasses). File sha256 of
+# src/train/beit/train_classification.py (plan 0cf2bb0d) aef9efa9634752d6633574d1d4bf2d80f7a36eb8d4292e3982df50dc8805d8e2 (`TrainingConfig` :80-132),
+# src/train/energy_transformer/train_classification.py (plan 0cf2bb0d) fd2cad4d180158b1411b9876254638fbb3cf2509508c4128975350811bde8b30
+# (`TrainingConfig` :73-131). Both files are deleted; do NOT re-import them, restore them or "refresh" a literal from the recipe: a literal that
+# follows the recipe holds nothing. Do NOT turn a literal into a read of the code under test.
+FROZEN_BEIT_CLASSIFICATION_LINES = {
+    "dataset": ("imagenette", 91), "image_size": (224, 92), "patch_size": (16, 93), "batch_size": (32, 94), "augment_data": (True, 95),
+    "validation_split": (None, 98), "max_samples": (None, 99), "variant": ("base", 102), "drop_path_rate": (0.1, 103), "dropout_rate": (0.0, 104),
+    "num_classes": (None, 105), "pretrained_encoder": (None, 109), "epochs": (100, 112), "learning_rate": (0.0005, 113),
+    "optimizer_type": ("adamw", 114), "lr_schedule_type": ("cosine_decay", 115), "warmup_epochs": (5, 116), "weight_decay": (0.05, 117),
+    "gradient_clipping": (1.0, 118), "early_stopping_patience": (15, 121), "max_steps": (None, 124), "output_dir": ("results", 127),
+    "experiment_name": (None, 128), "seed": (42, 131), "gpu": (None, 132),
+}
+FROZEN_ET_CLASSIFICATION_LINES = {
+    "dataset": ("imagenette", 87), "image_size": (224, 88), "patch_size": (16, 89), "batch_size": (32, 90), "augment_data": (True, 91),
+    "validation_split": (None, 94), "max_samples": (None, 95), "variant": ("tiny", 98), "num_steps": (12, 99), "dropout_rate": (0.0, 100),
+    "num_classes": (None, 101), "pretrained_encoder": (None, 105), "epochs": (100, 108), "learning_rate": (0.0005, 109),
+    "optimizer_type": ("adamw", 110), "lr_schedule_type": ("cosine_decay", 111), "warmup_epochs": (2, 112), "weight_decay": (0.05, 113),
+    "gradient_clipping": (1.0, 117), "early_stopping_patience": (15, 120), "max_steps": (None, 123), "output_dir": ("results", 126),
+    "experiment_name": (None, 127), "seed": (42, 130), "gpu": (None, 131),
+}
+
+
+def frozen(table):
+    """``{field: value}`` of a ``{field: (value, line)}`` literal table."""
+    return {name: value for name, (value, _) in table.items()}
 
 
 def test_vit_on_imagenet_is_the_legacy_trainers_default(builtin):
-    legacy = legacy_defaults("train.vit.train_vit")
+    legacy = frozen(FROZEN_VIT_LINES)
     context, optim, _, kwargs = resolve(builtin, "vit", "imagenet")
     assert (context.defaults["epochs"], context.defaults["batch_size"]) == (legacy["epochs"], legacy["batch_size"])
     assert (optim.lr, optim.weight_decay, optim.warmup_epochs, optim.global_clipnorm) == (
@@ -349,19 +412,22 @@ def test_vit_on_imagenet_is_the_legacy_trainers_default(builtin):
     assert context.defaults["checkpoint_args"]["early_stopping_patience"] == legacy["early_stopping_patience"]
     assert (kwargs["dropout_rate"], kwargs["attention_dropout_rate"]) == (
         legacy["dropout_rate"], legacy["attention_dropout_rate"])
-    assert kwargs["patch_size"] == 16 and legacy["patch_size"] == 4  # the ImageNet branch of main(), :426-428
-    # Its loss is a plain sparse cross-entropy; the `label_smoothing` field, which only refused a nonzero value, is gone.
+    # the ImageNet branch of main(), :426-428; the dataclass default is the CIFAR 4
+    assert kwargs["patch_size"] == FROZEN_VIT_IMAGENET_PATCH_SIZE[0] and legacy["patch_size"] == 4
+    # Its loss is a plain sparse cross-entropy; the legacy `label_smoothing` field, which only refused a nonzero value, was gone
+    # (the deleted `TrainingConfig` had none: no row of `FROZEN_VIT_LINES`).
     assert "label_smoothing" not in legacy
 
 
 def test_resnet_on_imagenet_is_the_legacy_trainers_default(builtin):
-    legacy = legacy_defaults("train.resnet.train_resnet")
+    legacy = frozen(FROZEN_RESNET_LINES)
     context, optim, _, kwargs = resolve(builtin, "resnet", "imagenet")
     assert (context.defaults["epochs"], context.defaults["batch_size"]) == (legacy["epochs"], legacy["batch_size"])
     assert (optim.optimizer, optim.lr, optim.weight_decay, optim.warmup_epochs, optim.momentum) == (
         legacy["optimizer_type"], legacy["learning_rate"], legacy["weight_decay"], legacy["warmup_epochs"],
         legacy["momentum"])
-    assert context.defaults["checkpoint_args"]["early_stopping_patience"] == legacy["early_stopping_patience"]
+    assert (optim.schedule, context.defaults["checkpoint_args"]["early_stopping_patience"]) == (
+        legacy["lr_schedule_type"], legacy["early_stopping_patience"])
     # Neither arm clips (the paper and torchvision's reference do not) and neither has a smoothing field: the legacy 0.1
     # never reached the loss (README, D-003) and the field is gone (D-042). The recipe carries no clip.
     assert optim.clipnorm is None and optim.global_clipnorm is None
@@ -373,7 +439,7 @@ def test_resnet_on_imagenet_is_the_legacy_trainers_default(builtin):
 @pytest.mark.parametrize("family", sorted(LEGACY))
 def test_beit_and_et_on_imagenette_take_the_legacy_trainers_optimizer_and_model_keys(builtin, family):
     """Imagenette at 224 px and patch 16 is the legacy trainers' default; epochs and batch are vit's, on purpose."""
-    legacy = legacy_defaults(LEGACY[family])
+    legacy = legacy_defaults(family)
     context, optim, _, kwargs = resolve(builtin, family, "imagenette")
     assert (legacy["dataset"], legacy["image_size"]) == ("imagenette", IMAGE_SIZE)
     assert (optim.optimizer, optim.schedule) == (legacy["optimizer_type"], legacy["lr_schedule_type"])
@@ -390,18 +456,17 @@ def test_beit_and_et_on_imagenette_take_the_legacy_trainers_optimizer_and_model_
 
 @pytest.mark.parametrize("family", ["convnext_v1", "convnext_v2"])
 def test_convnext_on_imagenet_is_the_legacy_trainers_default_and_imagenette_is_not_legacy(builtin, family):
-    common = importlib.import_module("train.convnext.common")
-    legacy = legacy_defaults("train.convnext.common")
+    legacy = frozen(FROZEN_CONVNEXT_COMMON_LINES)
     context, optim, _, kwargs = resolve(builtin, family, "imagenet")
     assert (context.defaults["epochs"], context.defaults["batch_size"]) == (legacy["epochs"], legacy["batch_size"])
     assert (optim.lr, optim.weight_decay, optim.warmup_epochs) == (
         legacy["learning_rate"], legacy["weight_decay"], legacy["warmup_epochs"])
     assert context.defaults["checkpoint_args"]["early_stopping_patience"] == legacy["patience"]
-    assert kwargs["strides"] == common.DEFAULT_STRIDES["imagenet"]
-    assert {key: kwargs[key] for key in ("drop_path_rate", "dropout_rate")} == common.REGULARIZATION_DEFAULTS["imagenet"]
+    assert kwargs["strides"] == FROZEN_CONVNEXT_IMAGENET_STRIDES[0]
+    assert {key: kwargs[key] for key in ("drop_path_rate", "dropout_rate")} == FROZEN_CONVNEXT_IMAGENET_REGULARIZATION[0]
     assert legacy["label_smoothing"] == 0.0
     # The fact the Imagenette row's "no legacy source" rests on.
-    assert "imagenette" in common.UNSUPPORTED_DATASETS and "imagenette" not in common.DATASETS
+    assert "imagenette" in FROZEN_CONVNEXT_UNSUPPORTED_DATASETS[0] and "imagenette" not in FROZEN_CONVNEXT_DATASETS[0]
 
 
 # ---------------------------------------------------------------------

@@ -1,10 +1,10 @@
 """Seeded, size-agnostic image augmentation shared by every vision trainer.
 
-One home for what trainers used to hand-roll (``train_cliffordnet``'s AutoAugment and random
-erasing, ``train_vit``'s brightness/contrast, the flips of alexnet, clip, the SOM and the CLIP
+One home for what trainers used to hand-roll (``train_cliffordnet`` (plan 0cf2bb0d)'s AutoAugment and random
+erasing, ``train_vit``'s brightness/contrast; both trainers deleted by plan 0cf2bb0d, the flips of alexnet, clip, the SOM and the CLIP
 image-text path). Every operation:
 
-* sees a ``[0, 1]`` float ``(H, W, C)`` image, BEFORE normalization (the ``train_vit``
+* sees a ``[0, 1]`` float ``(H, W, C)`` image, BEFORE normalization (the ``train_vit`` (deleted, plan 0cf2bb0d)
   D-006/D-007 rule: no ``clip_by_value`` on normalized data, none here either);
 * takes an ``int32`` seed pair first, ``op(seed, image) -> image``, and draws all its
   randomness from it (``tf.random.stateless_*``, or ``np.random.default_rng(seed)`` inside
@@ -13,12 +13,12 @@ image-text path). Every operation:
 
 :func:`as_hook` turns an operation into the loader's ``augment=`` hook
 (:mod:`dl_techniques.datasets.vision.augment_hook`), :func:`build_augment` builds a named preset
-(:data:`PRESETS`) and :func:`add_augmentation_arguments` declares ``--augment``. Outside a
+(:data:`PRESETS`). The ``--augment`` argparse flag that ``add_augmentation_arguments`` declared went with the legacy
+trainers (plan 0cf2bb0d, D-054): the front door names a preset through its own keys. Outside a
 seeded pipeline, :func:`unseeded` wraps an operation to draw its seed from the global TF
 generator (the CLIP image-text map).
 """
 
-import argparse
 import math
 from typing import Callable, Dict, Optional, Sequence, Tuple
 
@@ -467,7 +467,7 @@ def build_op(
     * ``flip``: horizontal flip.
     * ``flip_pad_crop``: flip, then a ``pad``-pixel zero pad and a random crop back.
     * ``cifar_light``: flip, ``pad``-pixel REFLECT pad-crop, brightness 0.1, contrast 0.9-1.1
-      (``train_vit``'s CIFAR recipe).
+      (``train_vit``'s CIFAR recipe; deleted by plan 0cf2bb0d).
     * ``cifar_autoaugment``: flip, ``pad``-pixel zero pad-crop, torchvision's CIFAR-10 AutoAugment
       policy (25 sub-policies, 10 magnitude bins, fill 0), then random erasing with
       ``random_erasing_prob`` and ``fill`` (arXiv:2601.06793v2's recipe).
@@ -503,20 +503,3 @@ def build_augment(name: str, **kwargs) -> Optional[Augment]:
     """The loader hook of a preset (see :func:`build_op`), or ``None`` for ``"none"``."""
     op = build_op(name, **kwargs)
     return None if op is None else as_hook(op)
-
-
-def add_augmentation_arguments(
-        parser: argparse.ArgumentParser, default: Optional[str] = None,
-) -> None:
-    """Declare ``--augment`` (a preset of :data:`PRESETS`).
-
-    :param parser: The parser to extend.
-    :param default: The preset when the flag is absent; ``None`` lets the trainer pick one per
-        dataset and refuse a combination that does not apply.
-    """
-    parser.add_argument(
-        "--augment", type=str, default=default, choices=PRESETS,
-        help="Train augmentation preset on the [0, 1] image before normalization "
-             "(train.common.image_augment). 'none' adds nothing to the loader's own crop. "
-             + ("" if default is None else f"Default: {default}."),
-    )

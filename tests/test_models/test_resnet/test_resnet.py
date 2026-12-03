@@ -457,7 +457,7 @@ class TestResNetPretrainedLoad:
         assert head and all(w.shape[-1] == 5 or w.shape == (5,) for w in head)
 
     def test_the_inference_model_the_trainer_saves_is_compared_by_its_inner_config(self, tmp_path):
-        """``train_resnet`` saves a functional wrapper around the deep-supervised ResNet."""
+        """``train_resnet`` (deleted, plan 0cf2bb0d) saved a functional wrapper around the deep-supervised ResNet."""
         from dl_techniques.utils.deep_supervision import create_inference_model_from_training_model
 
         training = _tiny(enable_deep_supervision=True)

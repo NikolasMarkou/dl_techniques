@@ -3,12 +3,13 @@
 ``train.api.dino_models`` and ``train.api.dino_args`` (plan-2026-11-26T224507-e3381378 step 5) adapt the library ``DINOTrainingModel`` to the
 factory call the API makes, hold the refusal tables, the recipe and the data group. Pinned here:
 
-* the knob census: every field of the legacy ``train.dino.train_dino.TrainingConfig`` (read by looking) has ONE class (offered, common to
+* the knob census: every field of the deleted legacy DINO trainer's ``TrainingConfig`` (frozen as ``FROZEN_DINO_LINES``, D-040) has ONE class (offered, common to
   every task, fixed by the task, refused, not applicable) and the adapter holds it, in both directions; every offered key reaches the
   factory or the task, every refused key is refused by name with its reason before the run directory exists;
 * the tables, held equal to the constructors' signatures by a census in both directions (the denoising pattern);
-* the recipe, equal to the legacy ``TrainingConfig`` defaults at the shared fields, every difference listed with its reason, and the teacher EMA
-  warmup denominated in EPOCHS (266 steps per epoch is 266 steps, not the 295 of the measured scale);
+* the recipe, equal to the frozen legacy ``TrainingConfig`` defaults at the shared fields, every difference listed with its reason, and the teacher EMA
+  warmup denominated in EPOCHS (266 steps per epoch is 266 steps, not the 295 of the measured scale), held equal to the frozen outputs of the deleted
+  trainer's ``resolve_ema_warmup_steps`` (``FROZEN_EMA_WARMUP_STEPS``);
 * the pre-claim refusals that are not keys: a patch that does not tile the image, a half precision, a constant schedule, a mid-epoch backup, a
   watch metric other than the probe's;
 * the adapter: the model is built in the factory with the rank-5 input and its grid and view count are PROVED by real forward passes;
@@ -26,7 +27,7 @@ import subprocess
 import sys
 import typing
 from pathlib import Path
-from typing import Any, Dict
+from typing import Any, Dict, List
 
 import keras
 import pytest
@@ -48,16 +49,36 @@ SPEC = dm.builtin_dino_models()[0]
 TEST_SIZE = dict(variant="tiny", num_classes=None, input_shape=(32, 32, 3), patch_size=8, n_local_crops=2, dino_out_dim=64)
 
 
-def legacy_config_class() -> Any:
-    """The legacy trainer's ``TrainingConfig`` class, read by looking (it imports TensorFlow)."""
-    from train.dino import train_dino
+# DECISION plan-2026-12-02T123554-0cf2bb0d/D-040
+# The legacy DINO trainer's defaults are LITERALS, each with the line it was read from at BASE ba16da8fb of plan 0cf2bb0d (D-005;
+# `scratch_step1/frozen_legacy_table.tsv`, written by script from the constructed dataclass and from calling `resolve_ema_warmup_steps`).
+# src/train/dino/train_dino.py (plan 0cf2bb0d), file sha256 ea166f2ed21dd63aeb503d28e5ae4a67e19f1eb183137c368996cbb951e99b84 AT BASE (Step 2 changed
+# its import lines, so the line numbers below are BASE's), `TrainingConfig` :310-494, `resolve_ema_warmup_steps` :796. The file is deleted; do NOT
+# re-import it, restore it or "refresh" a literal from the recipe: the numbers are what the recipe is held to, and a literal that follows the recipe
+# holds nothing. Do NOT turn a literal into a read of the code under test.
+FROZEN_DINO_LINES = {
+    "dataset": ("imagenette", 310), "global_crop_size": (224, 311), "local_crop_size": (None, 316), "n_local_crops": (4, 317),
+    "source_image_size": (None, 356), "stateless_augmentation": (True, 385), "validation_split": (None, 390), "max_samples": (None, 391),
+    "variant": ("small", 394), "patch_size": (None, 395), "dino_out_dim": (65536, 396), "student_temp": (0.1, 399), "teacher_temp": (0.04, 400),
+    "teacher_temp_final": (0.04, 430), "teacher_temp_warmup_epochs": (30, 431), "center_momentum": (0.9, 432), "ema_decay_start": (0.996, 435),
+    "ema_decay_end": (0.9999, 436), "ema_warmup_steps": (0, 451), "ema_warmup_epochs": (1.0, 452), "batch_size": (32, 455), "epochs": (100, 456),
+    "learning_rate": (0.0005, 457), "optimizer_type": ("adamw", 458), "lr_schedule_type": ("cosine_decay", 459), "warmup_epochs": (10, 460),
+    "weight_decay": (0.04, 461), "gradient_clipping": (3.0, 462), "early_stopping_patience": (30, 465), "knn_eval_every": (1, 471),
+    "knn_bank_batches": (16, 472), "knn_query_batches": (8, 473), "knn_temperature": (0.07, 474), "random_init_repeats": (2, 483),
+    "max_steps": (None, 486), "output_dir": ("results", 489), "experiment_name": (None, 490), "seed": (42, 493), "gpu": (None, 494),
+}
+#: ``{(ema_warmup_epochs, steps per epoch): the legacy trainer's resolve_ema_warmup_steps(config, steps)}`` at BASE :796 (an explicit ``ema_warmup_steps`` of 0).
+FROZEN_EMA_WARMUP_STEPS = {(0.0, 1): 0, (0.0, 6): 0, (0.0, 7): 0, (0.0, 266): 0, (0.0, 295): 0, (0.0, 1406): 0, (0.5, 1): 0, (0.5, 6): 3, (0.5, 7): 4, (0.5, 266): 133, (0.5, 295): 148, (0.5, 1406): 703, (1.0, 1): 1, (1.0, 6): 6, (1.0, 7): 7, (1.0, 266): 266, (1.0, 295): 295, (1.0, 1406): 1406, (2.25, 1): 2, (2.25, 6): 14, (2.25, 7): 16, (2.25, 266): 598, (2.25, 295): 664, (2.25, 1406): 3164, (2.5, 1): 2, (2.5, 6): 15, (2.5, 7): 18, (2.5, 266): 665, (2.5, 295): 738, (2.5, 1406): 3515}
 
-    return train_dino.TrainingConfig
+
+def legacy_field_names() -> List[str]:
+    """The names of the fields of the deleted legacy ``TrainingConfig``, in its order, from the frozen literals above."""
+    return list(FROZEN_DINO_LINES)
 
 
 def legacy_defaults() -> Dict[str, Any]:
-    """``{field: default}`` of the legacy ``TrainingConfig``."""
-    return {f.name: f.default for f in dataclasses.fields(legacy_config_class()) if f.default is not dataclasses.MISSING}
+    """``{field: default}`` of the deleted legacy ``TrainingConfig``, from the frozen literals above."""
+    return {name: value for name, (value, _) in FROZEN_DINO_LINES.items()}
 
 
 def context(dataset: str = "cifar10", variant: str = "tiny", image_size: int = None) -> AutoContext:
@@ -125,7 +146,7 @@ NOT_APPLICABLE = ("random_init_repeats", "max_steps", "output_dir", "experiment_
 
 
 def test_every_field_of_the_legacy_config_has_exactly_one_class_and_every_class_names_real_fields():
-    fields = [f.name for f in dataclasses.fields(legacy_config_class())]
+    fields = legacy_field_names()
     classed = [*OFFERED, *COMMON, *FIXED_BY_THE_TASK, *REFUSED_KNOBS, *NOT_APPLICABLE]
     assert sorted(classed) == sorted(fields), (sorted(set(fields) - set(classed)), sorted(set(classed) - set(fields)))
     assert len(set(classed)) == len(classed), "a knob in two classes"
@@ -432,13 +453,9 @@ def test_the_teacher_ema_warmup_is_denominated_in_epochs_so_266_steps_an_epoch_i
     assert dm.ema_warmup_steps(1.0, 295) == 295, "the same epoch at the record's scale is the record's number"
     assert dm.ema_warmup_steps(0.5, 266) == 133 and dm.ema_warmup_steps(0, 266) == 0
     assert values()["ema_warmup_epochs"] == 1.0, "the recipe holds epochs, not a step count"
-    config_class = legacy_config_class()
-    for epochs in (0.0, 0.5, 1.0, 2.25):
-        for steps in (1, 7, 266, 295, 1406):
-            from train.dino.train_dino import resolve_ema_warmup_steps
-
-            legacy = resolve_ema_warmup_steps(config_class(ema_warmup_epochs=epochs, experiment_name="x"), steps)
-            assert dm.ema_warmup_steps(epochs, steps) == legacy, (epochs, steps)
+    assert len(FROZEN_EMA_WARMUP_STEPS) == 30, "5 warmups of 6 epoch lengths: the table is whole"
+    for (epochs, steps), legacy in FROZEN_EMA_WARMUP_STEPS.items():
+        assert dm.ema_warmup_steps(epochs, steps) == legacy, (epochs, steps)
 
 
 STALE_PHRASES = ("unmeasured", "first measurement", "no run in this repository", "was not trained by the gate", "trained neither", "not gate-measured")
@@ -747,7 +764,7 @@ def test_the_legacy_default_patch_of_16_on_cifar10_is_refused_for_its_four_token
 
 def test_the_metric_group_watches_the_k20_probe_and_maximises_it():
     from train.common.callbacks import resolve_monitor_mode
-    from train.dino.knn_eval import DEFAULT_KS
+    from train.common.knn_eval import DEFAULT_KS
 
     assert da.WATCH_METRIC == "dino_knn_top1_k20" and da.WATCH_MODE == "max"
     assert da.WATCH_METRIC == f"dino_knn_top1_k{max(DEFAULT_KS)}", "the key the probe writes into every epoch's logs"

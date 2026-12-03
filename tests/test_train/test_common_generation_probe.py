@@ -32,9 +32,11 @@ training. A stub identity encoder is injected via the ``encoder=`` constructor
 kwarg (the testability contract step 2 must implement).
 """
 
+import json
 from typing import Callable, List, Optional
 
 import numpy as np
+import pytest
 
 # RED until step 2 creates this module. ModuleNotFoundError here is the
 # intended/correct failure for step 1 (test-first).
@@ -379,3 +381,55 @@ def test_stop_on_eot():
     assert eot not in tokens_full, (
         "EOT must be suppressed (-1e9) when stop_on_eot=False."
     )
+
+
+# --------------------------------------------------------------------------- #
+# fail_soft (plan 0cf2bb0d step 6): the api's probe must not end a run for a probe error
+# --------------------------------------------------------------------------- #
+
+
+def _raising_logits(context: np.ndarray) -> np.ndarray:
+    raise RuntimeError("the model refused the window")
+
+
+def _firing_callback(logits_fn: Callable, **changes) -> GenerationProbeCallback:
+    """A callback that probes at every batch end (``probe_every_steps=1``)."""
+    return GenerationProbeCallback(
+        logits_fn=logits_fn, encoder=_StubEncoder(), encoding_name=None, ctx_length=CTX_LENGTH, max_tokens=2, prompts=["1 2"],
+        probe_every_steps=1, seed=0, **changes)
+
+
+def test_a_probe_round_that_raises_raises_by_default_and_is_logged_and_survived_with_fail_soft():
+    with pytest.raises(RuntimeError, match="refused the window"):
+        _firing_callback(_raising_logits).on_train_batch_end(0, {"loss": 1.0})
+    soft = _firing_callback(_raising_logits, fail_soft=True)
+    soft.on_train_batch_end(0, {"loss": 1.0})   # nothing raised
+    soft.on_train_batch_end(1, {"loss": 1.0})   # and the next batch is still probed, not disabled
+    assert soft.fail_soft is True and GenerationProbeCallback(
+        logits_fn=_raising_logits, encoder=_StubEncoder(), encoding_name=None).fail_soft is False
+
+
+def test_a_fail_soft_probe_round_that_works_is_the_same_round_as_the_default_one(tmp_path):
+    stub = _make_stub_model(np.random.default_rng(3).normal(size=(CTX_LENGTH, VOCAB)))
+
+    def logits(context):
+        return np.asarray(stub(context)["logits"])[0, -1, :]
+
+    written = []
+    for soft in (False, True):
+        callback = _firing_callback(logits, fail_soft=soft, save_dir=str(tmp_path / f"soft_{soft}"))
+        callback.on_train_batch_end(0, {"loss": 1.0})
+        text = (tmp_path / f"soft_{soft}" / "generation_probes" / "probes.jsonl").read_text()
+        written.append([row["output"] for row in json.loads(text)["generations"]])
+    assert written[0] == written[1] and written[0], "fail_soft changes nothing on a round that does not fail"
+
+
+def test_a_probe_round_draws_on_its_own_generator_and_leaves_the_global_random_state_alone():
+    import random
+
+    stub = _make_stub_model(np.random.default_rng(5).normal(size=(CTX_LENGTH, VOCAB)))
+    callback = _firing_callback(lambda context: np.asarray(stub(context)["logits"])[0, -1, :], fail_soft=True)
+    python_before, numpy_before = random.getstate(), np.random.get_state()[1].copy()
+    callback.on_train_batch_end(0, {"loss": 1.0})
+    assert random.getstate() == python_before
+    assert np.array_equal(np.random.get_state()[1], numpy_before)

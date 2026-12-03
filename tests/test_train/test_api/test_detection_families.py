@@ -23,7 +23,6 @@ with its ``TaskSpec`` in one commit (step 6, the lock-step rule of 4j D-031). Pi
 Everything writes under ``tmp_path``.
 """
 
-import ast
 import dataclasses
 import math
 import os
@@ -31,7 +30,7 @@ import re
 import subprocess
 import sys
 from pathlib import Path
-from typing import Any, Dict
+from typing import Any, Dict, Tuple
 
 import keras
 import pytest
@@ -267,24 +266,30 @@ def test_an_sgd_weight_decay_is_refused_by_the_resolver_too_because_no_regulariz
 # ---------------------------------------------------------------------
 
 
+# DECISION plan-2026-12-02T123554-0cf2bb0d/D-047
+# The deleted COCO trainer's argparse defaults are LITERALS, each with the line it was read from at BASE ba16da8fb of plan 0cf2bb0d (D-005;
+# `scratch_step11/frozen11_coco.tsv`, written by `freeze11_coco.py` from the `add_argument` calls with a constant default). File sha256 of
+# src/train/yolo12/train_coco.py (plan 0cf2bb0d) 6c08fea06d3b29f70ca10e027fe2557058a2b77516c89810d1f11a00e0fc01be (git blob
+# 3b63d46427395eb68f0f0ab213da9cc8e4b07b47); its `clipnorm=1.0` is a per-variable clip at :593 (AdamW), :597 (SGD) and :600 (Adam). The file
+# is deleted; do NOT re-import it, restore it or "refresh" a literal from the recipe: the numbers are what the recipe is held to, and a
+# literal that follows the recipe holds nothing. Do NOT turn a literal into a read of the code under test.
+FROZEN_COCO_LINES: Dict[str, Tuple[Any, int]] = {
+    "--img-size": (640, 488), "--epochs": (50, 492), "--batch-size": (16, 493), "--learning-rate": (1e-4, 494),
+    "--weight-decay": (1e-4, 495), "--optimizer": ("adamw", 496), "--max-boxes": (100, 499), "--patience": (10, 503),
+}
+FROZEN_COCO_CLIPNORM = (1.0, "per variable", (593, 597, 600))
+
+
 def legacy_defaults() -> Dict[str, Any]:
-    """The argparse defaults of the legacy trainer ``train.yolo12.train_coco``, read from its source (it imports TensorFlow)."""
-    tree = ast.parse((REPO_ROOT / "src" / "train" / "yolo12" / "train_coco.py").read_text())
-    found: Dict[str, Any] = {}
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Call) and getattr(node.func, "attr", "") == "add_argument" and node.args and isinstance(node.args[0], ast.Constant):
-            for keyword in node.keywords:
-                if keyword.arg == "default" and isinstance(keyword.value, ast.Constant):
-                    found[node.args[0].value] = keyword.value.value
-    return found
+    """The argparse defaults of the deleted legacy COCO trainer (plan 0cf2bb0d) as the frozen literals above (no import)."""
+    return {flag: value for flag, (value, _) in FROZEN_COCO_LINES.items()}
 
 
 def test_the_recipe_is_adamw_at_the_probes_lr_with_the_legacy_decay_and_clip_and_the_fixed_batch():
     optim = dm.RECIPE["optim_args"]
     legacy = legacy_defaults()
     assert legacy["--optimizer"] == optim["optimizer"] == "adamw" and legacy["--weight-decay"] == optim["weight_decay"] == 1e-4
-    assert "clipnorm=1.0" in (REPO_ROOT / "src" / "train" / "yolo12" / "train_coco.py").read_text(), "the legacy clip is per variable at 1.0"
-    assert (optim["clipnorm"], optim["global_clipnorm"]) == (1.0, None)
+    assert (optim["clipnorm"], optim["global_clipnorm"]) == (FROZEN_COCO_CLIPNORM[0], None), "the legacy clip is per variable at 1.0"
     assert (optim["lr"], optim["warmup_epochs"], optim["schedule"], optim["min_lr_ratio"]) == (0.002, 3, "cosine_decay", 0.01)
     assert (dm.RECIPE["batch_size"], dm.RECIPE["epochs"], dm.JIT_COMPILE) == (64, 60, False)
     assert dm.RECIPE["checkpoint_args"]["early_stopping_patience"] > dm.RECIPE["epochs"], "early stopping never cuts a run the bar was measured for"

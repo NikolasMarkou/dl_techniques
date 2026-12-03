@@ -3,8 +3,8 @@
 ``DINOTrainingModel`` has only ``call`` and ``update_teacher_ema``, and ``DINOLoss`` keeps its centre in a variable that its own ``call``
 moves, so a run is stock ``fit`` plus three things: a callback that moves the teacher toward the student after every batch, a way to keep the
 centre across a kill (no weights file carries it, measured), and a k-NN probe that is the validation signal and never touches the loss. The
-legacy trainer (``train.dino.train_dino``) does the first with ``TeacherEMACallback`` and the third with ``KNNEvalCallback``; this module
-holds the versions the front door runs and ties them to the legacy ones, which stay the oracle.
+legacy trainer (``train.dino.train_dino``, deleted by plan 0cf2bb0d) did the first with ``TeacherEMACallback`` and the third with ``KNNEvalCallback``; this module
+holds the versions the front door runs, held to the legacy ones' frozen outputs (``tests/test_train/test_api/test_dino_task_wiring.py``).
 
 Callbacks subclass Keras classes and the module imports TensorFlow, so it cannot live in ``train.api``, which imports it inside functions only.
 
@@ -75,7 +75,7 @@ from dl_techniques.losses.dino_loss import DINOLoss
 from dl_techniques.utils.logger import logger
 from train.common.callbacks import partial_path, promote_partial
 from train.common.dino_data import DinoBatches
-from train.dino.knn_eval import DEFAULT_KS, DEFAULT_KNN_TEMPERATURE, KNNEvalCallback, knn_top1_accuracy
+from train.common.knn_eval import DEFAULT_KS, DEFAULT_KNN_TEMPERATURE, KNNEvalCallback, knn_top1_accuracy
 
 
 class CompiledTeacherEMA(keras.callbacks.Callback):

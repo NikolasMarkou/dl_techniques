@@ -1,0 +1,11 @@
+# Replaces src/train/energy_transformer/train_classification.py (as of BASE ba16da8fb of plan 0cf2bb0d), run as
+#   MPLBACKEND=Agg .venv/bin/python -m train image_classification config=src/train/configs/image_classification/energy_transformer_imagenette.yaml
+# Taken from the script's own defaults: --dataset imagenette (:437) and --variant tiny (:448), the family's et_tiny.
+# Every other value is the recipe's (train/api/recipes.py): adamw lr 5e-4 :465-466, weight decay 0.05 :471, warmup 2 :470, clip 1.0 :472, patience 15 :477,
+# 12 energy steps :450, dropout 0 :452. The api also draws the energy trace of this family (energy_trace.csv).
+# Differs on purpose from the script's defaults: epochs 200 (legacy 100 :464) and batch 128 (legacy 32 :443), the values of the vit recipe; the row
+# `| energy_transformer | imagenette | 200 | 128 |` of the table "Recipes on ImageNet and Imagenette" in src/train/README.md names it.
+out: auto
+model: energy_transformer/et_tiny
+data:
+  dataset: imagenette

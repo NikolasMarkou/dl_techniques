@@ -113,7 +113,7 @@ GEOMETRY: Dict[str, Tuple[int, int]] = {"cifar10": (32, 4), "imagenette": (224, 
 
 #: The BEiT recipe's masking: ``run_beit_pretraining.py`` masks 75 patches in blocks of at least 16 on its 14 x 14 grid of
 #: 196 patches. ``test_pretrain_families`` holds the three equal to ``dl_techniques.datasets.vision.beit_masking`` and to the
-#: legacy ``train.beit.train_mim.TrainingConfig``; they are copied here because that module imports TensorFlow.
+#: legacy ``train.beit.train_mim.TrainingConfig`` (deleted, plan 0cf2bb0d; its frozen defaults are ``FROZEN_MIM_LINES`` in that test); they are copied here because the module imported TensorFlow.
 BEIT_GRID_PATCHES = 196
 BEIT_NUM_MASK_PATCHES = 75
 BEIT_MIN_MASK_PATCHES_PER_BLOCK = 16

@@ -179,10 +179,9 @@ class VocabChange(NamedTuple):
 
 # DECISION plan-2026-08-14T233721-d4f9beb2/D-070: this is a SECOND function, not a
 # change to `load_weights_from_checkpoint`. Do NOT "unify" them by making the
-# transfer function raise when it loads zero layers: `src/train/beit/
-# train_classification.py` and `src/train/energy_transformer/
-# train_classification.py` build their own warm-start guards precisely BECAUSE it
-# does not raise there, and `tests/test_train/test_beit/test_warm_start.py` pins
+# transfer function raise when it loads zero layers: the BEiT and Energy Transformer
+# classification trainers (both deleted, plan 0cf2bb0d; the api's `init` is the guard now) built their own warm-start guards precisely BECAUSE it
+# does not raise there, and `tests/test_train/test_beit/test_warm_start.py` (deleted with them) pinned
 # that ("if this ever goes RED, load_weights_from_checkpoint grew a real
 # no-overlap guard"). The two functions also use different mechanisms —
 # layer-by-layer `set_weights` from a loaded source model vs `model.load_weights`
@@ -877,7 +876,7 @@ def _config_pair(
     """
     # DECISION plan-2026-10-26T125959-7af851e5/D-044: compare the wrapped model's
     # config when the archive is a functional wrapper around ONE model of the target's
-    # class (`train_resnet.py` saves `inference_model.keras` as exactly that). Do NOT
+    # class (`train_resnet.py`, deleted by plan 0cf2bb0d, saved `inference_model.keras` as exactly that). Do NOT
     # skip the comparison because the archive's top-level class is not the model's:
     # a relu ResNet wrapped that way loaded into a gelu one, outputs 1.457 apart. When
     # no single model can be found, say so (warning); never skip silently.

@@ -16,7 +16,7 @@ prefixes**, so a classifier warm-starts from an MIM checkpoint layer-for-layer:
 
 > **No pretrained weights are distributed, and there is no `pretrained=` argument anywhere in this
 > package.** Every constructor and factory returns a randomly-initialized model. To get a
-> pre-trained trunk, run the pipeline in `src/train/beit/` and transfer the resulting checkpoint
+> pre-trained trunk, run the pipeline of `python -m train` (`beit_tokenizer`, then `pretrain` with `model=beit_mim/...`, the `src/train/beit/` trainers were deleted by plan 0cf2bb0d) and transfer the resulting checkpoint
 > with `load_weights_from_checkpoint` (§ 9.1).
 
 > **Six recorded deviations from the reference** — most importantly, the discrete visual tokenizer
@@ -51,7 +51,7 @@ and restoring the batch-size-insensitive loss that made BERT practical.
 
 ## 3. How BEiT Works: Core Concepts
 
-**Three stages**, with stages 0 and 1 wired end to end in `src/train/beit/`: train a discrete visual
+**Three stages**, with stages 0 and 1 wired end to end in `python -m train` (`beit_tokenizer`, `pretrain`; the legacy `src/train/beit/` was deleted by plan 0cf2bb0d): train a discrete visual
 tokenizer and freeze it; block-mask ~40% of patch positions and predict the code id there, giving a
 `BeitForMaskedImageModeling` checkpoint; then warm-start a `BeitForImageClassification` from that
 trunk and fine-tune on labels.
@@ -218,7 +218,7 @@ which is a warm-start precondition.
 Elsewhere: `dl_techniques.layers.attention.BeitAttention` (factory key `'beit'`);
 `dl_techniques.datasets.vision.beit_masking` for masking and the `tf.data` map fn;
 `dl_techniques.utils.weight_transfer.load_weights_from_checkpoint` for the warm start;
-`src/train/beit/` for the trainers. `BACKBONE_NAME` and `DEFAULT_VOCAB_SIZE` (`8192`) are constants.
+`python -m train beit_tokenizer`, `pretrain` and `image_classification` for the trainers (`src/train/api/`; the legacy `src/train/beit/` was deleted by plan 0cf2bb0d). `BACKBONE_NAME` and `DEFAULT_VOCAB_SIZE` (`8192`) are constants.
 
 ## 7. Configuration & Model Variants
 
@@ -267,7 +267,7 @@ and an output of `(B, 25, 192)`.
 `make_beit_mim_map_fn` builds the `((image, bool_mask), target_ids, sample_weight)` element, with
 `sample_weight` exactly the mask and no rescaling. You supply `tokenizer_fn`, mapping one
 **unbatched** image to per-patch code ids in TensorFlow ops, because it runs inside the `tf.data`
-graph. `src/train/beit/` supplies the real one from a trained VQ-VAE.
+graph. The `beit_mim` task of `python -m train pretrain` supplies the real one from a trained VQ-VAE (`train.common.pretrain_run.load_frozen_tokenizer`).
 
 ```python
 import keras, numpy as np, tensorflow as tf
@@ -340,7 +340,7 @@ assert BACKBONE_NAME not in [n for n, _, _ in report.shape_mismatch]
 print(sorted(report.skipped_by_prefix))       # ['decoder_head', 'decoder_norm']
 ```
 
-`src/train/beit/train_classification.py` wraps this in a `warm_start_encoder` helper that raises on
+The legacy `src/train/beit/train_classification.py` (deleted, plan 0cf2bb0d; the api's `init=` does the same) wrapped this in a `warm_start_encoder` helper that raised on
 both failure modes. Note `MaskTokenApply` is created and built by *every* backbone, the classifier's
 included, even though it never calls it: without it the trunks would not be weight-identical and the
 name-matched transfer would move a different set of layers.
@@ -405,7 +405,7 @@ tuple, JSON turns it into a list, and `cls(**config)` would then store a `Tracke
 Suites: `tests/test_models/test_beit/`, `tests/test_layers/test_attention/test_beit_attention.py`,
 `tests/test_datasets/test_beit_masking.py`,
 `tests/test_layers/test_transformers/test_transformer_beit_integration.py`,
-`tests/test_train/test_beit/`. Run **one directory per process** with
+`tests/test_train/test_api/test_beit_tokenizer_families.py`, `tests/test_train/test_common_load_frozen_tokenizer.py` (the legacy `tests/test_train/test_beit/` was deleted by plan 0cf2bb0d). Run **one directory per process** with
 `CUDA_VISIBLE_DEVICES=1 MPLBACKEND=Agg`: two concurrent BEiT pytest processes on one GPU have been
 measured to manufacture failures neither produces alone. The guards worth knowing encode facts, not
 shapes: `TestBeitWarmStart` fails on a **zero-layer** transfer instead of passing it;
@@ -419,7 +419,7 @@ transposed bias left 97/97 attention and 122/122 model tests green); and
 - **`ValueError: use_shared_relative_position_bias=True is not implemented`.** Only per-layer tables
   are implemented, which is what every shipped BEiT/BEiTv2 *fine-tuned* variant uses. Leave it
   `False` — but not because it is harmless: the shared table is what BEiT v1 uses during
-  pre-training, and `src/train/beit/train_mim.py` *is* pre-training. See § 15.6.
+  pre-training, and the `beit_mim` task of `pretrain` (the legacy `src/train/beit/train_mim.py` before plan 0cf2bb0d) *is* pre-training. See § 15.6.
 - **The MIM logits and target ids are off by one position.** A head that does not slice the cls
   token off. `BeitForMaskedImageModeling` outputs `(B, N, vocab)` precisely so output index `i` is
   patch `i`. If you write your own head, slice `tokens[:, 1:, :]` before projecting. This failure
@@ -444,7 +444,7 @@ choices with no reference behaviour to assert against.
 
 **15.1 The visual tokenizer is a VQ-VAE, not a Gumbel-softmax DALL·E dVAE (X-1).** BEiT v1's MIM
 target comes from a frozen DALL·E dVAE trained by OpenAI on data this repository does not have.
-There is no Gumbel-softmax codebook mechanism here, so `src/train/beit/` trains a
+There is no Gumbel-softmax codebook mechanism here, so `python -m train beit_tokenizer` trains a
 `VQVAERotationTrick` (`dl_techniques.models.vision.vq_vae_rotation.model`; that package's
 `__init__.py` is empty, so import from the submodule) as stage 0 and uses its `encode_to_indices`
 output as the MIM target. No temperature annealing, no soft relaxation, a different codebook
@@ -477,7 +477,7 @@ default-config checkpoint. *(D-007. Pinned by `test_final_norm_follows_the_mean_
 
 **15.5 A single-resolution pipeline (X-4).** BEiT v1 feeds 224 to the encoder and 112 to the dVAE
 tokenizer with two different interpolation filters, purely so a fixed /8 dVAE lands on 14x14.
-`src/train/beit/` trains its own tokenizer, so one image tensor feeds both the encoder
+`python -m train beit_tokenizer` trains its own tokenizer, so one image tensor feeds both the encoder
 (`patch_size=16`) and the tokenizer (`downsample_factor=16`) onto the same 14x14 grid, at the cost of
 the tokenizer seeing 4x the pixels per sample. *(D-004.)*
 

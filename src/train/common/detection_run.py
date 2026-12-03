@@ -60,6 +60,16 @@ Interface contract
     The ``(model, ds) -> {"map50", "map5095"}`` seam of ``classification_run.check_best_checkpoint``: the selection ground truth for ``data.select_ds`` and
     the test one for ``data.test_ds``, never ``model.evaluate``. :raises ValueError: for another stream.
 
+``detection_epoch_figure(data, out_dir, title)``
+    :param data: a ``DetectionBatches``; the figure's images are the first :data:`OVERLAY_IMAGES` images of the FIRST selection batch that
+        carry at least one trained box (the first ones in stream order; no random choice is made, so no generator exists to seed or to move),
+        topped up with images without a box when the batch has fewer. :param out_dir: the figures' directory. :param title: the run's model name.
+    :return: a :class:`~train.common.classification_viz.EpochFigureCallback` that writes ``epoch_NNN_detections.png`` after epoch 1, every
+        ``max(1, epochs // 20)`` epochs and at the end: each image with its ground-truth boxes (green, solid, the class) and the model's
+        detections of score :data:`OVERLAY_SCORE` or more, at most :data:`OVERLAY_TOP` (red, dashed, class and score), through the instrument's own
+        decode and per-class NMS at the instrument's own geometry. It runs one graph-compiled ``training=False`` forward of the model on the fixed
+        images (BatchNorm statistics do not move, no random number is drawn), so the run's numbers are the same with and without it.
+
 ``ServedDecode(side, num_classes, reg_max=REG_MAX, strides=STRIDES)``
     A ``keras.layers.Layer``: the model's raw output to ``(batch, anchors, 4 + classes)``, boxes ``x1, y1, x2, y2`` divided by ``side`` (normalized, unclipped) and
     sigmoid scores, in ``keras.ops`` only (what an exported file runs after the model; NMS stays with the caller). ``get_config`` holds the four arguments.
@@ -94,6 +104,11 @@ N_CAL = 50
 CAL_BATCH = 8
 #: Selection images the calibration cycles over.
 CAL_IMAGES = 64
+
+#: The overlay figure: how many images, the lowest score drawn (the legacy COCO trainer's) and how many detections per image.
+OVERLAY_IMAGES = 4
+OVERLAY_SCORE = 0.3
+OVERLAY_TOP = 5
 
 #: What a failed scoring can raise: pycocotools asserts, indexes and keys, and the arithmetic around it. NOT every exception: a bug of this module is a traceback.
 SCORING_FAILURES = (AssertionError, IndexError, KeyError, RuntimeError, TypeError, ValueError)
@@ -370,6 +385,100 @@ def scorer_of(data: Any, forward: Optional[Callable[[Any], Any]] = None) -> Call
         return {"map50": float(reading.ap50), "map5095": float(reading.ap5095)}
 
     return score
+
+
+# ---------------------------------------------------------------------
+# The per-epoch box overlay (moved from the legacy COCO trainer's ``COCOVisualizationCallback``)
+# ---------------------------------------------------------------------
+
+
+def _draw_overlay(path: Any, images: np.ndarray, truth: List[np.ndarray], found: List[Tuple[np.ndarray, np.ndarray, np.ndarray]], names: Any,
+                  title: str) -> None:
+    """Write one PNG: each image with its ground-truth boxes (green) and its detections (red); ``truth`` and ``found`` hold pixel boxes."""
+    from matplotlib import patches
+
+    from dl_techniques.utils.matplotlib_backend import import_pyplot
+
+    plt = import_pyplot()
+    side = images.shape[1]
+    columns = 2 if len(images) > 1 else 1
+    rows = -(-len(images) // columns)
+    fig, axes = plt.subplots(rows, columns, figsize=(5 * columns, 5 * rows), squeeze=False)
+    try:
+        for index, ax in enumerate(axes.ravel()):
+            if index >= len(images):
+                ax.axis("off")
+                continue
+            ax.imshow(np.clip(images[index], 0.0, 1.0))
+            ax.set_xlim(0, side)
+            ax.set_ylim(side, 0)
+            ax.axis("off")
+            for row in truth[index]:
+                x1, y1, x2, y2 = (float(v) * side for v in row[1:5])
+                ax.add_patch(patches.Rectangle((x1, y1), x2 - x1, y2 - y1, linewidth=2, edgecolor="green", facecolor="none", alpha=0.9))
+                ax.text(x1, y1, str(names[int(row[0])]), color="white", fontsize=7, va="top",
+                        clip_on=True, bbox=dict(boxstyle="round,pad=0.15", facecolor="green", alpha=0.8, linewidth=0))
+            boxes, scores, classes = found[index]
+            for box, score, cls in zip(boxes, scores, classes):
+                x1, y1, x2, y2 = (float(v) for v in box)
+                ax.add_patch(patches.Rectangle((x1, y1), x2 - x1, y2 - y1, linewidth=2, edgecolor="red", linestyle="--", facecolor="none", alpha=0.9))
+                ax.text(x1, y2, f"{names[int(cls)]} {float(score):.2f}", color="white", fontsize=7, va="bottom",
+                        clip_on=True, bbox=dict(boxstyle="round,pad=0.15", facecolor="red", alpha=0.8, linewidth=0))
+            ax.set_title(f"image {index}: {len(truth[index])} ground truth, {len(boxes)} detected", fontsize=9)
+        fig.legend(handles=[patches.Patch(color="green", label="ground truth"), patches.Patch(color="red", label="detections")],
+                   loc="upper right", fontsize=8)
+        fig.suptitle(title, fontsize=11)
+        fig.tight_layout()
+        fig.savefig(str(path), dpi=100)
+    finally:
+        plt.close(fig)
+
+
+def detection_epoch_figure(data: Any, out_dir: Any, title: str) -> Any:
+    """Return the per-epoch detection overlay callback of a run; see the module contract."""
+    from pathlib import Path
+
+    from train.common.classification_viz import EpochFigureCallback
+
+    # DECISION plan-2026-12-02T123554-0cf2bb0d/D-025
+    # The overlay MOVED here from the deleted COCO trainer (`COCOVisualizationCallback`, plan 0cf2bb0d) and was changed in three ways on purpose.
+    # (1) It decodes with the instrument's decode and per-class NMS (`decode_predictions`, `nms_per_class`), not the legacy per-anchor decoder, which
+    # ran no NMS (every anchor above the score drew its own overlapping box) and, past 100 candidates, sorted them ascending and took the first five (the
+    # LOWEST scores of the top hundred); what the figure shows is what the mAP instrument scores. (2) The images are the first ones WITH a trained box, in stream order: no random choice is made, so no
+    # generator exists to be seeded or to advance. Do NOT sample the images with `np.random` or `tf.random`, and do NOT draw them from `train_ds` (the
+    # stateless train stream is keyed on the run's seed and a draw from it is a read of the stream the fit consumes). (3) It runs its OWN compiled forward
+    # (one trace) rather than the MapCallback's, so the two callbacks stay independent. The legacy segmentation panel is not moved: the task is detection only.
+    images, labels = (np.asarray(array) for array in next(iter(data.select_ds)))
+    boxed = (labels[..., 0] >= 0).any(axis=1)
+    chosen = np.concatenate([np.flatnonzero(boxed), np.flatnonzero(~boxed)])[:OVERLAY_IMAGES]
+    images, labels = images[chosen], labels[chosen]
+    truth = [row[row[:, 0] >= 0] for row in labels]
+    gt = ground_truth_of(data)
+    names = list(data.class_names)
+    directory = Path(out_dir)
+    forwards: List[Callable[[Any], Any]] = []
+
+    def draw(model: Any, completed: int, logs: Dict[str, Any]) -> str:
+        if not forwards:
+            forwards.append(compiled_forward(model))
+        output = np.asarray(forwards[0](images))
+        decoded = decode_predictions(output, gt.anchors, gt.strides_px, reg_max=gt.reg_max, num_classes=gt.num_classes, score_threshold=OVERLAY_SCORE)
+        found = []
+        for boxes, scores, classes in decoded:
+            boxes, scores, classes = nms_per_class(
+                boxes, scores, classes, iou_threshold=DECODE["nms_iou"], max_per_class=DECODE["max_per_class"], max_total=DECODE["max_total"])
+            # Clipped to the image (an anchor near the edge can reach past it, and the legacy figure clipped too); a box with no area left is not drawn.
+            boxes = np.clip(boxes, 0.0, float(gt.image_size))
+            inside = np.flatnonzero(((boxes[:, 2] - boxes[:, 0]) >= 1.0) & ((boxes[:, 3] - boxes[:, 1]) >= 1.0))
+            top = inside[np.argsort(-scores[inside])[:OVERLAY_TOP]]
+            found.append((boxes[top], scores[top], classes[top]))
+        name = f"epoch_{completed:03d}_detections.png"
+        value = logs.get("val_map50")
+        suffix = f"after epoch {completed}" + ("" if value is None else f", val AP50 {float(value):.3f}")
+        _draw_overlay(directory / name, images, truth, found, names, f"{title}: {suffix} (selection images, score >= {OVERLAY_SCORE:g}, top {OVERLAY_TOP})")
+        return name
+
+    return EpochFigureCallback(draw, "detection overlay")
 
 
 # ---------------------------------------------------------------------

@@ -26,7 +26,7 @@ Interface contract
         ``initial_filters``, ``drop_path_rate`` ...).
     :return: the functional model, linear logits ``(B, H, W, num_classes)``, built with
         ``use_bias=True`` and ``final_activation="linear"`` exactly as the legacy trainer
-        builds it (``train.convunext.common``: a softmax head under ``from_logits=True`` would
+        built it (the ConvUNext trainer of ``train.convunext.common``, deleted by plan 0cf2bb0d: a softmax head under ``from_logits=True`` would
         softmax twice, and a bias-free stem is the denoiser's arm).
     :raises ValueError: when ``model_args`` names ``use_bias``, ``final_activation`` or
         ``output_channels`` (set here, not overridable), or the model refuses the call.
@@ -44,7 +44,7 @@ Interface contract
 
 ``ACCUNET_VARIANTS``
     ``{variant: factory keywords}``. AccUNet has no table of its own; ``base`` is what the
-    legacy trainer (``train.accunet.train_accunet``) builds: 32 filters, 3 MLFC iterations.
+    legacy trainer (``train.accunet.train_accunet``, deleted by plan 0cf2bb0d) built: 32 filters, 3 MLFC iterations.
 
 ``convunext_stride(variant, model_args)`` / ``ACCUNET_STRIDE``
     The multiple each side of the input must be: ``2 ** depth`` for ConvUNext, where ``depth``
@@ -139,11 +139,11 @@ Interface contract
 
 Recipes
 -------
-``CONVUNEXT`` is ``train.convunext.common.SegTrainingConfig``'s defaults, read from it by
-``test_the_segmentation_recipes_are_the_legacy_trainers``: AdamW lr 1e-3, weight decay 1e-4, no
+``CONVUNEXT`` is ``train.convunext.common.SegTrainingConfig``'s defaults (that trainer was deleted by plan 0cf2bb0d; they are frozen
+as literals, with their lines, in ``test_the_convunext_recipe_is_the_legacy_trainers_defaults_but_for_the_monitor``): AdamW lr 1e-3, weight decay 1e-4, no
 warmup, per-variable ``clipnorm`` 1.0, a cosine over all epochs to 1% of the peak, 30 epochs, batch
 16, patience 10, a horizontal flip, Oxford-IIIT Pet at 128 px. ``ACCUNET`` is
-``train.accunet.train_accunet.AccUNetTrainingConfig``'s: lr 1e-4, weight decay 1e-4, 2 warmup
+``train.accunet.train_accunet.AccUNetTrainingConfig``'s (deleted by plan 0cf2bb0d, frozen in the tests too): lr 1e-4, weight decay 1e-4, 2 warmup
 epochs, ``global_clipnorm`` 1.0, patience 15. Three values are NOT the legacy ones, on purpose and
 stated: the monitor is ``val_miou`` (both legacy trainers default to ``val_loss``; D-077), the
 loss is cross-entropy (the AccUNet trainer's default is ``combo``, which this task offers from
@@ -206,7 +206,7 @@ CONVNEXT_SEG_STRIDES = 2
 #: the CIFAR stem's single 3x3 stride-1 convolution. Each later stage downsamples by 2.
 _RESNET_STEM_STRIDE: Dict[str, int] = {"imagenet": 4, "cifar": 1}
 
-#: What ``train.accunet.train_accunet`` builds by default (``base_filters`` :93, ``mlfc_iterations`` :94).
+#: What ``train.accunet.train_accunet`` (deleted by plan 0cf2bb0d) built by default (``base_filters`` :93, ``mlfc_iterations`` :94).
 ACCUNET_VARIANTS: Dict[str, Dict[str, Any]] = {
     "base": {"base_filters": 32, "mlfc_iterations": 3},
 }
@@ -654,7 +654,7 @@ def _segmentation_recipe(
     # DECISION plan-2026-10-31T180033-2faf890a/D-077
     # The monitor is `val_miou`, NOT the legacy trainers' `val_loss`. Do NOT copy their default
     # "for parity": Keras' `val_loss` is a mean of per-batch valid-pixel means weighted by IMAGES
-    # (D-076), not the pooled pixel cross-entropy, and `train.convunext`'s own README measured the
+    # (D-076), not the pooled pixel cross-entropy, and the README of the ConvUNext trainer (`src/train/convunext/README.md`, history) measured the
     # final weights beating the `val_loss` checkpoint in all three seeds (the `val_miou` peak came 8
     # to 9 epochs after the `val_loss` best). The success verdict is `val_miou` too, so the epoch
     # kept and the number judged are one metric. The parity gate (step 32) runs the legacy trainer
@@ -675,7 +675,7 @@ def _segmentation_recipe(
     }
 
 
-# train/convunext/common.py SegTrainingConfig: epochs :194, batch :195, lr :196, weight decay :197,
+# The deleted trainer `train/convunext/common.py` (plan 0cf2bb0d) SegTrainingConfig: epochs :194, batch :195, lr :196, weight decay :197,
 # warmup :198, patience :199, image size :187; AdamW with clipnorm GRADIENT_CLIP_NORM (:680, the
 # ConvNeXt trainer's 1.0, per variable); cosine over all epochs (build_lr_schedule, alpha 0.01);
 # the train pipeline flips left-right (_random_flip). Its monitor is val_loss (:202), which this
@@ -688,7 +688,7 @@ CONVUNEXT = _segmentation_recipe(
     patience=10,
 )
 
-# train/accunet/train_accunet.py AccUNetTrainingConfig: epochs :97, batch :98, lr :99, weight decay
+# The deleted trainer `train/accunet/train_accunet.py` (plan 0cf2bb0d) AccUNetTrainingConfig: epochs :97, batch :98, lr :99, weight decay
 # :100, warmup :101 (2.0), gradient_clipping :103 (optimizer_builder "gradient_clipping_by_norm", a
 # GLOBAL norm), patience :106, image size :87. Its loss is `combo` (:104) and its monitor val_loss
 # (:105); this recipe trains cross-entropy and monitors val_miou (D-077).

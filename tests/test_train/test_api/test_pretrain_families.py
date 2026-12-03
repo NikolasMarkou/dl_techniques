@@ -11,8 +11,9 @@ tokenizer's code ids) to the factory call the API makes, hold the per-family ref
   passed to the model;
 * the refusal tables, held equal to the factories' signatures by a census (the denoising pattern), one row per
   refused key through the real resolver, a key of the other family refused by NAME, every refusal at once;
-* the recipes, equal to the legacy ``TrainingConfig`` defaults READ FROM the legacy modules (never typed here),
-  with the per-dataset geometry (cifar10 32 / 4, imagenette 224 / 16) read from the legacy command lines, the clip
+* the recipes, equal to the deleted legacy trainers' ``TrainingConfig`` defaults (the BEiT MIM and
+  Energy Transformer masked-completion trainers, deleted by plan 0cf2bb0d), FROZEN as literals with their BASE line (D-040),
+  with the per-dataset geometry (cifar10 32 / 4, imagenette 224 / 16) frozen from the legacy command lines, the clip
   as ``global_clipnorm`` and never a literal ``clipnorm``, built into a real optimizer;
 * the ET gradient clip cannot be switched off, an sgd run with a positive decay is refused (no L2 penalty is
   built here), as the segmentation and denoising resolvers do;
@@ -57,31 +58,47 @@ DATASETS = ("cifar10", "imagenette")
 SPECS = {spec.family: spec for spec in pm.builtin_pretrain_models()}
 
 
-def legacy_modules():
-    """The two legacy trainers, imported on use (they import TensorFlow)."""
-    from train.beit import train_mim
-    from train.energy_transformer import train_masked_completion
-
-    return {"et_mim": train_masked_completion, "beit_mim": train_mim}
+# DECISION plan-2026-12-02T123554-0cf2bb0d/D-040
+# The two legacy MIM trainers' defaults are LITERALS, each with the line it was read from at BASE ba16da8fb of plan 0cf2bb0d (D-005;
+# `scratch_step1/frozen_legacy_table.tsv`, written by script from the constructed dataclasses and from `config_from_args(parse_arguments([...]))`).
+# src/train/beit/train_mim.py (plan 0cf2bb0d), file sha256 04f43273a0095e222568990b60b321f9eb879c60009e2dfb59f86be84806fec3, `TrainingConfig` :86-129,
+# `config_from_args` :441; src/train/energy_transformer/train_masked_completion.py (plan 0cf2bb0d), file sha256
+# 6b9a955611ff3847287735b133d1a942dda46cbc2d1243530b1cf3193d420cbf, `TrainingConfig` :66-107, `config_from_args` :333. Both files are deleted; do NOT
+# re-import them, restore them or "refresh" a literal from the recipe: the numbers are what the recipes are held to, and a literal that follows the
+# recipe holds nothing. Do NOT turn a literal into a read of the code under test.
+FROZEN_MIM_LINES = {
+    "beit_mim": {
+        "dataset": ("imagenette", 86), "image_size": (224, 87), "patch_size": (16, 88), "batch_size": (32, 89), "augment_data": (True, 90),
+        "validation_split": (None, 93), "max_samples": (None, 94), "tokenizer_checkpoint": (None, 98), "num_mask_patches": (75, 101),
+        "min_mask_patches_per_block": (16, 102), "variant": ("base", 105), "drop_path_rate": (0.1, 106), "epochs": (100, 109),
+        "learning_rate": (0.0015, 110), "optimizer_type": ("adamw", 111), "lr_schedule_type": ("cosine_decay", 112), "warmup_epochs": (10, 113),
+        "weight_decay": (0.05, 114), "gradient_clipping": (3.0, 115), "early_stopping_patience": (15, 118), "max_steps": (None, 121),
+        "output_dir": ("results", 124), "experiment_name": (None, 125), "seed": (42, 128), "gpu": (None, 129),
+    },
+    "et_mim": {
+        "dataset": ("imagenette", 66), "image_size": (224, 67), "patch_size": (16, 68), "batch_size": (32, 69), "augment_data": (True, 70),
+        "validation_split": (None, 73), "max_samples": (None, 74), "variant": ("tiny", 77), "num_steps": (12, 78), "mask_ratio": (0.5, 79),
+        "mask_token_frac": (0.9, 80), "epochs": (100, 83), "learning_rate": (0.0005, 84), "optimizer_type": ("adamw", 85),
+        "lr_schedule_type": ("cosine_decay", 86), "warmup_epochs": (2, 87), "weight_decay": (0.05, 88), "gradient_clipping": (1.0, 93),
+        "early_stopping_patience": (15, 96), "max_steps": (None, 99), "output_dir": ("results", 102), "experiment_name": (None, 103), "seed": (42, 106),
+        "gpu": (None, 107),
+    },
+}
+#: ``(image_size, patch_size)`` and the line (`config_from_args`) the legacy command line ``--dataset <d>`` resolved to, per family.
+FROZEN_MIM_GEOMETRY = {
+    ("beit_mim", "cifar10"): ((32, 4), 441), ("beit_mim", "imagenette"): ((224, 16), 441),
+    ("et_mim", "cifar10"): ((32, 4), 333), ("et_mim", "imagenette"): ((224, 16), 333),
+}
 
 
 def legacy_defaults(family: str) -> Dict[str, Any]:
-    """``{field: default}`` of the legacy ``TrainingConfig`` of ``family``, read by looking."""
-    config = legacy_modules()[family].TrainingConfig
-    return {f.name: f.default for f in dataclasses.fields(config) if f.default is not dataclasses.MISSING}
+    """``{field: default}`` of the deleted legacy ``TrainingConfig`` of ``family``, from the frozen literals above."""
+    return {name: value for name, (value, _) in FROZEN_MIM_LINES[family].items()}
 
 
-def legacy_geometry(family: str, dataset: str, tmp_path: Path) -> Tuple[int, int]:
-    """``(image_size, patch_size)`` the legacy command line gives ``dataset`` (its ``config_from_args``)."""
-    module = legacy_modules()[family]
-    argv = ["--dataset", dataset]
-    if family == "beit_mim":
-        # The BEiT config refuses a default of 75 masked patches on an 8 x 8 grid, and needs a tokenizer file.
-        tokenizer = tmp_path / "tokenizer.keras"
-        tokenizer.write_bytes(b"")
-        argv += ["--num-mask-patches", "1", "--min-mask-patches-per-block", "1", "--tokenizer-checkpoint", str(tokenizer)]
-    config = module.config_from_args(module.parse_arguments(argv))
-    return config.image_size, config.patch_size
+def legacy_geometry(family: str, dataset: str) -> Tuple[int, int]:
+    """``(image_size, patch_size)`` the deleted legacy command line gave ``dataset`` (its ``config_from_args``), frozen."""
+    return FROZEN_MIM_GEOMETRY[(family, dataset)][0]
 
 
 def context(family: str, variant: str = None, dataset: str = "cifar10", image_size: int = None) -> AutoContext:
@@ -195,8 +212,8 @@ def test_the_model_and_mask_keys_of_the_recipes_are_the_legacy_trainers_defaults
 
 @pytest.mark.parametrize("family", FAMILIES)
 @pytest.mark.parametrize("dataset", DATASETS)
-def test_the_per_dataset_geometry_is_what_the_legacy_command_lines_give(family, dataset, tmp_path):
-    size, patch = legacy_geometry(family, dataset, tmp_path)
+def test_the_per_dataset_geometry_is_what_the_legacy_command_lines_give(family, dataset):
+    size, patch = legacy_geometry(family, dataset)
     assert pa.GEOMETRY[dataset] == (size, patch)
     variant = "et_tiny" if family == "et_mim" else "beit_tiny"
     recipe = SPECS[family].recipe(dataset, variant)

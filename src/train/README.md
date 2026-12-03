@@ -168,7 +168,7 @@ python -m train image_segmentation out=auto model=accunet/base data.format=folde
   460 s of `fit`. A one-seed result on 26 test photographs of a 94-pair fit split, not a benchmark: the split rule is this
   repository's own, so it is not comparable to a published SUT-Crack number. **Re-run on the corrected ConvNeXt V2 block** (step 10c, D-037); the step 7 run on the
   old block stopped after 15 epochs (best epoch 5) with `val_miou` 0.6666, test mIoU 0.7155 (0.7071 final), pixel accuracy 0.9907 and crack IoU 0.4403.
-* **Recipes** are the legacy trainers' defaults (`train.convunext`, `train.accunet`): AdamW, 30 epochs, batch 16, a
+* **Recipes** are the legacy trainers' defaults (`train.convunext`, `train.accunet`, both deleted by plan 0cf2bb0d; the defaults are frozen with their lines in `tests/test_train/test_api/test_image_segmentation_task.py`): AdamW, 30 epochs, batch 16, a
   horizontal flip; ConvUNext lr 1e-3, AccUNet lr 1e-4 with 2 warmup epochs. Three values differ on purpose. The monitor is
   `val_miou`, a maximum; both legacy trainers default to `val_loss`. AccUNet trains the cross-entropy, where its
   legacy trainer trains `combo` (0.5 dice + 0.5 cross-entropy, one-hot targets, no void label); `loss_args.name=ce_dice` is
@@ -279,8 +279,9 @@ python -m train image_segmentation out=auto model=accunet/base data.format=folde
 * **Figures** (`analysis_args.figures`, and only with a test split): `visualizations/` gets a grid of four fixed
   test pairs after every epoch (`epoch_NNN_seg_grid.png`, NNN 000 being the untrained model: image, ground truth,
   prediction), the training dashboard, and at the end, for the BEST weights, `predictions_best.png`, `miou_curve.png`,
-  `per_class_scores.png` and `segmentation_report.json`, the last two being the pooled confusion over every pixel of
-  the test split (its mIoU and pixel accuracy equal `test_metrics_best`'s). Void is drawn grey, listed as `void` in the
+  `per_class_scores.png`, `confusion_matrix.png` and `segmentation_report.json`, the last three being the pooled confusion over every pixel of
+  the test split (its mIoU and pixel accuracy equal `test_metrics_best`'s), and, when the best epoch is not the last, `best_vs_final_predictions.png`
+  (image, ground truth, the prediction of the best weights and of the last epoch's weights, on the same pairs as `predictions_best.png`). Void is drawn grey, listed as `void` in the
   legend and left out of every row's pixel accuracy. More than three classes get a longer palette whose first three
   colours are the Pet trainer's; a legend of more than 24 classes lists the first ones shown and says how many more;
   more than 12 classes draw IoU bars only. The model analysis takes the per-pixel path: void is dropped before the
@@ -426,7 +427,9 @@ moves no validation number.
 * **Analysis and figures.** The analysis is data-free (weights and spectral only): the stock calibration, information-flow and
   training-dynamics analyses read class probabilities, which an image is not, so the summary has no `ece`. With `analysis_args.figures`
   true, `visualizations/` gets `epoch_NNN_triptych.png` (noisy, denoised, clean and the removed residual of a fixed batch),
-  `psnr_vs_sigma.png` (one panel per held-out set), `residual_whiteness.png` and a `training_dashboard.png` with a PSNR panel.
+  `psnr_vs_sigma.png` (one panel per held-out set), `residual_whiteness.png` and a `training_dashboard.png` with a PSNR panel. The two ConvUNext families (`bfconvunext`, `convunext_biased`) also get the library's bottleneck monitor: the deepest latent of the
+  model on the noisy patches of the triptych, as `epoch_NNNN_bottleneck_first.png` and `epoch_NNNN_bottleneck_energy.png` (a grid of channels on a fixed colour
+  scale) every `epochs // 20` epochs and once more at the end, and `bottleneck_health.png` (mean, standard deviation, norm, dead-channel share and sparsity per epoch).
 * **Predict and tiling.** `load_model` returns a `DenoisingPredictor`; `predict(x)` takes a path, a PIL image or an array (or a list)
   and returns `{"denoised": [...]}`, ALWAYS a list, one raw `float32` array per input at that input's size, not clipped, not
   standardized. The image is reflect-padded to the family's multiple, the model runs eagerly with `training=False` (a compiled call
@@ -668,7 +671,7 @@ penalty and the decay would be dropped (`pretrain_models.resolve_pretrain_args`;
 other family (`data.num_mask_patches` on `et_mim`, `model_args.num_steps` on `beit_mim`) is refused by name before the run
 directory is claimed, and so is a `model_args` key the model takes from the task (`patch_size`, `input_shape`, `vocab_size`).
 `debug_args.smoke` runs one epoch on at most 512 train samples and applies no bar (`success` and `success_threshold` are null).
-* **Defaults that differ from the legacy trainers** (`train.energy_transformer.train_masked_completion` and `train.beit.train_mim`),
+* **Defaults that differ from the legacy trainers** (`train.energy_transformer.train_masked_completion` and `train.beit.train_mim`, both deleted by plan 0cf2bb0d),
   each on purpose. (1) The selection and test masks are FIXED (the next bullet): the legacy trainers draw them from a shared stateful
   generator (`tf.random.Generator` for ET, the global `random` module for BEiT), so the same weights score a different `val_loss` on
   every pass (0.37 percent spread over four passes of one set of ET weights, measured on CPU before the port). (2) The global
@@ -710,7 +713,7 @@ directory is claimed, and so is a `model_args` key the model takes from the task
   read at that point). When the file sits beside the `task.json` of a `beit_tokenizer` run, that record is read too (JSON only, before the claim) and held to this run: another
   `data.patch_size`, `transform_args.image_size`, `mean` or `std` than the tokenizer was trained at is refused naming both values and the tokenizer run, and so is a record that
   fails its own check. The record is looked for beside the file's RESOLVED path, so a symlink to a run's `best_model.keras` is checked like the file; a file with no sibling record (a tokenizer of
-  the legacy `train.beit.train_tokenizer`, or a copy of `best_model.keras` made without its `task.json`) gets NO check of its statistics before the claim and only the checks after it (the grid proof and the usage floor): keep `task.json` beside the file. The grid is proved at build
+  the legacy `train.beit.train_tokenizer` (deleted, plan 0cf2bb0d), or a copy of `best_model.keras` made without its `task.json`) gets NO check of its statistics before the claim and only the checks after it (the grid proof and the usage floor): keep `task.json` beside the file. The grid is proved at build
   time, after the claim, by a real forward pass at the run's `transform_args.image_size`: the expected grid is the patches', never the tokenizer's own `downsample_factor`, so a
   tokenizer built at another size or another down-sample is refused naming the file and the size, and a `.keras` file that is not a `VQVAERotationTrick` is refused by name. The
   grid must be the patches': `cifar10` is 32 px at patch 4 and `imagenette` 224 px at patch 16, which is what `beit_tokenizer` trains by default.
@@ -858,7 +861,7 @@ python -m train beit_tokenizer out=results/beit_tok_c10 model=vq_vae_rotation/sm
 
   No arm missed its bar. G1: 0.1742 against a zero predictor of 1.0041 (the untrained model scores 2.3379); its test loss on the reloaded best checkpoint is 0.1743. G2: 1.0096 against 1.6403 and an epoch-zero 2.0298 (the zero-predictor bar is met at 5 epochs, reported only), the energy trace has 1 header and 5 rows, the recorded global clip is 1.0. G3: 3.7632 against a unigram bar of 5.8716 (ln 512 = 6.2383), usage floor passed with 507 distinct codes, perplexity 354.8. In every run the epoch-zero term did not bind (the threshold is the baseline). The best epoch is the last one in all five runs, so none of them had stopped improving when its budget ended; `val_loss` rose between consecutive epochs 0 times in G1, 0 in G2 and 0 in G3.
   The exactness claims above, now on the GPU: the best checkpoint's reload gap is exactly 0.0 in all five runs; the zero-predictor baseline is the same float in G1 and in the ET kill run (1.0040831565856934 and 1.0040831565856934); the untrained `val_loss` is not the same float across two processes with one seed in either family: ET 2.3379111289978027 in G1 and 2.3379108905792236 in the ET kill run (relative difference 1.0e-07), BEiT 6.2661356925964355 in G3 and 6.266140460968018 in the BEiT kill run (7.6e-07), so equality across processes on the GPU is measured for the baseline and not for the untrained model's `val_loss` (the earlier gate's ET pair was equal, its BEiT pair was not).
-  **Legacy rescore (Step 18, report only, no parity claimed, D-012).** The legacy trainer (`train.energy_transformer.train_masked_completion`, `et_tiny`, cifar10, 12 epochs, its own defaults and stateful masks, 252,913 parameters like G1) was run once and its `best_model.keras` scored on the API's fixed selection stream under the API's loss: 0.17493 against 0.17435 for the earlier gate's G1 best checkpoint scored the same way (the control reproduces that run's logged 0.17435 to 3e-8; the final gate's G1 logged 0.17422 and was not rescored); on the test stream 0.17504 against 0.17450. The two runs differ in their train masks and streams, so the numbers are reported and not graded.
+  **Legacy rescore (Step 18, report only, no parity claimed, D-012).** The legacy trainer (`train.energy_transformer.train_masked_completion`, deleted by plan 0cf2bb0d, `et_tiny`, cifar10, 12 epochs, its own defaults and stateful masks, 252,913 parameters like G1) was run once and its `best_model.keras` scored on the API's fixed selection stream under the API's loss: 0.17493 against 0.17435 for the earlier gate's G1 best checkpoint scored the same way (the control reproduces that run's logged 0.17435 to 3e-8; the final gate's G1 logged 0.17422 and was not rescored); on the test stream 0.17504 against 0.17450. The two runs differ in their train masks and streams, so the numbers are reported and not graded.
   **Kill and resume (G4).** Each run was started with `checkpoint_args.backup_every_steps=300`, its PID recorded, and sent SIGKILL (that PID only) when the backup's metadata first read epoch 2 batch 299, that is after 2 CSV rows and 300 batches of the third epoch (the process exit status was 137); the same command with `resume_interrupted=true` then finished with exit 0 in ET and exit 0 in BEiT. The copy held 3112 optimizer steps (2 x 1,406 + 300), the final copy 5624 (4 x 1,406): no step lost or run twice after the copy. The CSV has one row per epoch (0 to 3) and the two rows written before the kill are unchanged. The learning rate the CSV records at each epoch start equals the run's own schedule evaluated at 0, 1,406, 3,112 and 4,218 steps, exactly, in both families: `optimizer.iterations == epoch * steps_per_epoch` at the starts of epochs 0, 1 and 3, and the epoch the kill landed in starts from the copy, at 2 x 1,406 + 300 (the documented behaviour of `backup_every_steps`), so for that one epoch the equation reads plus 300. The first three train batches of the resumed process were not read back from the real fit (it was not traced); the stream its stream seed gives (`with_stream(3112)`), digested the way the CPU resume test does on the real CIFAR-10 unaugmented, differs from epoch 0's stream at all three batches in both families.
 * **Follow-up plans**: starting a run from an earlier run's weights is in the code and its GPU gate has run (Phase 4g,
   `init`, "Starting from an earlier run" below, with the gate under "Measured: the `init` gate"; design and decisions in
@@ -1070,7 +1073,7 @@ result = train_time_series_forecasting(out="auto", model="nbeats/base", data={"l
   `context_mean`, which is reported and not in the bar, and `n_windows`), `epoch_zero`, `canonical_metrics` for the selection and
   the test windows (MAE, RMSE, sMAPE, rMAE against naive, MASE scaled by the context's own one-step differences, and for a quantile
   head coverage and sharpness), `lookback`, `horizon`, `channels`, `n_series`, `series_dropped`, `segments`, `flat_windows` (the flat select and test windows, and the share `train_fraction` of the train segment's windows at stride `data.horizon` that are flat: a flat window is scored in the series' raw units, so a non-zero count says part of `val_mae` is not in standardized units; a constant channel, a fixed covariate, makes every window flat, and `predict` flags the same windows; when more than half of the selection windows are flat a note says `val_mae`, the baselines and the bar are mostly in the data's own unit and change when the column is rescaled) and `stream`; the run
-  directory is the shared one plus `task.json` and `visualizations/forecast_test.png` (one forecast figure of the test windows).
+  directory is the shared one plus `task.json`, `visualizations/forecast_test.png` (one forecast figure of the test windows) and `visualizations/epoch_NNN_forecast.png` (the first six fixed SELECTION windows, channel 0: context, target, the point forecast and, for a quantile head, the band from the lowest to the highest level, drawn through the run's decode row after epoch 1, every `epochs // 20` epochs and at the end, the title carrying that epoch's `val_mae`). The legacy trainers' model-specific plots (the mixture density of `mdn`, the four-dimensional bands of `prism`, learning-curve PNGs per model) are not offered: the decode row turns every family into one point and one band, and the generic curves (`curves_<group>.png`) draw the logged keys.
 * **The stream seed on a resume.** The train stream is endless and a resumed `fit` starts a fresh iterator, which would replay epoch
   0's windows. The task rebuilds the stream (`TimeSeriesForecastingTrainer.resume_stream`): the shared sequence passes
   `completed_steps = start * steps_per_epoch + (batch + 1 if batch else 0)` and the task returns the data on a stream seed of
@@ -1300,7 +1303,7 @@ result = train_depth_estimation(out="auto", model="depth_anything/vit_s", data={
   share of the map's largest value: `keras` exactly, `saved_model` 1e-5, `tflite` 5e-5, `onnx` 3e-5. Measured on the CPU, the
   pretrained `vit_s` at 252 px (largest value 526.6) gave 2.90e-6, 1.25e-5 and 7.23e-6 for those three, a trained one 1.82e-6,
   6.54e-6 and 2.20e-6, and a 28 px test model 7.76e-7, 1.16e-6 and 8.62e-7.
-* **What differs from the legacy trainer** (`train.depth_anything.train_depth_anything`), each on purpose. (1) The recipe is the
+* **What differs from the legacy trainer** (`train.depth_anything.train_depth_anything`, deleted by plan 0cf2bb0d; its defaults are the frozen literals `FROZEN_DEPTH_LINES` of `tests/test_train/test_api/test_depth_task.py`), each on purpose. (1) The recipe is the
   setting the legacy gate measured, not the legacy dataclass's: `vit_s` at 252 px, batch 8, 30 epochs of 100 steps, one warmup epoch
   and a pretrained start, against `vit_l` at 518 px, batch 16, 100 epochs, 5 warmup epochs, a patience of 20 and a random start (that
   gate reached a held-out loss of 0.570, 0.593 and 0.588 on three seeds, Pearson 0.813, 0.810 and 0.802, against 1.045 for the layout,
@@ -1308,8 +1311,8 @@ result = train_depth_estimation(out="auto", model="depth_anything/vit_s", data={
   validation steps). (3) A bar, and exit 1 on a miss; the legacy trainer has none. (4) Every sample is a function of a key, so a run is
   reproducible and resumable; the legacy crops come from the global numpy generator and the legacy trainer has no resume. (5)
   `jit_compile` is false, passed explicitly; the legacy `compile` passes none, so on a GPU it runs under XLA. The loss and metrics
-  (`build_depth_loss`, `build_depth_metrics`) and the head table (`decoder_lr_multipliers`) are imported from the legacy trainer, and
-  the ImageNet standardization and the scene deal from `train.common.megadepth`, which both trainers use.
+  (`build_depth_loss`, `build_depth_metrics`) and the head table (`decoder_lr_multipliers`) live in `train.common.depth_run` (moved there from the legacy trainer by plan 0cf2bb0d, which imported them back until it was deleted), and
+  the ImageNet standardization and the scene deal come from `train.common.megadepth`, which the legacy trainer used too.
 * **Limits of the task.** One dataset (MegaDepth, read in place) and one family; no metric depth; one size per model (`predict`
   resizes, `export` refuses another size in `saved_model`, `tflite` and `onnx`, and a `keras` file is the trained model and ignores
   `input_shape`); `float32` only; the model analysis is data-free (weights and spectral only, since the stock
@@ -1406,6 +1409,7 @@ result = train_language_model_pretraining(out="auto", model="gpt2_lm/tiny", data
   backbone's size and regularization keys (`ALLOWED`, held to the factory's signature by `signature_census`); `vocab_size`, `input_shape`,
   `variant` and the library GPT-2's head keys (`include_top`, `task_config`, `pad_token_id`, `head_type`, `pretrained` and the rest of
   `REFUSED`) are refused by name.
+* **Generation probe** (`analysis_args.figures`): `visualizations/generation_probes/probes.jsonl` gets one line per probe round, at the end of every `epochs // 20`-th epoch (every epoch up to 39 epochs; the step is the optimizer's own `iterations`, so a resumed run counts on): the three prompts of the legacy GPT-2 trainer ("The United States of America is a", "In mathematics, a prime number is", "Albert Einstein was born in") each continued by 40 sampled tokens (temperature 0.85, nucleus 0.92, repetition penalty 1.3 divided: the legacy defaults; the legacy 100 tokens became 40 because a probe is eager, one forward pass a token), with the text, the speed and the training loss. It is `train.common.generation_probe.GenerationProbeCallback` with the run's own opened tokenizer as its encoder (no adapter class) and its own seeded generator, so it moves no number of the run (the task's test compares `training_log.csv` with and without it), and a round that raises is logged and the fit goes on. Not offered (a legacy key with no replacement, by D-006 of plan 0cf2bb0d): the prompts, the token budget and the sampling values are fixed, and there is no step-level `step_loss.png`.
 * **The data and the stream.** The corpus is tokenized once into memory (IMDB: 25,000 train and 25,000 test reviews, 7,491,889 and 7,320,543
   gpt2 ids). The train reviews are split by DOCUMENT: review `i` selects the best epoch when `sha256(f"{seed}:select:{i}")`, read as a unit
   float, is below `data.validation_split`, so the split is a function of `(seed, i)` and never follows the stream; the corpus's own test
@@ -1948,7 +1952,7 @@ result = train_dino(out="auto", model="dino_v1/tiny", data={"dataset": "imagenet
   a smoke run of it is refused too (a smoke run applies no bar, but its summary and its verdict still read the margin of their row), and its row is never read from another variant's. The improved arm's numbers in the record (the 0.1426 and 0.1693 above) were measured at the legacy data protocol and its 295 EMA steps; this code's recipe at the data protocol of
   this repository is measured by the gate below only, and the first run at it is no repeat of the record's. The margins of the two `tiny` rows and the ranges of the bar's two terms for Imagenette with `tiny` were measured on the probe bank's first construction (the first pass of a shuffled stream; the `small` row and the cifar10 ranges were measured on the shipped bank); the shipped bank is the first rows of the split's seeded order, another uniform draw of the same rows, and a 30-draw random-init control on it has the same spread and a mean 0.0095 above the 60-draw null's, about 4 standard errors (the plan's record holds it), and the 60-draw null of the Imagenette `tiny` row was not repeated on it. A run shortened below the record's length can miss a margin it nearly meets (the record: 8 epochs of
   EMA warmup alone gained 0.017). The best of up to 60 probes is optimistic by the best-of-N bias the margin already contains, and `last3_mean` is reported beside it. The bar judges
-  features a k-NN reads; it says nothing about a linear probe or a fine-tune. No `train_step`, no `validation_data` and no `evaluate` touch a DINO model, and the legacy trainer (`train/dino/train_dino.py`) is unchanged: the one change to its probe (`train/dino/knn_eval.py`) is an opt-in switch that is off by default.
+  features a k-NN reads; it says nothing about a linear probe or a fine-tune. No `train_step`, no `validation_data` and no `evaluate` touch a DINO model, and the legacy trainer (`train/dino/train_dino.py`, deleted by plan 0cf2bb0d) was unchanged until then: the one change to its probe (`train/common/knn_eval.py`) is an opt-in switch that is off by default.
 
 A second block below this one, "Measured: the dino gate of Phase 4l" (plan e37ac803: its GPU gate has run), extends it; this block is the 4k night's record and is not rewritten.
 
@@ -2261,7 +2265,7 @@ build_cache(**cache_request(DetectionData(dataset="coco"), 320, 42))
   its detection head only, so it returns one tensor of raw DFL box logits and class logits, `(batch, 2100, 144)` at 320 px (2,100 anchors at the strides 8, 16 and 32, and 4 x 16 + 80 columns); the adapter
   proves the anchors and the width against the built graph. No `model_args` key is offered: 7 keys are given by the task and 16 are refused by name with their reasons (the six legacy flags a user may carry over among them), and a census holds the
   two tables equal to the signatures of the two library callables in both directions. The recipe is AdamW at a peak learning rate of 0.002, weight decay 1e-4, a per-variable gradient clip of 1.0 (the legacy
-  trainer `train.yolo12.train_coco`'s clip, not a global-norm one), 3 warmup epochs, a cosine to 0.01 of the peak over the whole run (the warmup is inside it, so a run shorter than the warmup exists), batch 64, 60 epochs,
+  trainer `train.yolo12.train_coco`'s clip, deleted by plan 0cf2bb0d, not a global-norm one), 3 warmup epochs, a cosine to 0.01 of the peak over the whole run (the warmup is inside it, so a run shorter than the warmup exists), batch 64, 60 epochs,
   patience 70, no weight EMA, `jit_compile` off (the loss selects anchors by a boolean mask whose shapes depend on the data), `float32` only, and a stateless horizontal flip that mirrors the boxes with the image as the
   only augmentation: no mosaic, no letterbox, no multi-scale. Every rate, the batch, the optimizer and the schedule are the recipe's: a field that differs is refused by name, naming the recipe's value. The 9
   differences from the legacy trainer, each with its reason, are `DIFFERENCES` in `detection_models.py`.
@@ -2292,6 +2296,8 @@ build_cache(**cache_request(DetectionData(dataset="coco"), 320, 42))
 | `transform_args.image_size` | `"auto"` | `train.api.detection_args.detection_facts`; auto is 320, the size of the cache |
 | `metric_args.watch_metric` | `"auto"` | `DetectionMetricArgs`; auto is `val_map50`, the only value accepted |
 | `metric_args.watch_mode` | `"auto"` | the same class; auto is `max`, the only value accepted |
+
+* **Box overlay** (`analysis_args.figures`): `visualizations/epoch_NNN_detections.png` after epoch 1, every `epochs // 20` epochs and at the end: four fixed selection images (the first four of the first selection batch that carry a trained box, in stream order; nothing is sampled, so no random generator moves), each with its ground-truth boxes (green, solid, class) and the detections the instrument's own decode and per-class NMS give at a score of 0.3 or more, the five best (red, dashed, class and score), clipped to the image, the title carrying that epoch's `val_map50`. Moved from the legacy COCO trainer's `COCOVisualizationCallback`; the legacy segmentation panel is not moved (the task trains the detection head only) and the legacy decode (no NMS) is replaced by the instrument's. One graph-compiled `training=False` forward of the model per drawn epoch: no weight, BatchNorm statistic or random number changes (the task's test compares `training_log.csv` with and without the figure).
 
   `debug_args.smoke` is refused (the sequence's smoke cap, `data.max_samples`, means nothing for a cache built for exact counts: use `epochs=1` with counts a small cache was built for), and so are
   `analysis_args.conformal_alpha` (a conformal set is a set of classes) and every `precision` but `float32`; the refusals are in the table below.
@@ -2377,7 +2383,7 @@ build_cache(**cache_request(DetectionData(dataset="coco"), 320, 42))
   the reference recipe, and nothing here is a claim against its AP. The bar's margin and floor are measured on random-init models and a prior detector and say nothing about a model that has learned. The
   learning rate was chosen by a probe at 128 px on 10 classes. `n` and `s` are offered and `m`, `l` and `x` are not. A variant or an `epochs` that the null has no row for is refused, never carried over. One dataset, COCO 2017,
   is read, through a cache that a user builds once and that is never deleted by the code. A detection run seeds only a detection run, and a detection model is no source of another task. The
-  legacy trainers (`train/yolo12/train_coco.py`, `train/yolo12/train_multitask.py`) are unchanged, and their loss, decode and mAP callback are the ones this task calls.
+  legacy trainer `train.yolo12.train_coco` was deleted by plan 0cf2bb0d (`src/train/configs/object_detection/yolo12_coco.yaml` replaces it, the flag table is below); `train.yolo12.train_multitask` is unchanged, and the library loss and decode this task calls are the ones it calls. The overlay callback moved to `train/common/detection_run.py`.
 
 The block that ends this section, "Measured: the detection gate" (plan d5e5ea4c: its GPU gate has run), holds the numbers of the Phase 4m gate and the HEAD they were measured on.
 
@@ -2528,6 +2534,240 @@ refused as a repeated key. `config.json` records the resolved values, as for eve
 python -m train image_classification out=auto model=vit/vit_pico data=cifar_100.yaml data.max_samples=2000
 python -m train image_segmentation out=auto model=convunext/tiny data=<out>/data.yaml data.max_samples=4000 'transform_args.image_size=[256,256]'
 ```
+
+**Run configs** (plan 0cf2bb0d). The legacy per-model training scripts that the tasks above replace are run, and tested, as checked-in
+config files: `src/train/configs/<task>/<family>_<dataset>.yaml`, one file per replaced script. The TASK is named by the directory (a
+config holds no `task` key, because the task is the command word, so a file serves the one command its directory names), and the file is the
+`config=` file of that command, the lowest layer, with the command line over it. Paths are relative to the repo root, as every `config=`
+path is. The 22 commands (the BEiT MIM run needs a tokenizer run first, so its two commands are one chain with a fixed `out`):
+
+```bash
+python -m train image_classification config=src/train/configs/image_classification/vit_cifar10.yaml
+python -m train image_classification config=src/train/configs/image_classification/resnet_imagenet.yaml
+python -m train image_classification config=src/train/configs/image_classification/cliffordnet_cifar100.yaml
+python -m train image_classification config=src/train/configs/image_classification/convnext_v1_cifar10.yaml
+python -m train image_classification config=src/train/configs/image_classification/convnext_v2_cifar10.yaml
+python -m train image_classification config=src/train/configs/image_classification/beit_imagenette.yaml
+python -m train image_classification config=src/train/configs/image_classification/energy_transformer_imagenette.yaml
+python -m train image_segmentation config=src/train/configs/image_segmentation/convunext_oxford_pet.yaml
+python -m train image_segmentation config=src/train/configs/image_segmentation/accunet_oxford_pet.yaml
+python -m train beit_tokenizer config=src/train/configs/beit_tokenizer/vq_vae_rotation_imagenette.yaml out=results/beit_tokenizer_imagenette
+python -m train pretrain config=src/train/configs/pretrain/beit_mim_imagenette.yaml model_args.tokenizer_checkpoint=results/beit_tokenizer_imagenette/best_model.keras
+python -m train pretrain config=src/train/configs/pretrain/et_mim_imagenette.yaml
+python -m train dino config=src/train/configs/dino/dino_v1_imagenette.yaml
+python -m train depth_estimation config=src/train/configs/depth_estimation/depth_anything_megadepth.yaml
+python -m train object_detection config=src/train/configs/object_detection/yolo12_coco.yaml
+python -m train time_series_forecasting config=src/train/configs/time_series_forecasting/nbeats.yaml
+python -m train time_series_forecasting config=src/train/configs/time_series_forecasting/prism.yaml
+python -m train time_series_forecasting config=src/train/configs/time_series_forecasting/xlstm.yaml
+python -m train time_series_forecasting config=src/train/configs/time_series_forecasting/ets.yaml
+python -m train time_series_forecasting config=src/train/configs/time_series_forecasting/tirex.yaml
+python -m train time_series_forecasting config=src/train/configs/time_series_forecasting/timestral.yaml
+python -m train time_series_forecasting config=src/train/configs/time_series_forecasting/mdn.yaml
+```
+
+A config holds `out: auto` (a new directory per run, so a repeat never collides), `model` and the data group: the model, the variant
+and the dataset are the script's own defaults, and the header comment of the file names the script and the line of each. Every other value
+is the recipe's, which carries the script's values with their lines; where a recipe value differs from the script's default on purpose, the
+header names the row of this README that says so, and the table below lists the keys. Two configs also carry one `model_args` key because
+the library's variant row differs from the script's default and no document said so: `xlstm` carries `mlstm_num_heads: 4` (the
+library's small row has 8) and `tirex` carries `patch_size: 4` (its small row has 12). A key on the command line wins over the file
+(`... config=<file> epochs=2 data.max_samples=256 out=results/mine`). A run that needs data outside the checkout (the TFDS records,
+the ImageNet tree, MegaDepth and the DINOv2 weights, the COCO tree and its cache) is refused before the claim when it is missing, exactly as
+a command with no config is.
+
+A config may be a JSON file instead: JSON is a subset of YAML, `config=` reads both through the same loader, and
+`tests/test_train/test_api/test_the_readme_commands_run_to_the_claim.py` holds the JSON twin of one config equal to its YAML. Reading a
+config needs PyYAML, the optional extra `train` of `pyproject.toml` (`pip install -e .[train]`); without it the command is refused with exit 2
+naming the extra, and the tests that read a config fail with that message, they do not skip. `src/train/` is not part of the installed wheel,
+so the config files are not package data.
+
+| Config | Replaces | Keys that differ from the script's defaults, on purpose | Stated in |
+|---|---|---|---|
+| `image_classification/vit_cifar10` | `vit/train_vit.py` (deleted, plan 0cf2bb0d) | none | |
+| `image_classification/resnet_imagenet` | `resnet/train_resnet.py` (deleted, plan 0cf2bb0d) | none; the deep-supervision flags are not offered | the refusals below |
+| `image_classification/cliffordnet_cifar100` | `cliffordnet/train_cliffordnet.py` (deleted, plan 0cf2bb0d) | none on CIFAR-100 (on ImageNet and Imagenette the batch is measured) | "Recipes on ImageNet and Imagenette" |
+| `image_classification/convnext_v1_cifar10`, `convnext_v2_cifar10` | `convnext/train_convnext_v1.py`, `train_convnext_v2.py` (deleted, plan 0cf2bb0d) | none; `--stochastic-mode gradient` is not carried (it is `model_args.stochastic_mode=gradient`) | the refusals below |
+| `image_classification/beit_imagenette`, `energy_transformer_imagenette` | `beit/train_classification.py`, `energy_transformer/train_classification.py` (deleted, plan 0cf2bb0d) | `epochs`, `batch_size` | "Recipes on ImageNet and Imagenette" |
+| `image_segmentation/convunext_oxford_pet` | `convunext/train_convunext_segmentation.py` (deleted, plan 0cf2bb0d) | the monitor | "Recipes" of the segmentation task |
+| `image_segmentation/accunet_oxford_pet` | `accunet/train_accunet.py` (deleted, plan 0cf2bb0d) | `batch_size`, the monitor, the loss, the data | "Recipes" of the segmentation task, the refusals below |
+| `beit_tokenizer/vq_vae_rotation_imagenette` | `beit/train_tokenizer.py` (deleted, plan 0cf2bb0d) | none | the flag table below |
+| `pretrain/beit_mim_imagenette`, `et_mim_imagenette` | `beit/train_mim.py`, `energy_transformer/train_masked_completion.py` (deleted, plan 0cf2bb0d) | the masks and the loss | "Defaults that differ from the legacy trainers" of the pretrain task |
+| `dino/dino_v1_imagenette` | `dino/train_dino.py` (deleted, plan 0cf2bb0d) | `epochs`, patience, the head width, the crop size | "Family and recipe" of the dino task |
+| `depth_estimation/depth_anything_megadepth` | `depth_anything/train_depth_anything.py` (deleted, plan 0cf2bb0d) | `epochs`, `batch_size`, lr, warmup, patience, image size, a pretrained start | "What differs from the legacy trainer" of the depth task |
+| `object_detection/yolo12_coco` | `yolo12/train_coco.py` (deleted, plan 0cf2bb0d) | `epochs`, `batch_size`, lr, patience, image size | "Family and recipe" of the detection task |
+| `time_series_forecasting/nbeats`, `prism`, `xlstm`, `ets`, `tirex`, `timestral`, `mdn` | `time_series/<family>/train_<family>.py` and `export.py` (deleted, plan 0cf2bb0d; `python -m train export` replaces the exporters) | `epochs`, warmup; the batch (prism, mdn), the lookback and horizon (tirex, timestral, mdn), the activation and dropout (nbeats), no warmup (ets) | "Defaults that differ from the legacy trainers" of the forecasting task |
+
+What a config does not carry, each with its reason: ResNet deep supervision (the classification task's model has one logits output for
+`predict`, `export` and the record, and the legacy loss-weight schedule is not offered); CliffordNet step-based training (`--train-steps`;
+the api trains in epochs only); ConvNeXt `--stochastic-mode gradient` (measured 1.8 points below depth mode and 12 percent slower, in the
+5-epoch CIFAR-10 pair of `src/train/convnext/README.md`); the AccUNet synthetic data mode (a smoke device; `data.max_samples` serves smoke
+runs) and its binary Pet mask: the legacy `oxford_pets` mode collapsed Oxford-IIIT Pet to one foreground class, the api's `oxford_pet` has
+the three classes `pet`, `background` and `border`; DINO variants base, large and giant (no measured margin row); YOLOv12 scales m, l and x
+(memory not measured) and its segmentation head (the detection task trains detection only); the MDN multi-task embedding (no multi-task
+series bank). The seven legacy scripts below stay and get no config, each for the reason given: `bfunet/train_unet_denoiser.py`,
+`train_bfcnn_denoiser.py` and `train_convunext_denoiser.py` (the api's parity against them is a recorded miss, and four evaluation scripts
+and five paper scripts import their modules); `gpt2/pretrain.py` (two retained pretrainers import it) and `gpt2/finetune.py` (it continues a
+`.keras` of that trainer, which `init` cannot read); `bert/finetune.py` (`deploy.py` imports it) and `bert/wikipedia/finetune.py` (both
+fine-tune an encoder that only the legacy masked-language pretrainers produce, and the api has no such task).
+
+**The BEiT, Energy Transformer and DINO scripts, flag by flag (plan 0cf2bb0d).** The six scripts of the `beit`, `energy_transformer` and `dino`
+trainer directories (their classification, MIM, tokenizer, masked-completion and DINO trainers) are deleted, and with them the two shared
+`common` modules of the first two directories (the pieces other code used, `load_frozen_tokenizer`, `EnergyTraceCallback`, the optimizer builder and the
+dataset constants, live in `train.common`). None of the three directories had a README, so the flag tables are here. The `--flag`
+column is the script's flag as of BASE `ba16da8fb`; the defaults the new commands take are the configs', not the scripts', where the "Keys
+that differ" column above says so. Frozen copies of the scripts' defaults, each with the source line and the file's sha256, are literals of
+`tests/test_train/test_api/test_the_imagenet_and_imagenette_recipes.py`, `test_beit_tokenizer_families.py`, `test_pretrain_families.py` and
+`test_dino_families.py`.
+
+Flags all six scripts had:
+
+| Flag | Now |
+|---|---|
+| `--dataset` | `data.dataset` (`cifar10`, `imagenette`; `image_classification` also takes `mnist`, `cifar100` and `imagenet`) |
+| `--image-size` | `transform_args.image_size` (auto: 224 for imagenette, 32 for cifar10); for `dino` it is the side of EVERY crop, global and local |
+| `--batch-size`, `--epochs` | `batch_size`, `epochs` |
+| `--no-augmentation` | `transform_args.augment=none` on `image_classification`, `transform_args.augment=false` on `beit_tokenizer` and `pretrain`; `dino` has no key (its augmentation is the multi-crop map, fixed) |
+| `--validation-split`, `--max-samples` | `data.validation_split`, `data.max_samples` |
+| `--learning-rate`, `--optimizer`, `--lr-schedule`, `--warmup-epochs` | `optim_args.lr`, `optim_args.optimizer`, `optim_args.schedule`, `optim_args.warmup_epochs` |
+| `--weight-decay` | `optim_args.weight_decay`; an sgd decay on the `beit` and `energy_transformer` classifiers is refused before the claim, as the scripts refused it |
+| `--gradient-clipping` | `optim_args.global_clipnorm` (a GLOBAL norm; `clipnorm` is the per-variable clip, another thing; the `energy_transformer` classifier refuses a null global clip) |
+| `--early-stopping-patience` | `checkpoint_args.early_stopping_patience` |
+| `--max-steps` | not offered: no run caps its steps; `data.max_samples` caps the train pool and `debug_args.smoke=true` is one epoch on at most 512 train samples |
+| `--output-dir`, `--experiment-name` | `out` (a run directory; `out=auto` makes one under `results/`) |
+| `--seed` | `seed` |
+| `--gpu` | `devices` (an index inside the visible devices); the config files never set it |
+
+The BEiT and Energy Transformer classification scripts (task `image_classification`):
+
+| Flag | Now |
+|---|---|
+| `--variant` | `model=beit/beit_tiny`, `beit_small`, `beit_base` or `beit_large`; `model=energy_transformer/et_tiny`, `et_small` or `et_base` |
+| `--patch-size` | `model_args.patch_size` (auto: 4 at a side of at most 32 px that 4 divides, 16 otherwise; one that does not divide the side is refused before the claim) |
+| `--drop-path-rate`, `--dropout-rate`, `--num-steps` | `model_args.drop_path_rate` (`beit`), `model_args.dropout_rate`, `model_args.num_steps` (`energy_transformer`) |
+| `--num-classes` | not a key: the dataset has its own |
+| `--pretrained-encoder` | `init=<a pretrain run's out>` (the encoder is transferred by name, as the script's guard did); `model_args.pretrained` other than false is refused |
+| refused whatever the value | `model_args.kernel_regularizer`, `include_top`, `name`, `use_shared_relative_position_bias` (each with its reason in the message; `src/train/api/recipes.py`, `NOT_OFFERED`) |
+
+The BEiT tokenizer script (task `beit_tokenizer`):
+
+| Flag | Now |
+|---|---|
+| `--downsample-factor` | `data.patch_size` (the side of the cell one code describes; it divides `transform_args.image_size`) |
+| `--num-embeddings`, `--embedding-dim`, `--hidden-channels`, `--num-res-blocks`, `--commitment-cost`, `--use-ema` | `model_args.<the same name>` (the codebook is 512 for cifar10 and 8192 for imagenette when not typed) |
+| not carried | the encoder, decoder, gradient mode, distance mode, k-means start, dead-code reset and the two extra loss terms of the constructor are refused by name with a reason (`src/train/api/tokenizer_models.py`, `REFUSED`) |
+
+The BEiT MIM and Energy Transformer masked-completion scripts (task `pretrain`, `model=beit_mim/<variant>` or `et_mim/<variant>`):
+
+| Flag | Now |
+|---|---|
+| `--variant` | `model=beit_mim/beit_tiny`, `beit_small`, `beit_base`, `beit_large`; `model=et_mim/et_tiny`, `et_small`, `et_base` |
+| `--patch-size` | `data.patch_size` (must divide `transform_args.image_size`; auto 4 for cifar10, 16 for imagenette) |
+| `--tokenizer-checkpoint` | `model_args.tokenizer_checkpoint=<a beit_tokenizer run's out>/best_model.keras` (checked against that run's `task.json` before the claim) |
+| `--num-mask-patches`, `--min-mask-patches-per-block` | `data.num_mask_patches`, `data.min_mask_patches_per_block` (`beit_mim` only; auto scales the recipe's 75 and 16 of 196 patches to the grid) |
+| `--mask-ratio`, `--mask-token-frac` | `data.mask_ratio`, `data.mask_token_frac` (`et_mim` only; refused for `beit_mim`) |
+| `--drop-path-rate`, `--num-steps` | `model_args.drop_path_rate` (`beit_mim`), `model_args.num_steps` (`et_mim`) |
+| masks | the scripts drew the selection and test masks from a shared stateful generator, so the same weights scored a different `val_loss` each pass; the task fixes them (item (1) of "Defaults that differ from the legacy trainers" of the pretrain task) |
+
+The DINO script (task `dino`):
+
+| Flag | Now |
+|---|---|
+| `--variant` | `model=dino_v1/tiny` or `dino_v1/small`; `base`, `large` and `giant` are not offered (no measured margin row) |
+| `--global-crop-size`, `--local-crop-size` | `transform_args.image_size` (every view is rendered at one resolution; the config uses 96, the script defaulted to 224) |
+| `--n-local-crops`, `--patch-size` | `data.n_local_crops`, `data.patch_size` |
+| `--dino-out-dim` | `model_args.dino_out_dim` (at least 2; the config uses 4096, the script defaulted to 65536) |
+| `--teacher-temp`, `--teacher-temp-final`, `--ema-warmup-epochs` | `model_args.teacher_temp`, `model_args.teacher_temp_final`, `model_args.ema_warmup_epochs` |
+| `--student-temp`, `--center-momentum`, `--ema-decay-start`, `--ema-decay-end` | refused by name: the measurement record names no value for them; the task uses 0.1, 0.9, 0.996 and 0.9999 |
+| `--ema-warmup-steps` | refused: an absolute step count is a constant of one scale; use `model_args.ema_warmup_epochs` |
+| `--teacher-temp-warmup-epochs`, `--stateless-augmentation` | refused: the task fixes them (30 epochs, and stateless augmentation on) |
+| `--source-image-size` | refused: the record names it only in an 8-epoch diagnostic arm; every crop is decoded at `transform_args.image_size` |
+| `--knn-eval-every`, `--knn-bank-batches`, `--knn-query-batches`, `--knn-temperature` | refused: the task fixes the probe to every epoch, a bank of 64 batches, up to 32 query batches and the paper's temperature, the estimator the bar's margin was derived at |
+| `--random-init-repeats` | not carried: the task runs no zero-step control (the probe is built with none) |
+| `--smoke` | `debug_args.smoke=true`, which is one epoch on at most 512 train samples and is another preset than the script's (tiny, 96 px, 2 epochs, 5 steps) |
+
+The refusals of `dino` are `REFUSED` and `SUPPLIED` in `src/train/api/dino_models.py`, each with its reason, and are what a `model_args` key the table does not offer prints.
+
+**The depth, forecasting and COCO scripts, flag by flag (plan 0cf2bb0d).** The depth script, the seven forecasting scripts (`nbeats`, `prism`, `xlstm`, `ets`, `tirex`, `mdn`, `timestral`) and the COCO detection script are deleted,
+and with them the six exporters of the first six forecasting families (`python -m train export run=<a run's out> format=<keras|saved_model|tflite|onnx>`
+writes the same four formats for every family and refuses the cells that do not work, by name and with the measured reason: `tflite` of `timestral`, `onnx` of
+`timestral`, `xlstm` and `ets`). The pieces other code used (the depth loss, metrics and head table in `train.common.depth_run`, the detection overlay in
+`train.common.detection_run`, `seasonal_naive` in `train.common.forecast_run`) already lived in `train.common`. `src/train/depth_anything/README.md` is the depth config guide.
+The `--flag` column is the script's flag as of BASE `ba16da8fb`. Frozen copies of the scripts' defaults, each with the source line and the file's sha256, are literals
+of `tests/test_train/test_api/test_depth_task.py` (`FROZEN_DEPTH_LINES`), `test_forecast_families.py` (`FROZEN_FORECAST_LINES`, `FROZEN_FORECAST_CLI`) and
+`test_detection_families.py` (`FROZEN_COCO_LINES`). Retained and untouched: `time_series/adaptive_ema/`, `time_series/deepar/` (with their `export.py`) and `yolo12/train_multitask.py`.
+
+The depth script (task `depth_estimation`, `src/train/configs/depth_estimation/depth_anything_megadepth.yaml`):
+
+| Flag | Now |
+|---|---|
+| `--megadepth-root`, `--train-split`, `--max-train-files`, `--min-valid-ratio` | `data.root`, `data.train_split`, `data.max_train_files`, `data.min_valid_ratio` |
+| `--max-val-files`, `--validation-steps` | `data.n_select` and `data.n_test` (fixed crops of the validation scenes, rounded down to whole batches; the legacy 1,000 files and 200 steps are not a key) |
+| `--encoder-type` | `model=depth_anything/vit_s`, `vit_b` or `vit_l` (`model_args.encoder_type` is refused: the variant is it) |
+| `--epochs`, `--batch-size`, `--seed` | `epochs`, `batch_size`, `seed` |
+| `--patch-size` | `transform_args.image_size` (a multiple of 14; the recipe's 252, the script's 518) |
+| `--learning-rate`, `--weight-decay`, `--warmup-epochs`, `--lr-schedule`, `--gradient-clipping` | `optim_args.lr`, `optim_args.weight_decay`, `optim_args.warmup_epochs`, `optim_args.schedule`, `optim_args.global_clipnorm` (the decoder takes 10x the lr from a pretrained start, through the task) |
+| `--early-stopping-patience`, `--steps-per-epoch` | `checkpoint_args.early_stopping_patience`, `data.steps_per_epoch` |
+| `--pretrained-encoder` | `model_args.pretrained` (true by default: the official DINOv2 weights; false is a random start) |
+| `--init-from` | `init=<a depth run's out>` (the decoder is not copied: the head is the family's own) |
+| `--pretrained-encoder-weights` | not carried: `init` reads a run directory, not a standalone encoder file |
+| `--encoder-kind`, `--use-feature-alignment` | refused by name (`FORCED` in `src/train/api/depth_models.py`: the real DINOv2 encoder and no alignment term) |
+| `--enable-semi-supervised`, `--cutmix-prob`, `--color-jitter-strength`, `--unlabeled-image-glob`, `--ema-schedule`, `--ema-decay-start`, `--ema-decay-end`, `--ema-warmup-steps` | not carried: the semi-supervised branch is refused by name (`REFUSED`), the task trains the labeled step only |
+| `--monitor-every` | not a key: the figures run at `MONITOR_EVERY_N_EPOCHS` of `train.common.depth_run`; `analysis_args.figures` turns them off |
+| `--output-dir`, `--experiment-name` | `out` |
+| `--gpu` | `devices` |
+
+The COCO detection script (task `object_detection`, `src/train/configs/object_detection/yolo12_coco.yaml`):
+
+| Flag | Now |
+|---|---|
+| `--scale` | `model=yolo12/n` or `yolo12/s`; `m`, `l` and `x` are not offered |
+| `--img-size` | `transform_args.image_size` (a multiple of 32; the recipe's 320, the script's 640; a cache is built for one size) |
+| `--detection-classes`, `--segmentation-classes` | not keys: 80 COCO classes, and the model has its detection head only |
+| `--epochs`, `--seed` | `epochs`, `seed` |
+| `--batch-size`, `--learning-rate`, `--weight-decay`, `--optimizer` | the recipe fixes them (64, 0.002, 1e-4, adamw) and refuses another value naming the recipe's: `batch_size`, `optim_args.lr`, `optim_args.weight_decay`, `optim_args.optimizer` |
+| `--patience` | `checkpoint_args.early_stopping_patience` (the recipe's 70, the script's 10) |
+| `--cache-dir`, `--limit-train-samples` | `data.cache_dir`, `data.max_train_images` (a count needs a cache built for it) |
+| `--max-boxes`, `--shuffle-buffer`, `--run-eagerly`, `--weights-name`, `--confidence-threshold` | not offered: the cache and the input pipeline fix them, `jit_compile` is off, and the run writes `best_model.keras` and `final_model.keras` |
+| `--no-visualizations`, `--visualization-freq`, `--viz-samples` | `analysis_args.figures` (on or off; the cadence is the task's) |
+| `--save-dir` | `out` |
+| `--gpu` | `devices` |
+
+The seven forecasting scripts (task `time_series_forecasting`, `src/train/configs/time_series_forecasting/<family>.yaml`, `model=<family>/<variant>`). Flags all seven had:
+
+| Flag | Now |
+|---|---|
+| `--experiment_name`, `--result_dir` | `out` |
+| `--seed` | `seed` |
+| `--n_samples` | `data.series_length` (points per synthetic series; the legacy 10,000, mdn 5,000) |
+| `--epochs`, `--batch_size` | `epochs`, `batch_size` (each config states the script's value where the recipe differs) |
+| `--steps_per_epoch` | `data.steps_per_epoch` |
+| `--learning_rate`, `--optimizer`, `--gradient_clip_norm` | `optim_args.lr`, `optim_args.optimizer`, `optim_args.global_clipnorm` (the legacy 1,000-step warmup is `optim_args.warmup_epochs`, one epoch here) |
+| `--no-warmup`, `--warmup_steps`, `--warmup_start_lr` | `optim_args.warmup_epochs` (0 for none, as `--no-warmup` gave; the warmup is in epochs and the scripts' was in steps, item (5) of "Defaults that differ from the legacy trainers" of the forecasting task), `optim_args.warmup_start_lr` |
+| `--max_patterns_per_category` | `data.patterns` (a list of generator pattern names; the per-category cap is not a key) |
+| `--visualize_every_n_epochs`, `--plot_top_k_patterns`, `--no-deep-analysis`, `--analysis_frequency`, `--analysis_start_epoch` | `analysis_args.figures`, `analysis_args.model_analysis`, `analysis_args.epoch_analysis_every` (the pattern ranking and the top-k plot are not keys) |
+| `--gpu` | `devices` |
+
+Flags of some of the seven:
+
+| Flag (script) | Now |
+|---|---|
+| `--backcast_length`, `--forecast_length` (nbeats); `--input_length`, `--prediction_length` (the others) | `data.lookback`, `data.horizon` (the configs carry each script's values; mdn forecasts one step) |
+| `--variant` (ets, tirex, timestral), `--preset` (prism) | `model=ets/ANN`, `AAN`, `AAA`; `model=tirex/tiny`, `small`, `medium`, `large`; `model=timestral/5M`, `28M`, `123M`, `209M`; `model=prism/tiny`, `small`, `base`, `large` |
+| `--stack_types`, `--hidden_layer_units`, `--dropout_rate`, `--hidden_dim`, `--num_layers`, `--tree_depth`, `--num_wavelet_levels`, `--embed_dim`, `--mlstm_ratio`, `--mlstm_num_heads`, `--seasonal_period`, `--alpha_init`, `--beta_init`, `--gamma_init`, `--patch_size`, `--num_mixtures` | `model_args.<the same name>` (the allowed names of each family are `ALLOWED` in `src/train/api/forecast_models.py`) |
+| `--use_quantile_head` (prism, xlstm), `--no_monotonicity` (prism) | `model_args.quantile_levels` (a list gives the quantile head; `use_quantile_head` is refused, the levels decide) and `model_args.enforce_monotonicity` |
+| `--model_type` (tirex), `--task_embedding_dim`, `--no-attention` (mdn) | not carried: the task trains the `core` TiRex and the single-task MDN (the multi-task embedding has no series bank) |
+| `--no-symmetric-averaging`, `--no-clip-nonnegative` (timestral) | not carried: the decode row of `timestral` is held to the released settings (D-009 of plan 2026-11-13T105600-3a8319ef) |
+| `--no-normalize` (nbeats, prism, ets) | not a key: every window is standardized by its context in the data layer (item (2) of "Defaults that differ from the legacy trainers" of the forecasting task) |
+| `--multistep_loss`, `--multistep_h` (nbeats, prism, xlstm, ets) | `loss_args.name` offers `mae`, `mse` and `mase` only; the multistep family (`mseh`, `tmse`, `gtmse`, `msce`) is not offered |
+| `--reconstruction_loss_weight` (nbeats) | not carried: the term pushes the backcasts toward zero (item (1) of the same list) |
+| `--track_per_horizon` (ets) | not carried: the metrics of the task are `mae` and `mse` over the horizon |
+| `--no-onnx`, `--onnx_opset_version` (prism, xlstm, ets, tirex) | `python -m train export run=<out> format=onnx` (the opset is the exporter's) |
+| `--gpu` and the `export.py` flags (`--model_path`, `--opset_version`, `--verify`, `--output_key`) | `devices`; `export` takes `run`, `format` and verifies every file against the run's own forecast |
+
+The tests of the deleted scripts (`tests/test_train/test_timestral/`, and five files of `tests/test_train/test_depth_anything/` that held the script's init-from, learning-rate and command wiring) are replaced by the task tests of `tests/test_train/test_api/` (`test_depth_task.py`, `test_forecast_families.py`, `test_detection_families.py`); the files of `tests/test_train/test_depth_anything/` that test the shared code (`train.common.megadepth`, `train.common.depth_run`) stay.
+
+The deleted per-trainer tests (`tests/test_train/test_beit/`, `test_energy_transformer/`, `test_dino/`, and the self-supervised half of the selection-slice guard) held the scripts' CLI wiring, warm start and training loops; their successors are the task tests of `tests/test_train/test_api/` (the families, the task wiring, `init`, the resume tests). The two pieces that moved with their code live on as `tests/test_train/test_common_load_frozen_tokenizer.py` and `tests/test_train/test_common_energy_trace_header.py`.
 
 **The run directory**: `out=auto` makes `results/<timestamp>...`; an existing `out` is refused,
 nothing is overwritten or deleted. A run writes `config_requested.json` (what was asked),
@@ -2887,13 +3127,15 @@ docstring lists what is unchecked.
 <!-- knobs:begin -->
 | Key | Default | What it does |
 |---|---|---|
-| `analysis_args.figures` | `true` | Writes `visualizations/`: `training_dashboard.png` (redrawn after epoch 1, about 20 times per run, and at the end), then after the best weights are loaded `confusion_matrix.png`, `per_class_metrics.png`, `confidence_calibration.png`, `misclassifications.png` and `classification_report.json` (these five need a test split). `false` writes none of them and `ece` in the summary is null |
+| `analysis_args.figures` | `true` | Writes `visualizations/`: `training_dashboard.png` (redrawn after epoch 1, about 20 times per run, and at the end), the curves of every key the task logs (one `curves_<group>.png` per group of loss, classification, segmentation, detection, depth and other, redrawn about 20 times per run and at the end, so `val_map50`, `val_mae`, the k-NN and `abs_rel` are drawn and not only in `training_log.csv`), then after the best weights are loaded `confusion_matrix.png`, `per_class_metrics.png`, `confidence_calibration.png`, `misclassifications.png` and `classification_report.json` (these five need a test split). Beside those: an `image_segmentation` run with a test split also writes `confusion_matrix.png` (the pooled pixel confusion of the best weights over the whole test split, counts and row-normalized, void left out) and, when the best epoch is not the last, `best_vs_final_predictions.png` (image, ground truth, best weights, last-epoch weights; `visualizations.not_drawn` in the summary says why it is missing otherwise); an `energy_transformer` classification run writes `energy_trace.csv` (the energy of one fixed selection batch at each step of the descent, one row per epoch, one header across a resume); a `bfconvunext` or `convunext_biased` denoising run writes `bottleneck_health.png`, `epoch_NNNN_bottleneck_first.png` and `epoch_NNNN_bottleneck_energy.png` (the deepest latent of the model on the noisy patches of the triptych, every `epochs // 20` epochs and once more at the end, with `final` in the place of the epoch number); a `time_series_forecasting` run writes `epoch_NNN_forecast.png` (the first six fixed selection windows through the decode row, on the dashboard's cadence); an `object_detection` run writes `epoch_NNN_detections.png` (four fixed selection images with ground-truth and detected boxes, on the same cadence); a `language_model_pretraining` run writes `generation_probes/probes.jsonl` (sampled text after three fixed prompts at the end of every `epochs // 20`-th epoch, one line per round). `false` writes none of them and `ece` in the summary is null |
 | `analysis_args.model_analysis` | `true` | Runs the full model analyzer once, after training, on the best weights, into `model_analysis/` (`analysis_results.json` and seven PNGs: weights, spectral, information flow, calibration, training dynamics and the summary dashboard). Needs a test split. `false` leaves `analyzer.status` at `skipped` |
 | `analysis_args.epoch_analysis_every` | `0` | `N > 0` runs the data-free epoch analyzer (weights and spectral only) before training into `epoch_analysis/epoch_000/` (the untrained model), after epoch 1 into `epoch_001/`, then at epochs N, 2N, ... into `epoch_NNN/`. `0` is off. A failure on a built model stops the fit, so no snapshot is silently missing. A resumed run does not redo `epoch_000` and `epoch_001` |
 | `analysis_args.conformal_alpha` | `null` | A level strictly between 0 and 1 (0.1 aims at 90% coverage) writes `conformal.json` and `conformal_model.keras` (outputs logits, probabilities and set membership), calibrated on the test split. `null` skips it and the summary's `conformal` is null. A level with no test split is skipped with a note |
 | `analysis_args.eval_batch_size` | `"auto"` | Images per pass of the predictions made after training: the figures' predictions (every dataset, folder and csv included), the model analyzer's predictions (it caps its own 32 at this value when this is lower; its information-flow pass sizes its own batch from the analyzer's memory budget and does not read it) and the final-model load check (the same cap), and the validation and test splits of the in-memory datasets (CIFAR, MNIST). The validation and test splits of ImageNet, Imagenette, folder and csv data are batched at `batch_size` and ignore it. `auto` is the recipe's value, and 256 where the recipe says nothing, so a default run evaluates exactly as before. The cliffordnet recipes on ImageNet and Imagenette set the batch they train at (8 for `cliffordnet`, 16 for `cliffordnet_hier`), because 256 images of 224 px ask 18 GB. Those recipe values are keyed to the dataset: folder and csv data take 256 whatever the family or the image size (a run on files of 224 px or more with a family whose ImageNet recipe sets a batch logs a warning naming `batch_size` and this key). It changes no weight, and it may differ when a run is resumed |
 | `checkpoint_args.backup_every_steps` | `null` | `N >= 2` (and below the steps of an epoch) also writes the resume backup after every N-th batch inside an epoch, so a kill loses at most N batches of training; `null` backs up at each epoch end only. A resume continues the killed epoch on the weights of the last copy and runs only the batches that copy had not taken, from a fresh pass of the data (some examples of that epoch repeat and some are missed; `language_model_pretraining` and `text_classification` continue their stream instead, so none repeats and none is missed); the optimizer's step count and the learning rate of every step are the unkilled run's, and that epoch's row holds the train metrics of its remaining batches only. Each copy writes the weights and optimizer state twice (the previous copy is kept); the cost per save is in the backup table of the ImageNet section. Refused for `depth_estimation` (its section says why) |
 | `logger_args.tensorboard` | `{}` | `{}` writes TensorBoard event files into `tensorboard/` (`train/` and `validation/`); `null` turns them off; a dict with keys is refused, because no TensorBoard option is wired |
+| `optim_args.optimizer` | `"auto"` | the recipe's optimizer, or `adamw`, `adam`, `sgd` or `rmsprop`. A switch away from the recipe's needs an explicit `optim_args.lr`, and every option that belongs to the recipe's optimizer only resolves to none. `rmsprop` takes `optim_args.momentum` and `optim_args.epsilon`, and refuses `optim_args.beta_1`, `optim_args.beta_2` and `optim_args.weight_decay` (its decay would be an L2 penalty on the model, which only sgd is given), as the legacy BEiT, Energy Transformer and DINO trainers refused a decay under it |
+| `optim_args.schedule` | `"auto"` | the schedule after warmup: `cosine_decay` (the recipes'), `exponential_decay` or `constant`. `exponential_decay` falls from `optim_args.lr` to `optim_args.lr * optim_args.min_lr_ratio` over the decay length (`optim_args.decay_over`), so `optim_args.min_lr_ratio` is its decay rate and must be above 0. The legacy parsers listed `exponential_decay` but gave the builder no decay rate, so the choice raised a KeyError at every run: there was no legacy value to carry (D-018 of plan 0cf2bb0d) |
 
 Measured cost, one run each, so a difference of a few seconds is inside the noise. Setup: `vit/vit_pico` on 240 fake
 CIFAR-10 images (240 test images), 3 epochs, batch 16, CPU with one thread. Each row turns on the one setting, against a
@@ -3061,28 +3303,28 @@ these pairs resolves to, with every value `auto`:
 
 | Family | Dataset | Epochs | Batch | Optimizer | Peak lr | Weight decay | Warmup epochs | Augment | Smoothing | Image size | Patience | Source |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|
-| vit | imagenet | 50 | 128 | adamw | 3e-4 | 0.05 | 5 | none | 0 | 224 | 15 | legacy: `vit/train_vit.py:67,83-89,98,290` |
+| vit | imagenet | 50 | 128 | adamw | 3e-4 | 0.05 | 5 | none | 0 | 224 | 15 | legacy (deleted, plan 0cf2bb0d): `vit/train_vit.py:67,83-89,98,290` |
 | vit | imagenette | 200 | 128 | adamw | 3e-4 | 0.05 | 20 | none | 0 | 224 | 15 | new: rules E, W below |
-| resnet | imagenet | 100 | 256 | sgd | 0.1 | 1e-4 as `L2(5e-5)` | 5 | none, loader colour jitter | 0 | 224 | 15 | legacy: `resnet/train_resnet.py:61,74-80,87,345` |
+| resnet | imagenet | 100 | 256 | sgd | 0.1 | 1e-4 as `L2(5e-5)` | 5 | none, loader colour jitter | 0 | 224 | 15 | legacy (deleted, plan 0cf2bb0d): `resnet/train_resnet.py:61,74-80,87,345` |
 | resnet | imagenette | 200 | 128 | sgd | 0.05 | 1e-4 as `L2(5e-5)` | 10 | none | 0 | 224 | 15 | new: rules E, B, L, W |
-| convnext_v1, convnext_v2 | imagenet | 100 | 64 | adamw | 1e-3 | 1e-4 | 0 | none | 0 | 224 | 50 | legacy: `convnext/common.py:155,160-165,258-265` |
+| convnext_v1, convnext_v2 | imagenet | 100 | 64 | adamw | 1e-3 | 1e-4 | 0 | none | 0 | 224 | 50 | legacy (deleted, plan 0cf2bb0d): `convnext/common.py:155,160-165,258-265` |
 | convnext_v1, convnext_v2 | imagenette | 100 | 64 | adamw | 1e-3 | 1e-4 | 0 | none | 0 | 224 | 50 | new (the legacy trainer refuses Imagenette): rules E, M |
-| cliffordnet | imagenet | 200 | 8 | adamw | 1e-3 | 0.1 | 0 | none | 0 | 224 | 30 | legacy except the batch (legacy 128): `cliffordnet/train_cliffordnet.py:241-246,611,652-664,681`, `common/args.py:345`; batch measured, see Memory fit |
-| cliffordnet | imagenette | 200 | 8 | adamw | 1e-3 | 0.1 | 0 | none | 0 | 224 | 30 | legacy except the batch (legacy 128): `cliffordnet/train_cliffordnet.py:247-251,611,652-664,681`; batch measured, see Memory fit |
+| cliffordnet | imagenet | 200 | 8 | adamw | 1e-3 | 0.1 | 0 | none | 0 | 224 | 30 | legacy (deleted, plan 0cf2bb0d) except the batch (legacy 128): `cliffordnet/train_cliffordnet.py:241-246,611,652-664,681`, `common/args.py:345`; batch measured, see Memory fit |
+| cliffordnet | imagenette | 200 | 8 | adamw | 1e-3 | 0.1 | 0 | none | 0 | 224 | 30 | legacy (deleted, plan 0cf2bb0d) except the batch (legacy 128): `cliffordnet/train_cliffordnet.py:247-251,611,652-664,681`; batch measured, see Memory fit |
 | cliffordnet_hier | imagenet | 200 | 16 | adamw | 1e-3 | 0.1 | 0 | none | 0 | 224 | 30 | legacy except the batch (legacy 128): same lines as `cliffordnet`; batch measured, see Memory fit |
 | cliffordnet_hier | imagenette | 200 | 16 | adamw | 1e-3 | 0.1 | 0 | none | 0 | 224 | 30 | legacy except the batch (legacy 128): same lines as `cliffordnet`; batch measured, see Memory fit |
-| beit | imagenet | 50 | 128 | adamw | 5e-4 | 0.05 | 5 | none | 0 | 224 | 15 | the optimizer of `beit/train_classification.py`, the epochs and batch of `vit` (plan 5c6cc105 D-028) |
+| beit | imagenet | 50 | 128 | adamw | 5e-4 | 0.05 | 5 | none | 0 | 224 | 15 | the optimizer of `beit/train_classification.py` (deleted, plan 0cf2bb0d), the epochs and batch of `vit` (plan 5c6cc105 D-028) |
 | beit | imagenette | 200 | 128 | adamw | 5e-4 | 0.05 | 5 | none | 0 | 224 | 15 | the same |
-| energy_transformer | imagenet | 50 | 128 | adamw | 5e-4 | 0.05 | 2 | none | 0 | 224 | 15 | the optimizer of `energy_transformer/train_classification.py`, the epochs and batch of `vit` (D-028) |
+| energy_transformer | imagenet | 50 | 128 | adamw | 5e-4 | 0.05 | 2 | none | 0 | 224 | 15 | the optimizer of `energy_transformer/train_classification.py` (deleted, plan 0cf2bb0d), the epochs and batch of `vit` (D-028) |
 | energy_transformer | imagenette | 200 | 128 | adamw | 5e-4 | 0.05 | 2 | none | 0 | 224 | 15 | the same |
 
 "Augment none" adds nothing to the loader's own random-resized-crop and flip, which every ImageNet and Imagenette
 run has (`resnet` on ImageNet adds the loader's colour jitter through `imagenet_augment_color`, which the loader
 refuses for Imagenette). "Smoothing" is the label smoothing of the loss, 0 everywhere: the task builds a plain sparse
-cross-entropy, `vit` has no smoothing (`vit/train_vit.py:290`; its `label_smoothing` field, which only refused a nonzero value, is deleted with its flag), the `label_smoothing` field of `resnet/train_resnet.py`
+cross-entropy, `vit` has no smoothing (`vit/train_vit.py:290`, deleted, plan 0cf2bb0d; its `label_smoothing` field, which only refused a nonzero value, is deleted with its flag), the `label_smoothing` field of `resnet/train_resnet.py` (deleted, plan 0cf2bb0d)
 (default 0.1, never read by its loss) is deleted with its flag, and the other two trainers default to 0. "Image size" is the dataset's own 224 (`transform_args.image_size`
 can change it). Other values of the recipes: ViT uses patch 16 at 224 with dropout 0.1 and attention dropout 0.1
-(`vit/train_vit.py:79-80,426-428`); the patch of `vit`, `beit` and `energy_transformer` is 4 at a side of at most 32 px that 4
+(`vit/train_vit.py:79-80,426-428`, deleted, plan 0cf2bb0d); the patch of `vit`, `beit` and `energy_transformer` is 4 at a side of at most 32 px that 4
 divides (CIFAR's 32, MNIST's 28; a 16 px run went from one patch of 16 to 16 patches of 4, D-047) and 16 otherwise, and a patch
 that does not tile the side is refused before the claim (`Invalid value for 'model_args.patch_size': 'vit' cuts its input into
 square patches of 16 px (model_args.patch_size), which do not tile the image side of 30 px (transform_args.image_size); ask for a
@@ -3111,7 +3353,7 @@ clip alone (`optim_args.global_clipnorm=1.0`) costs 3.4 and 1.4 points against t
 0.8150 against 0.8150). So at this length the doubled decay cost nothing measurable, and the clip cost about two points; a 30-epoch run
 of a small model is not a statement about the 100-epoch ImageNet recipe.
 
-**The `resnet` legacy trainer and the API on ImageNet** (step 11 of plan 98b866fb, no parity claim). `resnet/train_resnet.py` reads ImageNet
+**The `resnet` legacy trainer and the API on ImageNet** (step 11 of plan 98b866fb, no parity claim; the trainer was deleted by plan 0cf2bb0d). `resnet/train_resnet.py` reads ImageNet
 only: `TrainingConfig.imagenet_root` is checked by `require_imagenet_root` and `train_resnet_imagenet` loads the dataset `"imagenet"`, with no
 `--dataset` flag, so only the API can train a `resnet` on Imagenette or CIFAR-10. Both arms apply the decay as `L2(wd / 2)` on the kernels
 (`train.common.optimizer.sgd_weight_decay_regularizer`) and neither clips the gradient. On one subset (`resnet18`, 224 px, batch 256, seed 42,
@@ -3130,12 +3372,12 @@ has been made, so read them as starting points. Only `cliffordnet` has an Imagen
 
 | Rule | Value | Basis |
 |---|---|---|
-| E, epochs | 200 for `vit` and `resnet` at batch 128, 100 for `convnext` at batch 64 | The fit split is 8,523 images (9,469 train records less 946 held out), 66 steps an epoch at batch 128 and 133 at batch 64, so 200 and 100 epochs are 13,200 and 13,300 steps: the step count of the one legacy Imagenette recipe, `cliffordnet` at 200 epochs (`cliffordnet/train_cliffordnet.py:664`). The ImageNet epochs (50, 100) would be 3,300 and 6,600 steps |
-| B, batch | `vit` 128 and `convnext` 64 unchanged; `resnet` 128 | `resnet`'s 256 is 33 steps an epoch on this split (`resnet/train_resnet.py:61`) |
+| E, epochs | 200 for `vit` and `resnet` at batch 128, 100 for `convnext` at batch 64 | The fit split is 8,523 images (9,469 train records less 946 held out), 66 steps an epoch at batch 128 and 133 at batch 64, so 200 and 100 epochs are 13,200 and 13,300 steps: the step count of the one legacy Imagenette recipe, `cliffordnet` at 200 epochs (`cliffordnet/train_cliffordnet.py:664`, deleted, plan 0cf2bb0d). The ImageNet epochs (50, 100) would be 3,300 and 6,600 steps |
+| B, batch | `vit` 128 and `convnext` 64 unchanged; `resnet` 128 | `resnet`'s 256 is 33 steps an epoch on this split (`resnet/train_resnet.py:61`, deleted, plan 0cf2bb0d) |
 | L, learning rate | `resnet` 0.05; the others unchanged | linear scaling of the SGD rate with the batch, 0.1 x 128 / 256 (Goyal et al. 2017, "Accurate, Large Minibatch SGD"); the adamw rates are the legacy ones at the legacy batch |
-| W, warmup | `vit` 20 epochs, `resnet` 10, `convnext` 0 | the legacy share of the schedule: `vit` 5 of 50 epochs (`vit/train_vit.py:83,87`), `resnet` 5 of 100 (`resnet/train_resnet.py:74,78`), `convnext` none (`convnext/common.py:264`) |
+| W, warmup | `vit` 20 epochs, `resnet` 10, `convnext` 0 | the legacy share of the schedule: `vit` 5 of 50 epochs (`vit/train_vit.py:83,87`), `resnet` 5 of 100 (`resnet/train_resnet.py:74,78`), `convnext` none (`convnext/common.py:264`), all deleted by plan 0cf2bb0d |
 | Weight decay, patience, dropout | the legacy values (`resnet`: `wd` 1e-4 applied as `L2(wd / 2)`, the paper's strength) | no cited recipe changes them with the size of the data |
-| M, `convnext` model arguments | strides 4, drop path 0.1, dropout 0 | the legacy table's only 224 px row (`convnext/common.py:155,160-165`), the ConvNeXt-T values; without an entry the factory would apply drop path 0 |
+| M, `convnext` model arguments | strides 4, drop path 0.1, dropout 0 | the legacy table's only 224 px row (`convnext/common.py:155,160-165`, deleted, plan 0cf2bb0d), the ConvNeXt-T values; without an entry the factory would apply drop path 0 |
 
 **Memory fit** (measured, GPU 0; `beit` and `energy_transformer` are not measured, and their recipe notice says so): for the smallest variant of each of the six other families on both datasets, for
 `cliffordnet/lite` (the factory's default variant) and `cliffordnet/cn_64_5` (its largest), and for `resnet/resnet50`
@@ -3217,7 +3459,7 @@ What the table settles, in the recipes:
   also needs **8** (peak 16,456 MiB). `cliffordnet_hier/hier_345` fits at **16** (peak 11,601 MiB; 32 completes with a
   garbage collection). So the `cliffordnet` recipe on ImageNet and Imagenette is batch 8, the `cliffordnet_hier` recipe
   is 16, and both were 128. The CIFAR recipes keep 128 (32 px).
-* **The learning rate is not scaled with the batch.** `cliffordnet/train_cliffordnet.py` has no batch rule (its learning rate
+* **The learning rate is not scaled with the batch.** `cliffordnet/train_cliffordnet.py` (deleted, plan 0cf2bb0d) had no batch rule (its learning rate
   is 1e-3 at batch 128 in the paper recipe and at batch 32 in its own README), so none is invented, and no run has
   checked that 1e-3 suits a batch of 8 or 16. (`resnet` is different: its Imagenette lr 0.05 is the linear rule of
   Goyal et al. 2017, as the rules above say.)

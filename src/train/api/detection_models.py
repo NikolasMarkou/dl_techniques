@@ -63,7 +63,7 @@ Recipe
 ------
 AdamW at lr 0.002 (peak), weight decay 1e-4, a per-variable gradient clip of 1.0, 3 warmup epochs, a cosine to 1 percent of the peak over the
 whole run, batch 64, 60 epochs, no weight EMA, ``jit_compile`` off, and a stateless horizontal flip as the only augmentation. The legacy trainer
-(``train.yolo12.train_coco``) shares the optimizer, the decay and the clip; :data:`DIFFERENCES` lists the rest with a reason each.
+(``train.yolo12.train_coco``, deleted by plan 0cf2bb0d; its frozen defaults are ``FROZEN_COCO_LINES`` in ``tests/test_train/test_api/test_detection_families.py``) shared the optimizer, the decay and the clip; :data:`DIFFERENCES` lists the rest with a reason each.
 
 Import rule
 -----------
@@ -237,7 +237,7 @@ RECIPE: Dict[str, Any] = {
     "per_variant": {},
 }
 
-#: What the recipe changes against ``train.yolo12.train_coco`` (a test reads the legacy defaults), each with its reason.
+#: What the recipe changes against ``train.yolo12.train_coco`` (deleted, plan 0cf2bb0d; a test holds its frozen defaults), each with its reason.
 DIFFERENCES: Dict[str, str] = {
     "lr": f"{LR:g} against 1e-4: the learning-rate probe's best of three at {PROBE_SIZE} px on {PROBE_CLASSES} classes (the largest value tried)",
     "batch_size": f"{BATCH_SIZE} against 16: the probes' batch, and a batch of the loss's positive assignments that is not noise",

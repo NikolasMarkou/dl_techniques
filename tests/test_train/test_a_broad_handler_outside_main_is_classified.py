@@ -51,10 +51,6 @@ FORBIDDEN_CALLS = frozenset({
 
 #: Optional output: path -> [(function, text in the handler, text in the try, what it makes)].
 _OPTIONAL_OUTPUT = {
-    'train/accunet/train_accunet.py': [
-        ('on_epoch_end', 'SegmentationGridCallback: predict failed', 'preds = self.model.predict(self.val_x, verbos',
-         'segmentation grid figure'),
-    ],
     'train/bfunet/common.py': [
         ('build_dashboard_from_dir', 'Could not reconstruct sigma_max:', 'cur = NoiseSigmaCurriculumCallback(sigma_max_',
          "dashboard rebuilt from a finished run's CSV"),
@@ -88,12 +84,25 @@ _OPTIONAL_OUTPUT = {
          'per-epoch metric figures and latest_metrics.json'),
     ],
     'train/common/classification_viz.py': [
+        ('soft_figure_callbacks', 'The figures of', 'return list(build(*arguments))',
+         'the per-family figure builders of the classification and denoising tasks (the ET energy trace, the ConvUNext '
+         'bottleneck monitor): not set up when the builder raises, the run goes on (plan 0cf2bb0d step 5, D-021)'),
+        ('_draw', 'figure of epoch', 'self.written.append(self._draw_one(',
+         'the per-epoch figure of the forecasting and detection tasks (EpochFigureCallback): a draw that raises is logged and kept in '
+         '`failed`, the run goes on (plan 0cf2bb0d step 6, D-023)'),
         ('_draw', 'Dashboard render failed at epoch', 'render_training_dashboard(self.history, self.',
          'dashboard figure'),
         ('on_epoch_end', 'Dashboard accumulation failed at epoch', 'self.epoch_times.append(time.perf_counter() -',
          'dashboard history'),
     ],
+    'train/common/generation_probe.py': [
+        ('on_train_batch_end', 'Generation probe @ step', 'self._run_probes(logs)',
+         'the language task\'s generation probe, built with `fail_soft=True`: a round that raises is logged and the fit goes on; the legacy '
+         'trainers leave it False and keep the raising probe (plan 0cf2bb0d step 6, D-026)'),
+    ],
     'train/common/denoising_run.py': [
+        ('set_model', 'Bottleneck monitor off', 'self.full_model = bottleneck_probe(model)',
+         'the ConvUNext bottleneck monitor, off for a model with no bottleneck to read (plan 0cf2bb0d step 5, D-022)'),
         ('_draw', 'Triptych', 'denoised = self.model(self.noisy, training=Fa',
          'the per-epoch denoising triptych, recorded in failed (plan d483ffab step 10)'),
         ('attempt', 'Visualization', 'draw()',
@@ -117,6 +126,11 @@ _OPTIONAL_OUTPUT = {
         ('on_epoch_end', 'LightGlueVizCallback: failed at epoch', 'batch = {k: keras.ops.convert_to_tensor(v[:se',
          'match figures'),
     ],
+    'train/common/pretrain_run.py': [
+        ('on_epoch_end', 'energy trace (epoch', 'self._write_trace(epoch)',
+         'the energy trace figure of the classification task (`as_figure`), a logged warning that never raises into '
+         'the fit (plan 0cf2bb0d step 5, D-021)'),
+    ],
     'train/common/run_summary.py': [
         ('run_data_free_analysis', 'Analyzer raised', 'with threadpool_limits(limits=limits):',
          'the analyzer report, recorded as status error in the summary'),
@@ -126,6 +140,9 @@ _OPTIONAL_OUTPUT = {
          'classification_report.json, recorded in failed'),
     ],
     'train/common/segmentation_figures.py': [
+        ('last_epoch_predictions', 'Visualization', 'model.set_weights(weights)',
+         'the last-epoch pass of the best-versus-final figure, recorded in failed; the best weights are put back in a '
+         '`finally` (plan 0cf2bb0d step 5, D-020)'),
         ('attempt', 'Visualization', 'draw()',
          'a segmentation figure or the per-class report, recorded in failed (plan 2faf890a step 29, D-079)'),
     ],
@@ -143,11 +160,7 @@ _OPTIONAL_OUTPUT = {
         ('__init__', ': viz-data preparation failed (', 'self.viz_test_data = self._prepare_viz_data()',
          'per-epoch prediction figures'),
     ],
-    'train/convunext/common.py': [
-        ('attempt', 'Visualization', 'draw()',
-         'a figure, recorded in failed'),
-    ],
-    'train/convunext/segmentation_viz.py': [
+    'train/common/segmentation_viz.py': [
         ('_draw', 'Segmentation grid', 'plot_segmentation_grid(self.images, self.mask',
          'segmentation grid figure, recorded in failed'),
     ],
@@ -204,18 +217,6 @@ _OPTIONAL_OUTPUT = {
          'live topography frames, metrics rows and curve; three failures in a row switch it off'),
         ('_close_with_validation', 'Live topography: the closing valida', 'self._publish_curve(self._append_row(row))',
          'the closing metrics-only row and the curve redraw after the run is over'),
-    ],
-    'train/yolo12/train_coco.py': [
-        ('_prepare_visualization_samples', 'Failed to prepare COCO visualization sam', 'sample_batch = next(iter(self.validation_data',
-         'detection figures'),
-        ('_decode_coco_detections', 'Failed to decode COCO detections:', 'dist_features = 4 * self.reg_max',
-         'detection figures'),
-        ('on_epoch_end', 'Failed to generate COCO visualizations f', 'predictions = self.model(self.sample_images, ',
-         'detection figures'),
-        ('_visualize_coco_detections', 'Failed to visualize COCO detections:', 'if isinstance(predictions, dict):',
-         'detection figures'),
-        ('_visualize_coco_segmentation', 'Failed to visualize COCO segmentation:', 'if isinstance(predictions, dict):',
-         'segmentation figures'),
     ],
     'train/yolo12/train_multitask.py': [
         ('save_training_results', 'Failed to save model architecture plot:', 'keras.utils.plot_model(model, to_file=os.path',
@@ -372,10 +373,6 @@ _EXEMPT = {
     'train/rms_variants_train/norm_overhead_bench.py': [
         ('_reset_peak_mem', 'pass', "tf.config.experimental.reset_memory_stats('GP",
          'resetting peak-memory telemetry'),
-    ],
-    'train/yolo12/train_coco.py': [
-        ('calculate_steps_per_epoch', 'Could not determine dataset size:', 'sample_count = 0',
-         'a size estimate for steps_per_epoch; a dataset that cannot be read raises in fit'),
     ],
     'train/yolo12/train_multitask.py': [
         ('test_model_compilation', 'Model compilation test failed:', 'sample_batch = next(iter(train_dataset))',
@@ -561,6 +558,31 @@ def test_the_census_counts_are_pinned():
     figure) and its end-of-run figure writer (``attempt``, the segmentation figures' shape: a failed figure is
     listed in ``failed``); neither try body calls ``fit``, ``evaluate`` or a save.
 
+    Optional 61 -> 65 at plan-2026-12-02T123554-0cf2bb0d step 5: the four figure handlers of the task figures, each a
+    logged warning around a try body that calls neither ``fit``, ``evaluate`` nor a save: the per-family figure
+    builder call of the classification and denoising tasks (``soft_figure_callbacks``; ``train/api`` may hold no broad
+    handler, so it lives in ``train.common``), the ET energy trace
+    (``EnergyTraceCallback.on_epoch_end`` as a figure), the ConvUNext bottleneck monitor's probe
+    (``BottleneckProbeMonitor.set_model``) and the last-epoch pass of the segmentation best-versus-final figure.
+
+    Optional 65 -> 67 at plan-2026-12-02T123554-0cf2bb0d step 6: the two handlers of the figures of part B, each a logged
+    warning around a try body that calls neither ``fit``, ``evaluate`` nor a save: ``EpochFigureCallback._draw`` (the
+    forecasting task's per-epoch figure and the detection overlay, one callback class) and the generation probe's
+    ``on_train_batch_end`` round with ``fail_soft=True``.
+
+    Optional 67 -> 65 and raises 9 -> 8 at plan-2026-12-02T123554-0cf2bb0d step 8 (the segmentation trainers left the tree):
+    the two optional-output rows of the AccUNet trainer (the segmentation grid callback's predict handler) and of the ConvUNext
+    trainer (``attempt``, a figure recorded in ``failed``), and the one ``raises`` handler of the ConvUNext trainer's
+    ``load_oxford_pet`` (the TFDS cache error re-raised with the cache directory named; the api's
+    ``segmentation_data.load_oxford_pet_arrays`` keeps its own, counted below). No handler is unclassified.
+
+    Optional 65 -> 60, raises 8 -> 7 and exempt 48 -> 47 at plan-2026-12-02T123554-0cf2bb0d step 11 (D-049; ``yolo12/train_coco.py``
+    left the tree, and with it all seven of its handlers outside ``main``): the five optional-output rows of its visualization
+    callback (``_prepare_visualization_samples``, ``_decode_coco_detections``, ``on_epoch_end``, ``_visualize_coco_detections`` and
+    ``_visualize_coco_segmentation``), the one exempt row (``calculate_steps_per_epoch``, a size estimate), and the one handler the
+    census classified as ``raises`` by itself (a re-raise). No other deleted file of the step held a handler outside ``main``;
+    no handler is unclassified. The detection task's own overlay (``EpochFigureCallback._draw``) is counted since step 6.
+
     Raises 8 -> 9 at plan-2026-10-31T180033-2faf890a step 25: ``train/common/segmentation_data.py``
     ``load_oxford_pet_arrays`` wraps ``tfds.load(..., download=False)`` in the legacy Pet loader's
     ``except Exception`` and re-raises a ``RuntimeError`` that names the cache directory (TFDS
@@ -569,10 +591,10 @@ def test_the_census_counts_are_pinned():
     verdicts = [verdict for rows in CENSUS.values() for _l, _n, verdict, _e in rows]
     counts = {kind: verdicts.count(kind)
               for kind in ("raises", "exits", "records", "optional", "exempt", None)}
-    assert counts == {"raises": 9, "exits": 4, "records": 2,
-                      "optional": 61, "exempt": 48, None: 0}
-    assert sum(len(entries) for entries in _OPTIONAL_OUTPUT.values()) == 61
-    assert sum(len(entries) for entries in _EXEMPT.values()) == 48
+    assert counts == {"raises": 7, "exits": 4, "records": 2,
+                      "optional": 60, "exempt": 47, None: 0}
+    assert sum(len(entries) for entries in _OPTIONAL_OUTPUT.values()) == 60
+    assert sum(len(entries) for entries in _EXEMPT.values()) == 47
 
 
 _PLANTED = '''

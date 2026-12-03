@@ -129,7 +129,7 @@ from train.common.classification_data import (
     steps_per_epoch_for,
 )
 
-#: Oxford-IIIT Pet as the legacy trainer reads it (``train.convunext.common``): TFDS mask minus 1.
+#: Oxford-IIIT Pet as the ConvUNext trainer read it (deleted by plan 0cf2bb0d; its loader was ``load_oxford_pet``): TFDS mask minus 1.
 # DECISION plan-2026-10-31T180033-2faf890a/D-087
 # The version is NAMED, in one place, as D-065 did for Imagenette. Do NOT go back to "any 4.*
 # directory with a dataset_info.json" in the pre-claim check (`segmentation_args._pet_records`) or

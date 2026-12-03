@@ -1,7 +1,7 @@
 """``model.summary()`` runs on a built BEiT classifier, for either pooling mode.
 
 Guard for plan-2026-10-14T062616-81938e81 step 13 (D-099). Measured at 561e02165:
-``python -m train.beit.train_classification`` died before its first step at
+``python -m train.beit.train_classification`` (deleted, plan 0cf2bb0d) died before its first step at
 ``model.summary(print_fn=logger.info)`` with ``KeyError: 0`` from Keras 3.8's
 ``summary_utils.format_layer_shape``. The default classifier
 (``use_mean_pooling=True``) built ``_MeanPoolingHead``, whose output was the

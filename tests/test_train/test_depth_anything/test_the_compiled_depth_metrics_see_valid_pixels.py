@@ -1,7 +1,9 @@
-"""The depth metrics the trainer compiles read the validity mask, not nothing.
+"""The depth metrics a depth run compiles read the validity mask, not nothing.
+
+(``build_depth_metrics`` lives in ``train.common.depth_run`` since plan 0cf2bb0d, Step 2; the test's assertions are the original's.)
 
 Guard for plan-2026-10-14T062616-81938e81 step 13 (D-100). Measured at 561e02165:
-a ``train_depth_anything`` run on MegaDepth logged ``abs_rel``, ``sq_rel``,
+a depth-trainer run on MegaDepth logged ``abs_rel``, ``sq_rel``,
 ``rmse``, ``rmse_log`` and ``delta_1.25`` as exactly 0.0 in every train and
 validation column while the loss moved. The trainer wrapped each metric in
 ``_DepthOnlyMetricWrapper``, which passed ``y_true[..., :1]`` on; the metrics
@@ -17,7 +19,7 @@ import numpy as np
 
 from tests.numerics import reassociation_atol
 from dl_techniques.metrics.depth_metrics import AbsRelMetric
-from train.depth_anything.train_depth_anything import build_depth_metrics
+from train.common.depth_run import build_depth_metrics
 
 
 def _batch():

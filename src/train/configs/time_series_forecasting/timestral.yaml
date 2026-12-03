@@ -1,0 +1,13 @@
+# Replaces src/train/time_series/timestral/train_timestral.py (as of BASE ba16da8fb of plan 0cf2bb0d), run as
+#   MPLBACKEND=Agg .venv/bin/python -m train time_series_forecasting config=src/train/configs/time_series_forecasting/timestral.yaml
+# Taken from the script's own defaults: --variant 28M (:296) and the synthetic series bank of TimeSeriesGenerator, which the api calls
+# data.format builtin (the group is required).
+# Every other value is the recipe's (train/api/forecast_models.py): patch size 32 (--patch_size :299), adamw lr 1e-4, batch 128, a global clip of 1.0,
+# 21 quantile levels.
+# Differs on purpose from the script's defaults: lookback 168 (legacy 1024 :297, which needs series of 7500 points), horizon 24 (legacy 96 :298, above
+# the patch of 32 the task refuses), 10 epochs of 500 steps (legacy 200 epochs of 1000) and a one-epoch warmup (legacy 1000 steps);
+# src/train/README.md, "Defaults that differ from the legacy trainers" of the forecasting task and the `timestral` row of its families table.
+out: auto
+model: timestral/28M
+data:
+  format: builtin

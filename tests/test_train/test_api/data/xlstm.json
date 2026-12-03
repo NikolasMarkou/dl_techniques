@@ -1,0 +1,10 @@
+{
+  "out": "auto",
+  "model": "xlstm/small",
+  "data": {
+    "format": "builtin"
+  },
+  "model_args": {
+    "mlstm_num_heads": 4
+  }
+}

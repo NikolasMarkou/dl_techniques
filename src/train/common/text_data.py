@@ -27,7 +27,8 @@ Interface contract
         text, never an end-of-text id) and ``decode(ids)`` the text of ids in ``[0, spec.vocab_size)`` (the four ids above tiktoken's
         vocabulary, which tiktoken's own ``decode`` raises ``KeyError`` on, print as ``<|cls|>``, ``<|sep|>``, ``<|pad|>``,
         ``<|mask|>``). The files are checked against the pinned hashes BEFORE tiktoken's loader runs, ``TIKTOKEN_CACHE_DIR`` is set
-        for the call and given back.
+        for the call and given back. ``n_vocab`` and ``eot_token`` are the spec's (the two attributes of a tiktoken ``Encoding`` that
+        ``train.common.generation_probe.GenerationProbeCallback`` reads of its ``encoder``), so an opened tokenizer IS such an encoder.
     :raises ConfigError: a missing directory or a missing or different file (:func:`train.api.text_tokenizer.check_files`).
     :raises ValueError: an encoding whose ``n_vocab`` or end-of-text id is not the spec's.
 
@@ -185,6 +186,16 @@ class Tokenizer:
 
     spec: TokenizerSpec
     encoding: Any = field(default=None, repr=False)     # tiktoken's Encoding; None for the character tokenizer
+
+    @property
+    def n_vocab(self) -> int:
+        """The size of the base vocabulary (the specials above it are not in it); the spec's."""
+        return self.spec.n_vocab
+
+    @property
+    def eot_token(self) -> int:
+        """The end-of-text id; the spec's."""
+        return self.spec.eot_id
 
     def encode(self, text: str) -> List[int]:
         """The ordinary ids of ``text`` (no end-of-text, cls or sep id is ever produced)."""

@@ -105,6 +105,7 @@ Interface contract
 """
 
 import dataclasses
+import re
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple, Union
 
@@ -114,6 +115,7 @@ import tensorflow as tf
 from matplotlib.figure import Figure
 from PIL import Image
 
+from dl_techniques.callbacks.convunext_bottleneck_monitor import ConvUnextBottleneckMonitorCallback
 from dl_techniques.losses.image_restoration_loss import CharbonnierLoss
 from dl_techniques.metrics.psnr_metric import PsnrMetric
 from dl_techniques.metrics.ssim_metric import SsimMetric
@@ -550,6 +552,63 @@ class DenoisingTriptychCallback(keras.callbacks.Callback):
     def on_train_end(self, logs: Optional[Dict[str, Any]] = None) -> None:
         if self._completed and self._drawn_at != self._completed:
             self._draw(self._completed)
+
+
+def bottleneck_probe(model: keras.Model) -> keras.Model:
+    """Return a model that maps the denoiser's input to its bottleneck latent, sharing the denoiser's layers.
+
+    Interface contract: ``model`` is a functional ConvUNext denoiser (``convunext`` or ``bfconvunext``), whose deepest
+    decoder stage is the layer ``decoder_upsample_<L>`` with the largest ``L``; the latent is the tensor that layer takes
+    in, the very tensor the factory's own ``expose_bottleneck=True`` tap returns (a weight-free ``linear`` layer on it).
+    The result holds the SAME layer objects and variables as ``model`` (nothing is copied, so it never goes stale and
+    owns no weight), is built from ``model.input`` and is not compiled.
+
+    :param model: the model the run trains.
+    :return: ``keras.Model(model.input, <latent>)``.
+    :raises ValueError: when ``model`` has no ``decoder_upsample_<level>`` layer.
+    """
+    levels = {
+        int(found.group(1)): layer
+        for layer in model.layers
+        for found in [re.fullmatch(r"decoder_upsample_(\d+)", layer.name)]
+        if found
+    }
+    if not levels:
+        raise ValueError(
+            f"model {model.name!r} has no 'decoder_upsample_<level>' layer, so it has no ConvUNext bottleneck to read")
+    return keras.Model(model.input, levels[max(levels)].input, name=f"{model.name}_bottleneck_probe")
+
+
+class BottleneckProbeMonitor(ConvUnextBottleneckMonitorCallback):
+    """The library's ConvUNext bottleneck monitor, reading the latent through :func:`bottleneck_probe` of the run's model.
+
+    The library callback wants a FULL model whose trailing output is the bottleneck, which only an
+    ``expose_bottleneck=True`` build has and the task refuses (it adds outputs). The task's hook has no model, so the
+    probe is built when Keras attaches the model (``set_model``). It draws ``epoch_NNNN_bottleneck_first.png``,
+    ``epoch_NNNN_bottleneck_energy.png`` (and ``epoch_final_...``) and ``bottleneck_health.png`` into ``output_dir``
+    every ``monitor_freq`` epochs and at the end. A model with no bottleneck to read logs one warning at ``set_model``
+    and the callback then draws nothing; the library's own handlers keep every other failure out of the fit.
+    """
+
+    def __init__(self, val_batch: Any, output_dir: PathLike, monitor_freq: int) -> None:
+        super().__init__(full_model=None, val_batch=val_batch, output_dir=output_dir, monitor_freq=monitor_freq)
+
+    def set_model(self, model: keras.Model) -> None:
+        super().set_model(model)
+        # DECISION plan-2026-12-02T123554-0cf2bb0d/D-022
+        # The probe is built HERE and not passed to the constructor: the hook that builds this callback has no model.
+        # Do NOT build the model a second time with `expose_bottleneck=True` and copy weights (the task refuses the
+        # key because it changes the output set, and a copy goes stale); and do NOT raise on a model with no
+        # bottleneck: a figure costs itself, not the run.
+        try:
+            self.full_model = bottleneck_probe(model)
+        except Exception as exc:  # noqa: BLE001 - a figure must not fail the run
+            logger.warning(f"Bottleneck monitor off: {type(exc).__name__}: {exc}")
+            self.full_model = None
+
+    def _emit(self, tag: Any) -> None:
+        if self.full_model is not None:
+            super()._emit(tag)
 
 
 def residual_autocorrelation(residual: np.ndarray, max_lag: int = WHITENESS_MAX_LAG) -> Dict[str, np.ndarray]:

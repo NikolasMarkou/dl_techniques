@@ -4,9 +4,8 @@
 on the CPU at tiny sizes, in its first part (the second and third parts below cover the argument groups and the family
 adapters; the task has its own file, ``test_forecast_task.py``):
 
-* ``seasonal_naive`` MOVED from ``train_timestral.py`` and its outputs are the ones recorded from the original
-  function before the move (``seasonal_naive_recorded.json``), exactly; the legacy file keeps no definition of
-  its own, only the import;
+* ``seasonal_naive`` MOVED from ``train_timestral.py`` (deleted in plan 0cf2bb0d) and its outputs are the ones recorded from the
+  original function before the move (``seasonal_naive_recorded.json``), exactly;
 * ``naive_last``, ``context_mean`` and the seasonal baseline (any channel count, a context too short to back-test
   falls back to period 1) against independent float64 oracles;
 * the canonical post-hoc metrics: MAE, RMSE, sMAPE, rMAE, MASE with the scale from the CONTEXT's one-step
@@ -26,7 +25,7 @@ output the decode rows read (a static batch for timestral); the ``ALLOWED``, ``R
 held equal to the factory signatures by ``signature_census``; one normalization (``use_normalization`` forced off, a user
 ``true`` refused by name); the named refusals (a second channel for tirex, ets and mdn, a timestral horizon above its patch,
 ``deepar`` and ``adaptive_ema`` before any model code is imported, an sgd weight decay, ``jit_compile`` for ets); the recipes
-against the legacy trainers' values READ from the legacy modules, each difference named; and the specs, which ``recipes.register_builtin_models``
+against the deleted legacy trainers' values (frozen literals with the line each was read from at BASE, plan 0cf2bb0d D-046), each difference named; and the specs, which ``recipes.register_builtin_models``
 registers with the task by one call.
 """
 
@@ -38,6 +37,7 @@ import os
 import re
 import subprocess
 import sys
+import types
 from pathlib import Path
 
 import keras
@@ -171,18 +171,6 @@ def test_the_moved_seasonal_naive_refuses_a_context_too_short_to_back_test_with_
     with pytest.raises(ValueError) as caught:
         fr.seasonal_naive(context, short["horizon"])
     assert str(caught.value) == short["message"]
-
-
-def test_the_legacy_timestral_trainer_imports_the_function_and_keeps_no_copy():
-    path = SRC / "train" / "time_series" / "timestral" / "train_timestral.py"
-    tree = ast.parse(path.read_text())
-    defined = [n.name for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)]
-    assert "seasonal_naive" not in defined, "a second definition of seasonal_naive stays in the legacy trainer"
-    imported = [(n.module, a.name) for n in ast.walk(tree) if isinstance(n, ast.ImportFrom) for a in n.names]
-    assert ("train.common.forecast_run", "seasonal_naive") in imported
-    from train.time_series.timestral import train_timestral
-
-    assert train_timestral.seasonal_naive is fr.seasonal_naive
 
 
 # ---------------------------------------------------------------------
@@ -1551,34 +1539,56 @@ def forecast_context(family, variant="base"):
 
 
 # ---------------------------------------------------------------------
-# the recipes, against the legacy trainers' values READ from the legacy modules
+# the recipes, against the deleted legacy trainers' values (frozen literals)
 # ---------------------------------------------------------------------
 
-LEGACY = {
-    "nbeats": ("train_nbeats", "NBeatsTrainingConfig"), "prism": ("train_prism", "PRISMTrainingConfig"),
-    "tirex": ("train_tirex", "TiRexTrainingConfig"), "xlstm": ("train_xlstm", "XLSTMForecasterTrainingConfig"),
-    "ets": ("train_ets", "ETSTrainingConfig"), "timestral": ("train_timestral", "TimestralTrainingConfig"),
-    "mdn": ("train_mdn", "MDNTrainingConfig"),
+# DECISION plan-2026-12-02T123554-0cf2bb0d/D-046
+# The seven deleted forecasting trainers' defaults are LITERALS, each with the line it was read from at BASE ba16da8fb of plan 0cf2bb0d
+# (D-005; `scratch_step1/frozen_legacy_table.tsv`, written by `freeze_legacy_tables.py` from the constructed dataclasses and the argparse
+# calls). The line is the field's own where the trainer re-declares it and the CLASS statement where it comes from
+# `BaseTimeSeriesTrainingConfig` (`train.common.timeseries_base`, live) through the subclass. File sha256, all under src/train/time_series/
+# (plan 0cf2bb0d), the file `train_<family>.py` of each family: nbeats 1d734ea53a329dfb94d287095438e2f79049df8b6b7a6e7817b4c6820a44e309, prism
+# 1c175b52ebaf7218b3820495083052a3fd9873bbe0d4b0381cf4cb8a2d975eeb, tirex 60220c0c47d7dd2ed26965ea22d7142a508bb28a210e3107061a0cf845842db8,
+# xlstm 4af30f8fddbf91cc1e2e56b905ab2f6d3115f82c779fac035d9b261f474df62a, ets
+# 6f8573a40cf42410680e022edc66c3eff5a931c54b63a226bd2e21acce8251ed, timestral
+# e2e388c26465ac1f602104758a5d741e5111a5da7a7044d2ff7502ab17a58b4b, mdn c926239a080f27d5fac25ef3716b1853dd6cdb863ba69123381a4bcf5c14317f.
+# The files are deleted; do NOT re-import them, restore them or "refresh" a literal from the recipe: the numbers are what the recipes are
+# held to, and a literal that follows the recipe holds nothing. Do NOT turn a literal into a read of the code under test.
+FROZEN_FORECAST_LINES = {
+    "nbeats": {"epochs": (150, 97), "batch_size": (128, 97), "learning_rate": (1e-4, 97), "gradient_clip_norm": (1.0, 97),
+               "optimizer": ("adam", 123), "use_warmup": (True, 97), "warmup_steps": (5000, 121),
+               "input_length": (168, 126), "prediction_length": (24, 127), "hidden_layer_units": (128, 131)},
+    "prism": {"epochs": (150, 66), "batch_size": (64, 79), "learning_rate": (1e-4, 66), "gradient_clip_norm": (1.0, 66),
+              "optimizer": ("adamw", 66), "use_warmup": (True, 66), "warmup_steps": (1000, 66),
+              "input_length": (168, 82), "prediction_length": (24, 83)},
+    "tirex": {"epochs": (150, 57), "batch_size": (128, 57), "learning_rate": (1e-4, 57), "gradient_clip_norm": (1.0, 57),
+              "optimizer": ("adamw", 57), "use_warmup": (True, 57), "warmup_steps": (1000, 57),
+              "input_length": (168, 72), "prediction_length": (24, 73)},
+    "xlstm": {"epochs": (150, 77), "batch_size": (128, 77), "learning_rate": (1e-4, 77), "gradient_clip_norm": (1.0, 77),
+              "optimizer": ("adamw", 77), "use_warmup": (True, 77), "warmup_steps": (1000, 77),
+              "input_length": (168, 93), "prediction_length": (24, 94)},
+    "ets": {"epochs": (50, 93), "batch_size": (128, 74), "learning_rate": (5e-2, 91), "gradient_clip_norm": (1.0, 74),
+            "optimizer": ("adamw", 74), "use_warmup": (False, 92), "warmup_steps": (1000, 74),
+            "input_length": (168, 98), "prediction_length": (24, 99)},
+    "timestral": {"epochs": (150, 59), "batch_size": (128, 59), "learning_rate": (1e-4, 59), "gradient_clip_norm": (1.0, 59),
+                  "optimizer": ("adamw", 59), "use_warmup": (True, 59), "warmup_steps": (1000, 59),
+                  "input_length": (1024, 72), "prediction_length": (96, 73)},
+    "mdn": {"epochs": (150, 62), "batch_size": (256, 82), "learning_rate": (5e-4, 84), "gradient_clip_norm": (1.0, 62),
+            "optimizer": ("adamw", 62), "use_warmup": (True, 62), "warmup_steps": (1000, 62),
+            "input_length": (120, 88), "prediction_length": (1, 89)},
 }
-
-
-def legacy_module(family):
-    import importlib
-
-    return importlib.import_module(f"train.time_series.{family}.{LEGACY[family][0]}")
+#: The ``default=`` of the two CLI flags the tests read, ``(value, line)`` (the nbeats script :405, the tirex script :288, deleted by plan 0cf2bb0d).
+FROZEN_FORECAST_CLI = {("nbeats", "--hidden_layer_units"): (256, 405), ("tirex", "--input_length"): (256, 288)}
 
 
 def legacy_config(family):
-    return getattr(legacy_module(family), LEGACY[family][1])()
+    """The deleted trainer's ``TrainingConfig()`` of ``family`` as the frozen literals above (attribute access, no import)."""
+    return types.SimpleNamespace(**{name: value for name, (value, _) in FROZEN_FORECAST_LINES[family].items()})
 
 
-def cli_default(module, flag):
-    """The ``default=`` of ``parser.add_argument(flag, ...)`` in a legacy module's source."""
-    for node in ast.walk(ast.parse(inspect.getsource(module))):
-        if isinstance(node, ast.Call) and getattr(node.func, "attr", "") == "add_argument" and node.args \
-                and isinstance(node.args[0], ast.Constant) and node.args[0].value == flag:
-            return ast.literal_eval(next(k.value for k in node.keywords if k.arg == "default"))
-    raise KeyError(flag)
+def cli_default(family, flag):
+    """The ``default=`` of ``parser.add_argument(flag, ...)`` in the deleted trainer of ``family`` (a frozen literal)."""
+    return FROZEN_FORECAST_CLI[(family, flag)][0]
 
 
 #: Why a recipe value differs from the legacy trainer's, one sentence per (family, name); a difference without one fails.
@@ -1609,14 +1619,14 @@ def recipe_rows():
             (family, "clip", optim["global_clipnorm"], cfg.gradient_clip_norm),
             (family, "batch", recipe["batch_size"], cfg.batch_size),
             (family, "epochs", recipe["epochs"], cfg.epochs),
-            (family, "lookback", recipe["data"]["lookback"], getattr(cfg, "backcast_length", None) or cfg.input_length),
-            (family, "horizon", recipe["data"]["horizon"], getattr(cfg, "forecast_length", None) or cfg.prediction_length),
+            (family, "lookback", recipe["data"]["lookback"], cfg.input_length),
+            (family, "horizon", recipe["data"]["horizon"], cfg.prediction_length),
             (family, "warmup", optim["warmup_epochs"] * fd.EPOCH_STEPS if cfg.use_warmup else 0,
              cfg.warmup_steps if cfg.use_warmup else 0),
             (family, "optimizer", optim["optimizer"], cfg.optimizer),
         ]
     rows.append(("nbeats", "hidden", fm.NBEATS_VARIANTS["base"]["hidden_layer_units"],
-                 cli_default(legacy_module("nbeats"), "--hidden_layer_units")))
+                 cli_default("nbeats", "--hidden_layer_units")))
     rows.append(("nbeats", "optimizer, CLI", fm.RECIPES["nbeats"]["optim_args"]["optimizer"], shared["optimizer"]))
     return rows
 
@@ -1639,9 +1649,9 @@ def test_every_recipe_number_equals_the_legacy_trainers_or_names_why_it_does_not
 def test_the_legacy_disagreements_are_resolved_to_the_one_named_side():
     # nbeats hidden units: the dataclass says 128, the CLI 256; the recipe follows the CLI (what the trainer a user runs builds)
     assert legacy_config("nbeats").hidden_layer_units == 128
-    assert cli_default(legacy_module("nbeats"), "--hidden_layer_units") == 256 == fm.NBEATS_VARIANTS["base"]["hidden_layer_units"]
+    assert cli_default("nbeats", "--hidden_layer_units") == 256 == fm.NBEATS_VARIANTS["base"]["hidden_layer_units"]
     # tirex lookback: the dataclass says 168, the CLI 256; the recipe follows the dataclass, which is every other family's
-    assert legacy_config("tirex").input_length == 168 and cli_default(legacy_module("tirex"), "--input_length") == 256
+    assert legacy_config("tirex").input_length == 168 and cli_default("tirex", "--input_length") == 256
     assert fm.RECIPES["tirex"]["data"]["lookback"] == 168
     # AdamW's weight decay is what the legacy 'adamw' string built
     assert keras.optimizers.AdamW().weight_decay == fm.WEIGHT_DECAY

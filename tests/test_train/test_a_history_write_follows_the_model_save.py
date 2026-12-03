@@ -219,7 +219,10 @@ def test_the_census_sees_every_call():
             continue
         text_calls += len(re.findall(rf"\b{WRITER}\(", path.read_text()))
     assert len(SITES) == text_calls
-    assert len(SITES) >= 50
+    # 53 until plan 0cf2bb0d step 9 deleted four trainers (vit, resnet, convnext common, cliffordnet: one site each); 49 until step 10 deleted the
+    # six BEiT, Energy Transformer and DINO trainers (one site each, measured: 49 -> 43); 43 until step 11 deleted the depth trainer
+    # (the depth trainer script: one site, measured 43 -> 42; the seven forecasting trainers and the COCO script held none); 42 now.
+    assert len(SITES) >= 42
 
 
 @pytest.mark.parametrize("site", SITES, ids=lambda s: f"{s.path}:{s.line}")
@@ -317,7 +320,7 @@ def test_positive_control_a_planted_bad_site_is_caught(name):
 # Every run_io writer (iteration 2 step 4.1, D-177)
 # ---------------------------------------------------------------------------
 #
-# Measured at 3da9b5075: ``train/cliffordnet/train_cliffordnet.py`` wrapped its
+# Measured at 3da9b5075: ``train/cliffordnet/train_cliffordnet.py`` (deleted, plan 0cf2bb0d) wrapped its
 # ``save_config_json`` in ``try/except Exception`` that logged a warning, so a run
 # whose config could not be written exited 0. The writers raise; no ``except``
 # may enclose a call to any of them.
@@ -377,7 +380,10 @@ def test_the_writer_census_sees_every_call():
     """No call escapes the AST walk (an alias or a wrapper would hide a site)."""
     token_calls = sum(_token_calls(path.read_text()) for path in SRC.rglob("*.py"))
     assert len(WRITER_SITES) == token_calls
-    assert len(WRITER_SITES) >= 120
+    # 122 until plan 0cf2bb0d step 9 deleted four trainers (two writer sites each); 114 until step 10 deleted the six BEiT, Energy Transformer and
+    # DINO trainers (two writer sites each, measured: 114 -> 102); 102 until step 11 deleted the depth trainer (two writer sites, measured
+    # 102 -> 100; a step-11 pin that step 11's run list missed, found in step 12); 100 now.
+    assert len(WRITER_SITES) >= 100
 
 
 def test_no_except_encloses_a_run_io_write():

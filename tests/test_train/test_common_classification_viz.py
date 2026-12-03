@@ -729,3 +729,88 @@ def test_the_dashboard_callback_records_psnr_when_the_logs_carry_it(tmp_path, mo
     plain.on_epoch_begin(0)
     plain.on_epoch_end(0, {"loss": 1.0, "val_loss": 1.1, "accuracy": 0.5})
     assert "psnr" not in plain.history and "val_psnr" not in plain.history
+
+
+# ---------------------------------------------------------------------
+# EpochFigureCallback: the cadence and the fail-soft draw of a task's per-epoch figure (plan 0cf2bb0d step 6)
+# ---------------------------------------------------------------------
+
+
+def _figure_callback(epochs, draw=None):
+    """A callback whose draw records ``(completed, logs)`` and returns a file name, attached to a stand-in fit of ``epochs`` epochs."""
+    calls = []
+
+    def record(model, completed, logs):
+        calls.append((completed, logs))
+        return f"epoch_{completed:03d}.png"
+
+    callback = viz.EpochFigureCallback(draw or record, "test")
+    callback.set_params({"epochs": epochs})
+    callback.set_model(object())
+    return callback, calls
+
+
+def _run_epochs(callback, epochs, start=0):
+    for epoch in range(start, epochs):
+        callback.on_epoch_end(epoch, {"val_loss": float(epoch)})
+    callback.on_train_end()
+
+
+@pytest.mark.parametrize(
+    "epochs, drawn",
+    [
+        (3, [1, 2, 3]),                                  # fewer than 20 epochs: every epoch
+        (39, list(range(1, 40))),                        # 39 // 20 = 1
+        (40, [1] + list(range(2, 41, 2))),               # every 2nd after the first
+        (45, [1] + list(range(2, 45, 2)) + [45]),        # 45 is not on the cadence: the end draws it
+        (100, [1] + list(range(5, 101, 5))),
+    ],
+)
+def test_the_epoch_figure_draws_after_epoch_one_every_interval_and_at_the_end(epochs, drawn):
+    callback, calls = _figure_callback(epochs)
+    _run_epochs(callback, epochs)
+    assert [completed for completed, _ in calls] == drawn
+    assert callback.written == [f"epoch_{completed:03d}.png" for completed in drawn]
+    assert callback.failed == {}
+
+
+def test_the_epoch_figure_hands_draw_a_copy_of_the_last_epochs_logs():
+    callback, calls = _figure_callback(2)
+    logs = {"val_mae": 0.5}
+    callback.on_epoch_end(0, logs)
+    logs["val_mae"] = 99.0  # a later edit of the logs dict (Keras reuses it) must not reach what was drawn
+    assert calls == [(1, {"val_mae": 0.5})]
+    callback.on_epoch_end(1, {"val_mae": 0.25})
+    callback.on_train_end()
+    assert calls[-1] == (2, {"val_mae": 0.25}) and len(calls) == 2, "the end does not draw epoch 2 twice"
+
+
+def test_a_draw_that_raises_is_logged_and_kept_and_the_next_epoch_still_draws():
+    def draw(model, completed, logs):
+        if completed == 1:
+            raise ValueError("no window")
+        return f"epoch_{completed:03d}.png"
+
+    callback, _ = _figure_callback(3, draw)
+    _run_epochs(callback, 3)  # nothing raised
+    assert callback.failed == {"epoch 1": "ValueError: no window"}
+    assert callback.written == ["epoch_002.png", "epoch_003.png"]
+
+
+def test_a_draw_that_raises_a_base_exception_is_not_swallowed():
+    def draw(model, completed, logs):
+        raise KeyboardInterrupt
+
+    callback, _ = _figure_callback(3, draw)
+    with pytest.raises(KeyboardInterrupt):
+        callback.on_epoch_end(0, {})
+
+
+def test_a_resumed_fit_draws_on_the_absolute_epoch_and_a_fit_with_no_epoch_count_draws_every_epoch():
+    callback, calls = _figure_callback(40)
+    _run_epochs(callback, 40, start=19)  # a resume that continues at epoch 20 (0-based 19)
+    assert [completed for completed, _ in calls] == list(range(20, 41, 2))
+    plain = viz.EpochFigureCallback(lambda model, completed, logs: f"{completed}", "test")
+    plain.set_model(object())
+    _run_epochs(plain, 4)
+    assert plain.written == ["1", "2", "3", "4"]

@@ -42,11 +42,11 @@ Where each field goes
 ``global_clipnorm`` a global one (``gradient_clipping_by_norm``). The builder
 reads those two keys only; a literal ``clipnorm`` key is dropped without a word
 (D-013), which is the mistake ``test_optim_mapping`` guards.
-``warmup_epochs`` becomes ``warmup_steps``, ``min_lr_ratio`` becomes ``alpha``,
-and ``decay_over`` picks the cosine length. ``None`` leaves a key out of the
-builder's config so the builder's own default applies, with one exception:
-AdamW with ``weight_decay=None`` is built with ``0.0``, because the builder
-would otherwise apply its own 0.004.
+``warmup_epochs`` becomes ``warmup_steps``, ``min_lr_ratio`` becomes ``alpha``
+(cosine) or ``decay_rate`` (exponential), and ``decay_over`` picks the decay
+length. ``None`` leaves a key out of the builder's config so the builder's own
+default applies, with one exception: AdamW with ``weight_decay=None`` is built
+with ``0.0``, because the builder would otherwise apply its own 0.004.
 
 Import rule
 -----------
@@ -65,8 +65,8 @@ from .errors import ConfigValidationError
 # ---------------------------------------------------------------------
 
 #: Optimizers ``optim_args.optimizer`` accepts.
-OPTIMIZERS = ("adamw", "adam", "sgd")
-SCHEDULES = ("cosine_decay", "constant")
+OPTIMIZERS = ("adamw", "adam", "sgd", "rmsprop")
+SCHEDULES = ("cosine_decay", "exponential_decay", "constant")
 DECAYS = ("total", "post_warmup")
 #: The keys a task's ``optimizer_options`` may name: a closed set (D-003).
 OPTION_KEYS = ("lr_multipliers",)
@@ -80,6 +80,9 @@ _REFUSED_OPTIONS = {
     "adamw": ("momentum",),
     "adam": ("momentum", "weight_decay"),
     "sgd": _BETAS,
+    # RMSprop has no betas, and its decay is an L2 penalty on the model's kernels that the api builds for sgd only,
+    # so a weight decay would be dropped without a word (the legacy trainers refused it too).
+    "rmsprop": ("beta_1", "beta_2", "weight_decay"),
 }
 
 # ---------------------------------------------------------------------
@@ -152,6 +155,9 @@ def _problems(
             continue
         if not _is_number(value) or not math.isfinite(value) or not accepts(value):
             bad(name, expected, value)
+
+    if args.schedule == "exponential_decay" and _is_number(args.min_lr_ratio) and args.min_lr_ratio == 0:
+        bad("min_lr_ratio", "a number in (0, 1] under exponential_decay (it is the decay rate)", args.min_lr_ratio)
 
     if args.clipnorm is not None and args.global_clipnorm is not None:
         lines.append(
@@ -264,6 +270,17 @@ def build_optimizer_and_schedule(
         schedule: Any = float(args.lr)
     else:
         decay_steps = total_steps if args.decay_over == "total" else total_steps - warmup_steps
+        # DECISION plan-2026-12-02T123554-0cf2bb0d/D-018: ``min_lr_ratio`` is the
+        # final fraction of ``lr`` under BOTH decays: cosine's ``alpha`` and the
+        # exponential's ``decay_rate`` over the whole decay length. Do NOT add a
+        # ``decay_rate`` field "from the legacy parsers": they list
+        # ``exponential_decay`` as a choice but pass the builder no ``decay_rate``
+        # (vit/train_vit.py:270-276, resnet/train_resnet.py:396-400, both deleted by plan 0cf2bb0d,
+        # common/optimizer.py:65-71), so the legacy choice raised KeyError on
+        # every run and there is no value to take. Do
+        # NOT pass ``alpha`` for it either: the builder reads the key it needs and
+        # drops the other without a word, the trap of the clip keys below.
+        final = {"cosine_decay": "alpha", "exponential_decay": "decay_rate"}[args.schedule]
         schedule = learning_rate_schedule_builder(
             {
                 "type": args.schedule,
@@ -271,7 +288,7 @@ def build_optimizer_and_schedule(
                 "decay_steps": decay_steps,
                 "warmup_steps": warmup_steps,
                 "warmup_start_lr": args.warmup_start_lr,
-                "alpha": args.min_lr_ratio,
+                final: args.min_lr_ratio,
             }
         )
 

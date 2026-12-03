@@ -2,7 +2,7 @@
 
 A hook is a ``(image, label) -> (image, label)`` map that sees the ``[0, 1]`` float image
 AFTER the loader's geometry (resize or crop) and BEFORE normalization. Augmenting normalized
-data and then clipping to ``[0, 1]`` saturated most pixels in ``train_vit`` once (its
+data and then clipping to ``[0, 1]`` saturated most pixels in ``train_vit`` once (deleted, plan 0cf2bb0d; its
 D-006/D-007), so every loader hands the hook ``[0, 1]`` pixels, whatever it stores them as.
 
 A *seeded* hook (:func:`seeded`) is ``(seed, image, label) -> (image, label)``: ``seed`` is an

@@ -7,7 +7,10 @@ D-005):
    ``Loss``. A ``Loss`` is not a tracked layer, so the optimizer never saw them:
    they stayed at 0.0 and the loss history was identical to the off run. Both
    trainers exposed ``--uncertainty-weighting``, a silent no-op. The feature is
-   deleted outright (no shim), so the keyword is now refused.
+   deleted outright (no shim), so the keyword is now refused. One of the two
+   trainers, ``train_coco``, was itself deleted in plan 0cf2bb0d (D-048); its two
+   parser arms and its builder arm are retired with it, the ``train_multitask``
+   arms stay.
 2. ``call`` returned ``0.0`` for an output whose rank is not 2/3/4, or whose task
    is not enabled; a rank-5 output fit with ``loss: [0.0]`` and no warning.
 """
@@ -18,7 +21,6 @@ import keras
 import numpy as np
 import pytest
 
-import train.yolo12.train_coco as train_coco
 import train.yolo12.train_multitask as train_multitask
 from dl_techniques.losses.yolo12_multitask_loss import (
     ClassificationFocalLoss,
@@ -140,36 +142,7 @@ class TestTheTrainersNoLongerOfferTheFlag:
         train_multitask.main()
         assert len(seen) == 1 and not hasattr(seen[0], "uncertainty_weighting")
 
-    def test_train_coco_rejects_the_flag(self, monkeypatch):
-        class Reached(Exception):
-            pass
-
-        def reached(*a, **k):
-            raise Reached
-
-        # First thing main() does after parse_args that is not argparse.
-        monkeypatch.setattr(train_coco, "refuse_a_dropped_weight_decay", reached)
-        monkeypatch.setattr("sys.argv", ["train_coco", "--uncertainty-weighting"])
-        with pytest.raises(SystemExit) as err:
-            train_coco.main()
-        assert err.value.code == 2
-
-    def test_train_coco_still_parses_without_the_flag(self, monkeypatch):
-        class Reached(Exception):
-            pass
-
-        def reached(*a, **k):
-            raise Reached
-
-        monkeypatch.setattr(train_coco, "refuse_a_dropped_weight_decay", reached)
-        monkeypatch.setattr("sys.argv", ["train_coco"])
-        with pytest.raises(Reached):
-            train_coco.main()
-
     def test_the_builders_have_no_uncertainty_parameter(self):
-        assert "use_uncertainty_weighting" not in inspect.signature(
-            train_coco.create_coco_model_and_loss
-        ).parameters
         assert "use_uncertainty_weighting" not in inspect.signature(
             train_multitask.create_model_and_loss
         ).parameters

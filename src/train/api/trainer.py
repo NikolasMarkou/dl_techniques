@@ -1,7 +1,7 @@
 """The one sequence every training task runs, and the record it returns.
 
 ``TaskTrainer.run()`` is the sequence of the legacy ConvNeXt trainer
-(``train.convnext.common.train``) cut at its seams: the shared helpers live in
+(``train.convnext.common.train``, deleted by plan 0cf2bb0d) cut at its seams: the shared helpers live in
 ``train.common.classification_run`` and are called in the legacy order, so a run
 started through the API and one started by the legacy script do the same things
 in the same order (D-014). A task subclasses :class:`TaskTrainer` and supplies

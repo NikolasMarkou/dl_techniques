@@ -6,8 +6,8 @@ pre-claim facts refuse a missing root and a tree that deals fewer than 3 validat
 BUILT ``DepthAnything`` at ``(None, s, s, 3)`` with the four forced keys; the refusal tables equal the library's
 signatures (``signature_census``); a missing official weights file is a ``ConfigError`` naming the path and the
 environment variable, raised by the resolver before any model is built (and, in a fresh interpreter, before
-TensorFlow has touched a device); the recipe numbers are the legacy trainer's, read from
-``train.depth_anything.train_depth_anything``; the learning rate resolves to the from-scratch rate and the head
+TensorFlow has touched a device); the recipe numbers are the deleted legacy trainer's (plan 0cf2bb0d), as FROZEN literals with
+the line each was read from at BASE (``FROZEN_DEPTH_LINES``, D-045); the learning rate resolves to the from-scratch rate and the head
 table to ``{}`` when ``model_args.pretrained`` is false.
 
 Every model here is built with ``pretrained=False`` at 28 px (a 2 x 2 patch grid), except where a test says so.
@@ -256,17 +256,32 @@ def test_the_weights_refusal_comes_before_any_device_or_model(tmp_path):
 # ---------------------------------------------------------------------
 
 
-def test_the_recipe_numbers_are_the_legacy_trainers():
-    from train.depth_anything import train_depth_anything as legacy
+# DECISION plan-2026-12-02T123554-0cf2bb0d/D-045
+# The deleted depth trainer's numbers are LITERALS, each with the line it was read from at BASE ba16da8fb of plan 0cf2bb0d (D-005;
+# `scratch_step1/frozen_legacy_table.tsv`, written by script from the constructed dataclass and the module constants). File sha256 of
+# src/train/depth_anything/train_depth_anything.py (plan 0cf2bb0d) e00ff53c1ff5e4b6060ed2de3273187ccb952d77d56f1dc39eac947c1045a59b
+# (`DepthAnythingTrainingConfig` :233-237, constants :112, :116, :124). The file is deleted; do NOT re-import it, restore it or "refresh" a
+# literal from the recipe: the numbers are what the recipe is held to, and a literal that follows the recipe holds nothing.
+FROZEN_DEPTH_LINES = {
+    "optimizer_type": ("adamw", 233), "weight_decay": (1e-5, 236), "gradient_clipping": (1.0, 237),
+    "PRETRAINED_LEARNING_RATE": (5e-6, 112), "DECODER_LR_MULTIPLIER": (10.0, 116), "FROM_SCRATCH_LEARNING_RATE": (2e-4, 124),
+}
 
+
+def frozen_depth(name):
+    """The value of ``name`` in the deleted depth trainer at BASE (a literal of ``FROZEN_DEPTH_LINES``, no import)."""
+    return FROZEN_DEPTH_LINES[name][0]
+
+
+def test_the_recipe_numbers_are_the_legacy_trainers():
     spec = depth_models.builtin_depth_models()[0]
     recipe = spec.recipe(depth_args.MEGADEPTH, "vit_s")
     optim = recipe["optim_args"]
-    assert optim["optimizer"] == legacy.DepthAnythingTrainingConfig().optimizer_type == "adamw"
-    assert optim["lr"] == legacy.PRETRAINED_LEARNING_RATE == 5e-6
-    assert depth_args.FROM_SCRATCH_LR == legacy.FROM_SCRATCH_LEARNING_RATE == 2e-4
-    assert optim["weight_decay"] == legacy.DepthAnythingTrainingConfig().weight_decay == 1e-5
-    assert optim["global_clipnorm"] == legacy.DepthAnythingTrainingConfig().gradient_clipping == 1.0
+    assert optim["optimizer"] == frozen_depth("optimizer_type") == "adamw"
+    assert optim["lr"] == frozen_depth("PRETRAINED_LEARNING_RATE") == 5e-6
+    assert depth_args.FROM_SCRATCH_LR == frozen_depth("FROM_SCRATCH_LEARNING_RATE") == 2e-4
+    assert optim["weight_decay"] == frozen_depth("weight_decay") == 1e-5
+    assert optim["global_clipnorm"] == frozen_depth("gradient_clipping") == 1.0
     assert optim["clipnorm"] is None
     assert (optim["schedule"], optim["warmup_epochs"], optim["min_lr_ratio"], optim["decay_over"]) == (
         "cosine_decay", 1, 0.01, "total")
@@ -300,13 +315,13 @@ def test_the_lr_follows_the_pretrained_start():
 
 
 def test_the_head_table_is_10x_on_a_pretrained_start_and_empty_from_scratch(tiny):
-    from train.depth_anything.train_depth_anything import DECODER_LR_MULTIPLIER, decoder_lr_multipliers
+    from train.common.depth_run import DECODER_LR_MULTIPLIER, decoder_lr_multipliers
 
     assert pretrained_start({}) is True and pretrained_start({"pretrained": False}) is False
     assert decoder_lr_multipliers(tiny, pretrained_start({"pretrained": False})) == {}
     table = decoder_lr_multipliers(tiny, pretrained_start({}))
     head = {v.path for v in tiny.decoder.trainable_variables}
-    assert set(table) == head and set(table.values()) == {DECODER_LR_MULTIPLIER} == {10.0}
+    assert set(table) == head and set(table.values()) == {DECODER_LR_MULTIPLIER} == {frozen_depth("DECODER_LR_MULTIPLIER")} == {10.0}
 
 
 def test_a_non_adamw_optimizer_on_a_pretrained_start_is_refused():
@@ -635,7 +650,7 @@ def test_the_data_holds_no_classes(built):
 
 def test_the_optimizer_options_give_the_head_10x_and_nothing_else_from_a_pretrained_start(world, megadepth_tree,
                                                                                           tmp_path):
-    from train.depth_anything.train_depth_anything import DECODER_LR_MULTIPLIER
+    from train.common.depth_run import DECODER_LR_MULTIPLIER
 
     trainer, resolved, ctx = prepared(tmp_path / "run", megadepth_tree)
     data = SimpleNamespace(input_shape=(SIZE, SIZE, 3))
@@ -855,9 +870,11 @@ RUN_FILES = {
 }
 #: ``analysis_args.model_analysis=false`` writes no ``model_analysis/``.
 RUN_DIRS = {"checkpoints", "tensorboard", "visualizations"}
-#: The dashboard of the callbacks; the prediction grid draws every ``monitor_every_n_epochs`` epochs of the legacy
-#: config, which a 2-epoch run does not reach.
-FIGURES = {"training_dashboard.png"}
+#: The dashboard of the callbacks; the prediction grid draws every ``MONITOR_EVERY_N_EPOCHS`` epochs (the deleted legacy trainer's
+#: cadence, ``train.common.depth_run``), which a 2-epoch run does not reach.
+#: The generic curves of the keys the task logs (plan 0cf2bb0d step 4): the loss, the depth metrics
+#: (``abs_rel``, ``delta_1.25``, ...) and the learning rate.
+FIGURES = {"training_dashboard.png", "curves_loss.png", "curves_depth.png", "curves_other.png"}
 
 
 @pytest.mark.parametrize("which", ["function", "cli"])
@@ -997,7 +1014,7 @@ def pretrained_run(world, megadepth_tree, tmp_path_factory):
 
 def test_a_pretrained_run_trains_the_official_encoder_with_the_head_at_10x(pretrained_run):
     from dl_techniques.optimization.lr_multiplier_adamw import LRMultiplierAdamW
-    from train.depth_anything.train_depth_anything import DECODER_LR_MULTIPLIER
+    from train.common.depth_run import DECODER_LR_MULTIPLIER
 
     (fit,) = pretrained_run.fits
     model, optimizer = fit["model"], fit["optimizer"]

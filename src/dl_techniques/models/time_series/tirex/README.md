@@ -292,7 +292,7 @@ from dl_techniques.losses.quantile_loss import QuantileLoss
 loss = QuantileLoss(quantiles=model.quantile_levels, normalize=True)
 ```
 
-`normalize=True` divides each sample's loss by the mean absolute value of its target, so series at different magnitudes contribute equally to the gradient. This is what `train/time_series/tirex/train_tirex.py` does.
+`normalize=True` divides each sample's loss by the mean absolute value of its target, so series at different magnitudes contribute equally to the gradient. This is what the former `train/time_series/tirex/train_tirex.py` (deleted, plan 0cf2bb0d) did; the front door's forecasting task standardizes by the context instead.
 
 The label shape is `(batch, prediction_length)`; the loss broadcasts it against the model's `(batch, prediction_length, num_quantiles)` output.
 

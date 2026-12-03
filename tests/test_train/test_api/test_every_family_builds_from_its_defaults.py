@@ -316,7 +316,7 @@ DEFAULTS = {
         watch_metric="val_accuracy", watch_mode="max", patience=30,
     ),
 }
-# beit and energy_transformer: train/beit/train_classification.py and train/energy_transformer/train_classification.py
+# beit and energy_transformer: train/beit/train_classification.py and train/energy_transformer/train_classification.py (both deleted, plan 0cf2bb0d)
 # TrainingConfig (lr 5e-4, AdamW, cosine, wd 0.05, global clip 1.0, patience 15; warmup 5 and 2) at the vit recipe's
 # epochs and batch (the legacy 100 epochs at batch 32 are not taken, and the recipe notice says so).
 DEFAULTS["beit"] = dict(DEFAULTS["vit"], lr=5e-4)
@@ -509,7 +509,7 @@ def test_the_per_dataset_and_per_variant_rules(
 @pytest.mark.parametrize(
     "family, variant, dataset, image_size, explicit, erasing",
     [
-        # train_cliffordnet.py:684-685: the preset carries 0.25 on ANY dataset.
+        # train_cliffordnet.py:684-685 (deleted, plan 0cf2bb0d): the preset carries 0.25 on ANY dataset.
         ("cliffordnet", "nano", "imagenet", 224, "cifar_autoaugment", 0.25),
         ("cliffordnet", "lite", "imagenette", 224, "cifar_autoaugment", 0.25),
         ("cliffordnet_hier", "hier_345", "imagenet", 224, "cifar_autoaugment", 0.25),

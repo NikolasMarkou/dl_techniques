@@ -35,6 +35,10 @@ Interface contract
     figure, runs the data-free analysis and scores, saves and reloads the last epoch (``report_data_free_run``). The
     summary's ``baselines``, ``epoch_zero`` and ``canonical_metrics`` blocks come back through ``Evaluation.extras``.
 
+    The figures (``analysis_args.figures``). ``figure_callbacks`` is a per-epoch ``epoch_NNN_forecast.png`` of the first six fixed
+    SELECTION windows through the run's decode row (epoch 1, every ``max(1, epochs // 20)``, the last;
+    :func:`train.common.forecast_run.forecast_epoch_figure`); the end-of-run ``forecast_test.png`` shows the test windows.
+
     The run writes ``task.json`` before ``fit`` (``task_record``: the window, the channels, the scale floor, the head, the
     levels and the decode row of the model, where the data came from), so ``predict`` loads a
     :class:`~train.api.forecast_predictor.ForecastPredictor` from the run directory.
@@ -575,6 +579,20 @@ class TimeSeriesForecastingTrainer(TaskTrainer):
 
     def epoch_line_metrics(self, config: TimeSeriesForecastingConfig) -> Tuple[str, ...]:
         return ("loss", METRIC, "val_loss", WATCH_METRIC)
+
+    def figure_callbacks(self, config: TimeSeriesForecastingConfig, data: Any, vis_dir: Path) -> List[Any]:
+        """Return the per-epoch forecast figure of the first fixed selection windows; a builder that raises costs the figure and not the run."""
+        from train.common.classification_viz import soft_figure_callbacks
+
+        return soft_figure_callbacks(config.model, self._forecast_figure, config, data, vis_dir)
+
+    def _forecast_figure(self, config: TimeSeriesForecastingConfig, data: Any, vis_dir: Path) -> List[Any]:
+        from train.common import forecast_run
+
+        if self._decoder is None:
+            raise RuntimeError("the forecast figure reads the decode row build_model made; it was asked for before it")
+        windows = tuple(array.numpy() for array in next(iter(data.select_ds)))
+        return [forecast_run.forecast_epoch_figure(self._decoder, windows, vis_dir, config.model)]
 
     def summary_fields(self, config: TimeSeriesForecastingConfig, data: Any) -> Dict[str, Any]:
         return {

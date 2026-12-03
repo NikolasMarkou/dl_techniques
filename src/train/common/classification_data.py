@@ -16,7 +16,7 @@ Constants (mean, std, class names, shapes) come from
 
 The pipeline order is fixed: image scaled to [0, 1] (and resized or cropped), then the
 ``augment`` hook, then normalization, then batching. Augmenting after normalizing and
-clipping saturated most pixels in ``train_vit`` once (its D-006/D-007), so the hook always
+clipping saturated most pixels in ``train_vit`` (deleted, plan 0cf2bb0d) once (its D-006/D-007), so the hook always
 sees [0, 1], for every dataset, ImageNet and Imagenette included. A hook is plain
 ``(image, label)`` or seeded ``(seed, image, label)``
 (:mod:`dl_techniques.datasets.vision.augment_hook`); :mod:`train.common.image_augment`

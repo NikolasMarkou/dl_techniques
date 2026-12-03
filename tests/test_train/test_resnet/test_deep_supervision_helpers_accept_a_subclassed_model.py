@@ -1,6 +1,6 @@
 """Guards for ``dl_techniques.utils.deep_supervision`` on a subclassed model.
 
-``train.resnet.train_resnet.train_resnet_imagenet`` was dead on arrival for
+``train.resnet.train_resnet.train_resnet_imagenet`` (deleted by plan 0cf2bb0d) was dead on arrival for
 every configuration: it calls ``get_model_output_info(model)`` on a ``ResNet``,
 which is a subclassed ``keras.Model``. Keras 3 only populates
 ``.input``/``.output`` for Functional models, so against the pre-fix code the

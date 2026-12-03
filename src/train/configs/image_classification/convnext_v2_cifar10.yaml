@@ -1,0 +1,11 @@
+# Replaces src/train/convnext/train_convnext_v2.py and its engine convnext/common.py (as of BASE ba16da8fb of plan 0cf2bb0d), run as
+#   MPLBACKEND=Agg .venv/bin/python -m train image_classification config=src/train/configs/image_classification/convnext_v2_cifar10.yaml
+# Taken from the script's own defaults: --dataset cifar10 (common.py:248, flag :418) and --variant left unset, which the script resolves to the
+# per-dataset default cifar10 (common.py:153, resolved at :296).
+# Every other value is the recipe's (train/api/recipes.py): the same numbers as convnext_v1 (the two scripts share one engine); the V2 block
+# has no layer scale (use_gamma off for V2, common.py's family table).
+# No key the script and the api share differs. NOT carried: --stochastic-mode gradient (src/train/README.md, "Run configs").
+out: auto
+model: convnext_v2/cifar10
+data:
+  dataset: cifar10
