@@ -199,3 +199,11 @@ class TestEquirectangularRoundTrip:
             )
         )
         assert np.isfinite(pixels).all()
+
+
+@pytest.mark.parametrize("fx,fy", [(0.0, 10.0), (10.0, 0.0), (-10.0, 10.0),
+                                   (10.0, -1.0), (float("nan"), 10.0), (float("inf"), 10.0)])
+def test_pinhole_ray_map_refuses_a_non_positive_or_non_finite_focal_length(fx, fy):
+    from dl_techniques.utils.camera_models import pinhole_ray_map
+    with pytest.raises(ValueError, match="focal length"):
+        pinhole_ray_map(fx, fy, 4.0, 4.0, 8, 8)

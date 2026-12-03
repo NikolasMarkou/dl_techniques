@@ -90,3 +90,20 @@ class TestApplyCliffordHead:
             "learned_query", self.anchor, self.z_det, self.z_ctx, _geo_layer, scale
         )
         assert calls["scale"] == 0
+
+
+def test_an_unknown_head_kind_is_refused_instead_of_falling_through_to_geo():
+    import pytest
+    anchor = np.ones((2, 4), "float32")
+    with pytest.raises(ValueError, match="head_kind"):
+        apply_clifford_head("typo", anchor, anchor, anchor, _geo_layer, _scale_layer)
+
+
+def test_last_non_pad_token_ignores_a_non_finite_value_at_a_padded_position():
+    import keras
+    from dl_techniques.utils.clip_utils import last_non_pad_token
+    features = np.arange(2 * 3 * 2, dtype="float32").reshape(2, 3, 2)
+    features[0, 2] = np.inf
+    ids = np.array([[5, 6, 0], [5, 6, 7]])
+    out = keras.ops.convert_to_numpy(last_non_pad_token(features, ids, 0))
+    np.testing.assert_array_equal(out, [features[0, 1], features[1, 2]])

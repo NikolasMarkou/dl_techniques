@@ -42,6 +42,7 @@ References
   360 degree panoramic (ERP) imagery.
 """
 
+import math
 import keras
 from typing import Tuple
 
@@ -111,7 +112,14 @@ def pinhole_ray_map(
     :return: Unit ray directions, shape ``(height, width, 3)``, camera-space
         (``+z`` is the optical axis, forward).
     :rtype: keras.KerasTensor
+    :raises ValueError: If ``fx`` or ``fy`` is not a positive finite number
+        (zero gave NaN rays, a negative one silently mirrored the image).
     """
+    for name, focal in (("fx", fx), ("fy", fy)):
+        if not (math.isfinite(focal) and focal > 0):
+            raise ValueError(
+                f"{name} must be a positive finite focal length in pixels, got {focal}"
+            )
     rows = keras.ops.arange(height, dtype="float32")
     cols = keras.ops.arange(width, dtype="float32")
     u = cols[None, :] + 0.5  # (1, W)

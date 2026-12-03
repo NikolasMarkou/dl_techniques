@@ -25,6 +25,9 @@ from keras import ops
 # ---------------------------------------------------------------------
 
 
+_HEAD_KINDS = ("plain", "mean_max", "learned_query", "learned_query_residual")
+
+
 def apply_clifford_head(
     head_kind: str,
     anchor: Any,
@@ -67,6 +70,10 @@ def apply_clifford_head(
     Returns:
         Mixed features ``(B, D)``.
     """
+    if head_kind not in _HEAD_KINDS:
+        raise ValueError(
+            f"head_kind must be one of {_HEAD_KINDS}, got {head_kind!r}"
+        )
     if head_kind == "plain":
         return anchor
     geo = geo_layer(z_det, z_ctx)
@@ -82,9 +89,10 @@ def last_non_pad_token(features, input_ids, pad_token_id):
     representation used for the pooled sentence embedding is the hidden
     state at the position of the final real (non-pad) token.
 
-    The gather is expressed as a one-hot matmul (rather than an integer
+    The gather is expressed as a mask-and-sum (rather than an integer
     ``gather``/``take_along_axis``) so it stays fully differentiable and
-    backend-agnostic. Assumes **right-padding**: the non-pad tokens form a
+    backend-agnostic, and so a non-finite feature at a padded position cannot
+    reach the result. Assumes **right-padding**: the non-pad tokens form a
     contiguous prefix, so ``sum(input_ids != pad_token_id) - 1`` is the index
     of the last real token. Sequences that are entirely padding clip to
     index ``0``.
@@ -102,10 +110,13 @@ def last_non_pad_token(features, input_ids, pad_token_id):
     non_pad = ops.cast(ops.not_equal(input_ids, pad_token_id), "int32")
     lengths = ops.sum(non_pad, axis=1)
     last_idx = ops.clip(lengths - 1, 0, seq_len - 1)
-    one_hot = ops.one_hot(last_idx, num_classes=seq_len, dtype=features.dtype)
-    return ops.squeeze(
-        ops.matmul(ops.expand_dims(one_hot, axis=1), features), axis=1
-    )
+    selected = ops.equal(
+        ops.arange(seq_len, dtype=last_idx.dtype)[None, :], last_idx[:, None]
+    )  # (B, L), exactly one True per row
+    # `where` + `sum`, not a one-hot matmul: 0 * inf is NaN, so a non-finite
+    # value at an UNSELECTED (padded) position used to poison the whole row.
+    picked = ops.where(selected[..., None], features, ops.zeros_like(features))
+    return ops.sum(picked, axis=1)
 
 
 def compute_clip_logits(image_features, text_features, logit_scale):
