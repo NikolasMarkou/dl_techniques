@@ -16,7 +16,7 @@ prefixes**, so a classifier warm-starts from an MIM checkpoint layer-for-layer:
 
 > **No pretrained weights are distributed, and there is no `pretrained=` argument anywhere in this
 > package.** Every constructor and factory returns a randomly-initialized model. To get a
-> pre-trained trunk, run the pipeline of `python -m train` (`beit_tokenizer`, then `pretrain` with `model=beit_mim/...`, the `src/train/beit/` trainers were deleted by plan 0cf2bb0d) and transfer the resulting checkpoint
+> pre-trained trunk, run the pipeline of `python -m train` (`beit_tokenizer`, then `pretrain` with `model=beit_mim/...`, the BEiT trainer scripts were deleted by plan 0cf2bb0d; `src/train/models/beit/README.md` is the config guide) and transfer the resulting checkpoint
 > with `load_weights_from_checkpoint` (§ 9.1).
 
 > **Six recorded deviations from the reference** — most importantly, the discrete visual tokenizer
@@ -51,7 +51,7 @@ and restoring the batch-size-insensitive loss that made BERT practical.
 
 ## 3. How BEiT Works: Core Concepts
 
-**Three stages**, with stages 0 and 1 wired end to end in `python -m train` (`beit_tokenizer`, `pretrain`; the legacy `src/train/beit/` was deleted by plan 0cf2bb0d): train a discrete visual
+**Three stages**, with stages 0 and 1 wired end to end in `python -m train` (`beit_tokenizer`, `pretrain`; the legacy BEiT scripts were deleted by plan 0cf2bb0d, `src/train/models/beit/README.md` remains): train a discrete visual
 tokenizer and freeze it; block-mask ~40% of patch positions and predict the code id there, giving a
 `BeitForMaskedImageModeling` checkpoint; then warm-start a `BeitForImageClassification` from that
 trunk and fine-tune on labels.
@@ -218,7 +218,7 @@ which is a warm-start precondition.
 Elsewhere: `dl_techniques.layers.attention.BeitAttention` (factory key `'beit'`);
 `dl_techniques.datasets.vision.beit_masking` for masking and the `tf.data` map fn;
 `dl_techniques.utils.weight_transfer.load_weights_from_checkpoint` for the warm start;
-`python -m train beit_tokenizer`, `pretrain` and `image_classification` for the trainers (`src/train/api/`; the legacy `src/train/beit/` was deleted by plan 0cf2bb0d). `BACKBONE_NAME` and `DEFAULT_VOCAB_SIZE` (`8192`) are constants.
+`python -m train beit_tokenizer`, `pretrain` and `image_classification` for the trainers (`src/train/api/`; the legacy BEiT scripts were deleted by plan 0cf2bb0d). `BACKBONE_NAME` and `DEFAULT_VOCAB_SIZE` (`8192`) are constants.
 
 ## 7. Configuration & Model Variants
 

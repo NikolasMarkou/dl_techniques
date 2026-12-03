@@ -75,7 +75,7 @@ Until 2026-10-15 the decoder was linear and received `min_depth=0.1`, `max_depth
 replaced by `DPTHead` on 2026-10-17 (no archive saved before then loads, see "DPT head"), and the
 shared head's DPT mode was deleted on 2026-10-20.
 
-The `depth_estimation` task of `python -m train` (the legacy `src/train/depth_anything/` scripts were deleted by plan 0cf2bb0d; its README stays as the config guide) supervises the paper's target and loss: per-map normalized
+The `depth_estimation` task of `python -m train` (the legacy Depth Anything scripts were deleted by plan 0cf2bb0d; `src/train/models/depth_anything/README.md` stays as the config guide) supervises the paper's target and loss: per-map normalized
 MegaDepth disparity in `[0, 1]` and the masked affine-invariant MAE (`AffineInvariantLoss(masked=True)`).
 
 ### DPT head

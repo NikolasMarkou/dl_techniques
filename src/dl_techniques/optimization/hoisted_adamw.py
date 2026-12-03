@@ -22,7 +22,7 @@ where stock AdamW calls it ``1 + n_decayed`` times.
 
 The measured effect on CliffordCLIP's first training step (nano, 112 px, batch 128, RTX 4090:
 246 s to 204 s) is in the message of commit ``7b75a2d93``. Its one caller was the CliffordCLIP
-trainer ``src/train/cliffordnet/train_clip.py``, which is no longer in the tree.
+trainer script ``train_clip.py``, removed in commit ``8b94188fd``.
 
 The decay is applied with a plain ``assign``, not through the TensorFlow
 backend's ``tf.distribute`` merge call: this optimizer is for single-device

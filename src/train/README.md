@@ -2,7 +2,8 @@
 
 One directory per runnable pipeline (see `AGENTS.md` for the patterns, `GUIDE.md` for the defect
 guards, `REPO_MAP.md` at the repo root for which trainer trains which model). Most are run as
-`python -m train.<model>.train_<script>`. One is run as `python -m train`.
+`python -m train.<model>.train_<script>`; the two scripts kept in the 18 directories of the package `train.models` are run as
+`python -m train.models.<model>.<script>`. One is run as `python -m train`.
 
 ## `python -m train` and `train.api`
 
@@ -2383,7 +2384,7 @@ build_cache(**cache_request(DetectionData(dataset="coco"), 320, 42))
   the reference recipe, and nothing here is a claim against its AP. The bar's margin and floor are measured on random-init models and a prior detector and say nothing about a model that has learned. The
   learning rate was chosen by a probe at 128 px on 10 classes. `n` and `s` are offered and `m`, `l` and `x` are not. A variant or an `epochs` that the null has no row for is refused, never carried over. One dataset, COCO 2017,
   is read, through a cache that a user builds once and that is never deleted by the code. A detection run seeds only a detection run, and a detection model is no source of another task. The
-  legacy trainer `train.yolo12.train_coco` was deleted by plan 0cf2bb0d (`src/train/configs/object_detection/yolo12_coco.yaml` replaces it, the flag table is below); `train.yolo12.train_multitask` is unchanged, and the library loss and decode this task calls are the ones it calls. The overlay callback moved to `train/common/detection_run.py`.
+  legacy trainer `train.yolo12.train_coco` was deleted by plan 0cf2bb0d (`src/train/configs/object_detection/yolo12_coco.yaml` replaces it, the flag table is below); `train.models.yolo12.train_multitask` (moved with its directory) is unchanged, and the library loss and decode this task calls are the ones it calls. The overlay callback moved to `train/common/detection_run.py`.
 
 The block that ends this section, "Measured: the detection gate" (plan d5e5ea4c: its GPU gate has run), holds the numbers of the Phase 4m gate and the HEAD they were measured on.
 
@@ -2611,7 +2612,7 @@ and five paper scripts import their modules); `gpt2/pretrain.py` (two retained p
 `.keras` of that trainer, which `init` cannot read); `bert/finetune.py` (`deploy.py` imports it) and `bert/wikipedia/finetune.py` (both
 fine-tune an encoder that only the legacy masked-language pretrainers produce, and the api has no such task).
 
-**A README in every replaced directory.** A directory whose trainer a run config replaced keeps a `README.md` that says how to train that model through the config: the one command, the config and what it sets, a table from each old flag to its new key (or to the reason it is refused), what is not carried over, and the files a run writes. They are `src/train/models/vit/`, `resnet/`, `beit/`, `energy_transformer/`, `dino/`, `yolo12/` (which also documents the retained multi-task trainer, run by file path) and `time_series/<nbeats, prism, xlstm, ets, tirex, timestral or mdn>/`, beside the older `convnext/`, `convunext/`, `accunet/`, `cliffordnet/` and `depth_anything/`. Their commands are run up to the claim by `tests/test_train/test_api/test_the_readme_commands_run_to_the_claim.py`, as the commands of this file are.
+**A README in every replaced directory.** A directory whose trainer a run config replaced keeps a `README.md` that says how to train that model through the config: the one command, the config and what it sets, a table from each old flag to its new key (or to the reason it is refused), what is not carried over, and the files a run writes. They are the 18 directories of the package `train.models` (`src/train/models/<name>/`, flat by leaf name, `train.models.<name>` as a python path): `vit/`, `resnet/`, `beit/`, `energy_transformer/`, `dino/`, `yolo12/` (which also documents the retained multi-task trainer, run as `python -m train.models.yolo12.train_multitask`), `nbeats/`, `prism/`, `xlstm/`, `ets/`, `tirex/`, `timestral/` and `mdn/`, beside the older `convnext/` (which also holds the retained `train_convnext_v2_mae.py`), `convunext/`, `accunet/`, `cliffordnet/` and `depth_anything/`. Every other trainer directory is still at the top level of `src/train/`. Their commands are run up to the claim by `tests/test_train/test_api/test_the_readme_commands_run_to_the_claim.py`, as the commands of this file are.
 
 **The BEiT, Energy Transformer and DINO scripts, flag by flag (plan 0cf2bb0d).** The six scripts of the `beit`, `energy_transformer` and `dino`
 trainer directories (their classification, MIM, tokenizer, masked-completion and DINO trainers) are deleted, and with them the two shared

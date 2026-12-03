@@ -4,7 +4,7 @@ sibling of ``_build_mask``.
 
 This loader had NO tests before this module (verified by grep over ``tests/``),
 and it has other consumers (``src/dl_techniques/callbacks/coco_map_callback.py``
-and ``src/train/sam/data.py``; a third, ``train/cliffordnet/train_coco_multitask.py``,
+and ``src/train/sam/data.py``; a third, the script ``train_coco_multitask.py`` of the CliffordNet trainers (commit ``fb0973a3f``),
 was deleted on 2026-08-10). So the module opens with a CHARACTERIZATION guard
 pinning ``_build_mask``'s pre-change output before it asserts anything about the
 new method.

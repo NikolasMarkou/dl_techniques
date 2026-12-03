@@ -532,7 +532,7 @@ RESTATEMENT_SCAN_DIRS = (
     REPO_ROOT / "src" / "dl_techniques" / "models" / "vision" / "dino",
     REPO_ROOT / "tests" / "test_models" / "test_dino",
 )
-# Derived by enumerating the two directories left (plan 0cf2bb0d deleted ``src/train/dino`` and ``tests/test_train/test_dino``): 9 + 16.
+# Derived by enumerating the two directories left (plan 0cf2bb0d deleted the DINO trainer scripts and ``tests/test_train/test_dino``): 9 + 16.
 MIN_SCANNED_FILES = 25
 _SCANNED_SUFFIXES = {".py", ".md", ".json", ".txt", ".csv", ".yaml", ".yml"}
 
@@ -561,7 +561,7 @@ def test_no_headline_measurement_is_restated_inside_the_dino_subtree():
       endpoints, its deltas-vs-own-control, the descriptive arm-to-arm
       differences, the k10 endpoint deltas, and the ``--seed 1337`` control.
     * NOT COVERED: the record's OTHER measured values. MEASURED by scanning
-      every ``0.\\d{4,}`` literal in the record against these four directories (two of them, ``src/train/dino`` and ``tests/test_train/test_dino``, were deleted by plan 0cf2bb0d and are no longer scanned):
+      every ``0.\\d{4,}`` literal in the record against these four directories (two of them, the DINO trainer scripts and ``tests/test_train/test_dino``, were deleted by plan 0cf2bb0d and are no longer scanned):
       **16 distinct record values are restated here and are deliberately not
       forbidden**. They are three CLASSES, not a list to be re-typed here —
       the exact values are ``_NOT_COVERED_TEN_THOUSANDTHS`` above, held as

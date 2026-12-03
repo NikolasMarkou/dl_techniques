@@ -318,7 +318,7 @@ restored = keras.saving.load_model("adaptive_ema.keras")
 
 ## 9. Training & Best Practices
 
-A ready-to-run trainer lives at [`src/train/time_series/adaptive_ema/train_adaptive_ema.py`](../../../../train/time_series/adaptive_ema/train_adaptive_ema.py). It mirrors the former `src/train/time_series/tirex/` (deleted, plan 0cf2bb0d; Pattern 2 — time-series / probabilistic) and supports two modes:
+A ready-to-run trainer lives at [`src/train/time_series/adaptive_ema/train_adaptive_ema.py`](../../../../train/time_series/adaptive_ema/train_adaptive_ema.py). It mirrors the former TiRex trainer (deleted, plan 0cf2bb0d; its README is `src/train/models/tirex/README.md`; Pattern 2 — time-series / probabilistic) and supports two modes:
 
 - `--mode classification`: trains `signal_between` against a binary "in regime" target derived from the realized future slope, using `BinaryCrossentropy`. Requires `--learnable-thresholds` to be meaningful (the wrapped head only has gradient when thresholds are trainable).
 - `--mode quantile`: trains `slope_quantiles` against the realized future slope using `QuantileLoss`.

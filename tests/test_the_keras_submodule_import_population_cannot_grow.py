@@ -39,7 +39,7 @@ files**, none of them a file this plan touched; then **430 in 411** after
 ``tests/test_layers/test_the_kan_actually_splines.py``, edited for D-257, was
 converted with it; then **429 in 410** after ``models/vision_language/sam/sam2/neck.py``,
 edited for D-260 at step 12.8, was converted with it; then **428 in 409** after
-``train/cliffordnet/train_cliffordnet_nlp.py``, edited for D-265 at step 12.10, was
+the script ``train_cliffordnet_nlp.py`` (removed in commit ``8b94188fd``), edited for D-265 at step 12.10, was
 converted with it; then **427 in 408** after ``models/vision/convunext/model.py``,
 edited for D-268 at step 14, was converted with it. The rest stay as they are (the
 2026-08-25 ruling). The ceilings became an exact census: :data:`KERAS_SUBMODULE_IMPORTS`

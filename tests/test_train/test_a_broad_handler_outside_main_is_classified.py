@@ -540,7 +540,7 @@ def test_the_census_counts_are_pinned():
     ``get_class_names`` went with it.
 
     Optional 59 -> 58, exempt 59 -> 50 and records 3 -> 2 when the CliffordCLIP trainer, its
-    CC3M preparation scripts and the downsampling sweep (``train/cliffordnet/train_clip.py``,
+    CC3M preparation scripts and the downsampling sweep (``train_clip.py``,
     ``prepare_cc3m.py``, ``resize_cc3m_to_ssd.py``, ``train_downsampling_techniques.py``) left
     the tree with their handlers.
 

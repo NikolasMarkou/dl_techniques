@@ -5,7 +5,7 @@ Guard for plan-2026-10-14T062616-81938e81 step 13 (D-095). Measured at
 
 - ``train/darkir/train_darkir.py::main`` caught every ``Exception`` from
   ``train_model``, logged it, and returned, so a crashed run exited 0.
-- ``train/cliffordnet/train_downsampling_techniques.py::train_all_variants``
+- ``train_downsampling_techniques.py::train_all_variants`` (commit ``8b94188fd``)
   (a sweep trainer since removed, with its tests) logged a variant whose build
   or training failed and went on to the next, and returned normally even when
   every variant had failed.
