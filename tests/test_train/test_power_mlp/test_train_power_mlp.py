@@ -935,8 +935,8 @@ def test_the_normalized_confusion_panel_hides_cells_at_or_below_half_a_percent(
 
 def test_confusion_matrix_grid_lines_are_off_whatever_the_ambient_style_says(
         tmp_path, captured_figures) -> None:
-    """``dl_techniques.visualization.core`` sets a whitegrid style at import, making
-    ``axes.grid`` True process-wide, and the grid then cut through the cell text (review
+    """``dl_techniques.visualization`` applies a whitegrid style inside ``PlotConfig.style_context``, making
+    ``axes.grid`` True ambiently, and the grid then cut through the cell text (review
     C7). The function must switch the lines off itself on both image axes; the two
     colorbar axes (four axes in all) are asserted too, so a matplotlib that grids them
     would fail here."""
@@ -961,7 +961,7 @@ def test_per_class_chart_has_no_vertical_grid_whatever_the_ambient_style_says(
         tmp_path, captured_figures) -> None:
     """The per-class bar chart showed vertical grid lines through the bars: it set
     ``ax.grid(axis="y")`` only, so the x grid followed the ambient ``axes.grid=True``
-    that ``dl_techniques.visualization.core`` sets at import. The horizontal grid is
+    that ``dl_techniques.visualization`` applies inside ``PlotConfig.style_context``. The horizontal grid is
     deliberate and stays (asserted, so switching the whole grid off cannot pass)."""
     y_true = np.array([0, 1, 2, 0, 1, 2, 0, 1])
     y_pred = np.array([0, 1, 2, 0, 2, 2, 1, 1])

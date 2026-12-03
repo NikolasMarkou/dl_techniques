@@ -770,9 +770,9 @@ def plot_confusion_matrix(
     (0.5%) unannotated so it never prints "0%"; the counts panel annotates every
     cell. Grid lines are switched off explicitly on both image axes (measured:
     matplotlib's colorbar axes never show one, so they need no call):
-    ``dl_techniques.visualization.core`` sets a whitegrid style at import
-    (``axes.grid`` True process-wide), so the look must not depend on which
-    module was imported first.
+    the whitegrid look of ``dl_techniques.visualization`` (``axes.grid`` True) can
+    be ambient inside ``PlotConfig.style_context``, so the look must not depend
+    on the caller's style.
 
     Args:
         y_true: Integer true labels ``(N,)``.
@@ -1017,7 +1017,7 @@ def plot_per_class_metrics(
         ax.set_ylabel("score (y-axis truncated)" if truncated else "score")
         ax.set_title(f"Per-class precision / recall / F1 (macro F1 {float(f1.mean()):.4f})")
         # ``grid(axis="y")`` alone leaves the x grid at the ambient rcParams value:
-        # ``dl_techniques.visualization.core`` sets a whitegrid style at import, so
+        # ``dl_techniques.visualization`` applies a whitegrid style inside ``PlotConfig.style_context``, so
         # vertical lines ran through the bars. Off explicitly, horizontal grid behind.
         ax.grid(False)
         ax.grid(axis="y", alpha=0.3)

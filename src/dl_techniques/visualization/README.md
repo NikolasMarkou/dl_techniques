@@ -4,7 +4,7 @@ A plugin-based plotting framework. You put your results into one of the standard
 register the plugin you want with a `VisualizationManager`, and call `visualize()` — the manager
 renders it with a consistent style and saves it to disk.
 
-There is no test directory for this package; this file and the source are the documentation.
+Tests live in `tests/test_visualization/` (one file per module, plus the per-class axis guard); this file and the source are the documentation.
 
 ## Quick start
 
@@ -56,8 +56,10 @@ Files land in `output_dir / experiment_name / timestamp / <name>.<save_format>`,
 `filename` if given, else the plugin's own `name`.
 
 With `plugin_name=None` the manager searches registered plugins for one whose `can_handle(data)`
-is true; if several match it logs an error and returns `None`, so pass `plugin_name` explicitly
-whenever the data type is ambiguous (a bare `dict` matches four plugins).
+is true; if several match it logs an error naming them and returns `None`, so pass `plugin_name`
+explicitly whenever the data type is ambiguous (a `TrainingHistory` is accepted by `training_curves`,
+`convergence_analysis` and `overfitting_analysis`; a `{model: {metric: value}}` dict by
+`model_comparison_bars` and `performance_radar`).
 
 ## Plugins
 
@@ -65,12 +67,12 @@ Register with `register_template(<name>, <Class>)`, then pass `<name>` as `plugi
 
 | Name | Class | Accepts |
 |---|---|---|
-| `training_curves` | `TrainingCurvesVisualization` | `TrainingHistory`, `dict` |
+| `training_curves` | `TrainingCurvesVisualization` | `TrainingHistory`, a history dict (`epochs`, `train_loss`, ...), or `{name: TrainingHistory}` |
 | `lr_schedule` | `LearningRateScheduleVisualization` | list of numbers, or dict of such lists |
-| `model_comparison_bars` | `ModelComparisonBarChart` | `ModelComparison`, `dict` |
-| `performance_radar` | `PerformanceRadarChart` | `ModelComparison`, `dict` |
-| `convergence_analysis` | `ConvergenceAnalysis` | `TrainingHistory`, `dict` |
-| `overfitting_analysis` | `OverfittingAnalysis` | `TrainingHistory`, `dict` |
+| `model_comparison_bars` | `ModelComparisonBarChart` | `ModelComparison`, or `{model: {metric: number}}` |
+| `performance_radar` | `PerformanceRadarChart` | `ModelComparison`, or `{model: {metric: number}}` |
+| `convergence_analysis` | `ConvergenceAnalysis` | same as `training_curves` |
+| `overfitting_analysis` | `OverfittingAnalysis` | same as `training_curves` |
 | `performance_dashboard` | `PerformanceDashboard` | `ModelComparison` |
 | `confusion_matrix` | `ConfusionMatrixVisualization` | `ClassificationResults`, `MultiModelClassification` |
 | `roc_pr_curves` | `ROCPRCurves` | `ClassificationResults`, `MultiModelClassification` |
@@ -88,9 +90,9 @@ Register with `register_template(<name>, <Class>)`, then pass `<name>` as `plugi
 | `generic_matrix` | `GenericMatrixVisualization` | `MatrixData`, 2-D `np.ndarray` |
 | `image_comparison` | `ImageComparisonVisualization` | `ImageData`, list of `np.ndarray` |
 | `forecast_visualization` | `ForecastVisualization` | `TimeSeriesEvaluationResults` |
-| `prediction_error` | `PredictionErrorVisualization` | `RegressionResults` |
-| `residuals_plot` | `ResidualsPlotVisualization` | `RegressionResults` |
-| `residual_distribution` | `ResidualDistributionVisualization` | `RegressionResults` |
+| `prediction_error` | `PredictionErrorVisualization` | `RegressionResults`, `MultiModelRegression` |
+| `residuals_plot` | `ResidualsPlotVisualization` | `RegressionResults`, `MultiModelRegression` |
+| `residual_distribution` | `ResidualDistributionVisualization` | `RegressionResults`, `MultiModelRegression` |
 | `qq_plot` | `QQPlotVisualization` | `RegressionResults` |
 | `regression_dashboard` | `RegressionEvaluationDashboard` | `RegressionResults` |
 
@@ -100,9 +102,9 @@ Required fields first, optional after the `|`.
 
 | Container | Fields |
 |---|---|
-| `TrainingHistory` | `epochs`, `train_loss` \| `val_loss`, `train_metrics`, `val_metrics`, `grad_norms` |
-| `ModelComparison` | `model_names`, `metrics` \| `histories`, `predictions` |
-| `ClassificationResults` | `y_true`, `y_pred` \| `y_prob`, `class_names`, `model_name` |
+| `TrainingHistory` | `epochs`, `train_loss` \| `val_loss`, `train_metrics`, `val_metrics`, `grad_norms` (one global norm per epoch, a flat list) |
+| `ModelComparison` | `model_names`, `metrics` \| `histories`, `predictions`, `lower_is_better` (metric names where smaller wins; inferred from the name, e.g. `loss`, `error`, `latency`, when omitted) |
+| `ClassificationResults` | `y_true`, `y_pred` \| `y_prob`, `class_names` (`class_names[i]` names class id `i`), `model_name` |
 | `MultiModelClassification` | `results` \| `dataset_name` |
 | `RegressionResults` | `y_true`, `y_pred` \| `model_name`, `feature_names` |
 | `MultiModelRegression` | `results` \| `dataset_name` |
@@ -117,18 +119,22 @@ Required fields first, optional after the `|`.
 
 ## Styling
 
-`PlotConfig` is a dataclass with everything defaulted. The knobs you will actually touch:
+`PlotConfig` is a dataclass with everything defaulted. The fields:
 
 | Field | Default |
 |---|---|
 | `fig_size` | `(12, 8)` |
-| `dpi` / `save_dpi` | `100` / `300` — screen vs. file resolution |
+| `save_dpi` | `300` |
 | `style` | `PlotStyle.SCIENTIFIC`; also `MINIMAL`, `DARK`, `PRESENTATION`, `PUBLICATION` |
 | `color_scheme` | a `ColorScheme` (`primary`, `secondary`, `success`, `warning`, `info`, `background`, `grid`, `text`, `palette`, `model_colors`) |
-| `save_format` | `'png'`; any matplotlib format — it also becomes the file extension |
-| `transparent_background`, `bbox_inches`, `tight_layout`, `constrained_layout` | `False`, `'tight'`, `True`, `False` |
-| `title_fontsize`, `label_fontsize`, `tick_fontsize`, `legend_fontsize`, `annotation_fontsize` | `16`, `12`, `10`, `10`, `9` |
-| `show_grid`, `grid_alpha`, `grid_style`, `legend_location`, `legend_frameon` | `True`, `0.3`, `'--'`, `'best'`, `True` |
+| `font_family`, `title_fontsize`, `label_fontsize`, `tick_fontsize`, `legend_fontsize` | `None` = the size of the chosen `style`; a value you set overrides the style |
+| `save_format` | `'png'`; any matplotlib format, it also becomes the file extension |
+| `transparent_background`, `bbox_inches`, `tight_layout` | `False`, `'tight'`, `True` (skipped for a figure that has a layout engine) |
+
+The whitegrid look and the husl palette are applied by `PlotConfig.style_context()` (which
+`VisualizationManager.visualize` and `create_dashboard` use) and restored on exit. Importing the
+package changes no global matplotlib or seaborn state, so a plugin called directly renders with
+whatever style the caller has active.
 
 ```python
 from dl_techniques.visualization import VisualizationManager, PlotConfig, PlotStyle
@@ -171,7 +177,10 @@ viz.visualize(my_data, plugin_name="my_plot")
 
 `self.config` is the `PlotConfig`, `self.context` is the `VisualizationContext`, and
 `self.save_figure(fig, name, subdir=None)` writes through the same path rules as the manager.
-Accept an `ax=None` kwarg if you want your plugin to be usable inside `create_dashboard`.
+Accept an `ax=None` kwarg (and draw on it, e.g. via `self._resolve_axes(ax, figsize)`) if you want your
+plugin to be usable inside `create_dashboard`. A plugin that builds a multi-panel figure of its own sets
+`supports_ax = False`; the dashboard then fills its cell with a placeholder instead of calling it, and
+closes any figure a plugin opens during a dashboard call.
 
 ## Gotchas
 
@@ -183,8 +192,14 @@ Accept an `ax=None` kwarg if you want your plugin to be usable inside `create_da
   `timestamp=""` to write straight into `output_dir/experiment_name/`.
 - `register_plugin(instance)` keys the plugin by `instance.name`, ignoring any name you had in
   mind; `register_template(name, cls)` keys by the string you pass. The two can disagree.
-- Auto-detection (`plugin_name=None`) is ambiguous for `dict` and for `TrainingHistory`, which
-  several plugins accept. Name the plugin.
+- Auto-detection (`plugin_name=None`) is ambiguous for `TrainingHistory` and for metric dicts, which
+  several plugins accept: `visualize` logs the candidates and returns `None`. Name the plugin.
+- `roc_pr_curves` needs `y_prob`: without probabilities it raises, and `visualize` logs and returns
+  `None`, so nothing is saved.
+- `class_names[i]` names class id `i`. Every classification plugin sizes its axes to
+  `max(len(class_names), max_label + 1)` and passes the matching `labels=` to sklearn, so a class
+  absent from the data keeps its row and tick label (a short list is padded with indices).
+- `create_dashboard` needs at least one entry and raises `ValueError` otherwise.
 - `create_dashboard` always saves to `dashboard.png` (or your `save_format`), overwriting any
   previous dashboard in the same directory.
 - These plugins render with matplotlib; on a headless machine set `MPLBACKEND=Agg`.

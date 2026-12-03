@@ -15,6 +15,7 @@ import matplotlib.pyplot as plt
 from scipy.stats import gaussian_kde
 from dataclasses import dataclass, field
 from matplotlib.patches import FancyBboxPatch
+from matplotlib.gridspec import GridSpec, GridSpecFromSubplotSpec
 from typing import Dict, List, Optional, Tuple, Any, Union
 
 # ---------------------------------------------------------------------
@@ -22,6 +23,7 @@ from typing import Dict, List, Optional, Tuple, Any, Union
 # ---------------------------------------------------------------------
 
 from .core import VisualizationPlugin
+from .classification import _axis_classes
 
 # ---------------------------------------------------------------------
 
@@ -356,7 +358,9 @@ class GradientTopologyVisualizer:
 # ---------------------------------------------------------------------
 
 class DataDistributionAnalysis(VisualizationPlugin):
-    """Comprehensive data distribution analysis."""
+    """Comprehensive data distribution analysis (always on a figure of its own)."""
+
+    supports_ax = False
 
     @property
     def name(self) -> str:
@@ -383,14 +387,17 @@ class DataDistributionAnalysis(VisualizationPlugin):
             x_data = data.x_train
             feature_names = data.feature_names
         elif isinstance(data, pd.DataFrame):
-            x_data = data.values
-            feature_names = list(data.columns)
+            numeric = data.select_dtypes(include='number')
+            x_data = numeric.values
+            feature_names = list(numeric.columns)
         else:
-            x_data = data
+            x_data = np.asarray(data)
             feature_names = None
 
-        # Flatten if needed
-        if len(x_data.shape) > 2:
+        # A 1-D array is one feature; higher ranks are flattened per sample
+        if x_data.ndim == 1:
+            x_data = x_data[:, None]
+        elif x_data.ndim > 2:
             x_data = x_data.reshape(x_data.shape[0], -1)
 
         # Select features to plot
@@ -398,14 +405,13 @@ class DataDistributionAnalysis(VisualizationPlugin):
             features_to_plot = list(range(min(12, x_data.shape[1])))
 
         n_features = len(features_to_plot)
+        if n_features == 0:
+            raise ValueError("no numeric features to plot")
         cols = min(4, n_features)
         rows = (n_features + cols - 1) // cols
 
         fig, axes = plt.subplots(rows, cols, figsize=(4 * cols, 3 * rows))
-        if n_features == 1:
-            axes = [axes]
-        else:
-            axes = axes.flatten()
+        axes = np.atleast_1d(axes).flatten()
 
         for idx, feat_idx in enumerate(features_to_plot):
             ax = axes[idx]
@@ -431,14 +437,15 @@ class DataDistributionAnalysis(VisualizationPlugin):
                     ax.fill_between(x_range, kde(x_range), alpha=0.5)
                     ax.plot(x_range, kde(x_range), linewidth=2)
                     ax.set_ylabel('Density')
-                except:
+                except (np.linalg.LinAlgError, ValueError):
+                    # constant or degenerate column: a KDE is undefined
                     ax.hist(data_col, bins=30, edgecolor='black', alpha=0.7)
                     ax.set_ylabel('Frequency')
             elif plot_type_use == 'box':
-                ax.boxplot(data_col, vert=True)
+                ax.boxplot(data_col, orientation='vertical')
                 ax.set_ylabel('Value')
             elif plot_type_use == 'violin':
-                ax.violinplot([data_col], vert=True, showmeans=True)
+                ax.violinplot([data_col], orientation='vertical', showmeans=True)
                 ax.set_ylabel('Value')
 
             # Labels
@@ -452,7 +459,8 @@ class DataDistributionAnalysis(VisualizationPlugin):
             # Add statistics
             mean_val = np.mean(data_col)
             std_val = np.std(data_col)
-            ax.axvline(mean_val, color='red', linestyle='--', alpha=0.5)
+            if plot_type_use in ('hist', 'kde'):
+                ax.axvline(mean_val, color='red', linestyle='--', alpha=0.5)
             ax.text(0.02, 0.98, f'μ={mean_val:.2f}\nσ={std_val:.2f}',
                     transform=ax.transAxes, va='top', fontsize=8,
                     bbox=dict(boxstyle='round', facecolor='white', alpha=0.7))
@@ -463,14 +471,16 @@ class DataDistributionAnalysis(VisualizationPlugin):
         for idx in range(n_features, len(axes)):
             axes[idx].set_visible(False)
 
-        plt.suptitle('Data Distribution Analysis', fontsize=14, fontweight='bold')
-        plt.tight_layout()
+        fig.suptitle('Data Distribution Analysis', fontsize=14, fontweight='bold')
+        fig.tight_layout()
 
         return fig
 
 
 class ClassBalanceVisualization(VisualizationPlugin):
-    """Visualize class balance and imbalance in datasets."""
+    """Visualize class balance and imbalance in datasets (own figure; no ``ax``)."""
+
+    supports_ax = False
 
     @property
     def name(self) -> str:
@@ -507,9 +517,17 @@ class ClassBalanceVisualization(VisualizationPlugin):
         if y_test is not None and len(y_test.shape) == 2:
             y_test = np.argmax(y_test, axis=1)
 
-        # Count classes
-        unique_classes = np.unique(y_train)
-        n_classes = len(unique_classes)
+        # Every class id up to the largest label either split reaches owns a bar,
+        # so a class missing from the middle (or only in the test split) neither
+        # shifts a label nor breaks the shape of the second split's bars.
+        y_train = np.asarray(y_train).astype(int)
+        y_test = None if y_test is None else np.asarray(y_test).astype(int)
+        n_classes = int(y_train.max()) + 1
+        if y_test is not None:
+            n_classes = max(n_classes, int(y_test.max()) + 1)
+        if class_names is not None:
+            n_classes = max(n_classes, len(class_names))
+        names = _axis_classes(class_names, n_classes)
 
         if y_test is not None:
             fig, axes = plt.subplots(1, 3, figsize=(15, 5))
@@ -519,14 +537,15 @@ class ClassBalanceVisualization(VisualizationPlugin):
 
         # 1. Training set distribution
         ax = axes[0]
-        train_counts = np.bincount(y_train)
-        colors = plt.cm.Set3(np.linspace(0, 1, len(train_counts)))
+        train_counts = np.bincount(y_train, minlength=n_classes)
+        colors = plt.cm.Set3(np.linspace(0, 1, n_classes))
 
-        wedges, texts, autotexts = ax.pie(
-            train_counts,
-            labels=class_names if class_names else unique_classes,
+        present = train_counts > 0
+        ax.pie(
+            train_counts[present],
+            labels=[n for n, keep in zip(names, present) if keep],
             autopct='%1.1f%%' if show_percentages else '',
-            colors=colors,
+            colors=colors[present],
             startangle=90
         )
 
@@ -542,7 +561,7 @@ class ClassBalanceVisualization(VisualizationPlugin):
                        label='Train', alpha=0.8, color='blue')
 
         if y_test is not None:
-            test_counts = np.bincount(y_test)
+            test_counts = np.bincount(y_test, minlength=n_classes)
             bars2 = ax.bar(x + width / 2, test_counts, width,
                            label='Test', alpha=0.8, color='orange')
 
@@ -557,7 +576,7 @@ class ClassBalanceVisualization(VisualizationPlugin):
         ax.set_ylabel('Count')
         ax.set_title('Class Distribution Comparison')
         ax.set_xticks(x)
-        ax.set_xticklabels(class_names if class_names else unique_classes)
+        ax.set_xticklabels(names)
         ax.legend()
         ax.grid(True, alpha=0.3, axis='y')
 
@@ -566,16 +585,17 @@ class ClassBalanceVisualization(VisualizationPlugin):
             ax = axes[2]
 
             # Calculate imbalance metrics
-            min_class_train = np.min(train_counts)
-            max_class_train = np.max(train_counts)
-            imbalance_ratio = max_class_train / (min_class_train + 1e-10)
+            # Only classes that occur count: a class absent from the training set
+            # would make the ratio infinite.
+            occurring = train_counts[train_counts > 0]
+            imbalance_ratio = occurring.max() / occurring.min()
 
             # Visualize as a gauge
             self._plot_imbalance_gauge(ax, imbalance_ratio)
             ax.set_title(f'Imbalance Ratio: {imbalance_ratio:.2f}')
 
-        plt.suptitle('Class Balance Analysis', fontsize=14, fontweight='bold')
-        plt.tight_layout()
+        fig.suptitle('Class Balance Analysis', fontsize=14, fontweight='bold')
+        fig.tight_layout()
 
         return fig
 
@@ -647,14 +667,19 @@ class NetworkArchitectureVisualization(VisualizationPlugin):
     def create_visualization(
             self,
             data: keras.Model,
+            ax: Optional[plt.Axes] = None,
             show_params: bool = True,
             show_shapes: bool = True,
             orientation: str = 'vertical',  # 'vertical' or 'horizontal'
             **kwargs
     ) -> plt.Figure:
-        """Create network architecture visualization."""
+        """Create network architecture visualization.
 
-        fig, ax = plt.subplots(figsize=(14, 10))
+        An unbuilt layer reports 0 parameters; shapes are shown for layers whose
+        symbolic ``output`` exists (built functional and Sequential models).
+        """
+
+        fig, ax = self._resolve_axes(ax, figsize=(14, 10))
 
         # Extract layer information
         layers_info = []
@@ -662,9 +687,8 @@ class NetworkArchitectureVisualization(VisualizationPlugin):
             info = {
                 'name': layer.name,
                 'type': layer.__class__.__name__,
-                'params': layer.count_params(),
-                'output_shape': getattr(layer, 'output_shape', None),
-                'input_shape': getattr(layer, 'input_shape', None)
+                'params': layer.count_params() if layer.built else 0,
+                'output_shape': self._output_shape(layer),
             }
             layers_info.append(info)
 
@@ -680,12 +704,20 @@ class NetworkArchitectureVisualization(VisualizationPlugin):
         ax.axis('off')
 
         # Add summary statistics
-        total_params = data.count_params()
+        total_params = sum(info['params'] for info in layers_info)
         ax.text(0.02, 0.02, f'Total Parameters: {total_params:,}',
                 transform=ax.transAxes, fontsize=10,
                 bbox=dict(boxstyle='round', facecolor='lightblue', alpha=0.5))
 
         return fig
+
+    @staticmethod
+    def _output_shape(layer: keras.layers.Layer) -> Optional[Tuple]:
+        """Symbolic output shape of ``layer``, or None when it has no single output."""
+        try:
+            return tuple(layer.output.shape)
+        except (AttributeError, ValueError, RuntimeError):
+            return None
 
     def _plot_vertical_architecture(self, ax: plt.Axes, layers_info: List[Dict],
                                     show_params: bool, show_shapes: bool):
@@ -783,7 +815,11 @@ class NetworkArchitectureVisualization(VisualizationPlugin):
 # ---------------------------------------------------------------------
 
 class ActivationVisualization(VisualizationPlugin):
-    """Visualize neural network activations."""
+    """Visualize neural network activations (own figure; no ``ax``)."""
+
+    supports_ax = False
+
+    PLOT_TYPES = ('distribution', 'heatmap', 'stats')
 
     @property
     def name(self) -> str:
@@ -805,10 +841,15 @@ class ActivationVisualization(VisualizationPlugin):
     ) -> plt.Figure:
         """Create activation visualization."""
 
+        if plot_type not in self.PLOT_TYPES:
+            raise ValueError(f"plot_type must be one of {self.PLOT_TYPES}, got {plot_type!r}")
+
         if layers_to_show is None:
             layers_to_show = list(data.activations.keys())[:6]
 
         n_layers = len(layers_to_show)
+        if n_layers == 0:
+            raise ValueError("no layers to show: ActivationData holds no activations")
 
         if plot_type == 'distribution':
             fig, axes = plt.subplots(2, (n_layers + 1) // 2,
@@ -844,26 +885,19 @@ class ActivationVisualization(VisualizationPlugin):
 
         elif plot_type == 'heatmap':
             fig, axes = plt.subplots(1, n_layers, figsize=(3 * n_layers, 4))
-            if n_layers == 1:
-                axes = [axes]
+            axes = np.atleast_1d(axes)
 
             for idx, layer_name in enumerate(layers_to_show):
                 ax = axes[idx]
-                activations = data.activations[layer_name]
-
-                # Reshape if needed for visualization
-                if len(activations.shape) == 4:  # Conv layers
-                    # Take mean over batch and channels for spatial view
-                    act_mean = np.mean(activations, axis=(0, 3))
-                    im = ax.imshow(act_mean, cmap='hot', aspect='auto')
-                elif len(activations.shape) == 2:  # Dense layers
-                    im = ax.imshow(activations[:min(100, len(activations))],
-                                   cmap='hot', aspect='auto')
-                    ax.set_xlabel('Neurons')
-                    ax.set_ylabel('Samples')
+                image, xlabel, ylabel = self._as_image(data.activations[layer_name])
+                im = ax.imshow(image, cmap='hot', aspect='auto')
+                if xlabel:
+                    ax.set_xlabel(xlabel)
+                if ylabel:
+                    ax.set_ylabel(ylabel)
 
                 ax.set_title(layer_name)
-                plt.colorbar(im, ax=ax, fraction=0.046)
+                fig.colorbar(im, ax=ax, fraction=0.046)
 
         elif plot_type == 'stats':
             # Statistical summary
@@ -894,11 +928,30 @@ class ActivationVisualization(VisualizationPlugin):
             ax.grid(True, alpha=0.3, axis='y')
 
         model_name = data.model_name if data.model_name else "Model"
-        plt.suptitle(f'Activation Analysis - {model_name}',
+        fig.suptitle(f'Activation Analysis - {model_name}',
                      fontsize=14, fontweight='bold')
-        plt.tight_layout()
+        fig.tight_layout()
 
         return fig
+
+    @staticmethod
+    def _as_image(activations: np.ndarray):
+        """A 2-D view of activations of any rank, with axis labels.
+
+        4-D (batch, H, W, C): mean over batch and channels; 3-D (batch, steps,
+        features): mean over the batch; 2-D: up to 100 samples; 1-D: one row;
+        higher ranks: flattened per sample.
+        """
+        acts = np.asarray(activations)
+        if acts.ndim == 4:
+            return np.mean(acts, axis=(0, 3)), None, None
+        if acts.ndim == 3:
+            return np.mean(acts, axis=0), 'Features', 'Steps'
+        if acts.ndim == 2:
+            return acts[:min(100, len(acts))], 'Neurons', 'Samples'
+        if acts.ndim == 1:
+            return acts[None, :], 'Samples', None
+        return acts.reshape(acts.shape[0], -1)[:100], 'Values', 'Samples'
 
 
 # ---------------------------------------------------------------------
@@ -906,7 +959,11 @@ class ActivationVisualization(VisualizationPlugin):
 # ---------------------------------------------------------------------
 
 class WeightVisualization(VisualizationPlugin):
-    """Visualize neural network weights."""
+    """Visualize neural network weights (own figure; no ``ax``)."""
+
+    supports_ax = False
+
+    PLOT_TYPES = ('distribution', 'matrix', 'filters')
 
     @property
     def name(self) -> str:
@@ -928,6 +985,9 @@ class WeightVisualization(VisualizationPlugin):
     ) -> plt.Figure:
         """Create weight visualization."""
 
+        if plot_type not in self.PLOT_TYPES:
+            raise ValueError(f"plot_type must be one of {self.PLOT_TYPES}, got {plot_type!r}")
+
         # Extract weight data if model
         if isinstance(data, keras.Model):
             weight_data = self._extract_weights(data)
@@ -938,6 +998,12 @@ class WeightVisualization(VisualizationPlugin):
             layers_to_show = list(weight_data.weights.keys())[:6]
 
         n_layers = len(layers_to_show)
+        if n_layers == 0:
+            raise ValueError("no layers to show: the model has no weights")
+        missing = [name for name in layers_to_show if name not in weight_data.weights]
+        if missing:
+            raise ValueError(
+                f"layers {missing} have no weights; available: {list(weight_data.weights)}")
 
         if plot_type == 'distribution':
             fig, axes = plt.subplots(2, (n_layers + 1) // 2, figsize=(12, 8))
@@ -978,8 +1044,7 @@ class WeightVisualization(VisualizationPlugin):
 
         elif plot_type == 'matrix':
             fig, axes = plt.subplots(1, n_layers, figsize=(3 * n_layers, 4))
-            if n_layers == 1:
-                axes = [axes]
+            axes = np.atleast_1d(axes)
 
             for idx, layer_name in enumerate(layers_to_show):
                 ax = axes[idx]
@@ -1004,10 +1069,14 @@ class WeightVisualization(VisualizationPlugin):
                         im = ax.imshow(self._arrange_filters(w_reshaped),
                                        cmap='RdBu_r', aspect='auto')
                     else:
+                        ax.text(0.5, 0.5, f'rank-{weights.ndim} weights\nnot drawn',
+                                ha='center', va='center', transform=ax.transAxes)
+                        ax.set_title(layer_name[:20])
+                        ax.set_axis_off()
                         continue
 
                     ax.set_title(layer_name[:20])
-                    plt.colorbar(im, ax=ax, fraction=0.046)
+                    fig.colorbar(im, ax=ax, fraction=0.046)
 
         elif plot_type == 'filters':
             # For convolutional layers, show filters - FIXED
@@ -1031,7 +1100,7 @@ class WeightVisualization(VisualizationPlugin):
 
                 for plot_idx, layer_name in enumerate(conv_layers_to_show, 1):
                     weights = weight_data.weights[layer_name][0]  # Conv2D weights
-                    ax = plt.subplot(n_rows, n_cols, plot_idx)
+                    ax = fig.add_subplot(n_rows, n_cols, plot_idx)
 
                     # Show first 16 filters
                     n_filters = min(16, weights.shape[3])
@@ -1041,10 +1110,10 @@ class WeightVisualization(VisualizationPlugin):
                     ax.set_title(f'{layer_name[:15]}\n({n_filters} filters)')
                     ax.axis('off')
 
-        model_name = weight_data.model_name if hasattr(weight_data, 'model_name') else "Model"
-        plt.suptitle(f'Weight Analysis - {model_name}',
+        model_name = weight_data.model_name or "Model"
+        fig.suptitle(f'Weight Analysis - {model_name}',
                      fontsize=14, fontweight='bold')
-        plt.tight_layout()
+        fig.tight_layout()
 
         return fig
 
@@ -1121,7 +1190,9 @@ class WeightVisualization(VisualizationPlugin):
 # ---------------------------------------------------------------------
 
 class FeatureMapVisualization(VisualizationPlugin):
-    """Visualize convolutional feature maps."""
+    """Visualize convolutional feature maps (own figure; no ``ax``)."""
+
+    supports_ax = False
 
     @property
     def name(self) -> str:
@@ -1161,6 +1232,9 @@ class FeatureMapVisualization(VisualizationPlugin):
 
         n_layers = len(layers_to_show)
         fig = plt.figure(figsize=(12, 3 * n_layers))
+        # One row of the outer grid per layer; each layer's maps get a grid of
+        # their own, so the per-layer column counts cannot collide.
+        outer = GridSpec(n_layers, 1, figure=fig, hspace=0.35)
 
         for layer_idx, layer_name in enumerate(layers_to_show):
             activations = data.activations[layer_name]
@@ -1175,20 +1249,20 @@ class FeatureMapVisualization(VisualizationPlugin):
             # Create grid
             n_cols = int(np.ceil(np.sqrt(n_features)))
             n_rows = int(np.ceil(n_features / n_cols))
+            inner = GridSpecFromSubplotSpec(
+                n_rows, n_cols, subplot_spec=outer[layer_idx], wspace=0.05, hspace=0.05)
 
             for i in range(n_features):
-                ax = plt.subplot(n_layers, n_cols, layer_idx * n_cols + i + 1)
+                ax = fig.add_subplot(inner[i])
 
-                feature_map = sample_acts[:, :, i]
-                im = ax.imshow(feature_map, cmap='viridis', aspect='auto')
+                ax.imshow(sample_acts[:, :, i], cmap='viridis', aspect='auto')
                 ax.axis('off')
 
                 if i == 0:
-                    ax.set_title(f'{layer_name[:20]}', fontsize=10)
+                    ax.set_title(f'{layer_name[:20]}', fontsize=10, loc='left')
 
-        plt.suptitle(f'Feature Maps (Sample {sample_idx})',
+        fig.suptitle(f'Feature Maps (Sample {sample_idx})',
                      fontsize=14, fontweight='bold')
-        plt.tight_layout()
 
         return fig
 
@@ -1198,7 +1272,15 @@ class FeatureMapVisualization(VisualizationPlugin):
 # ---------------------------------------------------------------------
 
 class GradientVisualization(VisualizationPlugin):
-    """Visualize gradients during training."""
+    """Visualize gradients during training (own figure; no ``ax``)."""
+
+    supports_ax = False
+
+    PLOT_TYPES = ('flow', 'distribution', 'vanishing')
+
+    #: Smallest norm drawn on the log axis; an exactly-zero gradient (the case
+    #: this plot exists to expose) sits here instead of making the axis empty.
+    NORM_FLOOR = 1e-12
 
     @property
     def name(self) -> str:
@@ -1219,9 +1301,14 @@ class GradientVisualization(VisualizationPlugin):
     ) -> plt.Figure:
         """Create gradient visualization."""
 
+        if plot_type not in self.PLOT_TYPES:
+            raise ValueError(f"plot_type must be one of {self.PLOT_TYPES}, got {plot_type!r}")
+
         layer_names = data.layer_names
         gradients = data.gradients
         n_layers = len(layer_names)
+        if n_layers == 0:
+            raise ValueError("no layers to show: GradientData holds no gradients")
 
         if plot_type == 'flow':
             fig, ax = plt.subplots(figsize=(12, 6))
@@ -1235,6 +1322,7 @@ class GradientVisualization(VisualizationPlugin):
 
             # Plot gradient flow
             x = range(n_layers)
+            grad_norms = [max(norm, self.NORM_FLOOR) for norm in grad_norms]
             ax.plot(x, grad_norms, 'o-', linewidth=2, markersize=8)
 
             # Color by magnitude
@@ -1319,8 +1407,8 @@ class GradientVisualization(VisualizationPlugin):
                 ax.text(bar.get_x() + bar.get_width() / 2, bar.get_height(),
                         f'{val:.1f}%', ha='center', va='bottom', fontsize=8)
 
-        plt.suptitle('Gradient Analysis', fontsize=14, fontweight='bold')
-        plt.tight_layout()
+        fig.suptitle('Gradient Analysis', fontsize=14, fontweight='bold')
+        fig.tight_layout()
 
         return fig
 
@@ -1333,6 +1421,8 @@ class GradientTopologyVisualization(VisualizationPlugin):
     """
     Visualize gradient flow through the model's topology as a heatmap.
     """
+
+    supports_ax = False
 
     @property
     def name(self) -> str:
@@ -1453,7 +1543,7 @@ class GenericMatrixVisualization(VisualizationPlugin):
 
         annot = kwargs.get('annot', True)
         fmt = kwargs.get('fmt', '.2f')
-        cmap = kwargs.get('cmap', self.config.color_scheme.primary)
+        cmap = kwargs.get('cmap', 'viridis')
 
         # Plot heatmap
         sns.heatmap(
@@ -1475,6 +1565,8 @@ class GenericMatrixVisualization(VisualizationPlugin):
 
 class ImageComparisonVisualization(VisualizationPlugin):
     """Compare multiple images side-by-side."""
+
+    supports_ax = False
 
     @property
     def name(self) -> str:
@@ -1514,11 +1606,11 @@ class ImageComparisonVisualization(VisualizationPlugin):
 
         if isinstance(data, ImageData):
             images = data.images
-            titles = kwargs.get('titles', data.titles)
+            titles = list(kwargs.get('titles', data.titles))
             super_title = kwargs.get('super_title', data.super_title)
         else:
             images = data
-            titles = kwargs.get('titles', [])
+            titles = list(kwargs.get('titles', []))
             super_title = kwargs.get('super_title', 'Image Comparison')
 
         n_images = len(images)
@@ -1532,8 +1624,7 @@ class ImageComparisonVisualization(VisualizationPlugin):
             titles.extend([f'Image {i+1}' for i in range(len(titles), n_images)])
 
         fig, axes = plt.subplots(1, n_images, figsize=(4 * n_images, 4))
-        if n_images == 1:
-            axes = [axes]
+        axes = np.atleast_1d(axes)
 
         cmap = kwargs.get('cmap', 'gray')
 
@@ -1547,9 +1638,11 @@ class ImageComparisonVisualization(VisualizationPlugin):
 
             ax_sub.set_title(title)
             ax_sub.axis('off')
-            fig.colorbar(im, ax=ax_sub, fraction=0.046, pad=0.04)
+            # A colour bar explains scalar data; an RGB image has no scalar scale
+            if im.get_array().ndim == 2:
+                fig.colorbar(im, ax=ax_sub, fraction=0.046, pad=0.04)
 
         if super_title:
-            fig.suptitle(super_title, fontsize=self.config.title_fontsize * 1.2)
+            fig.suptitle(super_title, fontsize=self.config.resolved_title_fontsize() * 1.2)
 
         return fig

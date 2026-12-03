@@ -579,17 +579,14 @@ def _create_visualization_manager(viz_dir: Path) -> VisualizationManager:
     viz_manager.register_template("confusion_matrix", ConfusionMatrixVisualization)
 
     # Classification plugins that consume the per-epoch `ClassificationResults`
-    # built below. `roc_pr_curves` is deliberately NOT among them: that plugin's
-    # per-model loop is `if results.y_prob is None: continue`
-    # (`dl_techniques/visualization/classification.py:269`), so with a model that
-    # carries no probabilities it draws no curves, its `legend()` then raises
-    # 'No artists with labels found', and `VisualizationManager.visualize`
-    # SWALLOWS that and returns None (core.py:508-512) — a silently absent
-    # figure, no exception at the call site. These three either need no
-    # probabilities or degrade honestly (`per_class_analysis` prints a
-    # 'No probability data' panel). See
+    # built below. `roc_pr_curves` is deliberately NOT among them: it has nothing
+    # to draw without probabilities, so with a model that carries none it raises
+    # a `ValueError` naming `y_prob`, and `VisualizationManager.visualize`
+    # SWALLOWS that and returns None -- a silently absent figure, no exception at
+    # the call site. These three either need no probabilities or degrade honestly
+    # (`per_class_analysis` prints a 'No probability data' panel). See
     # `train/common/evaluation.py::create_classification_results`, and the
-    # xfail RED proof in `tests/test_train/test_common_evaluation_results.py`.
+    # refusal pinned in `tests/test_train/test_common_evaluation_results.py`.
     viz_manager.register_template(
         "classification_report", ClassificationReportVisualization
     )

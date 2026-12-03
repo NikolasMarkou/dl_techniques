@@ -35,13 +35,17 @@ from dl_techniques.visualization import (
 - Plugin architecture: visualizations register with `VisualizationManager`
 - Data containers are standardized dataclasses for each domain
 - Uses matplotlib and seaborn for rendering
-- `PlotStyle` supports `'publication'` mode for paper-quality figures
+- `PlotStyle` supports `'publication'` mode for paper-quality figures; the `PlotConfig` font fields default to `None` (the style's own sizes) and only an explicit value overrides the style
+- Importing the package mutates no global matplotlib/seaborn state; the whitegrid + husl look lives in `PlotConfig.style_context`
+- `class_names[i]` names class id `i` in every classification plugin (axes are sized to `max(len(names), max_label + 1)` and sklearn gets `labels=`)
+- A plugin that cannot draw on a given `ax` sets `supports_ax = False`; `create_dashboard` draws a placeholder for it and closes any stray figure
 
 ## Testing
 
-`tests/test_visualization/` — currently ONE guard,
-`test_per_class_axis_alignment.py`. That is a thin suite: treat this package as
-**under-tested, not untested**. Three further modules import it —
+`tests/test_visualization/` — one guard file per module (`test_core`, `test_classification`,
+`test_regression`, `test_time_series`, `test_training_performance`, `test_data_nn`) plus
+`test_per_class_axis_alignment.py`. Each test pins a defect MEASURED by the 2026-12-03 audit
+(the plan's claim ledger). Three further modules import it —
 `test_train/test_mothnet/`, `test_train/test_power_mlp/`, and
 `test_train/test_common_evaluation_results.py`.
 
@@ -61,11 +65,12 @@ each container's consumer set is countable:
 |---|---|---|---|
 | `TrainingHistory` | 4 | live, every trainer | used |
 | `ClassificationResults` | **5** | `create_classification_results` (dead); `train_mothnet.py` (live) | 4 of 5 now registered by mothnet; `ROCPRCurves` deliberately excluded |
-| `RegressionResults` / `MultiModelRegression` | **5** | **nothing, before this change** | `create_regression_results` / `create_multi_model_regression` added; **no caller yet** |
+| `RegressionResults` | **5** | `create_regression_results` | all 5 accept it; **no trainer calls the builder yet** |
+| `MultiModelRegression` | **3** (`prediction_error`, `residuals_plot`, `residual_distribution`) | `create_multi_model_regression` | **no caller yet** |
 | `TimeSeriesEvaluationResults` | **1** (`ForecastVisualization`) | **nothing, before this change** | `create_timeseries_results` added; **no caller yet** |
 
 The five `RegressionResults` consumers are `prediction_error`, `residuals_plot`,
-`residual_distribution`, `qq_plot` and `regression_evaluation_dashboard`; the five
+`residual_distribution`, `qq_plot` and `regression_dashboard`; the five
 `ClassificationResults` consumers are `confusion_matrix`, `roc_pr_curves`,
 `classification_report`, `per_class_analysis` and `error_analysis`.
 
@@ -81,14 +86,16 @@ traps, both pinned in `tests/test_train/test_common_evaluation_results.py`:
 
 - **A template key must equal the class's own `name`.** `visualize` instantiates the
   template, registers it under `plugin.name`, then re-reads `self.plugins[plugin_name]`
-  (`core.py:479-483`) — a disagreeing key misses that lookup with a bare `KeyError`.
+  (`VisualizationManager.visualize`) — a disagreeing key misses that lookup with a bare `KeyError`.
   `ErrorAnalysisDashboard` is named `"error_analysis"`, *not* `"error_analysis_dashboard"`.
-- **`ROCPRCurves` yields nothing without `y_prob`, and says so only in the log.** Its
-  per-model loop skips such a model (`classification.py:269`), `legend()` then raises
-  'No artists with labels found', and `visualize` swallows it and returns `None` — no file,
-  no exception at the call site. Every other classification plugin degrades visibly.
-  It does **not** write a blank PNG: `create_visualization` raises before `save_figure`
-  is reached, so the artifact is *absent*, which is the harder failure to notice.
+- **`ROCPRCurves` yields nothing without `y_prob`, and says so only in the log.** It raises
+  `ValueError("ROCPRCurves needs y_prob ...")`, `visualize` swallows it and returns `None`, so no
+  file is written and the caller sees no exception. Before 2026-12-03 it drew empty axes and only
+  warned: under pytest (`error::UserWarning`) that raised, but in production `visualize` saved a
+  BLANK `roc_pr_curves.png`. The refusal is pinned in `tests/test_train/test_common_evaluation_results.py`.
+- **`regression_dashboard` never rendered before 2026-12-03.** `seaborn.residplot(lowess=True)`
+  needs the optional `statsmodels` (not installed) and also collided on `linewidth`/`linewidths`.
+  The residual panel now draws its own tricube local-linear smoother (`regression._lowess`).
 
 ## Two live defects this package shipped, and what they teach
 
@@ -104,7 +111,7 @@ plugin and a real run drew a real figure. Both are now guarded by
   shape as the `train/mothnet` D-007 decision, which fixed the confusion-matrix panel and
   never reached this one.
 - **Tick labels and data marks must be reconciled against the DATA's class count, not
-  against `class_names`.** `PerClassAnalysis._axis_classes` does this. A caller that
+  against `class_names`.** `classification._class_axis` (built on `_axis_classes`) does this for every classification plugin. A caller that
   derives `class_names` from the labels actually present — which the confusion matrix
   *requires* — can hold fewer names than there are classes, and `set_xticklabels` raises the
   same `shape mismatch`.

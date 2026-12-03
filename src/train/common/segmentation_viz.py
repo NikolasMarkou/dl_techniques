@@ -507,8 +507,7 @@ def plot_per_class_scores(confusion: np.ndarray, class_names: Sequence[str], out
     miou = report["miou"]
     ax.set_title("Per-class IoU / Dice / precision / recall "
                  f"(mIoU {'n/a' if miou is None else f'{miou:.4f}'})")
-    # ``dl_techniques.visualization.core`` sets a whitegrid style at import (axes.grid True
-    # process-wide): switch the grid off first so no vertical line runs through the bar groups.
+    # ``dl_techniques.visualization`` applies a whitegrid style inside ``PlotConfig.style_context`` (axes.grid True): switch the grid off first so no vertical line runs through the bar groups.
     ax.grid(False)
     ax.grid(axis="y", alpha=0.3)
     ax.set_axisbelow(True)
