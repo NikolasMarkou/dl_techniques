@@ -194,8 +194,8 @@ def _shared_config(optimizer_type, decay):
 
 
 def test_the_shared_build_optimizer_refuses_what_it_would_drop_and_still_builds_adamw():
-    """Serves energy_transformer, beit, graph_energy_transformer, dino, colbert, qwen3_embeddings, bit_diffusion and mean_shift
-    (D-049); each of those trainers also refuses first, before its run directory (``test_a_refused_decay_leaves_nothing_behind``)."""
+    """Serves graph_energy_transformer, colbert, qwen3_embeddings, bit_diffusion and mean_shift (D-049; the legacy energy_transformer,
+    beit and dino trainers it served were deleted by plan 0cf2bb0d, D-040); each of those trainers also refuses first, before its run directory (``test_a_refused_decay_leaves_nothing_behind``)."""
     with pytest.raises(ValueError, match="train.common.build_optimizer"):
         build_optimizer(_shared_config("sgd", 1e-4), steps_per_epoch=10)
     adamw = build_optimizer(_shared_config("adamw", 0.03), steps_per_epoch=10)
@@ -278,29 +278,15 @@ _SGD_TYPE_OUTPUT_DIR = ("--optimizer-type", "sgd", "--weight-decay", "5e-4", "--
 _SGD_TYPE_OUTPUT_ROOT = ("--optimizer-type", "sgd", "--weight-decay", "5e-4", "--output-root")
 
 
-def _a_tokenizer_checkpoint(out):
-    """beit MIM's config refuses a missing ``--tokenizer-checkpoint``; an empty file beside the output root passes that check
-    (``load_frozen_tokenizer``, which would read it, is a spy)."""
-    path = out.parent / "tokenizer.keras"
-    path.touch()
-    return "--tokenizer-checkpoint", str(path)
-
+#: (The five BEiT and Energy Transformer trainers and ``train.dino.train_dino`` that were rows here are deleted by plan 0cf2bb0d, D-040: the api's
+#: ``train.api.optim`` refuses the same request before the claim, ``test_optim_mapping.py``.)
 #: Every trainer behind the shared ``train.common.optimizer.build_optimizer``, and dit (its own ``build_dit_optimizer``):
 #: both builders refuse, but only after the run directory or the data exist, so each trainer refuses first (step 13.9.2).
 #: mean_shift is the one other caller of the shared builder and is not here: its ``Recipe.for_epochs`` is the only recipe
 #: any entry builds, always adamw (pinned by ``tests/test_train/test_mean_shift/test_cells.py``), and no flag changes it.
 _SHARED_BUILDER_TRAINERS = [
-    ("train.beit.train_classification", _SGD_OUTPUT_DIR, ("build_datasets", "create_beit_classifier")),
-    ("train.beit.train_mim", _SGD_OUTPUT_DIR, ("load_frozen_tokenizer", "build_datasets", "create_beit_mim"),
-     _a_tokenizer_checkpoint),
-    ("train.beit.train_tokenizer", _SGD_OUTPUT_DIR, ("build_datasets", "build_tokenizer")),
-    ("train.energy_transformer.train_classification", _SGD_OUTPUT_DIR,
-     ("build_datasets", "create_energy_transformer_classifier")),
-    ("train.energy_transformer.train_masked_completion", _SGD_OUTPUT_DIR,
-     ("build_datasets", "create_energy_transformer_mim")),
     ("train.graph_energy_transformer.train_anomaly", _SGD_OUTPUT_DIR, ("build_datasets", "create_graph_anomaly_detector")),
     ("train.graph_energy_transformer.train_classification", _SGD_OUTPUT_DIR, ("build_datasets", "create_graph_classifier")),
-    ("train.dino.train_dino", _SGD_OUTPUT_DIR, ("build_dataset", "build_model_and_loss")),
     ("train.bit_diffusion.train_bit_diffusion", _SGD_TYPE_OUTPUT_DIR, ("build_sde", "create_model", "create_datasets")),
     ("train.dit.train_dit", _SGD_TYPE_OUTPUT_DIR, ("create_model", "create_datasets")),
     ("train.language.colbert.train_colbert_v1", _SGD_TYPE_OUTPUT_ROOT, ("build_datasets", "build_model")),

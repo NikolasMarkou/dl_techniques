@@ -7,10 +7,9 @@ construction decision to :mod:`dl_techniques.optimization`
 CONSTRUCTION logic belongs there; only the config-field-to-builder-dict mapping,
 which is a ``src/train/`` concern, lives here.
 
-It was originally written in ``train.energy_transformer.common`` and is consumed by four
-trainer packages (energy_transformer, beit, graph_energy_transformer, dino) across nine
-call sites, so it was promoted here; ``train.energy_transformer.common`` re-exports it and
-that path still resolves to the SAME OBJECT.
+It was originally written in ``train.energy_transformer.common`` and was consumed by four
+trainer packages (energy_transformer, beit, graph_energy_transformer, dino), so it was promoted here; plan 0cf2bb0d deleted
+``train.energy_transformer.common``, and ``train.graph_energy_transformer.common`` imports it from here.
 """
 
 from typing import Any, Dict, Optional
@@ -40,9 +39,8 @@ __all__ = ["build_optimizer", "sgd_weight_decay_regularizer"]
 # `src/train/` is exactly the duplication this plan is removing. What may live here is
 # only the mapping from trainer `TrainingConfig` FIELD NAMES onto those builders' dicts.
 # WHAT NOT TO DO (2): do NOT copy this body into a trainer package "so it is
-# self-contained" -- `tests/test_train/test_beit/test_common.py` and
-# `tests/test_train/test_dino/test_train_dino.py` both assert object IDENTITY through
-# the re-export chain, which a copy fails by construction.
+# self-contained" -- `tests/test_train/test_graph_energy_transformer/test_cli_wiring.py` asserts object IDENTITY through
+# the re-export (the BEiT and DINO tests that did too were deleted with their trainers, plan 0cf2bb0d), which a copy fails by construction.
 # See decisions.md D-007.
 def build_optimizer(config: Any, steps_per_epoch: int) -> keras.optimizers.Optimizer:
     """Build the LR schedule + optimizer from a trainer ``TrainingConfig``.

@@ -219,8 +219,9 @@ def test_the_census_sees_every_call():
             continue
         text_calls += len(re.findall(rf"\b{WRITER}\(", path.read_text()))
     assert len(SITES) == text_calls
-    # 53 until plan 0cf2bb0d step 9 deleted four trainers (vit, resnet, convnext common, cliffordnet: one site each); 49 now.
-    assert len(SITES) >= 49
+    # 53 until plan 0cf2bb0d step 9 deleted four trainers (vit, resnet, convnext common, cliffordnet: one site each); 49 until step 10 deleted the
+    # six BEiT, Energy Transformer and DINO trainers (one site each, measured: 49 -> 43); 43 now.
+    assert len(SITES) >= 43
 
 
 @pytest.mark.parametrize("site", SITES, ids=lambda s: f"{s.path}:{s.line}")
@@ -378,8 +379,9 @@ def test_the_writer_census_sees_every_call():
     """No call escapes the AST walk (an alias or a wrapper would hide a site)."""
     token_calls = sum(_token_calls(path.read_text()) for path in SRC.rglob("*.py"))
     assert len(WRITER_SITES) == token_calls
-    # 122 until plan 0cf2bb0d step 9 deleted four trainers (two writer sites each); 114 now.
-    assert len(WRITER_SITES) >= 114
+    # 122 until plan 0cf2bb0d step 9 deleted four trainers (two writer sites each); 114 until step 10 deleted the six BEiT, Energy Transformer and
+    # DINO trainers (two writer sites each, measured: 114 -> 102); 102 now.
+    assert len(WRITER_SITES) >= 102
 
 
 def test_no_except_encloses_a_run_io_write():

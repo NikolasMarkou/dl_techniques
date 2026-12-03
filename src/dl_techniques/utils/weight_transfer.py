@@ -181,8 +181,8 @@ class VocabChange(NamedTuple):
 # change to `load_weights_from_checkpoint`. Do NOT "unify" them by making the
 # transfer function raise when it loads zero layers: `src/train/beit/
 # train_classification.py` and `src/train/energy_transformer/
-# train_classification.py` build their own warm-start guards precisely BECAUSE it
-# does not raise there, and `tests/test_train/test_beit/test_warm_start.py` pins
+# train_classification.py` (both deleted, plan 0cf2bb0d; the api's `init` is the guard now) built their own warm-start guards precisely BECAUSE it
+# does not raise there, and `tests/test_train/test_beit/test_warm_start.py` (deleted with them) pinned
 # that ("if this ever goes RED, load_weights_from_checkpoint grew a real
 # no-overlap guard"). The two functions also use different mechanisms —
 # layer-by-layer `set_weights` from a loaded source model vs `model.load_weights`

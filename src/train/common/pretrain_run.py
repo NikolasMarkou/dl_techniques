@@ -70,13 +70,13 @@ Interface contract
     :raises FileNotFoundError: for a missing path. :raises ValueError: for a path that is not ``.keras``, a malformed ``expected_grid``
         or ``image_shape``, a tokenizer built at another input shape, or a code grid other than ``expected_grid``. :raises TypeError:
         for a loaded object that is not a ``VQVAERotationTrick``. Moved here from ``train.beit.common`` (plan 0cf2bb0d, Step 2); that
-        module imports it back.
+        module was deleted in Step 10.
 
 ``EnergyTraceCallback(probe_inputs, csv_path, backbone_attr="backbone", skip_header_if_file_exists=False)``
     A Keras callback: once per epoch it rebuilds the backbone with ``return_energy=True``, re-syncs its weights from the live model, calls
     it on ``probe_inputs`` out of graph and appends one row ``epoch, step_0 ... step_T`` (the mean energy per step) to ``csv_path``.
     :raises AttributeError: when ``self.model`` has no ``backbone_attr``. A resumed run passes ``skip_header_if_file_exists=True`` so the
-    file keeps its one header. Moved here from ``train.energy_transformer.common``; that module imports it back.
+    file keeps its one header. Moved here from ``train.energy_transformer.common``; that module was deleted in plan 0cf2bb0d Step 10.
 """
 
 import csv
@@ -243,7 +243,7 @@ def epoch_zero_val_loss(sidecar_path: Any, key: str = "loss") -> float:
 
 
 # ---------------------------------------------------------------------
-# frozen discrete visual tokenizer (stage 0 -> stage 1); moved here from ``train.beit.common``, which imports it back
+# frozen discrete visual tokenizer (stage 0 -> stage 1); moved here from ``train.beit.common`` (deleted, plan 0cf2bb0d)
 # ---------------------------------------------------------------------
 
 def load_frozen_tokenizer(
@@ -329,7 +329,7 @@ def load_frozen_tokenizer(
         raise TypeError(
             f"{path!r} holds a {type(tokenizer).__name__}, not a VQVAERotationTrick. "
             "The BEiT MIM target is the code id of a vector-quantized tokenizer; only a "
-            "VQVAERotationTrick checkpoint (stage 0, `train_tokenizer.py`) is accepted."
+            "VQVAERotationTrick checkpoint (stage 0, `python -m train beit_tokenizer`) is accepted."
         )
 
     tokenizer.trainable = False
@@ -382,7 +382,7 @@ def load_frozen_tokenizer(
 
 
 # ---------------------------------------------------------------------
-# energy trace probe; moved here from ``train.energy_transformer.common``, which imports it back
+# energy trace probe; moved here from ``train.energy_transformer.common`` (deleted, plan 0cf2bb0d)
 # ---------------------------------------------------------------------
 
 class EnergyTraceCallback(keras.callbacks.Callback):

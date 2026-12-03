@@ -511,10 +511,10 @@ FORBIDDEN_LITERALS = tuple(f"0.{v:04d}" for v in _FORBIDDEN_TEN_THOUSANDTHS)
 # defect the guard exists to reduce, committed by the guard's own source.
 _NOT_COVERED_TEN_THOUSANDTHS = (
     # (a) README § 6.2's eleven per-flag effect sizes. FIVE of the eleven are
-    # also quoted in `train_dino.py` (MEASURED: entries 3, 4, 7, 9 and 10 of
+    # also quoted in the deleted legacy `train_dino.py` (plan 0cf2bb0d) (MEASURED: entries 3, 4, 7, 9 and 10 of
     # this row).
     0, 20, 24, 28, 63, 371, 387, 400, 498, 518, 625,
-    # (b) the zero-step control-band WIDTH (`knn_eval.py`, `test_train_dino.py`)
+    # (b) the zero-step control-band WIDTH (`knn_eval.py`, and the deleted `test_train_dino.py` of plan 0cf2bb0d)
     195,
     # (c) the four `--seed 42` zero-step k20 control draws — the band whose
     # endpoints the docstring's exception list names in words below
@@ -530,12 +530,10 @@ MEASUREMENT_RECORD = REPO_ROOT / "research" / "2026_dino_ssl_measurements.md"
 # are the source data rather than a citation of it) are deliberately outside it.
 RESTATEMENT_SCAN_DIRS = (
     REPO_ROOT / "src" / "dl_techniques" / "models" / "vision" / "dino",
-    REPO_ROOT / "src" / "train" / "dino",
-    REPO_ROOT / "tests" / "test_train" / "test_dino",
     REPO_ROOT / "tests" / "test_models" / "test_dino",
 )
-# Derived by enumerating the four directories at write time: 7 + 3 + 2 + 7.
-MIN_SCANNED_FILES = 19
+# Derived by enumerating the two directories left (plan 0cf2bb0d deleted ``src/train/dino`` and ``tests/test_train/test_dino``): 9 + 16.
+MIN_SCANNED_FILES = 25
 _SCANNED_SUFFIXES = {".py", ".md", ".json", ".txt", ".csv", ".yaml", ".yml"}
 
 
@@ -563,13 +561,13 @@ def test_no_headline_measurement_is_restated_inside_the_dino_subtree():
       endpoints, its deltas-vs-own-control, the descriptive arm-to-arm
       differences, the k10 endpoint deltas, and the ``--seed 1337`` control.
     * NOT COVERED: the record's OTHER measured values. MEASURED by scanning
-      every ``0.\\d{4,}`` literal in the record against these four directories:
+      every ``0.\\d{4,}`` literal in the record against these four directories (two of them, ``src/train/dino`` and ``tests/test_train/test_dino``, were deleted by plan 0cf2bb0d and are no longer scanned):
       **16 distinct record values are restated here and are deliberately not
       forbidden**. They are three CLASSES, not a list to be re-typed here —
       the exact values are ``_NOT_COVERED_TEN_THOUSANDTHS`` above, held as
       integers precisely so this docstring does not become a seventeenth home
       for them: (a) the ELEVEN § 6.2 per-flag effect sizes in the README, FIVE
-      of which are also quoted in ``train_dino.py``; (b) the zero-step
+      of which were also quoted in ``train_dino.py`` (deleted, plan 0cf2bb0d); (b) the zero-step
       control-band WIDTH; (c) the four band draws listed as exceptions below.
       The § 6.2 sizes are kept ON PURPOSE: each sits inside one long markdown
       table row, so forbidding them would delete almost no lines while
@@ -577,8 +575,8 @@ def test_no_headline_measurement_is_restated_inside_the_dino_subtree():
       ACTS on, and exempting them file-by-file would grow the per-file
       exception list this guard must not have. Their drift risk is real and
       unguarded.
-    * NOT COVERED, geographically: only ``RESTATEMENT_SCAN_DIRS`` (four
-      directories) is walked. ``src/train/common/``, ``tests/test_losses/``,
+    * NOT COVERED, geographically: only ``RESTATEMENT_SCAN_DIRS`` (two
+      directories since plan 0cf2bb0d) is walked. ``src/train/common/``, ``tests/test_losses/``,
       ``tests/test_datasets/`` and the rest of ``research/`` are NOT scanned, so
       a restatement landing there is invisible to this test.
 
@@ -600,7 +598,7 @@ def test_no_headline_measurement_is_restated_inside_the_dino_subtree():
     they cannot be removed from the subtree without losing something real:
 
     * The shape-validation peak MiB figure lives inside an argparse ``help=``
-      string in ``train_dino.py`` — an executable literal, not prose.
+      string in ``train_dino.py`` (deleted, plan 0cf2bb0d) — an executable literal, not prose.
     * The four zero-step control draws at ``--seed 42`` (the k20 band, group
       (c) of ``_NOT_COVERED_TEN_THOUSANDTHS``) are stated ONCE in
       ``knn_eval.py``'s reading rules, where the band WIDTH is the instruction

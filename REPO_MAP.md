@@ -190,8 +190,8 @@ Three trees are meant to line up **by name**, and they have three different shap
 | `src/train/` | mostly one level (`train/<name>/`); `train/time_series/` and `train/language/` nest one further |
 | `tests/test_models/` | always one level (`tests/test_models/test_<name>/`) |
 
-So `models/vision/beit/` is trained by `src/train/beit/` and tested by
-`tests/test_models/test_beit/`. **A name-to-name comparison works; a path-to-path
+So `models/vision/alexnet/` is trained by `src/train/alexnet/` and tested by
+`tests/test_models/test_alexnet/`. **A name-to-name comparison works; a path-to-path
 comparison never did.** In particular, a one-level listing of `models/` returns the
 families and *not one model package*; a naive comparison built on it reports every test
 directory as an orphan and every trainer as untargeted. Walk to the leaves instead — a

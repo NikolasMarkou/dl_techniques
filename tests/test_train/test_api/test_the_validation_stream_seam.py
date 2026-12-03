@@ -11,7 +11,7 @@ hand ``data.select_ds`` to ``fit`` always. The hook answers what ``validation_da
   holds no ``val_`` column, and no ``ReduceLROnPlateau`` is built for a decaying schedule (it would watch a
   ``val_loss`` that does not exist);
 * through the real sequence a DINO-shaped task advances the loss centre exactly ``steps_per_epoch`` times per
-  epoch: the legacy README Rule 1 (``tests/test_train/test_dino/test_train_dino.py::TestNoValidationData``)
+  epoch: the legacy README Rule 1 (``TestNoValidationData`` of the deleted ``test_train_dino.py``, plan 0cf2bb0d)
   states the failure this prevents (a validation set doubled the updates, MEASURED 4 instead of 2). The counter is
   a ``DINOLoss`` subclass that adds one to an in-graph variable per execution of ``call`` (a Python counter would
   count traces), and a control with a real validation stream shows the counter DOES see the extra batches.

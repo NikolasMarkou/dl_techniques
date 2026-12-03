@@ -439,12 +439,12 @@ mean/std-normalized images and both operators need a `[0, 1]` domain.
 
 ## 6. Running a training job: the trainer, its flags, and what was measured
 
-This package is the **library**. The runnable trainer is `src/train/dino/train_dino.py` and
+This package is the **library**. The runnable trainer is `python -m train dino` (`src/train/api/tasks/dino.py`) and
 its validation probe is `src/train/common/knn_eval.py`; read those two module docstrings
-before launching anything, and `research/2026_dino_ssl_measurements.md` for the evidence.
+before launching anything. (The legacy trainer, `train/dino/train_dino.py`, was deleted by plan 0cf2bb0d: every `--flag` named below is that trainer's flag as of BASE `ba16da8fb`, and the dino section of `src/train/README.md` tables each as a key of `python -m train dino`, a value fixed by the task or a refusal.) Read `research/2026_dino_ssl_measurements.md` for the evidence.
 
 ```
-MPLBACKEND=Agg CUDA_VISIBLE_DEVICES=1 .venv/bin/python -m train.dino.train_dino --smoke
+MPLBACKEND=Agg .venv/bin/python -m train dino debug_args.smoke=true
 ```
 
 The trainer joins `src/dl_techniques/models/vision/dino/training.py` (§ 5.5) and
@@ -470,16 +470,16 @@ imagenette/batch 32, and `teacher_temp_final=0.04`); the scale is not.
 --epochs 100 --knn-bank-batches 16 --knn-query-batches 8` and no `--max-steps`, whereas
 every measured arm ran at `tiny` / 96 px / `dino_out_dim=4096` / 4 local crops / batch 32 /
 60 epochs / bank 64 / query 32 / `--max-steps 100000`, so a bare
-`python -m train.dino.train_dino` reproduces nothing in that record and has never been run
-at all. **To reproduce an arm, use the `--smoke`-scaled invocations in the `Usage::` block
-of `src/train/dino/train_dino.py`**; to restore the OLD treatment keys at any scale, pass
+the legacy `python -m train.dino.train_dino` (deleted, plan 0cf2bb0d) reproduced nothing in that record and was never run
+at all. **To reproduce an arm, use the `--smoke`-scaled invocations that were in the `Usage::` block
+of the legacy `train/dino/train_dino.py` (deleted, plan 0cf2bb0d; `research/2026_dino_ssl_measurements.md` names them)**; to restore the OLD treatment keys at any scale, pass
 `--ema-warmup-epochs 0 --teacher-temp-final 0.07` — the baseline arm's two values, not the
 baseline arm. Note also that `--knn-eval-every` picks which epochs the endpoint averages (`4`
 averages 48/52/56, the default `1` averages 57/58/59): a different estimator.
 
 
-Defaults below are the SHIPPED values, read from `TrainingConfig` and `parse_arguments` in
-`src/train/dino/train_dino.py`. "Measured?" is three-valued: **MEASURED** names the endpoint
+Defaults below are the SHIPPED values of the legacy trainer, read from `TrainingConfig` and `parse_arguments` in
+`train/dino/train_dino.py` (deleted, plan 0cf2bb0d; frozen in `tests/test_train/test_api/test_dino_families.py` as `FROZEN_DINO_LINES`). "Measured?" is three-valued: **MEASURED** names the endpoint
 the effect was seen on, **MEASURED-NO-DIFFERENCE** means it was run and moved nothing, and
 **UNMEASURED** means no arm has ever isolated it — an unmeasured flag next to a measured one
 inherits none of its credibility.
@@ -544,7 +544,7 @@ Gaps by decision, not oversight, named so none becomes a silent omission again.
 ## 9. Tests
 
 ```
-CUDA_VISIBLE_DEVICES=1 MPLBACKEND=Agg .venv/bin/python -m pytest tests/test_models/test_dino/ tests/test_losses/test_dino_loss.py tests/test_train/test_dino/ tests/test_datasets/test_multi_crop.py -q
+CUDA_VISIBLE_DEVICES=1 MPLBACKEND=Agg .venv/bin/python -m pytest tests/test_models/test_dino/ tests/test_losses/test_dino_loss.py tests/test_train/test_api/test_dino_families.py tests/test_datasets/test_multi_crop.py -q
 ```
 
 `test_dino_package.py` asserts that every path and import named in **this README** resolves;

@@ -39,9 +39,7 @@ import pytest
 import tensorflow as tf
 
 from dl_techniques.losses.dino_loss import DINOLoss
-from tests.classification_fakes import use_tiny_raw
 from dl_techniques.models.vision.dino.training import create_dino_training_model
-from train.dino import train_dino as trainer
 from train.common.knn_eval import (
     COLLAPSE_COSINE_THRESHOLD,
     COLLAPSE_ENTROPY_FRACTION,
@@ -737,66 +735,8 @@ class TestLogsReachTheCSV:
 
 
 # ---------------------------------------------------------------------------
-# 6. the trainer wiring
+# 6. the post-training evaluation (the legacy trainer-wiring arms were deleted with the trainer, plan 0cf2bb0d D-040)
 # ---------------------------------------------------------------------------
-
-
-class TestCallbackOrdering:
-    """The trainer must INSERT the callback before CSVLogger, never append it."""
-
-    @pytest.fixture(autouse=True)
-    def _tiny_cifar(self, monkeypatch: Any) -> None:
-        use_tiny_raw(monkeypatch, n_train=44, n_test=8)
-
-    def _callbacks(self, tmp_path: Any, **overrides: Any) -> List[Any]:
-        config = trainer.TrainingConfig(
-            dataset="cifar10",
-            global_crop_size=IMAGE_SIZE,
-            patch_size=PATCH_SIZE,
-            variant="tiny",
-            dino_out_dim=OUT_DIM,
-            batch_size=BATCH,
-            epochs=1,
-            max_steps=1,
-            knn_bank_batches=1,
-            knn_query_batches=1,
-            output_dir=str(tmp_path),
-            **overrides,
-        )
-        loss = DINOLoss(out_dim=OUT_DIM)
-        callbacks, _ = trainer.create_callbacks(
-            config, loss, str(tmp_path / "run"), steps_per_epoch=1)
-        return callbacks
-
-    def test_the_knn_callback_precedes_the_csv_logger(self, tmp_path: Any) -> None:
-        callbacks = self._callbacks(tmp_path)
-
-        knn_index = next(
-            i for i, c in enumerate(callbacks) if isinstance(c, KNNEvalCallback))
-        csv_index = next(
-            i for i, c in enumerate(callbacks)
-            if isinstance(c, keras.callbacks.CSVLogger))
-
-        assert knn_index < csv_index, (
-            f"KNNEvalCallback is at index {knn_index} and CSVLogger at {csv_index}. "
-            f"A callback that runs after CSVLogger writes into an already-serialized "
-            f"logs dict and every k-NN column silently disappears from "
-            f"training_log.csv."
-        )
-
-    def test_knn_eval_every_zero_removes_the_callback(self, tmp_path: Any) -> None:
-        callbacks = self._callbacks(tmp_path, knn_eval_every=0)
-        assert not any(isinstance(c, KNNEvalCallback) for c in callbacks)
-
-    def test_the_callback_is_given_the_compiled_loss(self, tmp_path: Any) -> None:
-        """Without the loss the entropy is of an UNCENTERED, UNSHARPENED softmax.
-
-        That number is high for reasons unrelated to training and would make the
-        entropy half of the collapse detector permanently silent.
-        """
-        callbacks = self._callbacks(tmp_path)
-        knn = next(c for c in callbacks if isinstance(c, KNNEvalCallback))
-        assert isinstance(knn.dino_loss, DINOLoss)
 
 
 class TestEvaluateSplit:
@@ -1138,23 +1078,3 @@ class TestZeroStepControl:
         with pytest.raises(ValueError, match="no `student` attribute"):
             callback.on_train_begin()
         assert not (tmp_path / "random_init_control.json").exists()
-
-
-class TestConfigValidation:
-    @pytest.mark.parametrize(
-        "overrides, message",
-        [
-            ({"knn_eval_every": -1}, "knn_eval_every must be >= 0"),
-            ({"knn_bank_batches": 0}, "must be positive"),
-            ({"knn_query_batches": 0}, "must be positive"),
-            ({"knn_temperature": 0.0}, "knn_temperature must be positive"),
-            ({"random_init_repeats": -1}, "random_init_repeats must be >= 0"),
-        ],
-    )
-    def test_bad_knn_config_raises_on_the_message(
-            self, overrides: Dict[str, Any], message: str) -> None:
-        with pytest.raises(ValueError, match=message):
-            trainer.TrainingConfig(**overrides)
-
-
-# ---------------------------------------------------------------------

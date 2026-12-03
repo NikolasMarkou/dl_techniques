@@ -429,7 +429,7 @@ def _cliffordnet_per_dataset(large_image_batch: int) -> Dict[str, Any]:
     }
 
 
-# beit/train_classification.py and energy_transformer/train_classification.py TrainingConfig: lr 5e-4 :113 and :109,
+# beit/train_classification.py and energy_transformer/train_classification.py (both deleted, plan 0cf2bb0d) TrainingConfig: lr 5e-4 :113 and :109,
 # adamw :114/:110, cosine :115/:111, warmup 5 :116 and 2 :112, wd 0.05 :117/:113, a GLOBAL clip 1.0 :118/:117,
 # patience 15 :121/:120, monitor val_accuracy :405/:376, dropout 0.0 :104/:100, BEiT drop_path_rate 0.1 :103, ET
 # num_steps 12 :99. Their epochs (100) and batch (32), :112/:108 and :94/:90, are NOT taken: the plan gives these rows

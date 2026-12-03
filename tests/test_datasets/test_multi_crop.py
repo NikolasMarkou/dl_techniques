@@ -446,7 +446,7 @@ class TestRandomness:
     def test_the_seed_docstring_scopes_its_own_guarantee(self):
         """The caveat is load-bearing prose, so it is pinned like code.
 
-        `train_dino.py` presents `--seed` beside `set_seeds(config.seed)` as run
+        The legacy `train_dino.py` (deleted, plan 0cf2bb0d) presented `--seed` beside `set_seeds(config.seed)` as run
         reproducibility. It is not, for this transform. If the qualification
         ever gets "cleaned up" out of the docstring, this fails.
         """

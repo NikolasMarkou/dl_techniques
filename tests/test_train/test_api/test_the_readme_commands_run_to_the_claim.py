@@ -84,6 +84,16 @@ DELETED_CLASSIFICATION_COMMANDS = (
     "python -m train.convnext.train_convnext_v1", "python -m train.convnext.train_convnext_v2",  # plan 0cf2bb0d
     "python -m train.convnext.run_stochastic_comparison", "python -m train.cliffordnet.train_cliffordnet",  # plan 0cf2bb0d
 )  # plan 0cf2bb0d
+# DECISION plan-2026-12-02T123554-0cf2bb0d/D-041
+# The self-supervised batch (plan 0cf2bb0d step 10) adds its six deleted commands to a THIRD tuple and its own test, matched at a word boundary like D-038's. The retained
+# ``python -m train.graph_energy_transformer.train_classification`` does not contain ``python -m train.energy_transformer.train_classification`` (the ``graph_`` sits between ``train.`` and
+# ``energy_``), so the match never needs to exempt it. Do NOT fold this tuple into the two above and do NOT match by plain substring.
+#: The commands of the BEiT, Energy Transformer and DINO trainers plan 0cf2bb0d step 10 deleted: no document prints one.
+DELETED_SELF_SUPERVISED_COMMANDS = (
+    "python -m train.beit.train_classification", "python -m train.beit.train_mim", "python -m train.beit.train_tokenizer",  # plan 0cf2bb0d
+    "python -m train.energy_transformer.train_classification", "python -m train.energy_transformer.train_masked_completion",  # plan 0cf2bb0d
+    "python -m train.dino.train_dino",  # plan 0cf2bb0d
+)  # plan 0cf2bb0d
 FORECASTING, LANGUAGE, CLASSIFICATION = "time_series_forecasting", "language_model_pretraining", "text_classification"
 TOKENIZER, PRETRAIN = "beit_tokenizer", "pretrain"
 DINO, CLASSIFIER = "dino", "image_classification"
@@ -609,6 +619,17 @@ def test_no_document_prints_a_command_of_a_deleted_classification_trainer():
     assert printed == [], f"a document prints a command line of a deleted classification trainer: {printed}"
     assert {document.parent.name for document in DOCUMENTS if document.name == "README.md" and document.is_file()} >= {"convnext", "cliffordnet"}, (
         "the rewritten READMEs of the classification batch are documents of this test")
+
+
+def test_no_document_prints_a_command_of_a_deleted_self_supervised_or_energy_transformer_trainer():
+    """The BEiT, Energy Transformer and DINO scripts were replaced by configs (plan 0cf2bb0d step 10): the commands that train them are `python -m train image_classification`,
+    `beit_tokenizer`, `pretrain` and `dino` with `config=...`. A word-boundary match, as the classification tuple's; the retained graph_energy_transformer commands are not matches."""
+    printed = [(source_name(document), command) for document in DOCUMENTS if document.is_file()
+               for command in DELETED_SELF_SUPERVISED_COMMANDS if re.search(re.escape(command) + r"(?![\w])", document.read_text())]
+    assert printed == [], f"a document prints a command line of a deleted BEiT, Energy Transformer or DINO trainer: {printed}"
+    assert re.search(re.escape(DELETED_SELF_SUPERVISED_COMMANDS[3]) + r"(?![\w])", "python -m train.graph_energy_transformer.train_classification") is None, (
+        "the retained graph trainer's command is not a match of the deleted Energy Transformer one")
+    assert re.search(re.escape(DELETED_SELF_SUPERVISED_COMMANDS[0]) + r"(?![\w])", "x python -m train.beit.train_classification --help"), "the match fires on a printed command"
 
 
 def test_the_config_tree_holds_only_configs_in_the_directory_of_a_registered_task(world):

@@ -671,7 +671,7 @@ penalty and the decay would be dropped (`pretrain_models.resolve_pretrain_args`;
 other family (`data.num_mask_patches` on `et_mim`, `model_args.num_steps` on `beit_mim`) is refused by name before the run
 directory is claimed, and so is a `model_args` key the model takes from the task (`patch_size`, `input_shape`, `vocab_size`).
 `debug_args.smoke` runs one epoch on at most 512 train samples and applies no bar (`success` and `success_threshold` are null).
-* **Defaults that differ from the legacy trainers** (`train.energy_transformer.train_masked_completion` and `train.beit.train_mim`),
+* **Defaults that differ from the legacy trainers** (`train.energy_transformer.train_masked_completion` and `train.beit.train_mim`, both deleted by plan 0cf2bb0d),
   each on purpose. (1) The selection and test masks are FIXED (the next bullet): the legacy trainers draw them from a shared stateful
   generator (`tf.random.Generator` for ET, the global `random` module for BEiT), so the same weights score a different `val_loss` on
   every pass (0.37 percent spread over four passes of one set of ET weights, measured on CPU before the port). (2) The global
@@ -713,7 +713,7 @@ directory is claimed, and so is a `model_args` key the model takes from the task
   read at that point). When the file sits beside the `task.json` of a `beit_tokenizer` run, that record is read too (JSON only, before the claim) and held to this run: another
   `data.patch_size`, `transform_args.image_size`, `mean` or `std` than the tokenizer was trained at is refused naming both values and the tokenizer run, and so is a record that
   fails its own check. The record is looked for beside the file's RESOLVED path, so a symlink to a run's `best_model.keras` is checked like the file; a file with no sibling record (a tokenizer of
-  the legacy `train.beit.train_tokenizer`, or a copy of `best_model.keras` made without its `task.json`) gets NO check of its statistics before the claim and only the checks after it (the grid proof and the usage floor): keep `task.json` beside the file. The grid is proved at build
+  the legacy `train.beit.train_tokenizer` (deleted, plan 0cf2bb0d), or a copy of `best_model.keras` made without its `task.json`) gets NO check of its statistics before the claim and only the checks after it (the grid proof and the usage floor): keep `task.json` beside the file. The grid is proved at build
   time, after the claim, by a real forward pass at the run's `transform_args.image_size`: the expected grid is the patches', never the tokenizer's own `downsample_factor`, so a
   tokenizer built at another size or another down-sample is refused naming the file and the size, and a `.keras` file that is not a `VQVAERotationTrick` is refused by name. The
   grid must be the patches': `cifar10` is 32 px at patch 4 and `imagenette` 224 px at patch 16, which is what `beit_tokenizer` trains by default.
@@ -861,7 +861,7 @@ python -m train beit_tokenizer out=results/beit_tok_c10 model=vq_vae_rotation/sm
 
   No arm missed its bar. G1: 0.1742 against a zero predictor of 1.0041 (the untrained model scores 2.3379); its test loss on the reloaded best checkpoint is 0.1743. G2: 1.0096 against 1.6403 and an epoch-zero 2.0298 (the zero-predictor bar is met at 5 epochs, reported only), the energy trace has 1 header and 5 rows, the recorded global clip is 1.0. G3: 3.7632 against a unigram bar of 5.8716 (ln 512 = 6.2383), usage floor passed with 507 distinct codes, perplexity 354.8. In every run the epoch-zero term did not bind (the threshold is the baseline). The best epoch is the last one in all five runs, so none of them had stopped improving when its budget ended; `val_loss` rose between consecutive epochs 0 times in G1, 0 in G2 and 0 in G3.
   The exactness claims above, now on the GPU: the best checkpoint's reload gap is exactly 0.0 in all five runs; the zero-predictor baseline is the same float in G1 and in the ET kill run (1.0040831565856934 and 1.0040831565856934); the untrained `val_loss` is not the same float across two processes with one seed in either family: ET 2.3379111289978027 in G1 and 2.3379108905792236 in the ET kill run (relative difference 1.0e-07), BEiT 6.2661356925964355 in G3 and 6.266140460968018 in the BEiT kill run (7.6e-07), so equality across processes on the GPU is measured for the baseline and not for the untrained model's `val_loss` (the earlier gate's ET pair was equal, its BEiT pair was not).
-  **Legacy rescore (Step 18, report only, no parity claimed, D-012).** The legacy trainer (`train.energy_transformer.train_masked_completion`, `et_tiny`, cifar10, 12 epochs, its own defaults and stateful masks, 252,913 parameters like G1) was run once and its `best_model.keras` scored on the API's fixed selection stream under the API's loss: 0.17493 against 0.17435 for the earlier gate's G1 best checkpoint scored the same way (the control reproduces that run's logged 0.17435 to 3e-8; the final gate's G1 logged 0.17422 and was not rescored); on the test stream 0.17504 against 0.17450. The two runs differ in their train masks and streams, so the numbers are reported and not graded.
+  **Legacy rescore (Step 18, report only, no parity claimed, D-012).** The legacy trainer (`train.energy_transformer.train_masked_completion`, deleted by plan 0cf2bb0d, `et_tiny`, cifar10, 12 epochs, its own defaults and stateful masks, 252,913 parameters like G1) was run once and its `best_model.keras` scored on the API's fixed selection stream under the API's loss: 0.17493 against 0.17435 for the earlier gate's G1 best checkpoint scored the same way (the control reproduces that run's logged 0.17435 to 3e-8; the final gate's G1 logged 0.17422 and was not rescored); on the test stream 0.17504 against 0.17450. The two runs differ in their train masks and streams, so the numbers are reported and not graded.
   **Kill and resume (G4).** Each run was started with `checkpoint_args.backup_every_steps=300`, its PID recorded, and sent SIGKILL (that PID only) when the backup's metadata first read epoch 2 batch 299, that is after 2 CSV rows and 300 batches of the third epoch (the process exit status was 137); the same command with `resume_interrupted=true` then finished with exit 0 in ET and exit 0 in BEiT. The copy held 3112 optimizer steps (2 x 1,406 + 300), the final copy 5624 (4 x 1,406): no step lost or run twice after the copy. The CSV has one row per epoch (0 to 3) and the two rows written before the kill are unchanged. The learning rate the CSV records at each epoch start equals the run's own schedule evaluated at 0, 1,406, 3,112 and 4,218 steps, exactly, in both families: `optimizer.iterations == epoch * steps_per_epoch` at the starts of epochs 0, 1 and 3, and the epoch the kill landed in starts from the copy, at 2 x 1,406 + 300 (the documented behaviour of `backup_every_steps`), so for that one epoch the equation reads plus 300. The first three train batches of the resumed process were not read back from the real fit (it was not traced); the stream its stream seed gives (`with_stream(3112)`), digested the way the CPU resume test does on the real CIFAR-10 unaugmented, differs from epoch 0's stream at all three batches in both families.
 * **Follow-up plans**: starting a run from an earlier run's weights is in the code and its GPU gate has run (Phase 4g,
   `init`, "Starting from an earlier run" below, with the gate under "Measured: the `init` gate"; design and decisions in
@@ -1952,7 +1952,7 @@ result = train_dino(out="auto", model="dino_v1/tiny", data={"dataset": "imagenet
   a smoke run of it is refused too (a smoke run applies no bar, but its summary and its verdict still read the margin of their row), and its row is never read from another variant's. The improved arm's numbers in the record (the 0.1426 and 0.1693 above) were measured at the legacy data protocol and its 295 EMA steps; this code's recipe at the data protocol of
   this repository is measured by the gate below only, and the first run at it is no repeat of the record's. The margins of the two `tiny` rows and the ranges of the bar's two terms for Imagenette with `tiny` were measured on the probe bank's first construction (the first pass of a shuffled stream; the `small` row and the cifar10 ranges were measured on the shipped bank); the shipped bank is the first rows of the split's seeded order, another uniform draw of the same rows, and a 30-draw random-init control on it has the same spread and a mean 0.0095 above the 60-draw null's, about 4 standard errors (the plan's record holds it), and the 60-draw null of the Imagenette `tiny` row was not repeated on it. A run shortened below the record's length can miss a margin it nearly meets (the record: 8 epochs of
   EMA warmup alone gained 0.017). The best of up to 60 probes is optimistic by the best-of-N bias the margin already contains, and `last3_mean` is reported beside it. The bar judges
-  features a k-NN reads; it says nothing about a linear probe or a fine-tune. No `train_step`, no `validation_data` and no `evaluate` touch a DINO model, and the legacy trainer (`train/dino/train_dino.py`) is unchanged: the one change to its probe (`train/common/knn_eval.py`) is an opt-in switch that is off by default.
+  features a k-NN reads; it says nothing about a linear probe or a fine-tune. No `train_step`, no `validation_data` and no `evaluate` touch a DINO model, and the legacy trainer (`train/dino/train_dino.py`, deleted by plan 0cf2bb0d) was unchanged until then: the one change to its probe (`train/common/knn_eval.py`) is an opt-in switch that is off by default.
 
 A second block below this one, "Measured: the dino gate of Phase 4l" (plan e37ac803: its GPU gate has run), extends it; this block is the 4k night's record and is not rewritten.
 
@@ -2588,12 +2588,12 @@ so the config files are not package data.
 | `image_classification/resnet_imagenet` | `resnet/train_resnet.py` (deleted, plan 0cf2bb0d) | none; the deep-supervision flags are not offered | the refusals below |
 | `image_classification/cliffordnet_cifar100` | `cliffordnet/train_cliffordnet.py` (deleted, plan 0cf2bb0d) | none on CIFAR-100 (on ImageNet and Imagenette the batch is measured) | "Recipes on ImageNet and Imagenette" |
 | `image_classification/convnext_v1_cifar10`, `convnext_v2_cifar10` | `convnext/train_convnext_v1.py`, `train_convnext_v2.py` (deleted, plan 0cf2bb0d) | none; `--stochastic-mode gradient` is not carried (it is `model_args.stochastic_mode=gradient`) | the refusals below |
-| `image_classification/beit_imagenette`, `energy_transformer_imagenette` | `beit/train_classification.py`, `energy_transformer/train_classification.py` | `epochs`, `batch_size` | "Recipes on ImageNet and Imagenette" |
+| `image_classification/beit_imagenette`, `energy_transformer_imagenette` | `beit/train_classification.py`, `energy_transformer/train_classification.py` (deleted, plan 0cf2bb0d) | `epochs`, `batch_size` | "Recipes on ImageNet and Imagenette" |
 | `image_segmentation/convunext_oxford_pet` | `convunext/train_convunext_segmentation.py` (deleted, plan 0cf2bb0d) | the monitor | "Recipes" of the segmentation task |
 | `image_segmentation/accunet_oxford_pet` | `accunet/train_accunet.py` (deleted, plan 0cf2bb0d) | `batch_size`, the monitor, the loss, the data | "Recipes" of the segmentation task, the refusals below |
-| `beit_tokenizer/vq_vae_rotation_imagenette` | `beit/train_tokenizer.py` | none | |
-| `pretrain/beit_mim_imagenette`, `et_mim_imagenette` | `beit/train_mim.py`, `energy_transformer/train_masked_completion.py` | the masks and the loss | "Defaults that differ from the legacy trainers" of the pretrain task |
-| `dino/dino_v1_imagenette` | `dino/train_dino.py` | `epochs`, patience, the head width, the crop size | "Family and recipe" of the dino task |
+| `beit_tokenizer/vq_vae_rotation_imagenette` | `beit/train_tokenizer.py` (deleted, plan 0cf2bb0d) | none | the flag table below |
+| `pretrain/beit_mim_imagenette`, `et_mim_imagenette` | `beit/train_mim.py`, `energy_transformer/train_masked_completion.py` (deleted, plan 0cf2bb0d) | the masks and the loss | "Defaults that differ from the legacy trainers" of the pretrain task |
+| `dino/dino_v1_imagenette` | `dino/train_dino.py` (deleted, plan 0cf2bb0d) | `epochs`, patience, the head width, the crop size | "Family and recipe" of the dino task |
 | `depth_estimation/depth_anything_megadepth` | `depth_anything/train_depth_anything.py` | `epochs`, `batch_size`, lr, warmup, patience, image size, a pretrained start | "What differs from the legacy trainer" of the depth task |
 | `object_detection/yolo12_coco` | `yolo12/train_coco.py` | `epochs`, `batch_size`, lr, patience, image size | "Family and recipe" of the detection task |
 | `time_series_forecasting/nbeats`, `prism`, `xlstm`, `ets`, `tirex`, `timestral`, `mdn` | `time_series/<family>/train_<family>.py` | `epochs`, warmup; the batch (prism, mdn), the lookback and horizon (tirex, timestral, mdn), the activation and dropout (nbeats), no warmup (ets) | "Defaults that differ from the legacy trainers" of the forecasting task |
@@ -2610,6 +2610,86 @@ series bank). The seven legacy scripts below stay and get no config, each for th
 and five paper scripts import their modules); `gpt2/pretrain.py` (two retained pretrainers import it) and `gpt2/finetune.py` (it continues a
 `.keras` of that trainer, which `init` cannot read); `bert/finetune.py` (`deploy.py` imports it) and `bert/wikipedia/finetune.py` (both
 fine-tune an encoder that only the legacy masked-language pretrainers produce, and the api has no such task).
+
+**The BEiT, Energy Transformer and DINO scripts, flag by flag (plan 0cf2bb0d).** The six scripts `beit/train_classification.py`,
+`beit/train_mim.py`, `beit/train_tokenizer.py`, `energy_transformer/train_classification.py`,
+`energy_transformer/train_masked_completion.py` and `dino/train_dino.py` are deleted, and with them the shared modules `beit/common.py` and
+`energy_transformer/common.py` (the pieces other code used, `load_frozen_tokenizer`, `EnergyTraceCallback`, the optimizer builder and the
+dataset constants, live in `train.common`). None of the three directories had a README, so the flag tables are here. The `--flag`
+column is the script's flag as of BASE `ba16da8fb`; the defaults the new commands take are the configs', not the scripts', where the "Keys
+that differ" column above says so. Frozen copies of the scripts' defaults, each with the source line and the file's sha256, are literals of
+`tests/test_train/test_api/test_the_imagenet_and_imagenette_recipes.py`, `test_beit_tokenizer_families.py`, `test_pretrain_families.py` and
+`test_dino_families.py`.
+
+Flags all six scripts had:
+
+| Flag | Now |
+|---|---|
+| `--dataset` | `data.dataset` (`cifar10`, `imagenette`; `image_classification` also takes `mnist`, `cifar100` and `imagenet`) |
+| `--image-size` | `transform_args.image_size` (auto: 224 for imagenette, 32 for cifar10); for `dino` it is the side of EVERY crop, global and local |
+| `--batch-size`, `--epochs` | `batch_size`, `epochs` |
+| `--no-augmentation` | `transform_args.augment=none` on `image_classification`, `transform_args.augment=false` on `beit_tokenizer` and `pretrain`; `dino` has no key (its augmentation is the multi-crop map, fixed) |
+| `--validation-split`, `--max-samples` | `data.validation_split`, `data.max_samples` |
+| `--learning-rate`, `--optimizer`, `--lr-schedule`, `--warmup-epochs` | `optim_args.lr`, `optim_args.optimizer`, `optim_args.schedule`, `optim_args.warmup_epochs` |
+| `--weight-decay` | `optim_args.weight_decay`; an sgd decay on the `beit` and `energy_transformer` classifiers is refused before the claim, as the scripts refused it |
+| `--gradient-clipping` | `optim_args.global_clipnorm` (a GLOBAL norm; `clipnorm` is the per-variable clip, another thing; the `energy_transformer` classifier refuses a null global clip) |
+| `--early-stopping-patience` | `checkpoint_args.early_stopping_patience` |
+| `--max-steps` | not offered: no run caps its steps; `data.max_samples` caps the train pool and `debug_args.smoke=true` is one epoch on at most 512 train samples |
+| `--output-dir`, `--experiment-name` | `out` (a run directory; `out=auto` makes one under `results/`) |
+| `--seed` | `seed` |
+| `--gpu` | `devices` (an index inside the visible devices); the config files never set it |
+
+`beit/train_classification.py` and `energy_transformer/train_classification.py` (task `image_classification`):
+
+| Flag | Now |
+|---|---|
+| `--variant` | `model=beit/beit_tiny`, `beit_small`, `beit_base` or `beit_large`; `model=energy_transformer/et_tiny`, `et_small` or `et_base` |
+| `--patch-size` | `model_args.patch_size` (auto: 4 at a side of at most 32 px that 4 divides, 16 otherwise; one that does not divide the side is refused before the claim) |
+| `--drop-path-rate`, `--dropout-rate`, `--num-steps` | `model_args.drop_path_rate` (`beit`), `model_args.dropout_rate`, `model_args.num_steps` (`energy_transformer`) |
+| `--num-classes` | not a key: the dataset has its own |
+| `--pretrained-encoder` | `init=<a pretrain run's out>` (the encoder is transferred by name, as the script's guard did); `model_args.pretrained` other than false is refused |
+| refused whatever the value | `model_args.kernel_regularizer`, `include_top`, `name`, `use_shared_relative_position_bias` (each with its reason in the message; `src/train/api/recipes.py`, `NOT_OFFERED`) |
+
+`beit/train_tokenizer.py` (task `beit_tokenizer`):
+
+| Flag | Now |
+|---|---|
+| `--downsample-factor` | `data.patch_size` (the side of the cell one code describes; it divides `transform_args.image_size`) |
+| `--num-embeddings`, `--embedding-dim`, `--hidden-channels`, `--num-res-blocks`, `--commitment-cost`, `--use-ema` | `model_args.<the same name>` (the codebook is 512 for cifar10 and 8192 for imagenette when not typed) |
+| not carried | the encoder, decoder, gradient mode, distance mode, k-means start, dead-code reset and the two extra loss terms of the constructor are refused by name with a reason (`src/train/api/tokenizer_models.py`, `REFUSED`) |
+
+`beit/train_mim.py` and `energy_transformer/train_masked_completion.py` (task `pretrain`, `model=beit_mim/<variant>` or `et_mim/<variant>`):
+
+| Flag | Now |
+|---|---|
+| `--variant` | `model=beit_mim/beit_tiny`, `beit_small`, `beit_base`, `beit_large`; `model=et_mim/et_tiny`, `et_small`, `et_base` |
+| `--patch-size` | `data.patch_size` (must divide `transform_args.image_size`; auto 4 for cifar10, 16 for imagenette) |
+| `--tokenizer-checkpoint` | `model_args.tokenizer_checkpoint=<a beit_tokenizer run's out>/best_model.keras` (checked against that run's `task.json` before the claim) |
+| `--num-mask-patches`, `--min-mask-patches-per-block` | `data.num_mask_patches`, `data.min_mask_patches_per_block` (`beit_mim` only; auto scales the recipe's 75 and 16 of 196 patches to the grid) |
+| `--mask-ratio`, `--mask-token-frac` | `data.mask_ratio`, `data.mask_token_frac` (`et_mim` only; refused for `beit_mim`) |
+| `--drop-path-rate`, `--num-steps` | `model_args.drop_path_rate` (`beit_mim`), `model_args.num_steps` (`et_mim`) |
+| masks | the scripts drew the selection and test masks from a shared stateful generator, so the same weights scored a different `val_loss` each pass; the task fixes them (item (1) of "Defaults that differ from the legacy trainers" of the pretrain task) |
+
+`dino/train_dino.py` (task `dino`):
+
+| Flag | Now |
+|---|---|
+| `--variant` | `model=dino_v1/tiny` or `dino_v1/small`; `base`, `large` and `giant` are not offered (no measured margin row) |
+| `--global-crop-size`, `--local-crop-size` | `transform_args.image_size` (every view is rendered at one resolution; the config uses 96, the script defaulted to 224) |
+| `--n-local-crops`, `--patch-size` | `data.n_local_crops`, `data.patch_size` |
+| `--dino-out-dim` | `model_args.dino_out_dim` (at least 2; the config uses 4096, the script defaulted to 65536) |
+| `--teacher-temp`, `--teacher-temp-final`, `--ema-warmup-epochs` | `model_args.teacher_temp`, `model_args.teacher_temp_final`, `model_args.ema_warmup_epochs` |
+| `--student-temp`, `--center-momentum`, `--ema-decay-start`, `--ema-decay-end` | refused by name: the measurement record names no value for them; the task uses 0.1, 0.9, 0.996 and 0.9999 |
+| `--ema-warmup-steps` | refused: an absolute step count is a constant of one scale; use `model_args.ema_warmup_epochs` |
+| `--teacher-temp-warmup-epochs`, `--stateless-augmentation` | refused: the task fixes them (30 epochs, and stateless augmentation on) |
+| `--source-image-size` | refused: the record names it only in an 8-epoch diagnostic arm; every crop is decoded at `transform_args.image_size` |
+| `--knn-eval-every`, `--knn-bank-batches`, `--knn-query-batches`, `--knn-temperature` | refused: the task fixes the probe to every epoch, a bank of 64 batches, up to 32 query batches and the paper's temperature, the estimator the bar's margin was derived at |
+| `--random-init-repeats` | not carried: the task runs no zero-step control (the probe is built with none) |
+| `--smoke` | `debug_args.smoke=true`, which is one epoch on at most 512 train samples and is another preset than the script's (tiny, 96 px, 2 epochs, 5 steps) |
+
+The refusals of `dino` are `REFUSED` and `SUPPLIED` in `src/train/api/dino_models.py`, each with its reason, and are what a `model_args` key the table does not offer prints.
+
+The deleted per-trainer tests (`tests/test_train/test_beit/`, `test_energy_transformer/`, `test_dino/`, and the self-supervised half of the selection-slice guard) held the scripts' CLI wiring, warm start and training loops; their successors are the task tests of `tests/test_train/test_api/` (the families, the task wiring, `init`, the resume tests). The two pieces that moved with their code live on as `tests/test_train/test_common_load_frozen_tokenizer.py` and `tests/test_train/test_common_energy_trace_header.py`.
 
 **The run directory**: `out=auto` makes `results/<timestamp>...`; an existing `out` is refused,
 nothing is overwritten or deleted. A run writes `config_requested.json` (what was asked),
@@ -3155,9 +3235,9 @@ these pairs resolves to, with every value `auto`:
 | cliffordnet | imagenette | 200 | 8 | adamw | 1e-3 | 0.1 | 0 | none | 0 | 224 | 30 | legacy (deleted, plan 0cf2bb0d) except the batch (legacy 128): `cliffordnet/train_cliffordnet.py:247-251,611,652-664,681`; batch measured, see Memory fit |
 | cliffordnet_hier | imagenet | 200 | 16 | adamw | 1e-3 | 0.1 | 0 | none | 0 | 224 | 30 | legacy except the batch (legacy 128): same lines as `cliffordnet`; batch measured, see Memory fit |
 | cliffordnet_hier | imagenette | 200 | 16 | adamw | 1e-3 | 0.1 | 0 | none | 0 | 224 | 30 | legacy except the batch (legacy 128): same lines as `cliffordnet`; batch measured, see Memory fit |
-| beit | imagenet | 50 | 128 | adamw | 5e-4 | 0.05 | 5 | none | 0 | 224 | 15 | the optimizer of `beit/train_classification.py`, the epochs and batch of `vit` (plan 5c6cc105 D-028) |
+| beit | imagenet | 50 | 128 | adamw | 5e-4 | 0.05 | 5 | none | 0 | 224 | 15 | the optimizer of `beit/train_classification.py` (deleted, plan 0cf2bb0d), the epochs and batch of `vit` (plan 5c6cc105 D-028) |
 | beit | imagenette | 200 | 128 | adamw | 5e-4 | 0.05 | 5 | none | 0 | 224 | 15 | the same |
-| energy_transformer | imagenet | 50 | 128 | adamw | 5e-4 | 0.05 | 2 | none | 0 | 224 | 15 | the optimizer of `energy_transformer/train_classification.py`, the epochs and batch of `vit` (D-028) |
+| energy_transformer | imagenet | 50 | 128 | adamw | 5e-4 | 0.05 | 2 | none | 0 | 224 | 15 | the optimizer of `energy_transformer/train_classification.py` (deleted, plan 0cf2bb0d), the epochs and batch of `vit` (D-028) |
 | energy_transformer | imagenette | 200 | 128 | adamw | 5e-4 | 0.05 | 2 | none | 0 | 224 | 15 | the same |
 
 "Augment none" adds nothing to the loader's own random-resized-crop and flip, which every ImageNet and Imagenette

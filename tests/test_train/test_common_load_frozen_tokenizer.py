@@ -1,81 +1,34 @@
-"""Tests for ``train.beit.common`` — the things all three BEiT trainers share.
+"""Tests for ``train.common.pretrain_run.load_frozen_tokenizer`` -- the frozen BEiT tokenizer ``beit_mim`` reads its targets from.
 
-``build_optimizer`` is a RE-EXPORT from ``train.energy_transformer.common`` (D-008), and the
-image streams come from ``train.common.image_streams``, so this module does not re-test their
-internals — ``tests/test_train/test_image_streams.py`` owns those. What IS tested here is the
-contract this package depends on: that the re-exported name is the same object, that the
-documented streams and the ``element_map_fn`` hook behave as the BEiT MIM trainer will use
-them, and that ``build_optimizer`` really builds the schedule it is asked for.
-
-The third — :func:`load_frozen_tokenizer` — is BEiT-specific and is tested for the
-failures it exists to prevent, each of which is otherwise SILENT:
+The function lived in ``train.beit.common`` until plan 0cf2bb0d moved it into ``train.common.pretrain_run`` (Step 2) and deleted the legacy BEiT
+trainers (Step 10); this file is the old ``tests/test_train/test_beit/test_common.py`` with its arms of the deleted trainers' re-exports, image
+streams and optimizer block removed (``tests/test_train/test_image_streams.py`` owns the streams, ``tests/test_optimization/test_optimizer.py`` the
+optimizer; D-040). What is tested is the contract of the loader, for the failures it exists to prevent, each of which is otherwise SILENT:
 
 * a checkpoint that is not a VQ-VAE at all (would fail deep inside a ``tf.data`` graph);
 * a code grid that does not match the encoder's patch grid (would train on targets read
   from the wrong spatial position, with a finite and entirely plausible loss);
 * a tokenizer that is not actually frozen (would drift during MIM pre-training, making the
-  target distribution non-stationary — BEiT's tokenizer is frozen by definition).
+  target distribution non-stationary -- BEiT's tokenizer is frozen by definition).
 
-Everything here is CPU-cheap: cifar10 is a tiny fake array behind the loader's raw seam, and every
-VQ-VAE is a 16-channel toy at 32x32. The single imagenette test reads real prepared TFDS
-records and is ``skipif``-guarded on their presence — the guard GLOBS for the shards rather
-than assuming either way, and a SKIP is explicitly not a pass.
+Everything here is CPU-cheap: every VQ-VAE is a 16-channel toy at 32x32 saved under ``tmp_path``.
 """
 
 import os
-from dataclasses import dataclass
-from glob import glob
-from typing import Any, Tuple
+from typing import Any
 
 import keras
 import numpy as np
 import pytest
 import tensorflow as tf
 
-from tests.classification_fakes import use_tiny_raw
-from train.beit.common import build_optimizer, load_frozen_tokenizer
-from train.common.image_streams import SUPPORTED_DATASETS, load_image_streams
-from dl_techniques.datasets.vision.imagenette import (
-    IMAGENETTE_TFDS_NAME,
-    IMAGENETTE_TRAIN_SIZE,
-    IMAGENETTE_VALIDATION_SIZE,
-)
 from dl_techniques.models.vision.vq_vae_rotation.model import VQVAERotationTrick
-
-
-# ---------------------------------------------------------------------
-# imagenette availability -- PROVED by globbing, not assumed either way
-# ---------------------------------------------------------------------
-
-_TFDS_DATA_DIR = os.environ.get(
-    "TFDS_DATA_DIR", os.path.expanduser("~/tensorflow_datasets"))
-_IMAGENETTE_RECORD_DIR = os.path.join(
-    _TFDS_DATA_DIR, *IMAGENETTE_TFDS_NAME.split("/"), "1.0.0")
-_IMAGENETTE_TRAIN_SHARDS = sorted(
-    glob(os.path.join(_IMAGENETTE_RECORD_DIR, "imagenette-train.tfrecord-*")))
-_IMAGENETTE_SKIP_REASON = (
-    f"imagenette TFDS records are not prepared: no `imagenette-train.tfrecord-*` "
-    f"under {_IMAGENETTE_RECORD_DIR!r} (TFDS_DATA_DIR={_TFDS_DATA_DIR!r}). This test "
-    f"reads REAL records and must never download anything. A SKIP here is NOT a pass — "
-    f"the imagenette branch simply did not run on this machine."
-)
+from train.common.pretrain_run import load_frozen_tokenizer
 
 
 # ---------------------------------------------------------------------
 # helpers
 # ---------------------------------------------------------------------
-
-@dataclass
-class _OptimConfig:
-    """The subset of a trainer ``TrainingConfig`` that ``build_optimizer`` reads."""
-    lr_schedule_type: str = "cosine_decay"
-    learning_rate: float = 1.5e-3
-    epochs: int = 4
-    warmup_epochs: int = 1
-    optimizer_type: str = "adamw"
-    weight_decay: float = 0.05
-    gradient_clipping: float = 1.0
-
 
 def _toy_tokenizer(
         image_size: int = 32,
@@ -104,140 +57,8 @@ def _save_toy_tokenizer(tmp_path: Any, **kwargs: Any) -> str:
     return path
 
 
-def _mim_element_map_fn(image: tf.Tensor, label: tf.Tensor) -> Tuple[Any, Any, Any]:
-    """A stand-in for the real BEiT MIM element: ``((image, mask), targets, weights)``."""
-    mask = tf.cast(tf.range(16) < 6, tf.bool)
-    targets = tf.zeros((16,), dtype=tf.int32)
-    return (image, mask), targets, tf.cast(mask, tf.float32)
-
-
 # ---------------------------------------------------------------------
-# 1. the dataset builder -- the documented tuple and the element_map_fn hook
-# ---------------------------------------------------------------------
-
-class TestTheImageStreamsTheBeitTrainersConsume:
-    """The contract the BEiT trainers consume, on the offline cifar10 seam."""
-
-    @pytest.fixture(autouse=True)
-    def _tiny_cifar(self, monkeypatch):
-        use_tiny_raw(monkeypatch, n_train=44, n_test=8)
-
-    def test_build_optimizer_is_the_same_object_as_energy_transformers(self):
-        """D-008: re-exported, not re-implemented. A COPY would fail this by identity."""
-        from train.energy_transformer import common as et_common
-
-        assert build_optimizer is et_common.build_optimizer
-
-    def test_it_returns_the_documented_streams(self):
-        streams = load_image_streams(
-            "cifar10", image_size=32, batch_size=4, seed=0, augment=False)
-        assert isinstance(streams.test_ds, tf.data.Dataset)
-        assert (streams.n_train, streams.n_select, streams.n_test) == (40, 4, 8)
-
-        images, labels = next(iter(streams.test_ds))
-        assert tuple(images.shape) == (4, 32, 32, 3)
-        assert tuple(labels.shape) == (4,)
-        assert images.dtype == tf.float32
-
-    def test_the_classifier_pipeline_is_the_unmodified_image_label_pair(self):
-        """Stage 2 passes NO element_map_fn and must get `(image, label)` back."""
-        streams = load_image_streams(
-            "cifar10", image_size=32, batch_size=4, seed=0, augment=False)
-        for ds in (streams.train_ds, streams.select_ds, streams.test_ds):
-            element = next(iter(ds))
-            assert isinstance(element, tuple) and len(element) == 2
-
-    def test_the_element_map_fn_hook_reshapes_the_element(self):
-        """Stage 1 injects the masking/tokenizing element through this hook.
-
-        Why this can fail if the implementation is wrong: a builder that ignored
-        `element_map_fn` would still yield perfectly good `(image, label)` batches, and
-        the MIM trainer would silently train on CLASS LABELS instead of code ids.
-        """
-        streams = load_image_streams(
-            "cifar10", image_size=32, batch_size=4, seed=0, augment=False,
-            element_map_fn=_mim_element_map_fn,
-        )
-        for ds in (streams.train_ds, streams.select_ds, streams.test_ds):
-            (images, mask), targets, weights = next(iter(ds))
-            assert tuple(images.shape) == (4, 32, 32, 3)
-            assert tuple(mask.shape) == (4, 16) and mask.dtype == tf.bool
-            assert tuple(targets.shape) == (4, 16) and targets.dtype == tf.int32
-            # sample_weight is exactly the mask -- BEiT's convention.
-            np.testing.assert_array_equal(
-                weights.numpy(), mask.numpy().astype("float32"))
-
-    def test_an_unsupported_dataset_raises(self):
-        with pytest.raises(ValueError, match="Unsupported dataset"):
-            load_image_streams("imagenet21k", image_size=32, batch_size=4, seed=0)
-
-    def test_both_beit_datasets_are_supported(self):
-        assert set(SUPPORTED_DATASETS) == {"imagenette", "cifar10"}
-
-
-@pytest.mark.skipif(not _IMAGENETTE_TRAIN_SHARDS, reason=_IMAGENETTE_SKIP_REASON)
-class TestTheImagenetteBranch:
-    """A-8: imagenette is the dataset VERIFIED present offline on this machine.
-
-    Bounded to `.take(1)` batch of 4 at `image_size=32`. Reads real prepared records; never
-    downloads.
-    """
-
-    def test_the_training_pipeline_yields_the_documented_streams_offline(self):
-        streams = load_image_streams(
-            "imagenette", image_size=32, batch_size=4, seed=0, augment=False)
-        assert streams.n_train + streams.n_select == IMAGENETTE_TRAIN_SIZE
-        assert streams.n_test == IMAGENETTE_VALIDATION_SIZE
-        images, labels = next(iter(streams.train_ds.take(1)))
-        assert tuple(images.shape) == (4, 32, 32, 3)
-        assert tuple(labels.shape) == (4,)
-
-
-# ---------------------------------------------------------------------
-# 2. the optimizer block
-# ---------------------------------------------------------------------
-
-class TestBuildOptimizer:
-
-    def test_it_returns_a_real_optimizer_with_the_requested_schedule(self):
-        """The schedule must be LIVE on the optimizer, not a float snapshot.
-
-        MEASURED, not assumed: on Keras 3.8 ``optimizer.learning_rate`` is NOT the
-        schedule object — it is the schedule EVALUATED at the optimizer's current
-        ``iterations`` (a scalar tensor). An ``isinstance(..., LearningRateSchedule)``
-        assertion therefore fails on a perfectly wired optimizer. Driving
-        ``iterations`` and reading the value back is the real liveness probe: a bare
-        float would return the same number at every step.
-        """
-        optimizer = build_optimizer(_OptimConfig(), steps_per_epoch=10)
-        assert isinstance(optimizer, keras.optimizers.Optimizer)
-
-        def lr_at(step: int) -> float:
-            optimizer.iterations.assign(step)
-            return float(keras.ops.convert_to_numpy(optimizer.learning_rate))
-
-        peak = lr_at(10)                      # end of the 1-epoch warmup
-        assert peak == pytest.approx(1.5e-3, rel=1e-3)
-        assert lr_at(0) < peak, "no warmup ramp -- the schedule is not live"
-        assert lr_at(39) < peak, "no cosine decay over 4 epochs x 10 steps"
-
-    def test_adamw_carries_the_weight_decay_and_the_gradient_clip(self):
-        """H10: the decay comes from the optimizer ONLY, so it must actually arrive."""
-        config = _OptimConfig(optimizer_type="adamw", weight_decay=0.05)
-        optimizer = build_optimizer(config, steps_per_epoch=10)
-        assert float(optimizer.weight_decay) == pytest.approx(0.05)
-        assert float(optimizer.global_clipnorm) == pytest.approx(1.0)
-
-    def test_a_non_adamw_optimizer_gets_no_weight_decay_and_a_decay_beside_it_is_refused(self):
-        """D-063: a positive decay beside adam used to be dropped silently; it raises now, and a decay of 0 builds."""
-        optimizer = build_optimizer(_OptimConfig(optimizer_type="adam", weight_decay=0.0), steps_per_epoch=10)
-        assert getattr(optimizer, "weight_decay", None) in (None, 0.0)
-        with pytest.raises(ValueError, match="dropped without a word"):
-            build_optimizer(_OptimConfig(optimizer_type="adam", weight_decay=0.05), steps_per_epoch=10)
-
-
-# ---------------------------------------------------------------------
-# 3. the frozen tokenizer
+# the frozen tokenizer
 # ---------------------------------------------------------------------
 
 class TestLoadFrozenTokenizer:

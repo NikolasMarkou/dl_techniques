@@ -1,10 +1,14 @@
-"""``EnergyTraceCallback`` writes ONE header over a resumed run.
+"""``EnergyTraceCallback`` (``train.common.pretrain_run``) writes ONE header over a resumed run.
+
+Moved from ``tests/test_train/test_energy_transformer/`` by plan 0cf2bb0d step 10 (the class moved to ``train.common`` in step 2 and the legacy trainers
+that imported it through ``train.energy_transformer.common`` were deleted, D-040); the import is the only change.
 
 The callback appends one row per epoch to a CSV and writes the header row on its first epoch of
 EVERY process (``_header_written`` is a per-instance flag). A resumed run is a new process with a new
 callback on the same file, so the CSV got a second header row in the middle of the data and no CSV
 reader that took the first row as the header could read the rows after it. ``skip_header_if_file_exists``
-(default ``False``, so both legacy trainers keep their behaviour) is the opt-in a resume takes: when the
+(default ``False``, so the callers that never resumed keep their behaviour: the two legacy Energy Transformer trainers, deleted by plan 0cf2bb0d, were two of them)
+is the opt-in a resume takes: when the
 file already holds something, the new callback appends rows and writes no header.
 
 The epoch column is the epoch Keras passes, which is absolute (``fit(initial_epoch=2)`` calls the
@@ -24,7 +28,7 @@ import pytest
 import tensorflow as tf
 
 from dl_techniques.models.vision.energy_transformer import create_energy_transformer_mim
-from train.energy_transformer.common import EnergyTraceCallback
+from train.common.pretrain_run import EnergyTraceCallback
 
 N_PATCHES = 16  # a 16 x 16 image in 4 x 4 patches
 

@@ -525,7 +525,7 @@ def test_the_best_checkpoint_reloads_within_the_tolerance_and_the_files_beit_mim
     for name in ("best_model.keras", "final_model.keras", "results_summary.json", "training_log.csv", "config.json", "run.log"):
         assert (runs.root / "met" / name).is_file(), name
     # The deliverable is the file `beit_mim` loads: its loader proves the 8 x 8 code grid by a forward pass at 32 px.
-    from train.beit.common import load_frozen_tokenizer
+    from train.common.pretrain_run import load_frozen_tokenizer
 
     for name in ("best_model.keras", "final_model.keras"):
         tokenizer = load_frozen_tokenizer(str(runs.root / "met" / name), (GRID, GRID), (32, 32, 3))

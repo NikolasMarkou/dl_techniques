@@ -238,8 +238,8 @@ read `failed` in the helper's return value.
 
 **Not yet conforming.** From a grep for `write_classification_figures` and
 `TrainingDashboardCallback` (not an audit), these image classification trainers do not follow the
-pattern yet: `alexnet`, `beit/train_classification.py`, `coshnet`,
-`energy_transformer/train_classification.py`, `mobilenet`, `resnet`, `vit`,
+pattern yet: `alexnet`, `coshnet`,
+`mobilenet`, `resnet`, `vit`,
 `som_nd_soft/train_cifar.py`. `power_mlp` already writes the
 figures and gets the schedule from the defaults whenever its `epoch_analysis` option is on. Bring a trainer up to the pattern when you touch it, and delete it
 from this list in the same commit. No test enforces this list.
@@ -659,7 +659,7 @@ classification task calls the same `train.common.classification_run` helpers as 
   wrapper `train/common/pretrain_data.py` (`PretrainBatches`, `load_pretrain_batches`, `derive_stream_seed`, `masked_code_ids`,
   `TokenizerUsage`) and `train/common/pretrain_run.py` (the loss, `ConstantPredictor`, `constant_baseline`,
   `MIN_TOKENIZER_PERPLEXITY`, `checked_tokenizer_usage`, `epoch_zero_val_loss`) import TensorFlow, so `train.api` imports them, and
-  `train.energy_transformer.common` and `train.beit.common`, inside functions only; `train.bfunet` is never imported. The
+  inside functions only (the legacy `train.energy_transformer.common` and `train.beit.common` that used to import them were deleted by plan 0cf2bb0d); `train.bfunet` is never imported. The
   mask reaches the loss only as `sample_weight` (no custom `train_step`, the repo rule): ET `N / n_loss` on the loss patches, BEiT
   `mask * N / max(n_masked, 1)` (D-008), so `val_loss` is the mean over examples of the per-example masked-token cross-entropy.
   The bar (D-009): `success_value` is the minimum `val_loss` of the window, `success_threshold` is `min(baseline, epoch-zero
@@ -783,7 +783,7 @@ classification task calls the same `train.common.classification_run` helpers as 
   at `sys.setswitchinterval(1e-6)` and none at the default interval, so a concurrency test of that guard must set the interval and
   restore it). BEiT therefore passes an `rng=` per call to `BeitMaskingGenerator.__call__` (`None` keeps the stateful path and the
   old draw) and builds `random.Random(f"{seed}:{salt}:{index}")` per row inside `tf.numpy_function`. The legacy stateful
-  `make_masked_patch_map_fn` and `make_beit_mim_map_fn` stay, with their tests, for the two legacy trainers that call them, `train_mim` (BEiT) and `train_masked_completion` (energy transformer); the four trainers that read `load_image_streams` (those two, `train_tokenizer` and `train_dino`) are a different set.
+  `make_masked_patch_map_fn` and `make_beit_mim_map_fn` stay, with their tests, though the two legacy trainers that called them, `train_mim` (BEiT) and `train_masked_completion` (energy transformer), were deleted by plan 0cf2bb0d (the api tasks use the stateless path); the trainers that read `load_image_streams` are now `beit_tokenizer`, `pretrain` and `dino` of `python -m train`.
 - **The `time_series_forecasting` task** (plan 3a8319ef): `api/tasks/time_series_forecasting.py:TimeSeriesForecastingTrainer` supplies
   hooks and no stage, and is the second user of `fit_kwargs` and `resume_stream`. Seven families train it (`nbeats`, `prism`, `tirex`,
   `xlstm`, `ets`, `timestral`, `mdn`; `list_models task=time_series_forecasting` prints the variants); `deepar` and `adaptive_ema` are

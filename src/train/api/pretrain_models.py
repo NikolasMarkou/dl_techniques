@@ -69,7 +69,7 @@ Interface contract
 Recipes
 -------
 Both families train the legacy trainers' optimizer (``train.energy_transformer.train_masked_completion.TrainingConfig`` and
-``train.beit.train_mim.TrainingConfig``, held equal by a test that reads them): AdamW, cosine over all epochs, 100 epochs,
+``train.beit.train_mim.TrainingConfig``, both deleted by plan 0cf2bb0d, held equal by a test to their frozen defaults): AdamW, cosine over all epochs, 100 epochs,
 batch 32, weight decay 0.05, patience 15, a GLOBAL clip norm (``gradient_clipping_by_norm``, never a literal ``clipnorm``),
 and ET lr 5e-4, 2 warmup epochs, clip 1.0; BEiT lr 1.5e-3, 10 warmup epochs, clip 3.0. The geometry is per dataset
 (:data:`train.api.pretrain_args.GEOMETRY`) and the mask keys are the family's (:class:`~train.api.pretrain_args.PretrainData`).
@@ -337,7 +337,7 @@ def _pretrain_recipe(
     }
 
 
-# train/energy_transformer/train_masked_completion.py TrainingConfig: lr 5e-4, weight_decay 0.05, warmup 2, gradient_clipping 1.0
+# train/energy_transformer/train_masked_completion.py (deleted, plan 0cf2bb0d) TrainingConfig: lr 5e-4, weight_decay 0.05, warmup 2, gradient_clipping 1.0
 # (LOAD-BEARING, a GLOBAL norm), `build_optimizer`: cosine over steps_per_epoch * epochs, alpha 0.01 (decay_over total), the
 # builder's own betas. num_steps 12, mask_ratio 0.5, mask_token_frac 0.9. The BEiT keys are null here: the family masks by
 # blocks, and a null in the recipe is what makes `PretrainData` refuse an explicit value for them.
@@ -349,7 +349,7 @@ ET_RECIPE = _pretrain_recipe(
     {"mask_ratio": 0.5, "mask_token_frac": 0.9, "num_mask_patches": None, "min_mask_patches_per_block": None},
 )
 
-# train/beit/train_mim.py TrainingConfig: lr 1.5e-3, weight_decay 0.05, warmup 10, gradient_clipping 3.0, drop_path_rate 0.1. The
+# train/beit/train_mim.py (deleted, plan 0cf2bb0d) TrainingConfig: lr 1.5e-3, weight_decay 0.05, warmup 10, gradient_clipping 3.0, drop_path_rate 0.1. The
 # mask counts are NOT in the recipe: they follow the grid (`pretrain_args.auto_mask_counts`, D-008), the ET keys are null.
 BEIT_RECIPE = _pretrain_recipe(
     recipes.optim_recipe(

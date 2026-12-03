@@ -482,9 +482,10 @@ def test_the_census_sees_trainers_seeds_and_defaults(reports):
     """Positive controls on the real tree: each detector fires where it must."""
     trainers = _trainers(reports)
     # DECISION plan-2026-12-02T123554-0cf2bb0d/D-037
-    # 124 until plan 0cf2bb0d step 9 deleted five trainers (vit, resnet, cliffordnet, convnext v1 and v2); 119 now. A floor follows the
+    # 124 until plan 0cf2bb0d step 9 deleted five trainers (vit, resnet, cliffordnet, convnext v1 and v2); 119 until step 10 deleted six (the three
+    # beit scripts, the two energy_transformer scripts and dino/train_dino; measured 119 -> 113); 113 now. A floor follows the
     # census down by the trainers a batch deletes and no further: do NOT lower it to a round number, a lower floor lets a census that lost a trainer pass.
-    assert len(trainers) >= 119, len(trainers)
+    assert len(trainers) >= 113, len(trainers)
     alexnet = reports["train.alexnet.train_alexnet"]
     assert alexnet.train_calls
     # Reached through an import: the Mamba entry seeds in train.mamba.common, and

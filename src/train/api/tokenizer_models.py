@@ -68,7 +68,7 @@ Interface contract
 
 Recipe
 ------
-The legacy trainer's (``train.beit.train_tokenizer.TrainingConfig``, held equal by a test that reads it): AdamW, cosine over all epochs,
+The legacy trainer's (``train.beit.train_tokenizer.TrainingConfig``, deleted by plan 0cf2bb0d, held equal by a test to its frozen defaults): AdamW, cosine over all epochs,
 50 epochs, batch 32, lr 5e-4, 2 warmup epochs, weight decay 0.05, a GLOBAL clip of 1.0 (``global_clipnorm``, never a literal ``clipnorm``),
 patience 15. The geometry is per dataset (:data:`train.api.pretrain_args.GEOMETRY`) with the codebook size (:data:`CODEBOOK`).
 
@@ -328,7 +328,7 @@ CODEBOOK: Dict[str, int] = {"cifar10": 512, "imagenette": 8192}
 RECIPE: Dict[str, Any] = {
     "epochs": EPOCHS,
     "batch_size": BATCH_SIZE,
-    # train/beit/train_tokenizer.py TrainingConfig: lr 5e-4, weight_decay 0.05, warmup 2, gradient_clipping 1.0 (a GLOBAL norm),
+    # train/beit/train_tokenizer.py (deleted, plan 0cf2bb0d) TrainingConfig: lr 5e-4, weight_decay 0.05, warmup 2, gradient_clipping 1.0 (a GLOBAL norm),
     # `build_optimizer`: cosine over steps_per_epoch * epochs, alpha 0.01 (decay_over total), the builder's own betas.
     "optim_args": recipes.optim_recipe(
         optimizer="adamw", lr=5e-4, weight_decay=0.05, warmup_epochs=2, decay_over="total", global_clipnorm=1.0

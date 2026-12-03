@@ -81,7 +81,7 @@ ET, BEIT = "et_masked", "beit_mim"
 def code_fn(images: tf.Tensor) -> tf.Tensor:
     """A cheap batched stand-in tokenizer: ``(B, 32, 32, 3) -> (B, 8, 8)`` ids in ``[0, VOCAB)``.
 
-    It has the contract of ``train.beit.common.load_frozen_tokenizer``'s callable and its
+    It has the contract of ``train.common.pretrain_run.load_frozen_tokenizer``'s callable and its
     ids vary over the images and the columns of the grid (the fake rows differ by a mean
     colour and a horizontal ramp), so a unigram over them is not one code.
     """

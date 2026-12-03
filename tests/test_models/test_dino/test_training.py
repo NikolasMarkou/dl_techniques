@@ -38,7 +38,7 @@ assumed clean.
 `.assign` has replica-context semantics this helper never considers. It is not
 tested here and it is not claimed to work here, for three reasons: this is a
 single-GPU environment (GPU 0 RTX 4090 / GPU 1 RTX 4070, jobs strictly serial),
-`src/train/dino/train_dino.py` exposes no `--strategy` flag and builds no
+`src/train/dino/train_dino.py` (deleted, plan 0cf2bb0d) exposed no `--strategy` flag and builds no
 strategy scope, so the distributed path has no in-tree caller; and a guard
 written against a strategy that cannot be exercised on this hardware would be a
 test that passes for the wrong reason. An untestable-here CLAIM is worse than a

@@ -1,14 +1,15 @@
-"""The ``dino`` task's own wiring, held against the legacy trainer's functions: the callbacks it builds, the bar's two terms, what it refuses.
+"""The ``dino`` task's own wiring, held against the deleted legacy trainer's frozen outputs: the callbacks it builds, the bar's two terms, what it refuses.
 
 ``DinoTrainer._callbacks`` hands four values to library code and the task tests that follow never saw one of them move (plan-2026-11-26T224507-e3381378,
 fix round 11.1, review-iter-1 concern 1): a refactor that dropped the EMA warmup argument trained the legacy BASELINE arm while the README said the
 teacher was warmed up for an epoch, and ``model_args.teacher_temp_final=0.07`` (an offered key) was silently ignored. Each is read here from the callbacks
-the task really builds, over a real small config, and compared with the legacy trainer's own function:
+the task really builds, over a real small config, and compared with the legacy trainer's own outputs, frozen at BASE ``ba16da8fb`` of plan 0cf2bb0d (the
+trainer, ``train.dino.train_dino``, is deleted; the tables below were read from it by script, D-040):
 
-* **the EMA warmup in steps** against ``train.dino.train_dino.resolve_ema_warmup_steps`` (and the value the data gives);
+* **the EMA warmup in steps** against the frozen outputs of ``resolve_ema_warmup_steps`` (and the value the data gives);
 * **the cosine decay horizon** (the whole run's steps) against ``cosine_ema_schedule`` over ``steps_per_epoch * epochs``;
 * **the teacher temperature**, ``teacher_temp`` to ``teacher_temp_final`` through ``set_teacher_temp`` at each epoch, against
-  ``create_teacher_temp_callback``, with the two ends different and across a resume;
+  the frozen climb of ``create_teacher_temp_callback``, with the two ends different and across a resume;
 * **the k-NN column** the bar's two terms are read from (``dino_knn_top1_k20``, never ``k10``), through ``evaluate_and_report`` with a sidecar whose two
   columns differ.
 
@@ -83,10 +84,16 @@ def one(callbacks: List[Any], kind: type) -> Any:
     return found[0]
 
 
-def legacy_config(**changes: Any) -> Any:
-    from train.dino.train_dino import TrainingConfig
-
-    return TrainingConfig(experiment_name="wiring", **changes)
+# DECISION plan-2026-12-02T123554-0cf2bb0d/D-040
+# The two functions of the deleted legacy trainer this file held the task against are FROZEN OUTPUTS now, read from them at BASE ba16da8fb of plan
+# 0cf2bb0d by script (`scratch_step1/frozen_legacy_table.tsv`, "D function output"): src/train/dino/train_dino.py (plan 0cf2bb0d), file sha256
+# ea166f2ed21dd63aeb503d28e5ae4a67e19f1eb183137c368996cbb951e99b84, `resolve_ema_warmup_steps` :796 and `create_teacher_temp_callback` :745. The
+# file is deleted; do NOT re-import it, restore it or "refresh" a number from the task: a table that follows the task holds nothing.
+#: ``{(ema_warmup_epochs, steps per epoch): resolve_ema_warmup_steps(config, steps)}`` for an explicit ``ema_warmup_steps`` of 0 (the legacy default).
+FROZEN_EMA_WARMUP_STEPS = {(0.0, 1): 0, (0.0, 6): 0, (0.0, 7): 0, (0.0, 266): 0, (0.0, 295): 0, (0.0, 1406): 0, (0.5, 1): 0, (0.5, 6): 3, (0.5, 7): 4, (0.5, 266): 133, (0.5, 295): 148, (0.5, 1406): 703, (1.0, 1): 1, (1.0, 6): 6, (1.0, 7): 7, (1.0, 266): 266, (1.0, 295): 295, (1.0, 1406): 1406, (2.25, 1): 2, (2.25, 6): 14, (2.25, 7): 16, (2.25, 266): 598, (2.25, 295): 664, (2.25, 1406): 3164, (2.5, 1): 2, (2.5, 6): 15, (2.5, 7): 18, (2.5, 266): 665, (2.5, 295): 738, (2.5, 1406): 3515}
+#: ``{epoch: loss.teacher_temp after on_epoch_begin(epoch)}`` of ``create_teacher_temp_callback`` for ``teacher_temp 0.04``, ``teacher_temp_final 0.07``,
+#: ``teacher_temp_warmup_epochs 30``.
+FROZEN_TEACHER_TEMP_CLIMB = {0: 0.04, 1: 0.041, 5: 0.045, 10: 0.05, 15: 0.05500000000000001, 20: 0.060000000000000005, 25: 0.065, 29: 0.069, 30: 0.07, 31: 0.07, 40: 0.07}
 
 
 # ---------------------------------------------------------------------
@@ -98,12 +105,11 @@ def legacy_config(**changes: Any) -> Any:
 def test_the_ema_warmup_is_the_legacy_trainers_steps_of_the_epochs_the_request_names(identity_world, tmp_path, warmup_epochs):
     from train.api.dino_models import ema_warmup_steps
     from train.common.dino_run import CompiledTeacherEMA
-    from train.dino.train_dino import resolve_ema_warmup_steps
 
     run = prepare(tmp_path, model_args={"dino_out_dim": OUT_DIM, "ema_warmup_epochs": warmup_epochs})
     ema = one(run.callbacks, CompiledTeacherEMA)
     assert run.steps == 6, "the data's epoch: 54 fit rows over a batch of 8, the number every figure below is derived from"
-    assert ema.warmup_steps == resolve_ema_warmup_steps(legacy_config(ema_warmup_epochs=warmup_epochs), run.steps)
+    assert ema.warmup_steps == FROZEN_EMA_WARMUP_STEPS[(warmup_epochs, run.steps)]
     assert ema.warmup_steps == ema_warmup_steps(warmup_epochs, run.steps) == int(round(warmup_epochs * run.steps))
     assert ema.log_every == run.steps
 
@@ -127,8 +133,8 @@ def test_the_ema_decays_along_the_cosine_of_the_whole_run_to_its_last_step_and_n
 # the teacher temperature
 # ---------------------------------------------------------------------
 
-#: Epoch -> temperature of the warmup 0.04 -> 0.07 over the task's 30 epochs (a linear ramp, clamped at its end).
-TEMPERATURES = {0: 0.04, 15: 0.055, 30: 0.07, 31: 0.07}
+#: Epoch -> temperature of the warmup 0.04 -> 0.07 over the task's 30 epochs (a linear ramp, clamped at its end): the legacy trainer's frozen climb.
+TEMPERATURES = FROZEN_TEACHER_TEMP_CLIMB
 
 
 def temperature_after(callbacks: List[Any], loss: Any, epoch: int) -> float:
@@ -138,17 +144,10 @@ def temperature_after(callbacks: List[Any], loss: Any, epoch: int) -> float:
 
 @pytest.mark.parametrize("resumed_at", [None, 15])
 def test_the_teacher_temperature_climbs_from_its_start_to_its_final_value_as_the_legacy_trainer_climbs_it(identity_world, tmp_path, resumed_at):
-    from dl_techniques.losses.dino_loss import DINOLoss
-    from train.dino.train_dino import create_teacher_temp_callback
-
     resume = None if resumed_at is None else resume_point(resumed_at)
     run = prepare(tmp_path, resume=resume, model_args={"dino_out_dim": OUT_DIM, "teacher_temp": 0.04, "teacher_temp_final": 0.07})
     assert run.loss.out_dim == OUT_DIM
-    oracle_loss = DINOLoss(out_dim=OUT_DIM, teacher_temp=0.04)
-    oracle = create_teacher_temp_callback(legacy_config(teacher_temp=0.04, teacher_temp_final=0.07, teacher_temp_warmup_epochs=30), oracle_loss)
     for epoch, expected in TEMPERATURES.items():
-        oracle.on_epoch_begin(epoch)
-        assert temperature_after(run.callbacks, run.loss, epoch) == pytest.approx(float(keras.ops.convert_to_numpy(oracle_loss.teacher_temp)), abs=0)
         assert temperature_after(run.callbacks, run.loss, epoch) == pytest.approx(expected, abs=1e-6), epoch
 
 

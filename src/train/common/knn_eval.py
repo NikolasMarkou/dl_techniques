@@ -1,6 +1,6 @@
 """Frozen-feature k-NN evaluation + the DINO collapse diagnostic, as one callback.
 
-SSL pretraining has no validation loss to watch. `src/train/dino/train_dino.py` cannot
+SSL pretraining has no validation loss to watch. The legacy `src/train/dino/train_dino.py` (deleted, plan 0cf2bb0d) could not
 even pass ``validation_data`` -- `DINOLoss` advances its centering EMA inside ``call()``,
 so a validation set silently multiplies the per-epoch centering updates. The real
 validation signal is this module: a k-NN probe on FROZEN student features, which never
@@ -102,9 +102,9 @@ Reading rules that follow from that measurement:
   training.
 * **That band belongs to ONE estimator: bank 64 / query 32 (2048 images).** Pass
   ``--knn-bank-batches 64 --knn-query-batches 32`` on any run whose number you intend to
-  read against a historical figure; ``train_dino.py --smoke`` does NOT (see the paragraph
+  read against a historical figure; the legacy ``train_dino.py --smoke`` (deleted, plan 0cf2bb0d) did NOT (``python -m train dino`` fixes the estimator at 64 / 32, ``train.api.dino_models.FIXED``) (see the paragraph
   above, and `dl_techniques.models.vision.dino`'s README § 6.3 trap 2).
-* **The BANK is a function of ``--seed``.** `train_dino.build_knn_datasets` takes the
+* **The BANK is a function of ``--seed``.** The legacy `train_dino.build_knn_datasets` (deleted, plan 0cf2bb0d; ``train.common.dino_data`` now) took the
   bank off the seeded, seeded-shuffled fit rows, so two runs at the same ``--seed`` share
   the same MEASURING INSTRUMENT. That buys reproducibility of the instrument; it does NOT
   shrink the band above, which was itself measured at a fixed seed.

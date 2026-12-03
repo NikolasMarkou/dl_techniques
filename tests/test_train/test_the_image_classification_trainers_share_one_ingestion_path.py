@@ -14,9 +14,8 @@ reported), and ImageNet's mean/std lived twice. This module holds the structure,
   split, and the name-only check could not see it);
 * nothing under ``src/train`` names Imagenette's TFDS records: they are the library's, read
   through ``dl_techniques.datasets.vision.imagenette``;
-* the self-supervised raw-image pipeline ``build_raw_image_dataset`` is gone, and its four
-  trainers (dino, BEiT MIM and tokenizer, ET masked completion) read through
-  ``train.common.image_streams.load_image_streams``, whose selection split is cut from train.
+* the self-supervised raw-image pipeline ``build_raw_image_dataset`` is gone. (Its four trainers, dino, BEiT MIM and tokenizer and ET masked
+  completion, and the two tests that held them to ``load_image_streams`` and ``evaluate_on_test`` were deleted by plan 0cf2bb0d, D-040.)
 
 The constants' single home is guarded by ``tests/test_datasets/test_the_dataset_statistics_have_one_home.py``.
 """
@@ -42,23 +41,13 @@ TEST_AS_VALIDATION_EXCEPTIONS = {
                                 "not an image dataset",
 }
 
-#: The self-supervised trainers and the module whose loader they must call.
-#: Trainers that score a test split after fit through ``train.common.evaluate_on_test``.
-TEST_SCORING_TRAINERS = (
-    "beit/train_classification.py",
-    "beit/train_mim.py",
-    "beit/train_tokenizer.py",
-    "energy_transformer/train_classification.py",
-    "energy_transformer/train_masked_completion.py",
-)
-
-SELF_SUPERVISED_TRAINERS = (
-    "dino/train_dino.py",
-    "beit/train_mim.py",
-    "beit/train_tokenizer.py",
-    "energy_transformer/train_masked_completion.py",
-)
-
+# DECISION plan-2026-12-02T123554-0cf2bb0d/D-040
+# ``TEST_SCORING_TRAINERS`` (the three BEiT and two Energy Transformer trainers) and ``SELF_SUPERVISED_TRAINERS`` (those minus the two
+# classification trainers, plus ``dino/train_dino.py``) named only trainers plan 0cf2bb0d deleted, and the two tests that walked them
+# (``test_the_trainers_that_score_the_test_split_call_the_one_helper``, ``test_the_self_supervised_trainers_read_through_image_streams``)
+# would have walked empty tuples: a guard over nothing. They are removed, with their two helpers; the api tasks that replaced the trainers
+# read through ``load_image_streams`` and ``evaluate_on_test`` and are held by their own task tests. Do NOT re-add a tuple here that
+# names a file that is not on disk.
 TEST_NAMES = ("x_test", "y_test", "test_ds", "test_x", "X_test")
 
 
@@ -207,34 +196,6 @@ def test_the_old_raw_image_pipeline_is_gone() -> None:
     ]
     assert offenders == [], f"build_raw_image_dataset is deleted, yet: {offenders}"
     assert not hasattr(common, "build_raw_image_dataset")
-
-
-def _evaluates_test_ds_directly(tree) -> list:
-    return [
-        node.lineno for node in ast.walk(tree)
-        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
-        and node.func.attr == "evaluate" and node.args
-        and isinstance(node.args[0], ast.Name) and node.args[0].id == "test_ds"
-    ]
-
-
-def test_the_trainers_that_score_the_test_split_call_the_one_helper() -> None:
-    trees = dict(_trees())
-    not_calling = [name for name in TEST_SCORING_TRAINERS
-                   if not _mentions(trees[name], "evaluate_on_test")]
-    direct = [f"{name}:{line}" for name in TEST_SCORING_TRAINERS
-              for line in _evaluates_test_ds_directly(trees[name])]
-    assert not_calling == [], f"these trainers do not call evaluate_on_test: {not_calling}"
-    assert direct == [], f"model.evaluate(test_ds) written out instead of the helper: {direct}"
-    assert _evaluates_test_ds_directly(ast.parse("model.evaluate(test_ds, verbose=0)")) == [1]
-    assert _evaluates_test_ds_directly(ast.parse("model.evaluate(val_ds)")) == []
-
-
-def test_the_self_supervised_trainers_read_through_image_streams() -> None:
-    trees = dict(_trees())
-    missing = [name for name in SELF_SUPERVISED_TRAINERS
-               if not _mentions(trees[name], "load_image_streams")]
-    assert missing == [], f"these trainers do not call load_image_streams: {missing}"
 
 
 @pytest.mark.parametrize("source, expected", [

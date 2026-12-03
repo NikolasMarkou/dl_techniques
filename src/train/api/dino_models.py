@@ -79,7 +79,7 @@ Interface contract
 
 Recipe
 ------
-The legacy trainer's (``train.dino.train_dino.TrainingConfig``, held equal at the shared fields by a test that reads it) with the five
+The legacy trainer's (``train.dino.train_dino.TrainingConfig``, deleted by plan 0cf2bb0d, held equal at the shared fields by a test to its frozen defaults) with the five
 differences the test lists: 60 epochs, patience 70, a 96 px global crop, a 4096-wide head and the probe's bank and query sizes. AdamW, cosine
 over all epochs, lr 5e-4, batch 32, 10 warmup epochs, weight decay 0.04, a GLOBAL clip of 3.0, the teacher temperature 0.04 to 0.04 and an EMA
 warmup of one epoch.
@@ -485,7 +485,7 @@ PATIENCE = 70
 RECIPE: Dict[str, Any] = {
     "epochs": EPOCHS,
     "batch_size": BATCH_SIZE,
-    # train/dino/train_dino.py TrainingConfig: lr 5e-4, weight_decay 0.04, warmup 10, gradient_clipping 3.0 (a GLOBAL norm), `build_optimizer`: cosine
+    # train/dino/train_dino.py (deleted, plan 0cf2bb0d) TrainingConfig: lr 5e-4, weight_decay 0.04, warmup 10, gradient_clipping 3.0 (a GLOBAL norm), `build_optimizer`: cosine
     # over steps_per_epoch * epochs, alpha 0.01 (decay_over total), the builder's own betas.
     "optim_args": recipes.optim_recipe(
         optimizer="adamw", lr=5e-4, weight_decay=0.04, warmup_epochs=10, decay_over="total", global_clipnorm=3.0

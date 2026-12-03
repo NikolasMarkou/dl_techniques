@@ -171,7 +171,7 @@ A backward-pass fp16 guard (`test_model.py`, weights must MOVE + the loss scale 
 
 ## 6. Hyperparameters (paper Table 4)
 
-The trainers' defaults are the paper's image settings:
+The recipes' defaults (`pretrain` and `image_classification`; the two legacy trainers' too, before plan 0cf2bb0d deleted them) are the paper's image settings:
 
 | Hyperparameter | Default |
 |---|---|
@@ -218,25 +218,22 @@ clf.compile(
 ### 1. Masked-completion pretraining
 
 ```bash
-MPLBACKEND=Agg CUDA_VISIBLE_DEVICES=1 .venv/bin/python -m train.energy_transformer.train_masked_completion \
-    --dataset imagenette --variant tiny --image-size 224 --patch-size 16 \
-    --epochs 100 --batch-size 32
+MPLBACKEND=Agg .venv/bin/python -m train pretrain config=src/train/configs/pretrain/et_mim_imagenette.yaml
 ```
 
-Writes `results/<experiment>/{config.json, best_model.keras, training_log.csv, energy_trace.csv, training_history.json}`.
+(The `python -m train.energy_transformer.train_masked_completion` script this section used to print was deleted by plan 0cf2bb0d; its flags are the keys of the `pretrain` task, tabled in `src/train/README.md`.) The run directory `out` holds `best_model.keras`, `training_log.csv` and `visualizations/energy_trace.csv`.
 
 `energy_trace.csv` holds the per-epoch `(T+1)` energy trace, read **out of graph** by `EnergyTraceCallback` (a probe backbone rebuilt with `return_energy=True` and re-synced from the live weights every epoch). The energy is `float32` by design and must never reach a possibly-fp16 head — both model classes **raise** if handed a `return_energy=True` backbone.
 
 ### 2. Classification, warm-started from the pretrained trunk
 
 ```bash
-MPLBACKEND=Agg CUDA_VISIBLE_DEVICES=1 .venv/bin/python -m train.energy_transformer.train_classification \
-    --dataset imagenette --variant tiny --image-size 224 --patch-size 16 \
-    --epochs 100 --batch-size 32 \
-    --pretrained-encoder results/et_mim_imagenette_tiny_.../best_model.keras
+MPLBACKEND=Agg .venv/bin/python -m train image_classification \
+    config=src/train/configs/image_classification/energy_transformer_imagenette.yaml \
+    init=<the out of the et_mim run above>
 ```
 
-`--pretrained-encoder` transfers the `et_backbone` trunk from the MIM checkpoint by name, skipping the MIM `decoder_*` head. The transfer is **asserted, not logged**:
+(The `python -m train.energy_transformer.train_classification` script this section used to print was deleted by plan 0cf2bb0d.) `init=` transfers the `et_backbone` trunk from the MIM checkpoint by name, skipping the MIM `decoder_*` head. The transfer is **asserted, not logged**:
 
 * `et_backbone` must appear in `report.loaded` — a 0-layer transfer aborts the run rather than training from random init while the command line says "pretrained";
 * a trunk shape mismatch (the two runs were built from different variant / image-size / patch-size / num-steps configs) is **fatal**, because `strict=False` would otherwise merely record it and leave the trunk at init.
@@ -251,14 +248,14 @@ Read these before trusting a number from this package.
 
 ### 8.1 `--gpu` counts within `CUDA_VISIBLE_DEVICES`
 
-The trainers call `setup_gpu(config.gpu)` (`src/train/common/gpu.py`) before anything lists a
+The trainers (the two legacy Energy Transformer ones were deleted by plan 0cf2bb0d, so this is the rule of the retained trainers; `python -m train` takes `devices=`) call `setup_gpu(config.gpu)` (`src/train/common/gpu.py`) before anything lists a
 device, so `--gpu N` takes effect. When `CUDA_VISIBLE_DEVICES` is exported, `N` indexes into that
 list: `CUDA_VISIBLE_DEVICES=1 ... --gpu 0` runs on physical GPU 1, and `--gpu 1` there raises
 `ValueError`. When the variable is unset, `N` names a physical GPU. Without `--gpu` the environment
 is left alone. Exporting the variable alone remains the simplest way to pick a GPU:
 
 ```bash
-CUDA_VISIBLE_DEVICES=1 .venv/bin/python -m train.energy_transformer.train_masked_completion ...
+CUDA_VISIBLE_DEVICES=1 .venv/bin/python -m train pretrain config=src/train/configs/pretrain/et_mim_imagenette.yaml ...
 ```
 
 An earlier version of this section said the flag did nothing, because the variable was written
@@ -273,7 +270,7 @@ Whether the pretraining **helps** is **not established**. One measured pair, 1 e
 
 | Run | val_accuracy |
 |---|---|
-| warm (`--pretrained-encoder`) | 0.28202 |
+| warm (`--pretrained-encoder` of the deleted trainer; `init=` now) | 0.28202 |
 | cold (random init) | 0.26101 |
 
 A +2.1 point delta that is **not evidence**: one seed, negligible pretraining (a single epoch on 9,469 images), the whole run sits inside the LR warmup, and the *cold* run's training loss was marginally lower. **Do not read this as validation of the pretraining objective.** A real answer needs a proper pretraining budget and multiple seeds.
@@ -306,12 +303,12 @@ The paper's **eq.-25 WEIGHTED learned adjacency** (`Ŵ = Conv2D(X ⊗ X) ⊙ A�
 CUDA_VISIBLE_DEVICES=1 .venv/bin/python -m pytest \
     tests/test_datasets/test_masked_patches.py \
     tests/test_models/test_energy_transformer/ \
-    tests/test_train/test_energy_transformer/ -q
+    tests/test_train/test_common_energy_trace_header.py -q
 ```
 
 Covers: the 90/10 rule and `sum w == N`; **patch-order agreement** (an identity-kernel `PatchEmbedding2D` reproduces `patchify_targets` **bit-exactly** — a scrambled patch order would still descend, so this is proven, not assumed); the `.keras` round-trip (deterministic output **and** equal weight count — an output-only compare can miss a dropped weight on a dead path); the energy trace is `float32`, finite and non-increasing at `N=196` even under `mixed_float16`; the masked loss through stock `fit`; and every CLI flag of both trainers reaching `TrainingConfig` (fail-closed — a flag added later is RED by default).
 
-Also covered: the **warm-start** (`test_warm_start.py`) — the trunk transfers **bit-exactly** from the MIM checkpoint (`assert_array_equal`, max |Δ| = 0.0, from a pre-transfer distance of 7.9e-2), the head is untouched, and the three ways the transfer can silently do nothing (skip-everything, a garbage checkpoint, a config-mismatched checkpoint) all raise; and the **backward-pass fp16 guard** (weights must actually MOVE under `mixed_float16` + XLA, and the loss scale must not collapse) — the guard whose absence let §5's dead trainer ship.
+Also covered (until plan 0cf2bb0d deleted the legacy trainer and its `test_warm_start.py`; the api's `init=` is covered by `tests/test_train/test_api/test_init_from_runs.py`): the **warm-start** — the trunk transfers **bit-exactly** from the MIM checkpoint (`assert_array_equal`, max |Δ| = 0.0, from a pre-transfer distance of 7.9e-2), the head is untouched, and the three ways the transfer can silently do nothing (skip-everything, a garbage checkpoint, a config-mismatched checkpoint) all raise; and the **backward-pass fp16 guard** (weights must actually MOVE under `mixed_float16` + XLA, and the loss scale must not collapse) — the guard whose absence let §5's dead trainer ship.
 
 Every guard in that suite was **proven RED** under an injected defect before being accepted, including a dead-component injection: bypassing the ET block makes the overfit loss 7.0x worse, so the block is demonstrably load-bearing.
 

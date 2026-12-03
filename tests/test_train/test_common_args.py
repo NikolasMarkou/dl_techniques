@@ -3,9 +3,9 @@
 The helper answers PROVENANCE ("did the caller type this flag?") rather than
 VALUE ("does this differ from the default?"), which is the only way a
 ``--smoke``-style preset can lose to a flag typed at the flag's OWN default.
-Its blast radius is three trainers (``train_dino``, ``train_video_jepa``,
+Its blast radius was three trainers (``train_dino``, deleted by plan 0cf2bb0d, ``train_video_jepa``,
 ``train_lewm``), and until this module existed it was exercised only
-INDIRECTLY, through the DINO parser, in ``tests/test_train/test_dino/``.
+INDIRECTLY, through the DINO parser, in ``tests/test_train/test_dino/`` (deleted by plan 0cf2bb0d).
 
 The helper's docstring enumerates the token shapes it does and does not see.
 This module pins that enumeration as a table.
@@ -204,29 +204,49 @@ def test_explicitly_set_flags_reports_exactly_the_documented_shapes(
         parser.parse_args(argv)
 
 
-def test_the_real_dino_parser_agrees_on_its_own_prefix_pairs():
-    """Same helper, a REAL trainer parser, on the shapes a probe cannot fake.
+# DECISION plan-2026-12-02T123554-0cf2bb0d/D-040
+# This arm drove ``train.dino.train_dino.parse_arguments``, a REAL parser, which plan 0cf2bb0d deleted (its flags became keys of
+# ``python -m train dino``, which has no argparse parser). The flags the arm typed are rebuilt below with the options, defaults and the
+# prefix relations they had at BASE ba16da8fb (src/train/dino/train_dino.py, file sha256
+# ea166f2ed21dd63aeb503d28e5ae4a67e19f1eb183137c368996cbb951e99b84, ``--stateless-augmentation`` :1092, ``--teacher-temp`` :1120,
+# ``--teacher-temp-final`` :1123, ``--teacher-temp-warmup-epochs`` :1142, ``--ema-warmup-epochs`` :1154, ``--ema-warmup-steps`` :1171,
+# ``--seed`` :1256; ``--max-samples`` is ``add_selection_arguments``'s, ``train/common/classification_data.py``). What the arm held is a property
+# of the HELPER over those shapes (the strict prefix pairs, a BooleanOptionalAction, an abbreviation), so the shapes are the oracle now; do NOT
+# drop a flag from this parser to make a row pass.
+def _the_deleted_dino_parser_flags() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--stateless-augmentation", action=argparse.BooleanOptionalAction, default=True)
+    parser.add_argument("--max-samples", type=int, default=None)
+    parser.add_argument("--teacher-temp", type=float, default=0.04)
+    parser.add_argument("--teacher-temp-final", type=float, default=0.04)
+    parser.add_argument("--teacher-temp-warmup-epochs", type=int, default=30)
+    parser.add_argument("--ema-warmup-epochs", type=float, default=1.0)
+    parser.add_argument("--ema-warmup-steps", type=int, default=0)
+    parser.add_argument("--seed", type=int, default=42)
+    return parser
 
-    ``train_dino``'s parser carries strict prefix pairs — ``--teacher-temp`` is a
-    prefix of both ``--teacher-temp-final`` and ``--teacher-temp-warmup-epochs``. An EXACT
-    match must win over being the prefix of a longer option, exactly as
-    argparse resolves it, or typing ``--teacher-temp 0.04`` would report a flag the
-    caller never passed.
 
-    ``parse_arguments`` attaches the helper's result to the Namespace as
-    ``explicit_flags``, so this drives the shipped wiring, not a re-creation
-    of it.
+def test_the_helper_agrees_with_the_deleted_dino_parsers_own_prefix_pairs():
+    """Same helper, on the FLAG SHAPES of a real trainer parser (the deleted DINO one), shapes a probe cannot fake.
+
+    The DINO parser carried strict prefix pairs -- ``--teacher-temp`` is a prefix of both ``--teacher-temp-final`` and
+    ``--teacher-temp-warmup-epochs``. An EXACT match must win over being the prefix of a longer option, exactly as
+    argparse resolves it, or typing ``--teacher-temp 0.04`` would report a flag the caller never passed. The arm used
+    to read ``parse_arguments(argv).explicit_flags``; it now calls the helper on the rebuilt parser, which is the call
+    ``parse_arguments`` made (``explicitly_set_flags(parser, argv)``), and checks argparse accepts the argv.
     """
-    from train.dino.train_dino import parse_arguments
+    from train.common.args import explicitly_set_flags
 
-    assert parse_arguments(["--seed", "42"]).explicit_flags == {"seed"}
-    assert parse_arguments(["--teacher-temp", "0.04"]).explicit_flags == {
-        "teacher_temp"}
-    assert parse_arguments(["--no-stateless-augmentation"]).explicit_flags == {
-        "stateless_augmentation"}
-    assert parse_arguments(["--max-samples", "10"]).explicit_flags == {"max_samples"}
-    assert parse_arguments(["--ema-warmup-ep", "1.0"]).explicit_flags == {
-        "ema_warmup_epochs"}
+    parser = _the_deleted_dino_parser_flags()
+    for argv, expected in (
+        (["--seed", "42"], {"seed"}),
+        (["--teacher-temp", "0.04"], {"teacher_temp"}),
+        (["--no-stateless-augmentation"], {"stateless_augmentation"}),
+        (["--max-samples", "10"], {"max_samples"}),
+        (["--ema-warmup-ep", "1.0"], {"ema_warmup_epochs"}),
+    ):
+        parser.parse_args(argv)
+        assert explicitly_set_flags(parser, argv) == expected, argv
 
 
 if __name__ == "__main__":

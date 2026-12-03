@@ -10,11 +10,11 @@ Five things are pinned.
 * ``RECIPES``: the RESOLVED recipe of each of the twelve (family, dataset) pairs, every number the
   README's table lists (epochs, batch, the optimizer's 14 fields, augment, erasing, patience, watch
   metric, loader, model keywords), as literals. A change of one value is a changed test.
-* Where a legacy trainer exists, the recipe EQUALS the legacy trainer's own default. For ``beit`` and
-  ``energy_transformer`` that default is read from the legacy module (``TrainingConfig`` of
-  ``train_classification``). The three classifiers plan 0cf2bb0d step 9 deleted (``train_vit``,
-  ``train_resnet`` and ``convnext.common``, all of plan 0cf2bb0d) are FROZEN LITERALS with the line each was read from at BASE
-  ``ba16da8fb`` and the file's sha256 (``FROZEN_VIT_LINES`` and its two siblings, D-036). The Imagenette pairs
+* Where a legacy trainer existed, the recipe EQUALS the legacy trainer's own default. The five classifiers plan 0cf2bb0d deleted
+  (``train_vit``, ``train_resnet`` and ``convnext.common`` in step 9; the ``TrainingConfig`` of ``beit/train_classification`` and of
+  ``energy_transformer/train_classification`` in step 10) are FROZEN LITERALS with the line each was read from at BASE
+  ``ba16da8fb`` and the file's sha256 (``FROZEN_VIT_LINES`` and its siblings, D-036; ``FROZEN_BEIT_CLASSIFICATION_LINES`` and
+  ``FROZEN_ET_CLASSIFICATION_LINES``, D-040). The Imagenette pairs
   of vit, resnet and convnext have NO legacy source; the convnext arm pins that fact (the deleted
   trainer refused Imagenette) so that a recipe change that contradicts the table's justification turns it
   red and the justification is reopened.
@@ -30,7 +30,6 @@ Everything runs on the CPU and writes nothing.
 """
 
 import dataclasses
-import importlib
 
 import numpy as np
 import pytest
@@ -53,8 +52,8 @@ VARIANT = {
     "vit": "vit_pico", "resnet": "resnet18", "convnext_v1": "tiny", "convnext_v2": "atto",
     "cliffordnet": "nano", "cliffordnet_hier": "hier_345", "beit": "beit_tiny", "energy_transformer": "et_tiny",
 }
-#: The two classifiers whose trunk a pretrain row trains, and their legacy classification trainers.
-LEGACY = {"beit": "train.beit.train_classification", "energy_transformer": "train.energy_transformer.train_classification"}
+#: The two classifiers whose trunk a pretrain row trains: each had a legacy classification trainer (deleted by plan 0cf2bb0d, defaults frozen below).
+LEGACY = ("beit", "energy_transformer")
 
 ADAMW_FIELDS = dict(
     optimizer="adamw", momentum=None, beta_1=None, beta_2=None, epsilon=None, schedule="cosine_decay",
@@ -235,7 +234,7 @@ def test_the_control_a_pair_whose_entry_is_deleted_warns_again(builtin, family, 
 @pytest.mark.parametrize("dataset, side", [("cifar10", 32), ("imagenette", IMAGE_SIZE)])
 @pytest.mark.parametrize("family", sorted(LEGACY))
 def test_the_mim_classifier_notice_names_each_unmeasured_number(builtin, family, dataset, side, tmp_path):
-    legacy = legacy_defaults(LEGACY[family])
+    legacy = legacy_defaults(family)
     (level, text), = trainer(tmp_path).recipe_notices(DataFacts(dataset=dataset, num_classes=10, image_size=side), family)
     assert level == "info" and text.startswith(f"{family}: ")
     assert f"lr {legacy['learning_rate']:g}" in text and f"batch of {legacy['batch_size']}" in text and "not scaled" in text
@@ -251,7 +250,7 @@ def test_the_mim_classifier_notice_names_each_unmeasured_number(builtin, family,
 def test_the_mim_classifier_notice_drops_each_clause_the_request_overrode(builtin, family, tmp_path):
     """plan 5c6cc105 D-044 (review R3): a typed batch and lr take the lr clause (and, at 224 px, the batch clause); typed
     epochs and augmentation take theirs; the recipe's optimizer stays named as the recipe's."""
-    legacy = legacy_defaults(LEGACY[family])
+    legacy = legacy_defaults(family)
 
     def notice(dataset, side, **typed):
         config = validate(ImageClassificationConfig, {"out": str(tmp_path / "run"), "model": f"{family}/{VARIANT[family]}",
@@ -336,11 +335,10 @@ def test_the_resnet_recipe_hands_the_model_the_penalty_of_its_weight_decay_and_b
 # ---------------------------------------------------------------------
 
 
-def legacy_defaults(module, name="TrainingConfig"):
-    """The default of every field of a legacy ``TrainingConfig`` dataclass, read from the module (the BEiT and Energy Transformer
-    trainers; the ViT, ResNet and ConvNeXt ones are deleted and frozen below)."""
-    cls = getattr(importlib.import_module(module), name)
-    return {field.name: field.default for field in dataclasses.fields(cls)}
+def legacy_defaults(family):
+    """``{field: default}`` of the deleted ``TrainingConfig`` of the ``beit`` or ``energy_transformer`` classification trainer, from the frozen
+    literals below (no import of a legacy module: both files are deleted)."""
+    return frozen({"beit": FROZEN_BEIT_CLASSIFICATION_LINES, "energy_transformer": FROZEN_ET_CLASSIFICATION_LINES}[family])
 
 
 # DECISION plan-2026-12-02T123554-0cf2bb0d/D-036
@@ -373,6 +371,31 @@ FROZEN_CONVNEXT_IMAGENET_STRIDES = (4, 155)
 FROZEN_CONVNEXT_IMAGENET_REGULARIZATION = ({"drop_path_rate": 0.1, "dropout_rate": 0.0}, 160)
 FROZEN_CONVNEXT_UNSUPPORTED_DATASETS = (("imagenette",), 140)
 FROZEN_CONVNEXT_DATASETS = (("mnist", "cifar10", "cifar100", "imagenet"), 146)
+
+
+# DECISION plan-2026-12-02T123554-0cf2bb0d/D-040
+# The BEiT and Energy Transformer classification trainers' defaults are LITERALS too, each with the line it was read from at BASE ba16da8fb of
+# plan 0cf2bb0d (D-005; `scratch_step10/frozen10.tsv`, written by `freeze10.py` from the constructed dataclasses). File sha256 of
+# src/train/beit/train_classification.py (plan 0cf2bb0d) aef9efa9634752d6633574d1d4bf2d80f7a36eb8d4292e3982df50dc8805d8e2 (`TrainingConfig` :80-132),
+# src/train/energy_transformer/train_classification.py (plan 0cf2bb0d) fd2cad4d180158b1411b9876254638fbb3cf2509508c4128975350811bde8b30
+# (`TrainingConfig` :73-131). Both files are deleted; do NOT re-import them, restore them or "refresh" a literal from the recipe: a literal that
+# follows the recipe holds nothing. Do NOT turn a literal into a read of the code under test.
+FROZEN_BEIT_CLASSIFICATION_LINES = {
+    "dataset": ("imagenette", 91), "image_size": (224, 92), "patch_size": (16, 93), "batch_size": (32, 94), "augment_data": (True, 95),
+    "validation_split": (None, 98), "max_samples": (None, 99), "variant": ("base", 102), "drop_path_rate": (0.1, 103), "dropout_rate": (0.0, 104),
+    "num_classes": (None, 105), "pretrained_encoder": (None, 109), "epochs": (100, 112), "learning_rate": (0.0005, 113),
+    "optimizer_type": ("adamw", 114), "lr_schedule_type": ("cosine_decay", 115), "warmup_epochs": (5, 116), "weight_decay": (0.05, 117),
+    "gradient_clipping": (1.0, 118), "early_stopping_patience": (15, 121), "max_steps": (None, 124), "output_dir": ("results", 127),
+    "experiment_name": (None, 128), "seed": (42, 131), "gpu": (None, 132),
+}
+FROZEN_ET_CLASSIFICATION_LINES = {
+    "dataset": ("imagenette", 87), "image_size": (224, 88), "patch_size": (16, 89), "batch_size": (32, 90), "augment_data": (True, 91),
+    "validation_split": (None, 94), "max_samples": (None, 95), "variant": ("tiny", 98), "num_steps": (12, 99), "dropout_rate": (0.0, 100),
+    "num_classes": (None, 101), "pretrained_encoder": (None, 105), "epochs": (100, 108), "learning_rate": (0.0005, 109),
+    "optimizer_type": ("adamw", 110), "lr_schedule_type": ("cosine_decay", 111), "warmup_epochs": (2, 112), "weight_decay": (0.05, 113),
+    "gradient_clipping": (1.0, 117), "early_stopping_patience": (15, 120), "max_steps": (None, 123), "output_dir": ("results", 126),
+    "experiment_name": (None, 127), "seed": (42, 130), "gpu": (None, 131),
+}
 
 
 def frozen(table):
@@ -417,7 +440,7 @@ def test_resnet_on_imagenet_is_the_legacy_trainers_default(builtin):
 @pytest.mark.parametrize("family", sorted(LEGACY))
 def test_beit_and_et_on_imagenette_take_the_legacy_trainers_optimizer_and_model_keys(builtin, family):
     """Imagenette at 224 px and patch 16 is the legacy trainers' default; epochs and batch are vit's, on purpose."""
-    legacy = legacy_defaults(LEGACY[family])
+    legacy = legacy_defaults(family)
     context, optim, _, kwargs = resolve(builtin, family, "imagenette")
     assert (legacy["dataset"], legacy["image_size"]) == ("imagenette", IMAGE_SIZE)
     assert (optim.optimizer, optim.schedule) == (legacy["optimizer_type"], legacy["lr_schedule_type"])
