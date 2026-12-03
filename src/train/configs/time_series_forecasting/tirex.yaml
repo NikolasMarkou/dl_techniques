@@ -1,6 +1,6 @@
 # Replaces src/train/time_series/tirex/train_tirex.py (as of BASE ba16da8fb of plan 0cf2bb0d), run as
 #   MPLBACKEND=Agg .venv/bin/python -m train time_series_forecasting config=src/train/configs/time_series_forecasting/tirex.yaml
-# Taken from the script's own defaults: --variant small (train_tirex.py:287) and the synthetic series bank of TimeSeriesGenerator, which the api calls
+# Taken from the script's own defaults: --variant small (:287) and the synthetic series bank of TimeSeriesGenerator, which the api calls
 # data.format builtin (the group is required). The script's --model_type core (:286) is the only kind the api trains.
 # model_args.patch_size: 4 is the script's --patch_size (:290); the library's small row has 12, and no document before this plan states that
 # difference, so the config carries the script's value (168 divides by 4).

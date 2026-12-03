@@ -1,7 +1,7 @@
 # Depth Anything Training
 
 Depth estimation for `dl_techniques.models.vision.depth_anything.DepthAnything` on MegaDepth RGB+depth pairs, trained through the
-front door: `python -m train depth_estimation`. The per-model script (`train_depth_anything.py`, with its argparse flags) was deleted by
+front door: `python -m train depth_estimation`. The per-model script (with its argparse flags) was deleted by
 plan 0cf2bb0d; this README is the guide to the run config that replaced it,
 `src/train/configs/depth_estimation/depth_anything_megadepth.yaml`. The keys of the task are `python -m train help depth_estimation`;
 `src/train/README.md` holds the depth task section, "What differs from the legacy trainer", and the flag-by-flag table that maps each flag

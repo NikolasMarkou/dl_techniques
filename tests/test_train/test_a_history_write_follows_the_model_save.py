@@ -221,7 +221,7 @@ def test_the_census_sees_every_call():
     assert len(SITES) == text_calls
     # 53 until plan 0cf2bb0d step 9 deleted four trainers (vit, resnet, convnext common, cliffordnet: one site each); 49 until step 10 deleted the
     # six BEiT, Energy Transformer and DINO trainers (one site each, measured: 49 -> 43); 43 until step 11 deleted the depth trainer
-    # (``train_depth_anything.py``: one site, measured 43 -> 42; the seven forecasting trainers and ``train_coco`` held none); 42 now.
+    # (the depth trainer script: one site, measured 43 -> 42; the seven forecasting trainers and the COCO script held none); 42 now.
     assert len(SITES) >= 42
 
 

@@ -15,7 +15,7 @@ must not learn any one of them.
 
 Promoted from four verbatim copies (``train.gpt2.pretrain``,
 ``train.wave_field.pretrain``, ``train.wave_field.train_memory`` and
-``train.cliffordnet.train_cliffordnet_nlp``, both since removed); the remaining ones keep a
+the CliffordNet language-model trainer, both since removed); the remaining ones keep a
 module-level alias under their old private name so every import path live before the move
 still resolves.
 ``train.wave_field.train_memory`` was DELETED on user instruction (2026-08-13), so
@@ -257,7 +257,7 @@ def create_clm_loss_fn(config: Any) -> keras.losses.Loss:
 
 # DECISION plan-2026-08-12T123743-e798a9e1/D-009
 # `data_seed` is REQUIRED and has NO default. Three of the four pre-move copies
-# declared it required; the removed `train.cliffordnet.train_cliffordnet_nlp` carried a
+# declared it required; the removed CliffordNet language-model trainer carried a
 # `data_seed: int = 42` default that was DEAD (its single caller passed
 # `data_seed=data_seed` explicitly).
 # WHAT NOT TO DO: do NOT re-add `= 42`. A default here turns the CLM resume-seeding

@@ -281,7 +281,7 @@ FROZEN_COCO_CLIPNORM = (1.0, "per variable", (593, 597, 600))
 
 
 def legacy_defaults() -> Dict[str, Any]:
-    """The argparse defaults of the deleted legacy trainer ``train.yolo12.train_coco`` as the frozen literals above (no import)."""
+    """The argparse defaults of the deleted legacy COCO trainer (plan 0cf2bb0d) as the frozen literals above (no import)."""
     return {flag: value for flag, (value, _) in FROZEN_COCO_LINES.items()}
 
 

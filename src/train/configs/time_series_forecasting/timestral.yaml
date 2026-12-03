@@ -1,6 +1,6 @@
 # Replaces src/train/time_series/timestral/train_timestral.py (as of BASE ba16da8fb of plan 0cf2bb0d), run as
 #   MPLBACKEND=Agg .venv/bin/python -m train time_series_forecasting config=src/train/configs/time_series_forecasting/timestral.yaml
-# Taken from the script's own defaults: --variant 28M (train_timestral.py:296) and the synthetic series bank of TimeSeriesGenerator, which the api calls
+# Taken from the script's own defaults: --variant 28M (:296) and the synthetic series bank of TimeSeriesGenerator, which the api calls
 # data.format builtin (the group is required).
 # Every other value is the recipe's (train/api/forecast_models.py): patch size 32 (--patch_size :299), adamw lr 1e-4, batch 128, a global clip of 1.0,
 # 21 quantile levels.

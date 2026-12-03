@@ -207,7 +207,7 @@ def test_explicitly_set_flags_reports_exactly_the_documented_shapes(
 # DECISION plan-2026-12-02T123554-0cf2bb0d/D-040
 # This arm drove ``train.dino.train_dino.parse_arguments``, a REAL parser, which plan 0cf2bb0d deleted (its flags became keys of
 # ``python -m train dino``, which has no argparse parser). The flags the arm typed are rebuilt below with the options, defaults and the
-# prefix relations they had at BASE ba16da8fb (src/train/dino/train_dino.py, file sha256
+# prefix relations they had at BASE ba16da8fb (src/train/dino/train_dino.py, plan 0cf2bb0d, file sha256
 # ea166f2ed21dd63aeb503d28e5ae4a67e19f1eb183137c368996cbb951e99b84, ``--stateless-augmentation`` :1092, ``--teacher-temp`` :1120,
 # ``--teacher-temp-final`` :1123, ``--teacher-temp-warmup-epochs`` :1142, ``--ema-warmup-epochs`` :1154, ``--ema-warmup-steps`` :1171,
 # ``--seed`` :1256; ``--max-samples`` is ``add_selection_arguments``'s, ``train/common/classification_data.py``). What the arm held is a property

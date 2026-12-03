@@ -179,9 +179,8 @@ class VocabChange(NamedTuple):
 
 # DECISION plan-2026-08-14T233721-d4f9beb2/D-070: this is a SECOND function, not a
 # change to `load_weights_from_checkpoint`. Do NOT "unify" them by making the
-# transfer function raise when it loads zero layers: `src/train/beit/
-# train_classification.py` and `src/train/energy_transformer/
-# train_classification.py` (both deleted, plan 0cf2bb0d; the api's `init` is the guard now) built their own warm-start guards precisely BECAUSE it
+# transfer function raise when it loads zero layers: the BEiT and Energy Transformer
+# classification trainers (both deleted, plan 0cf2bb0d; the api's `init` is the guard now) built their own warm-start guards precisely BECAUSE it
 # does not raise there, and `tests/test_train/test_beit/test_warm_start.py` (deleted with them) pinned
 # that ("if this ever goes RED, load_weights_from_checkpoint grew a real
 # no-overlap guard"). The two functions also use different mechanisms —

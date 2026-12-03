@@ -464,7 +464,7 @@ wherever both name a package, `requirements.txt` is strictly narrower and fully 
 (numpy `>=1.22,<3.0` against `~=2.0.2`). The divergence is coverage: `requirements.txt` asks
 for `tensorflow[and-cuda]` where `pyproject.toml` asks for plain `tensorflow`, and adds
 `tensorflow-datasets`, `tiktoken` and `datasets`, which `pyproject.toml` omits although
-`src/dl_techniques/datasets/vision/imagenet.py`, `src/dl_techniques/datasets/nlp.py` and
+`src/dl_techniques/datasets/vision/imagenette.py`, `src/dl_techniques/datasets/nlp.py` and
 `src/dl_techniques/utils/tokenizer.py` import them.
 
 `pyproject.toml` is authoritative for the library API; a bare `pip install -e .` will not

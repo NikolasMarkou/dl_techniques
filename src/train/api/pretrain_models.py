@@ -68,7 +68,7 @@ Interface contract
 
 Recipes
 -------
-Both families train the legacy trainers' optimizer (``train.energy_transformer.train_masked_completion.TrainingConfig`` and
+Both families train the legacy trainers' optimizer (``train.energy_transformer.train_masked_completion.TrainingConfig``, deleted by plan 0cf2bb0d, and
 ``train.beit.train_mim.TrainingConfig``, both deleted by plan 0cf2bb0d, held equal by a test to their frozen defaults): AdamW, cosine over all epochs, 100 epochs,
 batch 32, weight decay 0.05, patience 15, a GLOBAL clip norm (``gradient_clipping_by_norm``, never a literal ``clipnorm``),
 and ET lr 5e-4, 2 warmup epochs, clip 1.0; BEiT lr 1.5e-3, 10 warmup epochs, clip 3.0. The geometry is per dataset

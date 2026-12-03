@@ -87,7 +87,7 @@ DELETED_CLASSIFICATION_COMMANDS = (
 )  # plan 0cf2bb0d
 # DECISION plan-2026-12-02T123554-0cf2bb0d/D-041
 # The self-supervised batch (plan 0cf2bb0d step 10) adds its six deleted commands to a THIRD tuple and its own test, matched at a word boundary like D-038's. The retained
-# ``python -m train.graph_energy_transformer.train_classification`` does not contain ``python -m train.energy_transformer.train_classification`` (the ``graph_`` sits between ``train.`` and
+# ``python -m train.graph_energy_transformer.train_classification`` does not contain the deleted Energy Transformer command (the ``graph_`` sits between ``train.`` and
 # ``energy_``), so the match never needs to exempt it. Do NOT fold this tuple into the two above and do NOT match by plain substring.
 #: The commands of the BEiT, Energy Transformer and DINO trainers plan 0cf2bb0d step 10 deleted: no document prints one.
 DELETED_SELF_SUPERVISED_COMMANDS = (
@@ -334,7 +334,7 @@ def test_the_documents_hold_the_tokenizer_commands_to_run():
     assert len(named) >= 2, f"the pretrain section's example and the init section's name a tokenizer run: {named}"
     wrong = [path for path in named if not path.endswith("/best_model.keras") or path[: -len("/best_model.keras")] not in outs]
     assert wrong == [], f"a tokenizer_checkpoint must be the best_model.keras of a documented beit_tokenizer out (those are {sorted(outs)}): {wrong}"
-    assert not any("python -m train.beit.train_tokenizer" in document.read_text() for document in DOCUMENTS if document.is_file()), (
+    assert not any("python -m train.beit.train_tokenizer" in document.read_text() for document in DOCUMENTS if document.is_file()), (  # plan 0cf2bb0d
         "a document prints a command line of the legacy tokenizer trainer: the command that makes a tokenizer is `python -m train beit_tokenizer`")
 
 
@@ -399,7 +399,7 @@ def test_the_documents_hold_the_dino_commands_to_run():
     assert any("data.dataset=imagenette" in tail and "model=dino_v1/tiny" in tail for tail in tails)
     assert DINO_OUTS and FOUND_VIT_PAIR, "the init section's pair: a vit classification command whose init is the out of a documented dino command"
     assert all("model=vit/" in tail for _, tail in FOUND_VIT_PAIR)
-    assert not any("python -m train.dino.train_dino" in document.read_text() for document in DOCUMENTS if document.is_file()), (
+    assert not any("python -m train.dino.train_dino" in document.read_text() for document in DOCUMENTS if document.is_file()), (  # plan 0cf2bb0d
         "a document prints a command line of the legacy DINO trainer: the command that trains DINO is `python -m train dino`")
 
 
@@ -645,7 +645,7 @@ def test_no_document_prints_a_command_of_a_deleted_self_supervised_or_energy_tra
     assert printed == [], f"a document prints a command line of a deleted BEiT, Energy Transformer or DINO trainer: {printed}"
     assert re.search(re.escape(DELETED_SELF_SUPERVISED_COMMANDS[3]) + r"(?![\w])", "python -m train.graph_energy_transformer.train_classification") is None, (
         "the retained graph trainer's command is not a match of the deleted Energy Transformer one")
-    assert re.search(re.escape(DELETED_SELF_SUPERVISED_COMMANDS[0]) + r"(?![\w])", "x python -m train.beit.train_classification --help"), "the match fires on a printed command"
+    assert re.search(re.escape(DELETED_SELF_SUPERVISED_COMMANDS[0]) + r"(?![\w])", "x python -m train.beit.train_classification --help"), "the match fires on a printed command"  # plan 0cf2bb0d
 
 
 def test_no_document_prints_a_command_of_a_deleted_depth_forecasting_or_detection_trainer():
@@ -657,7 +657,7 @@ def test_no_document_prints_a_command_of_a_deleted_depth_forecasting_or_detectio
     assert printed == [], f"a document prints a command line of a deleted depth, forecasting or detection script: {printed}"
     for kept in ("python -m train.time_series.adaptive_ema.export", "python -m train.time_series.deepar.export", "python -m train.yolo12.train_multitask"):
         assert not [c for c in DELETED_DEPTH_FORECAST_DETECTION_COMMANDS if re.search(re.escape(c) + r"(?![\w])", kept)], f"the retained command {kept} is a match"
-    assert re.search(re.escape(DELETED_DEPTH_FORECAST_DETECTION_COMMANDS[2]) + r"(?![\w])", "x python -m train.time_series.nbeats.train_nbeats --help"), "the match fires on a printed command"
+    assert re.search(re.escape(DELETED_DEPTH_FORECAST_DETECTION_COMMANDS[2]) + r"(?![\w])", "x python -m train.time_series.nbeats.train_nbeats --help"), "the match fires on a printed command"  # plan 0cf2bb0d
     assert {document.parent.name for document in DOCUMENTS if document.name == "README.md" and document.is_file()} >= {"depth_anything"}, (
         "the rewritten README of the depth batch is a document of this test")
 

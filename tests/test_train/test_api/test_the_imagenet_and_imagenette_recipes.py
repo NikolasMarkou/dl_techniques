@@ -11,8 +11,7 @@ Five things are pinned.
   README's table lists (epochs, batch, the optimizer's 14 fields, augment, erasing, patience, watch
   metric, loader, model keywords), as literals. A change of one value is a changed test.
 * Where a legacy trainer existed, the recipe EQUALS the legacy trainer's own default. The five classifiers plan 0cf2bb0d deleted
-  (``train_vit``, ``train_resnet`` and ``convnext.common`` in step 9; the ``TrainingConfig`` of ``beit/train_classification`` and of
-  ``energy_transformer/train_classification`` in step 10) are FROZEN LITERALS with the line each was read from at BASE
+  (the ViT, ResNet and ConvNeXt trainers in step 9; the BEiT and Energy Transformer classification trainers in step 10) are FROZEN LITERALS with the line each was read from at BASE
   ``ba16da8fb`` and the file's sha256 (``FROZEN_VIT_LINES`` and its siblings, D-036; ``FROZEN_BEIT_CLASSIFICATION_LINES`` and
   ``FROZEN_ET_CLASSIFICATION_LINES``, D-040). The Imagenette pairs
   of vit, resnet and convnext have NO legacy source; the convnext arm pins that fact (the deleted

@@ -11,8 +11,8 @@ tokenizer's code ids) to the factory call the API makes, hold the per-family ref
   passed to the model;
 * the refusal tables, held equal to the factories' signatures by a census (the denoising pattern), one row per
   refused key through the real resolver, a key of the other family refused by NAME, every refusal at once;
-* the recipes, equal to the deleted legacy trainers' ``TrainingConfig`` defaults (``train.beit.train_mim`` and
-  ``train.energy_transformer.train_masked_completion``, deleted by plan 0cf2bb0d), FROZEN as literals with their BASE line (D-040),
+* the recipes, equal to the deleted legacy trainers' ``TrainingConfig`` defaults (the BEiT MIM and
+  Energy Transformer masked-completion trainers, deleted by plan 0cf2bb0d), FROZEN as literals with their BASE line (D-040),
   with the per-dataset geometry (cifar10 32 / 4, imagenette 224 / 16) frozen from the legacy command lines, the clip
   as ``global_clipnorm`` and never a literal ``clipnorm``, built into a real optimizer;
 * the ET gradient clip cannot be switched off, an sgd run with a positive decay is refused (no L2 penalty is

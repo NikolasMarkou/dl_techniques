@@ -3,8 +3,8 @@
 ``create_imagenette_data`` (AlexNet) returns a selection split cut from train and a separate test split. The record reader and the CIFAR arrays
 are replaced by fakes, so nothing touches the TFDS records or the Keras cache.
 
-The BEiT and Energy-Transformer classification trainers this file also held (``build_datasets`` of ``train.beit.train_classification`` and
-``train.energy_transformer.train_classification``, four parametrized tests and the no-second-reader test) are deleted with those trainers by
+The BEiT and Energy-Transformer classification trainers this file also held (``build_datasets`` of the BEiT and
+Energy Transformer classification trainers, four parametrized tests and the no-second-reader test) are deleted with those trainers by
 plan 0cf2bb0d (D-040); their data path is the api's ``image_classification`` task, which reads the same ``train.common.classification_data`` loader
 (``tests/test_train/test_api/test_image_classification_end_to_end.py``, ``test_the_validation_stream_seam.py``). The two parametrized names were the only classifiers here besides AlexNet.
 """

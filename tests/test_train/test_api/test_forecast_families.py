@@ -1547,11 +1547,11 @@ def forecast_context(family, variant="base"):
 # (D-005; `scratch_step1/frozen_legacy_table.tsv`, written by `freeze_legacy_tables.py` from the constructed dataclasses and the argparse
 # calls). The line is the field's own where the trainer re-declares it and the CLASS statement where it comes from
 # `BaseTimeSeriesTrainingConfig` (`train.common.timeseries_base`, live) through the subclass. File sha256, all under src/train/time_series/
-# (plan 0cf2bb0d): nbeats/train_nbeats.py 1d734ea53a329dfb94d287095438e2f79049df8b6b7a6e7817b4c6820a44e309, prism/train_prism.py
-# 1c175b52ebaf7218b3820495083052a3fd9873bbe0d4b0381cf4cb8a2d975eeb, tirex/train_tirex.py 60220c0c47d7dd2ed26965ea22d7142a508bb28a210e3107061a0cf845842db8,
-# xlstm/train_xlstm.py 4af30f8fddbf91cc1e2e56b905ab2f6d3115f82c779fac035d9b261f474df62a, ets/train_ets.py
-# 6f8573a40cf42410680e022edc66c3eff5a931c54b63a226bd2e21acce8251ed, timestral/train_timestral.py
-# e2e388c26465ac1f602104758a5d741e5111a5da7a7044d2ff7502ab17a58b4b, mdn/train_mdn.py c926239a080f27d5fac25ef3716b1853dd6cdb863ba69123381a4bcf5c14317f.
+# (plan 0cf2bb0d), the file `train_<family>.py` of each family: nbeats 1d734ea53a329dfb94d287095438e2f79049df8b6b7a6e7817b4c6820a44e309, prism
+# 1c175b52ebaf7218b3820495083052a3fd9873bbe0d4b0381cf4cb8a2d975eeb, tirex 60220c0c47d7dd2ed26965ea22d7142a508bb28a210e3107061a0cf845842db8,
+# xlstm 4af30f8fddbf91cc1e2e56b905ab2f6d3115f82c779fac035d9b261f474df62a, ets
+# 6f8573a40cf42410680e022edc66c3eff5a931c54b63a226bd2e21acce8251ed, timestral
+# e2e388c26465ac1f602104758a5d741e5111a5da7a7044d2ff7502ab17a58b4b, mdn c926239a080f27d5fac25ef3716b1853dd6cdb863ba69123381a4bcf5c14317f.
 # The files are deleted; do NOT re-import them, restore them or "refresh" a literal from the recipe: the numbers are what the recipes are
 # held to, and a literal that follows the recipe holds nothing. Do NOT turn a literal into a read of the code under test.
 FROZEN_FORECAST_LINES = {
@@ -1577,7 +1577,7 @@ FROZEN_FORECAST_LINES = {
             "optimizer": ("adamw", 62), "use_warmup": (True, 62), "warmup_steps": (1000, 62),
             "input_length": (120, 88), "prediction_length": (1, 89)},
 }
-#: The ``default=`` of the two CLI flags the tests read, ``(value, line)`` (``train_nbeats.py`` :405, ``train_tirex.py`` :288).
+#: The ``default=`` of the two CLI flags the tests read, ``(value, line)`` (the nbeats script :405, the tirex script :288, deleted by plan 0cf2bb0d).
 FROZEN_FORECAST_CLI = {("nbeats", "--hidden_layer_units"): (256, 405), ("tirex", "--input_length"): (256, 288)}
 
 

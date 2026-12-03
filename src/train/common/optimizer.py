@@ -7,9 +7,9 @@ construction decision to :mod:`dl_techniques.optimization`
 CONSTRUCTION logic belongs there; only the config-field-to-builder-dict mapping,
 which is a ``src/train/`` concern, lives here.
 
-It was originally written in ``train.energy_transformer.common`` and was consumed by four
+It was originally written in the Energy Transformer trainer's ``common`` module and was consumed by four
 trainer packages (energy_transformer, beit, graph_energy_transformer, dino), so it was promoted here; plan 0cf2bb0d deleted
-``train.energy_transformer.common``, and ``train.graph_energy_transformer.common`` imports it from here.
+that module, and ``train.graph_energy_transformer.common`` imports it from here.
 """
 
 from typing import Any, Dict, Optional

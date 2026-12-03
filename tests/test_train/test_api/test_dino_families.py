@@ -3,7 +3,7 @@
 ``train.api.dino_models`` and ``train.api.dino_args`` (plan-2026-11-26T224507-e3381378 step 5) adapt the library ``DINOTrainingModel`` to the
 factory call the API makes, hold the refusal tables, the recipe and the data group. Pinned here:
 
-* the knob census: every field of the deleted legacy ``train.dino.train_dino.TrainingConfig`` (frozen as ``FROZEN_DINO_LINES``, D-040) has ONE class (offered, common to
+* the knob census: every field of the deleted legacy DINO trainer's ``TrainingConfig`` (frozen as ``FROZEN_DINO_LINES``, D-040) has ONE class (offered, common to
   every task, fixed by the task, refused, not applicable) and the adapter holds it, in both directions; every offered key reaches the
   factory or the task, every refused key is refused by name with its reason before the run directory exists;
 * the tables, held equal to the constructors' signatures by a census in both directions (the denoising pattern);

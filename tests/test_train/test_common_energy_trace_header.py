@@ -1,7 +1,7 @@
 """``EnergyTraceCallback`` (``train.common.pretrain_run``) writes ONE header over a resumed run.
 
 Moved from ``tests/test_train/test_energy_transformer/`` by plan 0cf2bb0d step 10 (the class moved to ``train.common`` in step 2 and the legacy trainers
-that imported it through ``train.energy_transformer.common`` were deleted, D-040); the import is the only change.
+that imported it through the Energy Transformer trainer's ``common`` module were deleted, D-040); the import is the only change.
 
 The callback appends one row per epoch to a CSV and writes the header row on its first epoch of
 EVERY process (``_header_written`` is a per-instance flag). A resumed run is a new process with a new

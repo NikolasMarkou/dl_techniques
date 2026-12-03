@@ -149,7 +149,7 @@ MEASURED at HEAD, same seed (777), same 8 source images, ``global_crop_size=96``
 
 **So two runs of the legacy ``train_dino.py --seed 42`` (deleted, plan 0cf2bb0d) see DIFFERENT augmentation streams
 whenever this stateful path is the one in use.** It is no longer the trainer's
-default path: ``train_dino.py`` shipped ``--stateless-augmentation`` **ON** (the front door's ``data.stateless_augmentation`` does), which
+default path: the legacy DINO trainer shipped ``--stateless-augmentation`` **ON** (the front door's ``data.stateless_augmentation`` does), which
 routes it through the alternative below, and only ``--no-stateless-augmentation``
 selects the stateful function this section describes. On that ``--no-`` path the
 seed still reproduces weight initialization, shuffling order and every other
@@ -173,7 +173,7 @@ dataset. The index has to come from ``ds.enumerate()`` placed AFTER
 DIFFERENT augmentation on each epoch, which is the whole point (freezing the
 augmentation per image is worse for SSL than a non-reproducible stream). That
 enumeration is supplied by ``load_image_streams``'s ``indexed_element_map_fn`` parameter
-in ``src/train/common/image_streams.py``. **The legacy ``train_dino.py`` took this path by
+in ``src/train/common/image_streams.py``. **The legacy DINO trainer took this path by
 DEFAULT** -- ``--stateless-augmentation`` ships ON, so the indexed slot is the
 default branch of ``build_dataset``; ``--no-stateless-augmentation`` is the
 off-switch back to ``make_multi_crop_map_fn``.

@@ -4,7 +4,7 @@
 fix round 11.1, review-iter-1 concern 1): a refactor that dropped the EMA warmup argument trained the legacy BASELINE arm while the README said the
 teacher was warmed up for an epoch, and ``model_args.teacher_temp_final=0.07`` (an offered key) was silently ignored. Each is read here from the callbacks
 the task really builds, over a real small config, and compared with the legacy trainer's own outputs, frozen at BASE ``ba16da8fb`` of plan 0cf2bb0d (the
-trainer, ``train.dino.train_dino``, is deleted; the tables below were read from it by script, D-040):
+trainer is deleted; the tables below were read from it by script, D-040):
 
 * **the EMA warmup in steps** against the frozen outputs of ``resolve_ema_warmup_steps`` (and the value the data gives);
 * **the cosine decay horizon** (the whole run's steps) against ``cosine_ema_schedule`` over ``steps_per_epoch * epochs``;

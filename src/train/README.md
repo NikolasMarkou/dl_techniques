@@ -2611,10 +2611,9 @@ and five paper scripts import their modules); `gpt2/pretrain.py` (two retained p
 `.keras` of that trainer, which `init` cannot read); `bert/finetune.py` (`deploy.py` imports it) and `bert/wikipedia/finetune.py` (both
 fine-tune an encoder that only the legacy masked-language pretrainers produce, and the api has no such task).
 
-**The BEiT, Energy Transformer and DINO scripts, flag by flag (plan 0cf2bb0d).** The six scripts `beit/train_classification.py`,
-`beit/train_mim.py`, `beit/train_tokenizer.py`, `energy_transformer/train_classification.py`,
-`energy_transformer/train_masked_completion.py` and `dino/train_dino.py` are deleted, and with them the shared modules `beit/common.py` and
-`energy_transformer/common.py` (the pieces other code used, `load_frozen_tokenizer`, `EnergyTraceCallback`, the optimizer builder and the
+**The BEiT, Energy Transformer and DINO scripts, flag by flag (plan 0cf2bb0d).** The six scripts of the `beit`, `energy_transformer` and `dino`
+trainer directories (their classification, MIM, tokenizer, masked-completion and DINO trainers) are deleted, and with them the two shared
+`common` modules of the first two directories (the pieces other code used, `load_frozen_tokenizer`, `EnergyTraceCallback`, the optimizer builder and the
 dataset constants, live in `train.common`). None of the three directories had a README, so the flag tables are here. The `--flag`
 column is the script's flag as of BASE `ba16da8fb`; the defaults the new commands take are the configs', not the scripts', where the "Keys
 that differ" column above says so. Frozen copies of the scripts' defaults, each with the source line and the file's sha256, are literals of
@@ -2639,7 +2638,7 @@ Flags all six scripts had:
 | `--seed` | `seed` |
 | `--gpu` | `devices` (an index inside the visible devices); the config files never set it |
 
-`beit/train_classification.py` and `energy_transformer/train_classification.py` (task `image_classification`):
+The BEiT and Energy Transformer classification scripts (task `image_classification`):
 
 | Flag | Now |
 |---|---|
@@ -2650,7 +2649,7 @@ Flags all six scripts had:
 | `--pretrained-encoder` | `init=<a pretrain run's out>` (the encoder is transferred by name, as the script's guard did); `model_args.pretrained` other than false is refused |
 | refused whatever the value | `model_args.kernel_regularizer`, `include_top`, `name`, `use_shared_relative_position_bias` (each with its reason in the message; `src/train/api/recipes.py`, `NOT_OFFERED`) |
 
-`beit/train_tokenizer.py` (task `beit_tokenizer`):
+The BEiT tokenizer script (task `beit_tokenizer`):
 
 | Flag | Now |
 |---|---|
@@ -2658,7 +2657,7 @@ Flags all six scripts had:
 | `--num-embeddings`, `--embedding-dim`, `--hidden-channels`, `--num-res-blocks`, `--commitment-cost`, `--use-ema` | `model_args.<the same name>` (the codebook is 512 for cifar10 and 8192 for imagenette when not typed) |
 | not carried | the encoder, decoder, gradient mode, distance mode, k-means start, dead-code reset and the two extra loss terms of the constructor are refused by name with a reason (`src/train/api/tokenizer_models.py`, `REFUSED`) |
 
-`beit/train_mim.py` and `energy_transformer/train_masked_completion.py` (task `pretrain`, `model=beit_mim/<variant>` or `et_mim/<variant>`):
+The BEiT MIM and Energy Transformer masked-completion scripts (task `pretrain`, `model=beit_mim/<variant>` or `et_mim/<variant>`):
 
 | Flag | Now |
 |---|---|
@@ -2670,7 +2669,7 @@ Flags all six scripts had:
 | `--drop-path-rate`, `--num-steps` | `model_args.drop_path_rate` (`beit_mim`), `model_args.num_steps` (`et_mim`) |
 | masks | the scripts drew the selection and test masks from a shared stateful generator, so the same weights scored a different `val_loss` each pass; the task fixes them (item (1) of "Defaults that differ from the legacy trainers" of the pretrain task) |
 
-`dino/train_dino.py` (task `dino`):
+The DINO script (task `dino`):
 
 | Flag | Now |
 |---|---|
@@ -2689,9 +2688,8 @@ Flags all six scripts had:
 
 The refusals of `dino` are `REFUSED` and `SUPPLIED` in `src/train/api/dino_models.py`, each with its reason, and are what a `model_args` key the table does not offer prints.
 
-**The depth, forecasting and COCO scripts, flag by flag (plan 0cf2bb0d).** The scripts `depth_anything/train_depth_anything.py`,
-`time_series/{nbeats,prism,xlstm,ets,tirex,mdn}/train_<family>.py`, `time_series/timestral/train_timestral.py` and `yolo12/train_coco.py` are deleted,
-and with them the six exporters `time_series/{nbeats,prism,xlstm,ets,tirex,mdn}/export.py` (`python -m train export run=<a run's out> format=<keras|saved_model|tflite|onnx>`
+**The depth, forecasting and COCO scripts, flag by flag (plan 0cf2bb0d).** The depth script, the seven forecasting scripts (`nbeats`, `prism`, `xlstm`, `ets`, `tirex`, `mdn`, `timestral`) and the COCO detection script are deleted,
+and with them the six exporters of the first six forecasting families (`python -m train export run=<a run's out> format=<keras|saved_model|tflite|onnx>`
 writes the same four formats for every family and refuses the cells that do not work, by name and with the measured reason: `tflite` of `timestral`, `onnx` of
 `timestral`, `xlstm` and `ets`). The pieces other code used (the depth loss, metrics and head table in `train.common.depth_run`, the detection overlay in
 `train.common.detection_run`, `seasonal_naive` in `train.common.forecast_run`) already lived in `train.common`. `src/train/depth_anything/README.md` is the depth config guide.
@@ -2699,7 +2697,7 @@ The `--flag` column is the script's flag as of BASE `ba16da8fb`. Frozen copies o
 of `tests/test_train/test_api/test_depth_task.py` (`FROZEN_DEPTH_LINES`), `test_forecast_families.py` (`FROZEN_FORECAST_LINES`, `FROZEN_FORECAST_CLI`) and
 `test_detection_families.py` (`FROZEN_COCO_LINES`). Retained and untouched: `time_series/adaptive_ema/`, `time_series/deepar/` (with their `export.py`) and `yolo12/train_multitask.py`.
 
-`depth_anything/train_depth_anything.py` (task `depth_estimation`, `src/train/configs/depth_estimation/depth_anything_megadepth.yaml`):
+The depth script (task `depth_estimation`, `src/train/configs/depth_estimation/depth_anything_megadepth.yaml`):
 
 | Flag | Now |
 |---|---|
@@ -2719,7 +2717,7 @@ of `tests/test_train/test_api/test_depth_task.py` (`FROZEN_DEPTH_LINES`), `test_
 | `--output-dir`, `--experiment-name` | `out` |
 | `--gpu` | `devices` |
 
-`yolo12/train_coco.py` (task `object_detection`, `src/train/configs/object_detection/yolo12_coco.yaml`):
+The COCO detection script (task `object_detection`, `src/train/configs/object_detection/yolo12_coco.yaml`):
 
 | Flag | Now |
 |---|---|

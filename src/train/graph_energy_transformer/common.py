@@ -11,7 +11,7 @@ optimization fields off any trainer ``TrainingConfig`` (``lr_schedule_type``,
 ``gradient_clipping``). It is dataset- and model-agnostic, so rather than re-implement it we
 IMPORT and re-export the shared one, ``train.common.optimizer.build_optimizer`` (DRY — one optimizer block, one
 double-weight-decay guard, one place to fix); until plan 0cf2bb0d deleted the image trainers it reached it through
-``train.energy_transformer.common``, which re-exported the same object.
+the Energy Transformer trainer's ``common`` module, which re-exported the same object.
 
 **No ``EnergyTraceCallback`` here.** The image trainers log the ET block's energy-descent
 trace out of graph via a probe backbone rebuilt with ``return_energy=True``. The graph
@@ -22,8 +22,8 @@ energy-trace hazard to guard against. The callback is intentionally NOT duplicat
 """
 
 # DECISION plan-2026-12-02T123554-0cf2bb0d/D-043
-# The ONE out-of-scope code edit of Step 10 (D-008): this line imported ``build_optimizer`` from ``train.energy_transformer.common``, which the step deletes, and
-# ``train.common.optimizer.build_optimizer`` is the same object (``train.energy_transformer.common`` only re-exported it). Do NOT re-implement the builder here and do
+# The ONE out-of-scope code edit of Step 10 (D-008): this line imported ``build_optimizer`` from the Energy Transformer trainer's ``common`` module, which the step deletes, and
+# ``train.common.optimizer.build_optimizer`` is the same object (that module only re-exported it). Do NOT re-implement the builder here and do
 # NOT restore the deleted module as a shim "so the old path resolves": the graph trainers' tests run unchanged against this import.
 # The optimizer block is model/dataset-agnostic — reuse it verbatim, do not re-implement.
 from train.common.optimizer import build_optimizer

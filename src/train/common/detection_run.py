@@ -441,7 +441,7 @@ def detection_epoch_figure(data: Any, out_dir: Any, title: str) -> Any:
     from train.common.classification_viz import EpochFigureCallback
 
     # DECISION plan-2026-12-02T123554-0cf2bb0d/D-025
-    # The overlay MOVED here from `yolo12/train_coco.py` (`COCOVisualizationCallback`, deleted with that trainer) and was changed in three ways on purpose.
+    # The overlay MOVED here from the deleted COCO trainer (`COCOVisualizationCallback`, plan 0cf2bb0d) and was changed in three ways on purpose.
     # (1) It decodes with the instrument's decode and per-class NMS (`decode_predictions`, `nms_per_class`), not the legacy per-anchor decoder, which
     # ran no NMS (every anchor above the score drew its own overlapping box) and, past 100 candidates, sorted them ascending and took the first five (the
     # LOWEST scores of the top hundred); what the figure shows is what the mAP instrument scores. (2) The images are the first ones WITH a trained box, in stream order: no random choice is made, so no

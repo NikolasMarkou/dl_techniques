@@ -3,7 +3,7 @@
 Guard for plan-2026-10-14T062616-81938e81 step 12 Part F item 9 (D-086). The
 bridge (`StackedCLIPLogits`, its loss and metrics, `compile_for_contrastive_training`,
 `as_contrastive_fit_batches`) lived in ``train.clip.train_clip`` and
-``build_contrastive_loss`` in ``train.cliffordnet.train_clip`` (that trainer is gone), so the
+``build_contrastive_loss`` in the CliffordCLIP trainer (that trainer is gone), so the
 CliffordCLIP trainer imported the CLIP trainer to train. The CLIP trainer now
 imports the bridge from ``train.common.contrastive`` and defines none of it.
 """

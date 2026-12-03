@@ -22,8 +22,8 @@ In this repo:
    D-110, `steps_per_epoch` on finite datasets).
 5. `tests/test_train/_cli_contract.py` and `tests/test_train/test_config_fields_are_live.py`: the flag-to-field and
    dead-field guards. The new CLI must satisfy the same contracts.
-6. `src/train/convnext/common.py`: the pilot. It already has `TrainingConfig` (dataclass), `config_from_args`,
-   `train(config) -> Dict`, and thin wrappers `train_convnext_v1.py` / `train_convnext_v2.py`.
+6. The ConvNeXt trainer module `src/train/convnext/common.py` (deleted by plan 0cf2bb0d): the pilot. It already had `TrainingConfig`
+   (dataclass), `config_from_args`, `train(config) -> Dict`, and thin per-version wrapper scripts (deleted with it).
 
 In LightlyTrain (clone to a scratch dir OUTSIDE the repo:
 `git clone --depth 1 https://github.com/lightly-ai/lightly-train /tmp/lightly-train`):
@@ -216,8 +216,8 @@ with reason). Wait for approval.
 argument groups, the run preamble, the help and `__main__.py` (shipped under other names and with `src/train/__init__.py`
 left empty: see Section 4). Tests in `tests/test_train/test_api/`. No trainer touched.
 
-**Phase 2: pilot `image_classification` on ConvNeXt V1/V2.** Adapter builds `train.convnext.common.TrainingConfig` and
-calls `train.convnext.common.train`. Registry keys from `ConvNeXtV1.MODEL_VARIANTS` / `ConvNeXtV2.MODEL_VARIANTS`.
+**Phase 2: pilot `image_classification` on ConvNeXt V1/V2.** Adapter builds the ConvNeXt trainer module's `TrainingConfig` and
+calls its `train` (that module was deleted by plan 0cf2bb0d). Registry keys from `ConvNeXtV1.MODEL_VARIANTS` / `ConvNeXtV2.MODEL_VARIANTS`.
 Parity test: legacy argv and the equivalent API call produce field-for-field identical `TrainingConfig`.
 (As shipped: no adapter; `TaskTrainer` runs the legacy ConvNeXt sequence cut at its seams; parity: Section 7, item 8.)
 

@@ -31,7 +31,7 @@ from ._tokenizer_world import prepared as tokenizer_prepared, world  # noqa: F40
 from .test_init_from_runs import classification_record, pretrain_record
 from .test_pretrain_task import BEIT_MODEL, beit_config, make_config
 
-LEGACY, COMMAND = "train.beit.train_tokenizer", "python -m train beit_tokenizer"
+LEGACY, COMMAND = "train.beit.train_tokenizer", "python -m train beit_tokenizer"  # the deleted trainer (plan 0cf2bb0d), asserted absent from every document
 
 
 class Claimed(Exception):
