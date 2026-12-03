@@ -1477,7 +1477,7 @@ def test_the_detection_section_states_the_numbers_of_the_code(world):
     assert "recorded measurements of the two probes, which no test repeats" in text
     assert "person and dining table" in text
     # the departures a reader meets
-    assert "a per-variable gradient clip of 1.0 (the legacy trainer `train.yolo12.train_coco`'s clip, not a global-norm one)" in text and optim["clipnorm"] == 1.0
+    assert "a per-variable gradient clip of 1.0 (the legacy trainer `train.yolo12.train_coco`'s clip, deleted by plan 0cf2bb0d, not a global-norm one)" in text and optim["clipnorm"] == 1.0
     assert "is not comparable to this task's on a model that emits such boxes" in text
     # every source path the section names exists
     cited = sorted(set(re.findall(r"`((?:train|dl_techniques)/[A-Za-z0-9_./\-]+\.py)`", text)))

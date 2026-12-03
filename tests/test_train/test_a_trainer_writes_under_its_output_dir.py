@@ -7,19 +7,17 @@ Guard for plan-2026-10-14T062616-81938e81 step 13 (D-094). At 561e02165:
   ``output_root="results"``, as did ``train/cliffordnet/train_cliffordnet.py`` (deleted by plan 0cf2bb0d, with its test
   arm), and ``train/cliffordnet/train_downsampling_techniques.py`` hardcoded ``os.path.join("results", ...)``: a run could
   only write into ``results/`` under the working directory.
-- ``train/depth_anything/train_depth_anything.py`` took ``--output-dir`` but built its callbacks without it, as did
+- ``train/depth_anything/train_depth_anything.py`` (deleted by plan 0cf2bb0d, D-049, with its test arm) took ``--output-dir`` but built its callbacks without it, as did
   ``train/resnet/train_resnet.py`` (deleted by plan 0cf2bb0d, with its test arm), so the checkpoint, the CSV log and the
   analyzer output went to a second, timestamped directory under ``results/`` (measured: a ResNet run with
   ``--output-dir`` in the scratchpad added ``results/resnet_imagenette64_20261016_115218``), and Depth Anything then
   overwrote ``config.output_dir`` with that directory.
 
-The first two tests run the real ``main()`` with ``--output-dir`` up to the point where the run directory is chosen, with
-the data, the model and the callbacks stubbed, and read the directory the trainer asked for. The last one calls the
-trainer's own ``create_callbacks`` with the shared helper stubbed.
+The two tests run the real ``main()`` with ``--output-dir`` up to the point where the run directory is chosen, with
+the data, the model and the callbacks stubbed, and read the directory the trainer asked for.
 """
 
 import sys
-from pathlib import Path
 
 import keras
 import numpy as np
@@ -95,30 +93,3 @@ def test_darkir_writes_under_its_output_dir(monkeypatch, tmp_path):
          "--output-dir", str(tmp_path)],
     )
     assert seen["output_root"] == str(tmp_path)
-
-
-def _capture_common_callbacks(monkeypatch, module):
-    seen = {}
-
-    def fake(**kwargs):
-        seen.update(kwargs)
-        return [], kwargs.get("run_dir", "unset")
-
-    monkeypatch.setattr(module, "create_common_callbacks", fake)
-    return seen
-
-
-def test_depth_anything_callbacks_write_into_its_run_dir(monkeypatch, tmp_path):
-    from train.depth_anything import train_depth_anything as module
-
-    seen = _capture_common_callbacks(monkeypatch, module)
-    monkeypatch.setattr(module, "_load_validation_samples", lambda *a, **k: None)
-    config = module.DepthAnythingTrainingConfig(
-        output_dir=str(tmp_path / "out"), experiment_name="run",
-    )
-    _, results_dir = module.create_callbacks(config, [], [])
-    assert seen["run_dir"] == str(Path(tmp_path) / "out" / "run")
-    assert results_dir == seen["run_dir"]
-    # The config keeps the directory it was given.
-    assert config.output_dir == str(tmp_path / "out")
-    assert config.experiment_name == "run"

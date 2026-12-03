@@ -79,13 +79,10 @@ forecast = forecaster.forecast(
 ### Training
 
 ```bash
-CUDA_VISIBLE_DEVICES=1 MPLBACKEND=Agg .venv/bin/python -m train.time_series.timestral.train_timestral \
-    --variant 5M \
-    --input_length 1024 \
-    --prediction_length 96 \
-    --epochs 20 --steps_per_epoch 500 --batch_size 64 --learning_rate 3e-4 \
-    --no-deep-analysis \
-    --result_dir <run root>
+CUDA_VISIBLE_DEVICES=1 MPLBACKEND=Agg .venv/bin/python -m train time_series_forecasting \
+    config=src/train/configs/time_series_forecasting/timestral.yaml \
+    model=timestral/5M data.lookback=1024 data.horizon=96 epochs=20 batch_size=64 optim_args.lr=3e-4 \
+    out=<run dir>
 ```
 
 This trains from scratch on synthetic series. Fine-tuning released weights is not wired into the trainer.
@@ -187,7 +184,7 @@ The reference repository publishes inference code only. The training objective c
 - Two choices are this port's own, because the reference does not publish them: scoring one block at the end of each context, and the asinh space.
 - `compile(optimizer=...)` needs no `loss=`. The batch size must be static.
 
-`train.time_series.timestral.train_timestral` trains it on the synthetic pattern generators from `dl_techniques.datasets.time_series`:
+`python -m train time_series_forecasting` (the script `train.time_series.timestral.train_timestral` was deleted by plan 0cf2bb0d) trains it on the synthetic pattern generators from `dl_techniques.datasets.time_series`:
 
 - Warmup and cosine LR.
 - Held-out evaluation with `TimestralForecaster` on the test split. It records MAE, rMAE, MASE and coverage, and also the MAE of the naive (last value) and seasonal-naive forecasts of the same windows. The seasonal-naive period is chosen per series by a backtest on its own context.

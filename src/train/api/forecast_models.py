@@ -72,8 +72,8 @@ Recipes
 -------
 Every family trains AdamW, ``val_mae`` min, 10 epochs, batch 128, lookback 168 and horizon 24, weight decay 0.004, one
 warmup epoch, cosine to 1 percent, a GLOBAL clip of 1.0 (never a literal ``clipnorm``), no stacked L2. The numbers are
-the legacy trainers' where they agree and the measured ones where they do not (``test_forecast_families`` reads every
-legacy value from the legacy modules and names each difference). ets keeps the legacy learning rate (5e-2, no warmup)
+the legacy trainers' where they agree and the measured ones where they do not (``test_forecast_families`` holds every
+legacy value as a frozen literal of the scripts plan 0cf2bb0d deleted, and names each difference). ets keeps the legacy learning rate (5e-2, no warmup)
 and mdn its own (5e-4): one scalar parameter does not move at 1e-4.
 
 Import rule

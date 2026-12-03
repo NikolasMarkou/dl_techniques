@@ -15,7 +15,7 @@ Interface contract
 
 ``PRETRAINED`` / ``PRETRAINED_DEFAULT`` / ``PRETRAINED_LR`` / ``FROM_SCRATCH_LR`` / ``pretrained_start(model_args)``
     The ``model_args`` key that chooses the official DINOv2 start, its default (true), the encoder rate from that start
-    and the rate from random weights (the legacy trainer's numbers; a test reads them there).
+    and the rate from random weights (the legacy trainer's numbers, deleted by plan 0cf2bb0d; ``FROZEN_DEPTH_LINES`` of ``test_depth_task.py`` holds them).
     ``pretrained_start`` is the ONE rule for "is this a pretrained start": ``model_args[PRETRAINED]`` (absent is
     :data:`PRETRAINED_DEFAULT`) is not ``False``. Pure, never raises; the learning rate, the head's 10x table and the
     weights check all follow it.
@@ -87,7 +87,7 @@ PRETRAINED = "pretrained"
 PRETRAINED_DEFAULT = True
 
 #: The encoder rate from the official weights (the DPT head trains at 10x it) and the rate from random weights: the
-#: legacy trainer's ``PRETRAINED_LEARNING_RATE`` and ``FROM_SCRATCH_LEARNING_RATE`` (a test reads them there).
+#: legacy trainer's ``PRETRAINED_LEARNING_RATE`` and ``FROM_SCRATCH_LEARNING_RATE`` (deleted by plan 0cf2bb0d; ``FROZEN_DEPTH_LINES`` of ``test_depth_task.py`` holds them).
 PRETRAINED_LR = 5e-6
 FROM_SCRATCH_LR = 2e-4
 

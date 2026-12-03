@@ -1,4 +1,4 @@
-"""The trainer's MegaDepth split is scene-disjoint and spans the dataset's scenes.
+"""The MegaDepth split is scene-disjoint and spans the dataset's scenes.
 
 Guard for plan-2026-10-14T062616-81938e81 iteration 2 step 1.6 (D-129).
 Measured at 308a4dfbf on the real dataset (195 scenes, 19 to 3970 pairs
@@ -9,9 +9,11 @@ order, i.e. scenes ``0000``-``0004`` only, and the trainer split that list at
 images were in training.
 
 The fixture tree mimics that shape: scenes larger than ``11000 / 5`` pairs, so
-the first-N rule covers exactly 5 scenes. The trainer's own data path runs
-(``train_depth_anything`` with the dataset class recording its file lists and
-the model build stopping the run), so the test reads what a run trains on.
+the first-N rule covers exactly 5 scenes. The two tests that drove the deleted
+trainer's own data path (plan 0cf2bb0d, D-045: no scene in both splits, a default run covers
+more than five scenes) are rewritten onto ``split_megadepth_pairs``, the library function that trainer called
+(the first as it was, the second as the count of scenes the 11,000-file default spreads over); the ``depth_estimation`` task's own split is held by
+``tests/test_train/test_common_depth_data.py`` (pairwise-disjoint scene groups, every file from its own group's scenes).
 """
 
 from pathlib import Path
@@ -19,14 +21,9 @@ from pathlib import Path
 import pytest
 
 from train.common import megadepth
-from train.depth_anything import train_depth_anything as module
 
 N_SCENES = 12
 PAIRS_PER_SCENE = 2400
-
-
-class _Stop(Exception):
-    pass
 
 
 def _scene(path):
@@ -49,41 +46,21 @@ def tree(tmp_path_factory):
     return _tree(tmp_path_factory.mktemp("megadepth"))
 
 
-def _trainer_lists(tree, **overrides):
-    seen = {}
-
-    def dataset(rgb_paths, depth_paths, **kwargs):
-        seen["train" if kwargs["is_training"] else "val"] = list(rgb_paths)
-        return [None]
-
-    def stop(_config):
-        raise _Stop()
-
-    config = module.DepthAnythingTrainingConfig(
-        megadepth_root=str(tree), experiment_name="split", **overrides)
-    with pytest.MonkeyPatch.context() as mp:
-        mp.setattr(module, "MegaDepthDataset", dataset)
-        mp.setattr(module, "create_model", stop)
-        with pytest.raises(_Stop):
-            module.train_depth_anything(config)
-    return seen["train"], seen["val"]
-
-
 def test_no_scene_is_in_both_splits(tree):
-    train, val = _trainer_lists(tree)
-    train_scenes = {_scene(p) for p in train}
-    val_scenes = {_scene(p) for p in val}
+    train_rgb, _, val_rgb, _ = megadepth.split_megadepth_pairs(str(tree), 0.9, 10000, 1000)
+    train_scenes = {_scene(p) for p in train_rgb}
+    val_scenes = {_scene(p) for p in val_rgb}
     assert val_scenes and train_scenes
     assert not train_scenes & val_scenes, sorted(train_scenes & val_scenes)
 
 
-def test_a_default_run_covers_more_than_five_scenes(tree):
-    config = module.DepthAnythingTrainingConfig()
-    train, val = _trainer_lists(tree)
-    assert len(train) == config.max_train_files and len(val) == config.max_val_files
-    train_scenes = {_scene(p) for p in train}
+def test_a_default_sized_split_covers_more_than_five_scenes(tree):
+    """10,000 train and 1,000 validation files (the deleted trainer's defaults, ``--max-train-files``/``--max-val-files``)."""
+    train_rgb, _, val_rgb, _ = megadepth.split_megadepth_pairs(str(tree), 0.9, 10000, 1000)
+    assert (len(train_rgb), len(val_rgb)) == (10000, 1000)
+    train_scenes = {_scene(p) for p in train_rgb}
     assert len(train_scenes) > 5, sorted(train_scenes)
-    assert len(train_scenes) + len({_scene(p) for p in val}) == N_SCENES
+    assert len(train_scenes) + len({_scene(p) for p in val_rgb}) == N_SCENES
 
 
 def test_a_capped_discovery_spreads_its_files_over_every_scene(tree):

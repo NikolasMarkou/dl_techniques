@@ -1,8 +1,8 @@
 """The scoring of the ``depth_estimation`` task: loss, metrics, the two constant baselines, per-crop Pearson and the
 held-out report.
 
-The loss and the metrics are the legacy trainer's (written here since plan 0cf2bb0d, Step 2; ``train.depth_anything`` imports
-them back): Depth Anything
+The loss and the metrics are the legacy trainer's (written here since plan 0cf2bb0d, Step 2; the trainer ``train.depth_anything`` that imported
+them back was deleted in Step 11): Depth Anything
 V1's masked affine-invariant loss and five depth metrics aligned per image by scale and shift, each reading the
 WHOLE target ``y = [disparity, mask]``. The constant and layout baselines are the ``val_loss`` of a weightless
 :class:`train.common.pretrain_run.ConstantPredictor` evaluated under that compiled loss, so a baseline and
@@ -34,7 +34,7 @@ Interface contract
 ``build_depth_loss() -> keras.losses.Loss`` and ``build_depth_metrics() -> [keras.metrics.Metric]``
     The functions behind ``loss_and_metrics`` (same objects, fresh each call): ``AffineInvariantLoss(masked=True)`` and the five
     scale-and-shift-aligned metrics ``abs_rel``, ``sq_rel``, ``rmse``, ``rmse_log``, ``delta_1.25``. Each takes the two-channel
-    ``y_true = concat([disparity, mask], -1)``. Moved here from ``train.depth_anything.train_depth_anything``.
+    ``y_true = concat([disparity, mask], -1)``. Moved here from ``train.depth_anything.train_depth_anything`` (deleted, plan 0cf2bb0d).
 ``decoder_lr_multipliers(model, pretrained_start) -> {variable path: multiplier}``
     :param model: the built ``DepthAnything``. :param pretrained_start: whether the encoder starts from trained weights.
     :return: from a pretrained start every trainable variable of ``model.decoder`` -> :data:`DECODER_LR_MULTIPLIER`; from a random
@@ -80,7 +80,7 @@ DECODER_LR_MULTIPLIER = 10.0
 MONITOR_EVERY_N_EPOCHS = 5
 
 # ---------------------------------------------------------------------
-# LOSS, METRICS AND THE DECODER'S LEARNING-RATE TABLE (moved verbatim from ``train.depth_anything.train_depth_anything``)
+# LOSS, METRICS AND THE DECODER'S LEARNING-RATE TABLE (moved verbatim from ``train.depth_anything.train_depth_anything``, deleted by plan 0cf2bb0d)
 # ---------------------------------------------------------------------
 
 
@@ -159,7 +159,7 @@ def build_depth_metrics() -> List[keras.metrics.Metric]:
 def decoder_lr_multipliers(model: "keras.Model", pretrained_start: bool) -> Dict[str, float]:
     """The optimizer's per-variable learning-rate table.
 
-    Interface contract (callers: the ``depth_estimation`` task's ``optimizer_options`` and the legacy ``train_depth_anything``): from a
+    Interface contract (caller: the ``depth_estimation`` task's ``optimizer_options``; the legacy ``train_depth_anything`` was the other until plan 0cf2bb0d deleted it): from a
     pretrained start, every trainable variable of ``model.decoder`` (the DPT
     head) by path -> :data:`DECODER_LR_MULTIPLIER`; from a random start an
     empty table (every variable at the base rate, a stock ``AdamW``). Reads

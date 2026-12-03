@@ -69,7 +69,6 @@ RAW_GELU_LEAKY_SITES: Dict[str, int] = {
     "src/train/rms_variants_train/experiments/e4_deep_residual_reg.py": 1,
     "src/train/rms_variants_train/experiments/e5_norm_layer_microbench.py": 1,
     "src/train/som_nd_soft/train_cifar.py": 3,
-    "src/train/time_series/mdn/train_mdn.py": 2,
 }
 
 #: Files Step 2 migrated (plus ``ffn/swin_mlp.py``, enumerated by the plan and already

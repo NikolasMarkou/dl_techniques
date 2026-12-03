@@ -218,18 +218,6 @@ _OPTIONAL_OUTPUT = {
         ('_close_with_validation', 'Live topography: the closing valida', 'self._publish_curve(self._append_row(row))',
          'the closing metrics-only row and the curve redraw after the run is over'),
     ],
-    'train/yolo12/train_coco.py': [
-        ('_prepare_visualization_samples', 'Failed to prepare COCO visualization sam', 'sample_batch = next(iter(self.validation_data',
-         'detection figures'),
-        ('_decode_coco_detections', 'Failed to decode COCO detections:', 'dist_features = 4 * self.reg_max',
-         'detection figures'),
-        ('on_epoch_end', 'Failed to generate COCO visualizations f', 'predictions = self.model(self.sample_images, ',
-         'detection figures'),
-        ('_visualize_coco_detections', 'Failed to visualize COCO detections:', 'if isinstance(predictions, dict):',
-         'detection figures'),
-        ('_visualize_coco_segmentation', 'Failed to visualize COCO segmentation:', 'if isinstance(predictions, dict):',
-         'segmentation figures'),
-    ],
     'train/yolo12/train_multitask.py': [
         ('save_training_results', 'Failed to save model architecture plot:', 'keras.utils.plot_model(model, to_file=os.path',
          'architecture figure'),
@@ -385,10 +373,6 @@ _EXEMPT = {
     'train/rms_variants_train/norm_overhead_bench.py': [
         ('_reset_peak_mem', 'pass', "tf.config.experimental.reset_memory_stats('GP",
          'resetting peak-memory telemetry'),
-    ],
-    'train/yolo12/train_coco.py': [
-        ('calculate_steps_per_epoch', 'Could not determine dataset size:', 'sample_count = 0',
-         'a size estimate for steps_per_epoch; a dataset that cannot be read raises in fit'),
     ],
     'train/yolo12/train_multitask.py': [
         ('test_model_compilation', 'Model compilation test failed:', 'sample_batch = next(iter(train_dataset))',
@@ -592,6 +576,13 @@ def test_the_census_counts_are_pinned():
     ``load_oxford_pet`` (the TFDS cache error re-raised with the cache directory named; the api's
     ``segmentation_data.load_oxford_pet_arrays`` keeps its own, counted below). No handler is unclassified.
 
+    Optional 65 -> 60, raises 8 -> 7 and exempt 48 -> 47 at plan-2026-12-02T123554-0cf2bb0d step 11 (D-049; ``yolo12/train_coco.py``
+    left the tree, and with it all seven of its handlers outside ``main``): the five optional-output rows of its visualization
+    callback (``_prepare_visualization_samples``, ``_decode_coco_detections``, ``on_epoch_end``, ``_visualize_coco_detections`` and
+    ``_visualize_coco_segmentation``), the one exempt row (``calculate_steps_per_epoch``, a size estimate), and the one handler the
+    census classified as ``raises`` by itself (a re-raise). No other deleted file of the step held a handler outside ``main``;
+    no handler is unclassified. The detection task's own overlay (``EpochFigureCallback._draw``) is counted since step 6.
+
     Raises 8 -> 9 at plan-2026-10-31T180033-2faf890a step 25: ``train/common/segmentation_data.py``
     ``load_oxford_pet_arrays`` wraps ``tfds.load(..., download=False)`` in the legacy Pet loader's
     ``except Exception`` and re-raises a ``RuntimeError`` that names the cache directory (TFDS
@@ -600,10 +591,10 @@ def test_the_census_counts_are_pinned():
     verdicts = [verdict for rows in CENSUS.values() for _l, _n, verdict, _e in rows]
     counts = {kind: verdicts.count(kind)
               for kind in ("raises", "exits", "records", "optional", "exempt", None)}
-    assert counts == {"raises": 8, "exits": 4, "records": 2,
-                      "optional": 65, "exempt": 48, None: 0}
-    assert sum(len(entries) for entries in _OPTIONAL_OUTPUT.values()) == 65
-    assert sum(len(entries) for entries in _EXEMPT.values()) == 48
+    assert counts == {"raises": 7, "exits": 4, "records": 2,
+                      "optional": 60, "exempt": 47, None: 0}
+    assert sum(len(entries) for entries in _OPTIONAL_OUTPUT.values()) == 60
+    assert sum(len(entries) for entries in _EXEMPT.values()) == 47
 
 
 _PLANTED = '''

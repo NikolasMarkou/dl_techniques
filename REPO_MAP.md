@@ -264,8 +264,8 @@ MPLBACKEND=Agg .venv/bin/python -m train.<model>.<script> [args]
 
 Concretely, `MPLBACKEND=Agg .venv/bin/python -m train.bfunet.train_convunext_denoiser --help`
 or, for a model trained through the front door, `MPLBACKEND=Agg .venv/bin/python -m train image_segmentation` (every key of the task).
-For the two nested families the module path carries an extra segment —
-`-m train.time_series.nbeats.train_nbeats`, `-m train.language.colbert.train_colbert_v1`.
+For a nested family the module path carries an extra segment —
+`-m train.language.colbert.train_colbert_v1`.
 `MPLBACKEND=Agg` is mandatory; matplotlib's interactive backend crashes headless.
 
 **Front door.** Beside the per-model scripts, `python -m train <command|task> key=value` trains,

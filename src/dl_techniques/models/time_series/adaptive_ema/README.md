@@ -318,7 +318,7 @@ restored = keras.saving.load_model("adaptive_ema.keras")
 
 ## 9. Training & Best Practices
 
-A ready-to-run trainer lives at [`src/train/time_series/adaptive_ema/train_adaptive_ema.py`](../../../../train/time_series/adaptive_ema/train_adaptive_ema.py). It mirrors `src/train/time_series/tirex/` (Pattern 2 — time-series / probabilistic) and supports two modes:
+A ready-to-run trainer lives at [`src/train/time_series/adaptive_ema/train_adaptive_ema.py`](../../../../train/time_series/adaptive_ema/train_adaptive_ema.py). It mirrors the former `src/train/time_series/tirex/` (deleted, plan 0cf2bb0d; Pattern 2 — time-series / probabilistic) and supports two modes:
 
 - `--mode classification`: trains `signal_between` against a binary "in regime" target derived from the realized future slope, using `BinaryCrossentropy`. Requires `--learnable-thresholds` to be meaningful (the wrapped head only has gradient when thresholds are trainable).
 - `--mode quantile`: trains `slope_quantiles` against the realized future slope using `QuantileLoss`.
@@ -350,7 +350,7 @@ Round-trip works because:
 - All constructor args are scalars or a small JSON-able dict.
 
 ### ONNX
-A standalone exporter is provided at [`src/train/time_series/adaptive_ema/export.py`](../../../../train/time_series/adaptive_ema/export.py). It mirrors `train/time_series/tirex/export.py` (CPU-only env preset, auto input-length detection, optional output-key verification round-trip):
+A standalone exporter is provided at [`src/train/time_series/adaptive_ema/export.py`](../../../../train/time_series/adaptive_ema/export.py). It mirrors the former `train/time_series/tirex/export.py` (deleted, plan 0cf2bb0d; CPU-only env preset, auto input-length detection, optional output-key verification round-trip):
 
 ```bash
 python -m train.time_series.adaptive_ema.export \

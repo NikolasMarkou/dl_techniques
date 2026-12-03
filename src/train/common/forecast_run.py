@@ -105,7 +105,7 @@ def seasonal_naive(context: np.ndarray, horizon: int, max_period: Optional[int] 
     """
     # DECISION plan-2026-11-13T105600-3a8319ef/D-015
     # This function MOVED here from src/train/time_series/timestral/train_timestral.py, body and signature
-    # unchanged; that file imports it. Do NOT copy it back or import the trainer script from here (a script
+    # unchanged; that file imported it and was deleted by plan 0cf2bb0d. Do NOT copy it back or import the trainer script from here (a script
     # that loads argparse and TensorFlow for one function, and a second definition that drifts): the bar of
     # the forecasting task and the legacy timestral held-out metrics must read one implementation.
     context = np.asarray(context, dtype=np.float64)

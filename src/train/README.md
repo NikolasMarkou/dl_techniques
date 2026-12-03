@@ -1303,7 +1303,7 @@ result = train_depth_estimation(out="auto", model="depth_anything/vit_s", data={
   share of the map's largest value: `keras` exactly, `saved_model` 1e-5, `tflite` 5e-5, `onnx` 3e-5. Measured on the CPU, the
   pretrained `vit_s` at 252 px (largest value 526.6) gave 2.90e-6, 1.25e-5 and 7.23e-6 for those three, a trained one 1.82e-6,
   6.54e-6 and 2.20e-6, and a 28 px test model 7.76e-7, 1.16e-6 and 8.62e-7.
-* **What differs from the legacy trainer** (`train.depth_anything.train_depth_anything`), each on purpose. (1) The recipe is the
+* **What differs from the legacy trainer** (`train.depth_anything.train_depth_anything`, deleted by plan 0cf2bb0d; its defaults are the frozen literals `FROZEN_DEPTH_LINES` of `tests/test_train/test_api/test_depth_task.py`), each on purpose. (1) The recipe is the
   setting the legacy gate measured, not the legacy dataclass's: `vit_s` at 252 px, batch 8, 30 epochs of 100 steps, one warmup epoch
   and a pretrained start, against `vit_l` at 518 px, batch 16, 100 epochs, 5 warmup epochs, a patience of 20 and a random start (that
   gate reached a held-out loss of 0.570, 0.593 and 0.588 on three seeds, Pearson 0.813, 0.810 and 0.802, against 1.045 for the layout,
@@ -1311,8 +1311,8 @@ result = train_depth_estimation(out="auto", model="depth_anything/vit_s", data={
   validation steps). (3) A bar, and exit 1 on a miss; the legacy trainer has none. (4) Every sample is a function of a key, so a run is
   reproducible and resumable; the legacy crops come from the global numpy generator and the legacy trainer has no resume. (5)
   `jit_compile` is false, passed explicitly; the legacy `compile` passes none, so on a GPU it runs under XLA. The loss and metrics
-  (`build_depth_loss`, `build_depth_metrics`) and the head table (`decoder_lr_multipliers`) are imported from the legacy trainer, and
-  the ImageNet standardization and the scene deal from `train.common.megadepth`, which both trainers use.
+  (`build_depth_loss`, `build_depth_metrics`) and the head table (`decoder_lr_multipliers`) live in `train.common.depth_run` (moved there from the legacy trainer by plan 0cf2bb0d, which imported them back until it was deleted), and
+  the ImageNet standardization and the scene deal come from `train.common.megadepth`, which the legacy trainer used too.
 * **Limits of the task.** One dataset (MegaDepth, read in place) and one family; no metric depth; one size per model (`predict`
   resizes, `export` refuses another size in `saved_model`, `tflite` and `onnx`, and a `keras` file is the trained model and ignores
   `input_shape`); `float32` only; the model analysis is data-free (weights and spectral only, since the stock
@@ -2265,7 +2265,7 @@ build_cache(**cache_request(DetectionData(dataset="coco"), 320, 42))
   its detection head only, so it returns one tensor of raw DFL box logits and class logits, `(batch, 2100, 144)` at 320 px (2,100 anchors at the strides 8, 16 and 32, and 4 x 16 + 80 columns); the adapter
   proves the anchors and the width against the built graph. No `model_args` key is offered: 7 keys are given by the task and 16 are refused by name with their reasons (the six legacy flags a user may carry over among them), and a census holds the
   two tables equal to the signatures of the two library callables in both directions. The recipe is AdamW at a peak learning rate of 0.002, weight decay 1e-4, a per-variable gradient clip of 1.0 (the legacy
-  trainer `train.yolo12.train_coco`'s clip, not a global-norm one), 3 warmup epochs, a cosine to 0.01 of the peak over the whole run (the warmup is inside it, so a run shorter than the warmup exists), batch 64, 60 epochs,
+  trainer `train.yolo12.train_coco`'s clip, deleted by plan 0cf2bb0d, not a global-norm one), 3 warmup epochs, a cosine to 0.01 of the peak over the whole run (the warmup is inside it, so a run shorter than the warmup exists), batch 64, 60 epochs,
   patience 70, no weight EMA, `jit_compile` off (the loss selects anchors by a boolean mask whose shapes depend on the data), `float32` only, and a stateless horizontal flip that mirrors the boxes with the image as the
   only augmentation: no mosaic, no letterbox, no multi-scale. Every rate, the batch, the optimizer and the schedule are the recipe's: a field that differs is refused by name, naming the recipe's value. The 9
   differences from the legacy trainer, each with its reason, are `DIFFERENCES` in `detection_models.py`.
@@ -2383,7 +2383,7 @@ build_cache(**cache_request(DetectionData(dataset="coco"), 320, 42))
   the reference recipe, and nothing here is a claim against its AP. The bar's margin and floor are measured on random-init models and a prior detector and say nothing about a model that has learned. The
   learning rate was chosen by a probe at 128 px on 10 classes. `n` and `s` are offered and `m`, `l` and `x` are not. A variant or an `epochs` that the null has no row for is refused, never carried over. One dataset, COCO 2017,
   is read, through a cache that a user builds once and that is never deleted by the code. A detection run seeds only a detection run, and a detection model is no source of another task. The
-  legacy trainers (`train/yolo12/train_coco.py`, `train/yolo12/train_multitask.py`) are unchanged, and their loss, decode and mAP callback are the ones this task calls.
+  legacy trainer `train.yolo12.train_coco` was deleted by plan 0cf2bb0d (`src/train/configs/object_detection/yolo12_coco.yaml` replaces it, the flag table is below); `train.yolo12.train_multitask` is unchanged, and the library loss and decode this task calls are the ones it calls. The overlay callback moved to `train/common/detection_run.py`.
 
 The block that ends this section, "Measured: the detection gate" (plan d5e5ea4c: its GPU gate has run), holds the numbers of the Phase 4m gate and the HEAD they were measured on.
 
@@ -2594,9 +2594,9 @@ so the config files are not package data.
 | `beit_tokenizer/vq_vae_rotation_imagenette` | `beit/train_tokenizer.py` (deleted, plan 0cf2bb0d) | none | the flag table below |
 | `pretrain/beit_mim_imagenette`, `et_mim_imagenette` | `beit/train_mim.py`, `energy_transformer/train_masked_completion.py` (deleted, plan 0cf2bb0d) | the masks and the loss | "Defaults that differ from the legacy trainers" of the pretrain task |
 | `dino/dino_v1_imagenette` | `dino/train_dino.py` (deleted, plan 0cf2bb0d) | `epochs`, patience, the head width, the crop size | "Family and recipe" of the dino task |
-| `depth_estimation/depth_anything_megadepth` | `depth_anything/train_depth_anything.py` | `epochs`, `batch_size`, lr, warmup, patience, image size, a pretrained start | "What differs from the legacy trainer" of the depth task |
-| `object_detection/yolo12_coco` | `yolo12/train_coco.py` | `epochs`, `batch_size`, lr, patience, image size | "Family and recipe" of the detection task |
-| `time_series_forecasting/nbeats`, `prism`, `xlstm`, `ets`, `tirex`, `timestral`, `mdn` | `time_series/<family>/train_<family>.py` | `epochs`, warmup; the batch (prism, mdn), the lookback and horizon (tirex, timestral, mdn), the activation and dropout (nbeats), no warmup (ets) | "Defaults that differ from the legacy trainers" of the forecasting task |
+| `depth_estimation/depth_anything_megadepth` | `depth_anything/train_depth_anything.py` (deleted, plan 0cf2bb0d) | `epochs`, `batch_size`, lr, warmup, patience, image size, a pretrained start | "What differs from the legacy trainer" of the depth task |
+| `object_detection/yolo12_coco` | `yolo12/train_coco.py` (deleted, plan 0cf2bb0d) | `epochs`, `batch_size`, lr, patience, image size | "Family and recipe" of the detection task |
+| `time_series_forecasting/nbeats`, `prism`, `xlstm`, `ets`, `tirex`, `timestral`, `mdn` | `time_series/<family>/train_<family>.py` and `export.py` (deleted, plan 0cf2bb0d; `python -m train export` replaces the exporters) | `epochs`, warmup; the batch (prism, mdn), the lookback and horizon (tirex, timestral, mdn), the activation and dropout (nbeats), no warmup (ets) | "Defaults that differ from the legacy trainers" of the forecasting task |
 
 What a config does not carry, each with its reason: ResNet deep supervision (the classification task's model has one logits output for
 `predict`, `export` and the record, and the legacy loss-weight schedule is not offered); CliffordNet step-based training (`--train-steps`;
@@ -2688,6 +2688,86 @@ Flags all six scripts had:
 | `--smoke` | `debug_args.smoke=true`, which is one epoch on at most 512 train samples and is another preset than the script's (tiny, 96 px, 2 epochs, 5 steps) |
 
 The refusals of `dino` are `REFUSED` and `SUPPLIED` in `src/train/api/dino_models.py`, each with its reason, and are what a `model_args` key the table does not offer prints.
+
+**The depth, forecasting and COCO scripts, flag by flag (plan 0cf2bb0d).** The scripts `depth_anything/train_depth_anything.py`,
+`time_series/{nbeats,prism,xlstm,ets,tirex,mdn}/train_<family>.py`, `time_series/timestral/train_timestral.py` and `yolo12/train_coco.py` are deleted,
+and with them the six exporters `time_series/{nbeats,prism,xlstm,ets,tirex,mdn}/export.py` (`python -m train export run=<a run's out> format=<keras|saved_model|tflite|onnx>`
+writes the same four formats for every family and refuses the cells that do not work, by name and with the measured reason: `tflite` of `timestral`, `onnx` of
+`timestral`, `xlstm` and `ets`). The pieces other code used (the depth loss, metrics and head table in `train.common.depth_run`, the detection overlay in
+`train.common.detection_run`, `seasonal_naive` in `train.common.forecast_run`) already lived in `train.common`. `src/train/depth_anything/README.md` is the depth config guide.
+The `--flag` column is the script's flag as of BASE `ba16da8fb`. Frozen copies of the scripts' defaults, each with the source line and the file's sha256, are literals
+of `tests/test_train/test_api/test_depth_task.py` (`FROZEN_DEPTH_LINES`), `test_forecast_families.py` (`FROZEN_FORECAST_LINES`, `FROZEN_FORECAST_CLI`) and
+`test_detection_families.py` (`FROZEN_COCO_LINES`). Retained and untouched: `time_series/adaptive_ema/`, `time_series/deepar/` (with their `export.py`) and `yolo12/train_multitask.py`.
+
+`depth_anything/train_depth_anything.py` (task `depth_estimation`, `src/train/configs/depth_estimation/depth_anything_megadepth.yaml`):
+
+| Flag | Now |
+|---|---|
+| `--megadepth-root`, `--train-split`, `--max-train-files`, `--min-valid-ratio` | `data.root`, `data.train_split`, `data.max_train_files`, `data.min_valid_ratio` |
+| `--max-val-files`, `--validation-steps` | `data.n_select` and `data.n_test` (fixed crops of the validation scenes, rounded down to whole batches; the legacy 1,000 files and 200 steps are not a key) |
+| `--encoder-type` | `model=depth_anything/vit_s`, `vit_b` or `vit_l` (`model_args.encoder_type` is refused: the variant is it) |
+| `--epochs`, `--batch-size`, `--seed` | `epochs`, `batch_size`, `seed` |
+| `--patch-size` | `transform_args.image_size` (a multiple of 14; the recipe's 252, the script's 518) |
+| `--learning-rate`, `--weight-decay`, `--warmup-epochs`, `--lr-schedule`, `--gradient-clipping` | `optim_args.lr`, `optim_args.weight_decay`, `optim_args.warmup_epochs`, `optim_args.schedule`, `optim_args.global_clipnorm` (the decoder takes 10x the lr from a pretrained start, through the task) |
+| `--early-stopping-patience`, `--steps-per-epoch` | `checkpoint_args.early_stopping_patience`, `data.steps_per_epoch` |
+| `--pretrained-encoder` | `model_args.pretrained` (true by default: the official DINOv2 weights; false is a random start) |
+| `--init-from` | `init=<a depth run's out>` (the decoder is not copied: the head is the family's own) |
+| `--pretrained-encoder-weights` | not carried: `init` reads a run directory, not a standalone encoder file |
+| `--encoder-kind`, `--use-feature-alignment` | refused by name (`FORCED` in `src/train/api/depth_models.py`: the real DINOv2 encoder and no alignment term) |
+| `--enable-semi-supervised`, `--cutmix-prob`, `--color-jitter-strength`, `--unlabeled-image-glob`, `--ema-schedule`, `--ema-decay-start`, `--ema-decay-end`, `--ema-warmup-steps` | not carried: the semi-supervised branch is refused by name (`REFUSED`), the task trains the labeled step only |
+| `--monitor-every` | not a key: the figures run at `MONITOR_EVERY_N_EPOCHS` of `train.common.depth_run`; `analysis_args.figures` turns them off |
+| `--output-dir`, `--experiment-name` | `out` |
+| `--gpu` | `devices` |
+
+`yolo12/train_coco.py` (task `object_detection`, `src/train/configs/object_detection/yolo12_coco.yaml`):
+
+| Flag | Now |
+|---|---|
+| `--scale` | `model=yolo12/n` or `yolo12/s`; `m`, `l` and `x` are not offered |
+| `--img-size` | `transform_args.image_size` (a multiple of 32; the recipe's 320, the script's 640; a cache is built for one size) |
+| `--detection-classes`, `--segmentation-classes` | not keys: 80 COCO classes, and the model has its detection head only |
+| `--epochs`, `--seed` | `epochs`, `seed` |
+| `--batch-size`, `--learning-rate`, `--weight-decay`, `--optimizer` | the recipe fixes them (64, 0.002, 1e-4, adamw) and refuses another value naming the recipe's: `batch_size`, `optim_args.lr`, `optim_args.weight_decay`, `optim_args.optimizer` |
+| `--patience` | `checkpoint_args.early_stopping_patience` (the recipe's 70, the script's 10) |
+| `--cache-dir`, `--limit-train-samples` | `data.cache_dir`, `data.max_train_images` (a count needs a cache built for it) |
+| `--max-boxes`, `--shuffle-buffer`, `--run-eagerly`, `--weights-name`, `--confidence-threshold` | not offered: the cache and the input pipeline fix them, `jit_compile` is off, and the run writes `best_model.keras` and `final_model.keras` |
+| `--no-visualizations`, `--visualization-freq`, `--viz-samples` | `analysis_args.figures` (on or off; the cadence is the task's) |
+| `--save-dir` | `out` |
+| `--gpu` | `devices` |
+
+The seven forecasting scripts (task `time_series_forecasting`, `src/train/configs/time_series_forecasting/<family>.yaml`, `model=<family>/<variant>`). Flags all seven had:
+
+| Flag | Now |
+|---|---|
+| `--experiment_name`, `--result_dir` | `out` |
+| `--seed` | `seed` |
+| `--n_samples` | `data.series_length` (points per synthetic series; the legacy 10,000, mdn 5,000) |
+| `--epochs`, `--batch_size` | `epochs`, `batch_size` (each config states the script's value where the recipe differs) |
+| `--steps_per_epoch` | `data.steps_per_epoch` |
+| `--learning_rate`, `--optimizer`, `--gradient_clip_norm` | `optim_args.lr`, `optim_args.optimizer`, `optim_args.global_clipnorm` (the legacy 1,000-step warmup is `optim_args.warmup_epochs`, one epoch here) |
+| `--no-warmup`, `--warmup_steps`, `--warmup_start_lr` | `optim_args.warmup_epochs` (0 for none, as `--no-warmup` gave; the warmup is in epochs and the scripts' was in steps, item (5) of "Defaults that differ from the legacy trainers" of the forecasting task), `optim_args.warmup_start_lr` |
+| `--max_patterns_per_category` | `data.patterns` (a list of generator pattern names; the per-category cap is not a key) |
+| `--visualize_every_n_epochs`, `--plot_top_k_patterns`, `--no-deep-analysis`, `--analysis_frequency`, `--analysis_start_epoch` | `analysis_args.figures`, `analysis_args.model_analysis`, `analysis_args.epoch_analysis_every` (the pattern ranking and the top-k plot are not keys) |
+| `--gpu` | `devices` |
+
+Flags of some of the seven:
+
+| Flag (script) | Now |
+|---|---|
+| `--backcast_length`, `--forecast_length` (nbeats); `--input_length`, `--prediction_length` (the others) | `data.lookback`, `data.horizon` (the configs carry each script's values; mdn forecasts one step) |
+| `--variant` (ets, tirex, timestral), `--preset` (prism) | `model=ets/ANN`, `AAN`, `AAA`; `model=tirex/tiny`, `small`, `medium`, `large`; `model=timestral/5M`, `28M`, `123M`, `209M`; `model=prism/tiny`, `small`, `base`, `large` |
+| `--stack_types`, `--hidden_layer_units`, `--dropout_rate`, `--hidden_dim`, `--num_layers`, `--tree_depth`, `--num_wavelet_levels`, `--embed_dim`, `--mlstm_ratio`, `--mlstm_num_heads`, `--seasonal_period`, `--alpha_init`, `--beta_init`, `--gamma_init`, `--patch_size`, `--num_mixtures` | `model_args.<the same name>` (the allowed names of each family are `ALLOWED` in `src/train/api/forecast_models.py`) |
+| `--use_quantile_head` (prism, xlstm), `--no_monotonicity` (prism) | `model_args.quantile_levels` (a list gives the quantile head; `use_quantile_head` is refused, the levels decide) and `model_args.enforce_monotonicity` |
+| `--model_type` (tirex), `--task_embedding_dim`, `--no-attention` (mdn) | not carried: the task trains the `core` TiRex and the single-task MDN (the multi-task embedding has no series bank) |
+| `--no-symmetric-averaging`, `--no-clip-nonnegative` (timestral) | not carried: the decode row of `timestral` is held to the released settings (D-009 of plan 2026-11-13T105600-3a8319ef) |
+| `--no-normalize` (nbeats, prism, ets) | not a key: every window is standardized by its context in the data layer (item (2) of "Defaults that differ from the legacy trainers" of the forecasting task) |
+| `--multistep_loss`, `--multistep_h` (nbeats, prism, xlstm, ets) | `loss_args.name` offers `mae`, `mse` and `mase` only; the multistep family (`mseh`, `tmse`, `gtmse`, `msce`) is not offered |
+| `--reconstruction_loss_weight` (nbeats) | not carried: the term pushes the backcasts toward zero (item (1) of the same list) |
+| `--track_per_horizon` (ets) | not carried: the metrics of the task are `mae` and `mse` over the horizon |
+| `--no-onnx`, `--onnx_opset_version` (prism, xlstm, ets, tirex) | `python -m train export run=<out> format=onnx` (the opset is the exporter's) |
+| `--gpu` and the `export.py` flags (`--model_path`, `--opset_version`, `--verify`, `--output_key`) | `devices`; `export` takes `run`, `format` and verifies every file against the run's own forecast |
+
+The tests of the deleted scripts (`tests/test_train/test_timestral/`, and five files of `tests/test_train/test_depth_anything/` that held the script's init-from, learning-rate and command wiring) are replaced by the task tests of `tests/test_train/test_api/` (`test_depth_task.py`, `test_forecast_families.py`, `test_detection_families.py`); the files of `tests/test_train/test_depth_anything/` that test the shared code (`train.common.megadepth`, `train.common.depth_run`) stay.
 
 The deleted per-trainer tests (`tests/test_train/test_beit/`, `test_energy_transformer/`, `test_dino/`, and the self-supervised half of the selection-slice guard) held the scripts' CLI wiring, warm start and training loops; their successors are the task tests of `tests/test_train/test_api/` (the families, the task wiring, `init`, the resume tests). The two pieces that moved with their code live on as `tests/test_train/test_common_load_frozen_tokenizer.py` and `tests/test_train/test_common_energy_trace_header.py`.
 

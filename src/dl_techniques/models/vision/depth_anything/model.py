@@ -36,7 +36,7 @@ initialization, as in the paper. `from_pretrained_encoder` loads a saved
 of the student (named `frozen_<student name>`) and only becomes an EMA average once the caller attaches
 `TeacherEMACallback` (`teacher_ema.py`); nothing in this module advances it
 on its own. `compile()` with no `loss=` defaults to `AffineInvariantLoss`,
-matching the relative-depth objective; `src/train/depth_anything/` passes
+matching the relative-depth objective; the `depth_estimation` task (`src/train/common/depth_run.py`) passes
 `AffineInvariantLoss(masked=True)`, the same objective over the valid pixels
 of sparse ground truth. `use_feature_alignment` defaults to
 `True` and `enable_semi_supervised` to `False`, so a default-configured
@@ -1253,7 +1253,7 @@ def create_depth_anything(
     color jitter scales brightness and contrast and clips its result back into
     `input_value_range`. The default `(0.0, 1.0)` says the caller feeds images
     in `[0, 1]`. Pass `input_value_range=None` for standardized (mean-zero) or
-    `[-1, +1]` images; the trainer in `src/train/depth_anything/` does this,
+    `[-1, +1]` images; the `depth_estimation` task (`src/train/common/depth_run.py`) does this,
     since `src/train/common/megadepth.py` emits RGB in `[-1, +1]` and clipping
     those to `[0, 1]` would flatten every negative pixel to zero on the
     training path only, while evaluation saw the untouched image.

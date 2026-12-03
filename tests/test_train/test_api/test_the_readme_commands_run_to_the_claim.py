@@ -73,6 +73,7 @@ DOCUMENTS = [ROOT / "README.md", ROOT / "AGENTS.md", ROOT / "src" / "train" / "R
 # claim like every other documented command. Do NOT leave a rewritten README out "because src/train/README.md cites the same config": a command that only the per-model
 # README prints is unrun, and the set test (every config cited, every cited config existing) holds either way.
 DOCUMENTS += [ROOT / "src" / "train" / name / "README.md" for name in ("convunext", "accunet", "convnext", "cliffordnet")]  # the last two: plan 0cf2bb0d step 9
+DOCUMENTS += [ROOT / "src" / "train" / "depth_anything" / "README.md"]  # plan 0cf2bb0d step 11: the one per-model README of the depth, forecasting and detection batch
 #: The commands of the segmentation trainers plan 0cf2bb0d deleted: no document prints one.
 DELETED_SEGMENTATION_COMMANDS = ("python -m train.convunext.train_convunext_segmentation", "python -m train.accunet.train_accunet")  # plan 0cf2bb0d
 # DECISION plan-2026-12-02T123554-0cf2bb0d/D-038
@@ -93,6 +94,21 @@ DELETED_SELF_SUPERVISED_COMMANDS = (
     "python -m train.beit.train_classification", "python -m train.beit.train_mim", "python -m train.beit.train_tokenizer",  # plan 0cf2bb0d
     "python -m train.energy_transformer.train_classification", "python -m train.energy_transformer.train_masked_completion",  # plan 0cf2bb0d
     "python -m train.dino.train_dino",  # plan 0cf2bb0d
+)  # plan 0cf2bb0d
+# DECISION plan-2026-12-02T123554-0cf2bb0d/D-050
+# The depth, forecasting and detection batch (plan 0cf2bb0d step 11) adds its commands to a FOURTH tuple and its own test, matched at a word boundary like D-038's and D-041's.
+# The RETAINED ``python -m train.time_series.adaptive_ema.export``, ``python -m train.time_series.deepar.export``, ``train_adaptive_ema``, ``train_deepar`` and
+# ``python -m train.yolo12.train_multitask`` are not matches of any entry (each entry names its own family), and the older whole-prefix assert on ``python -m train.yolo12``
+# in the detection vacuity test stays. Do NOT fold this tuple into the three above and do NOT match by plain substring.
+#: The commands of the depth, forecasting and detection scripts plan 0cf2bb0d step 11 deleted (the trainers, and the six ``export.py`` that ``python -m train export`` replaces): no document prints one.
+DELETED_DEPTH_FORECAST_DETECTION_COMMANDS = (
+    "python -m train.depth_anything.train_depth_anything", "python -m train.yolo12.train_coco",  # plan 0cf2bb0d
+    "python -m train.time_series.nbeats.train_nbeats", "python -m train.time_series.prism.train_prism",  # plan 0cf2bb0d
+    "python -m train.time_series.xlstm.train_xlstm", "python -m train.time_series.ets.train_ets",  # plan 0cf2bb0d
+    "python -m train.time_series.tirex.train_tirex", "python -m train.time_series.timestral.train_timestral",  # plan 0cf2bb0d
+    "python -m train.time_series.mdn.train_mdn",  # plan 0cf2bb0d
+    "python -m train.time_series.nbeats.export", "python -m train.time_series.prism.export", "python -m train.time_series.xlstm.export",  # plan 0cf2bb0d
+    "python -m train.time_series.ets.export", "python -m train.time_series.tirex.export", "python -m train.time_series.mdn.export",  # plan 0cf2bb0d
 )  # plan 0cf2bb0d
 FORECASTING, LANGUAGE, CLASSIFICATION = "time_series_forecasting", "language_model_pretraining", "text_classification"
 TOKENIZER, PRETRAIN = "beit_tokenizer", "pretrain"
@@ -630,6 +646,20 @@ def test_no_document_prints_a_command_of_a_deleted_self_supervised_or_energy_tra
     assert re.search(re.escape(DELETED_SELF_SUPERVISED_COMMANDS[3]) + r"(?![\w])", "python -m train.graph_energy_transformer.train_classification") is None, (
         "the retained graph trainer's command is not a match of the deleted Energy Transformer one")
     assert re.search(re.escape(DELETED_SELF_SUPERVISED_COMMANDS[0]) + r"(?![\w])", "x python -m train.beit.train_classification --help"), "the match fires on a printed command"
+
+
+def test_no_document_prints_a_command_of_a_deleted_depth_forecasting_or_detection_trainer():
+    """The depth, seven forecasting and COCO detection scripts were replaced by configs, and their six exporters by `python -m train export` (plan 0cf2bb0d step 11): the commands
+    that train them are `python -m train depth_estimation`, `time_series_forecasting` and `object_detection` with `config=...`. A word-boundary match; the retained adaptive_ema and
+    deepar exporters and the retained multitask YOLO trainer are not matches of any entry."""
+    printed = [(source_name(document), command) for document in DOCUMENTS if document.is_file()
+               for command in DELETED_DEPTH_FORECAST_DETECTION_COMMANDS if re.search(re.escape(command) + r"(?![\w])", document.read_text())]
+    assert printed == [], f"a document prints a command line of a deleted depth, forecasting or detection script: {printed}"
+    for kept in ("python -m train.time_series.adaptive_ema.export", "python -m train.time_series.deepar.export", "python -m train.yolo12.train_multitask"):
+        assert not [c for c in DELETED_DEPTH_FORECAST_DETECTION_COMMANDS if re.search(re.escape(c) + r"(?![\w])", kept)], f"the retained command {kept} is a match"
+    assert re.search(re.escape(DELETED_DEPTH_FORECAST_DETECTION_COMMANDS[2]) + r"(?![\w])", "x python -m train.time_series.nbeats.train_nbeats --help"), "the match fires on a printed command"
+    assert {document.parent.name for document in DOCUMENTS if document.name == "README.md" and document.is_file()} >= {"depth_anything"}, (
+        "the rewritten README of the depth batch is a document of this test")
 
 
 def test_the_config_tree_holds_only_configs_in_the_directory_of_a_registered_task(world):

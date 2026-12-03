@@ -542,8 +542,8 @@ The trainer patterns of this iteration are in [`src/train/GUIDE.md`](../../train
   *Rule:* a training claim beats a trivial baseline measured in the same run (majority class,
   constant prediction, seasonal naive). *Detected:* scoring the baseline beside the model.
   *Guard:* `tests/test_models/test_accunet/test_the_logits_head_memorises_a_batch.py`,
-  `test_the_held_out_metrics_compare_the_forecaster_with_both_baselines` in
-  `tests/test_train/test_timestral/test_train_timestral.py`. *Example:* D-132, D-156, D-170,
+  `test_a_naive_last_model_never_meets_the_bar` in
+  `tests/test_train/test_api/test_forecast_task.py` (it replaced the guard of the deleted TimeStral trainer, plan 0cf2bb0d). *Example:* D-132, D-156, D-170,
   D-246.
 - **A mask literal that is `-inf` in float16.** Timestral filled masked scores with `-1e30`; in
   float16 that is `-inf`, and a fully masked row gives NaN. *Rule:* masked scores take

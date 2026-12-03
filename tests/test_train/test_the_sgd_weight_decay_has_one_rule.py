@@ -229,16 +229,6 @@ def _run_siamfc_family(name, data_factory):
     return run
 
 
-def _run_yolo12_coco(monkeypatch, out):
-    """``--save-dir`` is the root under which ``main`` makes ``yolov12_<scale>_coco_pretrain_<timestamp>``."""
-    module = _trainer(monkeypatch, "train.yolo12.train_coco")
-    for name in ("COCODatasetBuilder", "create_coco_model_and_loss"):
-        monkeypatch.setattr(module, name, _reached(name))
-    monkeypatch.setattr(module, "check_dependencies", lambda: True)
-    monkeypatch.setattr(sys, "argv", ["train_coco", "--optimizer", "sgd", "--weight-decay", "5e-4", "--save-dir", str(out)])
-    module.main()
-
-
 def _run_yolo12_multitask(monkeypatch, out):
     """``train_model`` makes ``<--output-dir>/yolov12_multitask_...``; ``main`` would turn the ValueError into
     ``sys.exit(1)``, so its training function is called."""
@@ -279,7 +269,7 @@ _SGD_TYPE_OUTPUT_ROOT = ("--optimizer-type", "sgd", "--weight-decay", "5e-4", "-
 
 
 #: (The five BEiT and Energy Transformer trainers and ``train.dino.train_dino`` that were rows here are deleted by plan 0cf2bb0d, D-040: the api's
-#: ``train.api.optim`` refuses the same request before the claim, ``test_optim_mapping.py``.)
+#: ``train.api.optim`` refuses the same request before the claim, ``test_optim_mapping.py``. Likewise ``train.yolo12.train_coco``, deleted by plan 0cf2bb0d step 11 (D-049): the detection task refuses the same request, ``test_detection_families.py::test_an_sgd_weight_decay_is_refused_by_the_resolver_too_because_no_regularizer_is_built``.)
 #: Every trainer behind the shared ``train.common.optimizer.build_optimizer``, and dit (its own ``build_dit_optimizer``):
 #: both builders refuse, but only after the run directory or the data exist, so each trainer refuses first (step 13.9.2).
 #: mean_shift is the one other caller of the shared builder and is not here: its ``Recipe.for_epochs`` is the only recipe
@@ -305,7 +295,6 @@ _SHARED_BUILDER_TRAINERS = [
     pytest.param(_run_siamfc_family("train.dasiamrpn.train_dasiamrpn", "create_pair_dataset"), id="dasiamrpn"),
     pytest.param(_run_siamfc_family("train.deepsort.train_deepsort", "load_split_arrays"), id="deepsort"),
     pytest.param(_run_siamfc_family("train.mambalct.train_mambalct", "create_clip_dataset"), id="mambalct"),
-    pytest.param(_run_yolo12_coco, id="yolo12_train_coco"),
     pytest.param(_run_yolo12_multitask, id="yolo12_train_multitask"),
     pytest.param(_run_som_cifar, id="som_nd_soft_train_cifar"),
 ])

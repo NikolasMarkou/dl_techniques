@@ -40,7 +40,7 @@ def test_darkir_main_propagates_a_training_error(monkeypatch):
 # Measured at ffa4c2870: ``bit_diffusion``, ``sam``, ``sam2``, ``sam3`` and
 # ``dit`` caught every ``Exception`` from the final ``model.save`` and logged
 # it; ``bit_diffusion`` and ``sam3`` did the same for their history JSON;
-# ``depth_anything`` and ``omnipoint`` logged a failed save (and Depth
+# ``depth_anything`` (its trainer and its two cases here were deleted in plan 0cf2bb0d, D-049) and ``omnipoint`` logged a failed save (and Depth
 # Anything a failed summary) as a warning. Each run then exited 0 with the
 # artefact missing. Each case below runs the trainer's REAL ``train_*`` body
 # with data, model and fit stubbed, so the only real code is the trainer's own
@@ -166,24 +166,6 @@ def _dit(monkeypatch, tmp_path, model):
     return module, lambda: module.train_dit(config)
 
 
-def _depth_anything(monkeypatch, tmp_path, model):
-    from train.depth_anything import train_depth_anything as module
-
-    paths = [str(tmp_path / f"p{i}") for i in range(20)]
-    run_dir = tmp_path / "run"
-    run_dir.mkdir()
-    monkeypatch.setattr(module, "split_megadepth_pairs",
-                        lambda *a, **k: (paths[:18], paths[:18], paths[18:], paths[18:]))
-    monkeypatch.setattr(module, "MegaDepthDataset", lambda *a, **k: _Sized())
-    monkeypatch.setattr(module, "create_model", lambda config: model)
-    monkeypatch.setattr(module, "create_callbacks",
-                        lambda *a, **k: ([], str(run_dir)))
-    config = module.DepthAnythingTrainingConfig(
-        output_dir=str(tmp_path), experiment_name="run", epochs=2,
-    )
-    return module, lambda: module.train_depth_anything(config)
-
-
 def _omnipoint(monkeypatch, tmp_path, model):
     from train.omnipoint import train_omnipoint as module
 
@@ -206,7 +188,6 @@ _TRAINERS = {
     "sam2": _sam2,
     "sam3": _sam3,
     "dit": _dit,
-    "depth_anything": _depth_anything,
     "omnipoint": _omnipoint,
 }
 
@@ -232,7 +213,6 @@ def test_a_run_whose_writes_succeed_returns_and_saves(
 @pytest.mark.parametrize("trainer, artefact", [
     ("bit_diffusion", "training_history.json"),
     ("sam3", "training_history.json"),
-    ("depth_anything", "training_summary.txt"),
 ])
 def test_a_run_whose_history_or_summary_write_fails_raises(
         monkeypatch, tmp_path, trainer, artefact):
@@ -743,8 +723,8 @@ def test_the_main_handler_census_tells_a_swallow_from_a_failure():
     assert dict(_classify_main_handlers(exiting, _PLANTED_EXEMPTION))[excepts[1]] == "exits"
 
 
-# Process exit codes for 3 of the 9: the failing step is stubbed in a child
-# interpreter, which runs the trainer the way a shell does. Each writes only
+# Process exit codes for 2 of the 9 (the third, ``nbeats``, was deleted with its trainer in plan 0cf2bb0d, D-049, and its child test with it):
+# the failing step is stubbed in a child interpreter, which runs the trainer the way a shell does. Each writes only
 # under ``tmp_path``.
 
 def _run_child(script, tmp_path):
@@ -752,31 +732,6 @@ def _run_child(script, tmp_path):
     return subprocess.run([sys.executable, "-c", script], env=env,
                           cwd=str(tmp_path), capture_output=True, text=True,
                           timeout=600)
-
-
-_NBEATS_CHILD = '''
-import sys
-import train.time_series.nbeats.train_nbeats as m
-
-class Trainer:
-    def __init__(self, config, generator_config):
-        if {fail!r}:
-            raise RuntimeError("the run crashed (test)")
-
-    def run_experiment(self):
-        return {{"results_dir": "unused"}}
-
-m.NBeatsTrainer = Trainer
-sys.argv = ["train_nbeats"]
-m.main()
-'''
-
-
-@pytest.mark.parametrize("fail, expected", [(True, 1), (False, 0)])
-def test_a_failed_nbeats_process_exits_non_zero(tmp_path, fail, expected):
-    """N-BEATS ends in ``os._exit`` (its D-008 teardown); the code is the run's."""
-    done = _run_child(_NBEATS_CHILD.format(fail=fail), tmp_path)
-    assert done.returncode == expected, done.stderr[-3000:]
 
 
 _MONKS_CHILD = '''

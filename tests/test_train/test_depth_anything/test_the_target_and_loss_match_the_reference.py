@@ -1,4 +1,4 @@
-"""The Depth Anything trainer's target and loss are the reference's, and the head can reach the target.
+"""The Depth Anything run's target and loss are the reference's, and the head can reach the target.
 
 Guard for plan-2026-10-14T062616-81938e81 step 13.5 (D-108). Measured at
 ffa4c2870: ``train.common.megadepth`` scaled each depth map to ``[-1, 1]``
@@ -12,10 +12,10 @@ trains relative depth on disparity ``1 / t`` normalized to ``[0, 1]`` per map,
 with the affine-invariant mean absolute error: each map is shifted by its
 median and divided by its mean absolute deviation before the L1.
 
-Everything here runs the trainer's real code: the target from
+Everything here runs the real code: the target from
 ``load_and_process_pair`` on a real HDF5/PNG pair written to ``tmp_path``, and
-the loss the trainer's ``train_depth_anything`` hands to ``model.compile`` (data
-and model stubbed).
+the loss a depth run hands to ``model.compile`` (``train.common.depth_run.loss_and_metrics``;
+the legacy trainer that used to be driven here with data and model stubbed was deleted in plan 0cf2bb0d).
 """
 
 import h5py
@@ -85,50 +85,13 @@ def test_the_target_range_is_inside_the_heads_output_range(tmp_path):
     assert np.any(out > 0.0)
 
 
-class _OneBatch:
-    def __len__(self):
-        return 1
-
-
-class _CompileCapture:
-    """Model stand-in that records what the trainer compiles, then stops the run."""
-
-    class Stop(Exception):
-        pass
-
-    def __init__(self):
-        self.compiled = None
-
-    def summary(self, *args, **kwargs):
-        return None
-
-    def compile(self, **kwargs):
-        self.compiled = kwargs
-        raise self.Stop()
-
-
 @pytest.fixture(scope="module")
-def trainer_loss(tmp_path_factory):
-    """The loss ``train_depth_anything`` passes to ``model.compile``."""
-    from train.depth_anything import train_depth_anything as module
+def compiled_loss():
+    """The loss a depth run passes to ``model.compile``: the first of ``train.common.depth_run.loss_and_metrics()``, which the
+    ``depth_estimation`` task calls (the deleted ``train_depth_anything``, plan 0cf2bb0d, called ``build_depth_loss`` the same way)."""
+    from train.common.depth_run import loss_and_metrics
 
-    tmp_path = tmp_path_factory.mktemp("da")
-    paths = [str(tmp_path / f"p{i}") for i in range(20)]
-    model = _CompileCapture()
-    mp = pytest.MonkeyPatch()
-    try:
-        mp.setattr(module, "split_megadepth_pairs",
-                   lambda *a, **k: (paths[:18], paths[:18], paths[18:], paths[18:]))
-        mp.setattr(module, "MegaDepthDataset", lambda *a, **k: _OneBatch())
-        mp.setattr(module, "create_model", lambda config: model)
-        config = module.DepthAnythingTrainingConfig(
-            output_dir=str(tmp_path), experiment_name="run", epochs=1,
-            steps_per_epoch=1)
-        with pytest.raises(_CompileCapture.Stop):
-            module.train_depth_anything(config)
-    finally:
-        mp.undo()
-    return model.compiled["loss"]
+    return loss_and_metrics()[0]
 
 
 def _batch():
@@ -157,25 +120,25 @@ def _reference(y_true, y_pred):
     return float(np.mean(losses))
 
 
-def test_the_loss_is_the_reference_affine_invariant_mae(trainer_loss):
+def test_the_loss_is_the_reference_affine_invariant_mae(compiled_loss):
     y_true, y_pred = _batch()
     expected = _reference(y_true, y_pred)
-    got = float(trainer_loss(y_true, y_pred))
+    got = float(compiled_loss(y_true, y_pred))
     np.testing.assert_allclose(got, expected, rtol=1e-5)
 
 
 @pytest.mark.parametrize("scale, shift", [(0.25, 0.0), (3.0, 0.0), (1.0, 5.0), (7.0, -2.5)])
-def test_the_loss_ignores_the_predictions_scale_and_shift(trainer_loss, scale, shift):
+def test_the_loss_ignores_the_predictions_scale_and_shift(compiled_loss, scale, shift):
     y_true, y_pred = _batch()
-    base = float(trainer_loss(y_true, y_pred))
-    moved = float(trainer_loss(y_true, (scale * y_pred + shift).astype("float32")))
+    base = float(compiled_loss(y_true, y_pred))
+    moved = float(compiled_loss(y_true, (scale * y_pred + shift).astype("float32")))
     np.testing.assert_allclose(moved, base, rtol=1e-5)
 
 
-def test_an_affine_copy_of_the_target_has_zero_loss(trainer_loss):
+def test_an_affine_copy_of_the_target_has_zero_loss(compiled_loss):
     y_true, _ = _batch()
     prediction = (4.0 * y_true[..., :1] + 0.5).astype("float32")
-    assert float(trainer_loss(y_true, prediction)) < 1e-5
+    assert float(compiled_loss(y_true, prediction)) < 1e-5
 
 
 def test_the_validation_crops_are_the_same_every_epoch(tmp_path):

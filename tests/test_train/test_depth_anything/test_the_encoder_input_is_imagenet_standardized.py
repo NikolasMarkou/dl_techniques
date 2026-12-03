@@ -5,8 +5,8 @@ official DINOv2 (and Depth Anything) were trained on RGB in ``[0, 1]``
 standardized by the ImageNet mean and std (the reference transform's
 ``NormalizeImage``); ``train.common.megadepth`` emits ``[-1, +1]``. The
 datasets standardize when asked (``imagenet_standardize=True``), the trainer
-asks for it on every dataset it builds (its own test,
-``test_the_decoder_trains_10x_faster_from_a_pretrained_start.py``), and the
+asks for it on every dataset it builds (the legacy trainer's own test of it,
+``test_the_decoder_trains_10x_faster_from_a_pretrained_start.py``, was deleted with the trainer by plan 0cf2bb0d), and the
 depth monitor shows the un-standardized image while predicting on the
 standardized one.
 """
