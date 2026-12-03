@@ -305,20 +305,12 @@ def _write_fixture(tmp_path: Path, source: str) -> Tuple[tuple, Path]:
 # Arm (e): the non-swallowing import walk.
 # --------------------------------------------------------------------------- #
 
-#: Frozen inventory measured at ``755f06a38`` (2026-09-01) by importing all 795
-#: ``dl_techniques`` modules with NO exception handling. One root cause:
-#: ``utils/alignment/metrics.py`` annotates with ``keras.ops.Tensor``, which does not
-#: exist in Keras 3. Pre-existing and unrelated to registration; frozen rather than
-#: fixed here so that a NEWCOMER -- the shape an ``AliasCollisionError`` from a bad flip
-#: takes -- is convicted by name.
-_MODULES_THAT_RAISE_ON_IMPORT = frozenset(
-    {
-        "dl_techniques.utils.alignment",
-        "dl_techniques.utils.alignment.alignment",
-        "dl_techniques.utils.alignment.metrics",
-        "dl_techniques.utils.alignment.utils",
-    }
-)
+#: Inventory of modules that raise on import, measured with NO exception handling.
+#: It was four ``utils/alignment`` modules (frozen at ``755f06a38``, 2026-09-01: they
+#: annotated with ``keras.ops.Tensor``, which does not exist in Keras 3) until that was
+#: fixed; it is empty now, so ANY module that fails to import is a newcomer -- the shape
+#: an ``AliasCollisionError`` from a bad flip takes -- and is convicted by name.
+_MODULES_THAT_RAISE_ON_IMPORT: frozenset = frozenset()
 
 #: Module count at the same commit. Anti-vacuity for the walk itself.
 _MODULE_COUNT_FLOOR = int(0.8 * 795)

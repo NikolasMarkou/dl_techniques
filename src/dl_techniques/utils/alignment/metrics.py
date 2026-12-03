@@ -13,10 +13,12 @@ References:
 """
 
 import keras
-import tensorflow as tf
 import numpy as np
-from typing import Union, Optional
+from typing import Any, Union, Optional
 from sklearn.cross_decomposition import CCA
+
+#: Backend-agnostic tensor annotation (Keras 3 exposes no public tensor type).
+Tensor = Any
 
 
 class AlignmentMetrics:
@@ -68,8 +70,8 @@ class AlignmentMetrics:
 
     @staticmethod
     def cycle_knn(
-        feats_a: Union[tf.Tensor, keras.ops.Tensor],
-        feats_b: Union[tf.Tensor, keras.ops.Tensor],
+        feats_a: Tensor,
+        feats_b: Tensor,
         topk: int
     ) -> float:
         """
@@ -106,8 +108,8 @@ class AlignmentMetrics:
 
     @staticmethod
     def mutual_knn(
-        feats_a: Union[tf.Tensor, keras.ops.Tensor],
-        feats_b: Union[tf.Tensor, keras.ops.Tensor],
+        feats_a: Tensor,
+        feats_b: Tensor,
         topk: int
     ) -> float:
         """
@@ -163,8 +165,8 @@ class AlignmentMetrics:
 
     @staticmethod
     def lcs_knn(
-        feats_a: Union[tf.Tensor, keras.ops.Tensor],
-        feats_b: Union[tf.Tensor, keras.ops.Tensor],
+        feats_a: Tensor,
+        feats_b: Tensor,
         topk: int
     ) -> float:
         """
@@ -192,8 +194,8 @@ class AlignmentMetrics:
 
     @staticmethod
     def cka(
-        feats_a: Union[tf.Tensor, keras.ops.Tensor],
-        feats_b: Union[tf.Tensor, keras.ops.Tensor],
+        feats_a: Tensor,
+        feats_b: Tensor,
         kernel_metric: str = 'ip',
         rbf_sigma: float = 1.0,
         unbiased: bool = False
@@ -234,7 +236,8 @@ class AlignmentMetrics:
         hsic_kl = hsic_fn(k_mat, l_mat)
         
         # Compute CKA
-        denominator = keras.ops.sqrt(hsic_kk * hsic_ll) + 1e-6
+        # unbiased HSIC can be negative at finite N: never sqrt a negative
+        denominator = keras.ops.sqrt(keras.ops.maximum(hsic_kk * hsic_ll, 0.0)) + 1e-6
         cka_value = hsic_kl / denominator
         
         return float(cka_value)
@@ -258,8 +261,8 @@ class AlignmentMetrics:
 
     @staticmethod
     def svcca(
-        feats_a: Union[tf.Tensor, keras.ops.Tensor],
-        feats_b: Union[tf.Tensor, keras.ops.Tensor],
+        feats_a: Tensor,
+        feats_b: Tensor,
         cca_dim: int = 10
     ) -> float:
         """
@@ -288,13 +291,16 @@ class AlignmentMetrics:
         u1, s1, vt1 = np.linalg.svd(feats_a_np, full_matrices=False)
         u2, s2, vt2 = np.linalg.svd(feats_b_np, full_matrices=False)
         
-        # Take top cca_dim components
+        # Take the top components; CCA cannot ask for more than the rank
+        # of either side (min of N and the feature widths)
+        cca_dim = min(cca_dim, u1.shape[1], u2.shape[1])
         u1 = u1[:, :cca_dim] * s1[:cca_dim]
         u2 = u2[:, :cca_dim] * s2[:cca_dim]
         
-        # Add small noise to avoid numerical issues
-        u1 += 1e-10 * np.random.randn(*u1.shape)
-        u2 += 1e-10 * np.random.randn(*u2.shape)
+        # Add small seeded noise to avoid numerical issues
+        rng = np.random.default_rng(0)
+        u1 = u1 + 1e-10 * rng.standard_normal(u1.shape)
+        u2 = u2 + 1e-10 * rng.standard_normal(u2.shape)
         
         # Compute CCA
         cca = CCA(n_components=cca_dim)
@@ -312,8 +318,8 @@ class AlignmentMetrics:
 
     @staticmethod
     def edit_distance_knn(
-        feats_a: Union[tf.Tensor, keras.ops.Tensor],
-        feats_b: Union[tf.Tensor, keras.ops.Tensor],
+        feats_a: Tensor,
+        feats_b: Tensor,
         topk: int
     ) -> float:
         """
@@ -348,8 +354,8 @@ class AlignmentMetrics:
 
     @staticmethod
     def cknna(
-        feats_a: Union[tf.Tensor, keras.ops.Tensor],
-        feats_b: Union[tf.Tensor, keras.ops.Tensor],
+        feats_a: Tensor,
+        feats_b: Tensor,
         topk: Optional[int] = None,
         distance_agnostic: bool = False,
         unbiased: bool = True
@@ -402,8 +408,8 @@ class AlignmentMetrics:
                 k_hat, l_hat = k, l
             
             # Get topk indices
-            _, topk_k_indices = tf.nn.top_k(k_hat, topk_val)
-            _, topk_l_indices = tf.nn.top_k(l_hat, topk_val)
+            _, topk_k_indices = keras.ops.top_k(k_hat, topk_val)
+            _, topk_l_indices = keras.ops.top_k(l_hat, topk_val)
             
             # Create masks
             mask_k = keras.ops.zeros([n, n])
@@ -426,7 +432,8 @@ class AlignmentMetrics:
             mask = mask_k * mask_l
             
             if distance_agnostic:
-                sim = mask * 1.0
+                # number of neighbour pairs both representations agree on
+                sim = keras.ops.sum(mask)
             else:
                 if unbiased:
                     sim = _hsic_unbiased(mask * k, mask * l)
@@ -439,7 +446,7 @@ class AlignmentMetrics:
         sim_kk = _similarity_with_mask(k_mat, k_mat, topk)
         sim_ll = _similarity_with_mask(l_mat, l_mat, topk)
         
-        denominator = keras.ops.sqrt(sim_kk * sim_ll) + 1e-6
+        denominator = keras.ops.sqrt(keras.ops.maximum(sim_kk * sim_ll, 0.0)) + 1e-6
         score = sim_kl / denominator
         
         return float(score)
@@ -448,9 +455,9 @@ class AlignmentMetrics:
 # Helper functions
 
 def _compute_nearest_neighbors(
-    feats: Union[tf.Tensor, keras.ops.Tensor],
+    feats: Tensor,
     topk: int
-) -> tf.Tensor:
+) -> Tensor:
     """
     Compute k-nearest neighbors for each sample.
     
@@ -476,12 +483,12 @@ def _compute_nearest_neighbors(
     )
     
     # Get topk indices
-    _, indices = tf.nn.top_k(sim_matrix, topk)
+    _, indices = keras.ops.top_k(sim_matrix, topk)
     
     return indices
 
 
-def _compute_knn_accuracy(knn: Union[tf.Tensor, keras.ops.Tensor]) -> tf.Tensor:
+def _compute_knn_accuracy(knn: Tensor) -> Tensor:
     """
     Compute accuracy of k-NN predictions.
     
@@ -510,9 +517,9 @@ def _compute_knn_accuracy(knn: Union[tf.Tensor, keras.ops.Tensor]) -> tf.Tensor:
 
 
 def _hsic_unbiased(
-    k_mat: Union[tf.Tensor, keras.ops.Tensor],
-    l_mat: Union[tf.Tensor, keras.ops.Tensor]
-) -> tf.Tensor:
+    k_mat: Tensor,
+    l_mat: Tensor
+) -> Tensor:
     """
     Unbiased Hilbert-Schmidt Independence Criterion (HSIC).
     
@@ -529,6 +536,10 @@ def _hsic_unbiased(
     l_mat = keras.ops.convert_to_tensor(l_mat)
     
     m = keras.ops.shape(k_mat)[0]
+    if m < 4:
+        raise ValueError(
+            f"The unbiased HSIC estimator needs at least 4 samples, got {m}"
+        )
     m_float = keras.ops.cast(m, dtype=k_mat.dtype)
     
     # Zero out diagonal
@@ -554,9 +565,9 @@ def _hsic_unbiased(
 
 
 def _hsic_biased(
-    k_mat: Union[tf.Tensor, keras.ops.Tensor],
-    l_mat: Union[tf.Tensor, keras.ops.Tensor]
-) -> tf.Tensor:
+    k_mat: Tensor,
+    l_mat: Tensor
+) -> Tensor:
     """
     Biased Hilbert-Schmidt Independence Criterion (HSIC).
     
@@ -588,10 +599,10 @@ def _hsic_biased(
 
 
 def _rbf_kernel(
-    x: Union[tf.Tensor, keras.ops.Tensor],
-    y: Union[tf.Tensor, keras.ops.Tensor],
+    x: Tensor,
+    y: Tensor,
     sigma: float
-) -> tf.Tensor:
+) -> Tensor:
     """
     RBF (Gaussian) kernel.
     
@@ -635,9 +646,9 @@ def _preprocess_activations(act: np.ndarray) -> np.ndarray:
 
 
 def _longest_ordinal_sequence(
-    x: Union[tf.Tensor, keras.ops.Tensor],
-    y: Union[tf.Tensor, keras.ops.Tensor]
-) -> tf.Tensor:
+    x: Tensor,
+    y: Tensor
+) -> Tensor:
     """
     Compute longest common subsequence (LCS) length for each pair.
     
@@ -746,83 +757,39 @@ def _edit_distance(seq_x: np.ndarray, seq_y: np.ndarray) -> int:
 
 
 def remove_outliers(
-    feats: Union[tf.Tensor, keras.ops.Tensor],
+    feats: Tensor,
     q: float = 0.95,
     exact: bool = False,
     max_threshold: Optional[float] = None
-) -> tf.Tensor:
+) -> Tensor:
     """
-    Remove outliers by clipping to quantile.
-    
+    Remove outliers by clipping to a quantile of the absolute values.
+
     Args:
         feats: Features of any shape
         q: Quantile for clipping (default: 0.95)
-        exact: Whether to compute exact quantile (slower)
-        max_threshold: Optional maximum threshold
-        
+        exact: If True, one quantile over all values; otherwise the mean of
+            the per-sample quantiles (first axis is the sample axis)
+        max_threshold: Optional lower bound on the clipping threshold
+
     Returns:
         Clipped features
     """
     if q == 1.0:
         return feats
-    
+
     feats = keras.ops.convert_to_tensor(feats)
-    
+    feats_abs = keras.ops.abs(feats)
+
     if exact:
-        # Exact quantile computation
-        feats_flat = keras.ops.reshape(keras.ops.abs(feats), [-1])
-        feats_sorted = keras.ops.sort(feats_flat)
-        idx = int(q * keras.ops.shape(feats_sorted)[0])
-        q_val = feats_sorted[idx]
+        q_val = keras.ops.quantile(keras.ops.reshape(feats_abs, [-1]), q)
+    elif len(feats.shape) > 1:
+        per_sample = keras.ops.reshape(feats_abs, [feats.shape[0], -1])
+        q_val = keras.ops.mean(keras.ops.quantile(per_sample, q, axis=1))
     else:
-        # Approximate: mean of per-sample quantiles
-        feats_abs = keras.ops.abs(feats)
-        # Flatten all but first dimension
-        original_shape = keras.ops.shape(feats)
-        if len(feats.shape) > 2:
-            feats_reshaped = keras.ops.reshape(feats_abs, [original_shape[0], -1])
-        else:
-            feats_reshaped = feats_abs
-        
-        # Compute quantile per sample using TensorFlow
-        feats_tf = tf.convert_to_tensor(feats_reshaped)
-        quantiles = []
-        for i in range(feats_tf.shape[0]):
-            q_i = tfp.stats.quantiles(feats_tf[i], q, interpolation='linear')
-            quantiles.append(q_i)
-        q_val = keras.ops.mean(keras.ops.stack(quantiles))
-    
+        q_val = keras.ops.quantile(feats_abs, q)
+
     if max_threshold is not None:
         q_val = keras.ops.maximum(q_val, max_threshold)
-    
-    # Clip
-    feats_clipped = keras.ops.clip(feats, -q_val, q_val)
-    
-    return feats_clipped
 
-
-# Import tensorflow_probability for quantile computation
-try:
-    import tensorflow_probability as tfp
-except ImportError:
-    # Fallback without tfp
-    def remove_outliers(
-        feats: Union[tf.Tensor, keras.ops.Tensor],
-        q: float = 0.95,
-        exact: bool = False,
-        max_threshold: Optional[float] = None
-    ) -> tf.Tensor:
-        """Simplified version without tensorflow_probability."""
-        if q == 1.0:
-            return feats
-        
-        feats = keras.ops.convert_to_tensor(feats)
-        feats_abs = keras.ops.abs(feats)
-        
-        # Use max as approximate quantile
-        q_val = keras.ops.max(feats_abs) * q
-        
-        if max_threshold is not None:
-            q_val = keras.ops.maximum(q_val, max_threshold)
-        
-        return keras.ops.clip(feats, -q_val, q_val)
+    return keras.ops.clip(feats, -q_val, q_val)

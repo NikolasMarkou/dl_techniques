@@ -7,14 +7,20 @@ neural network representations using various metrics.
 
 import os
 import keras
-import tensorflow as tf
 import numpy as np
 from typing import Union, List, Optional, Dict, Tuple
 
 from dl_techniques.utils.logger import logger
 
-from .metrics import AlignmentMetrics
+from .metrics import AlignmentMetrics, Tensor
 from .utils import prepare_features, compute_score, normalize_features
+
+
+def _to_tensors(features, dtype):
+    """Convert one model's features (a tensor or a list of per-layer tensors)."""
+    if isinstance(features, (list, tuple)):
+        return [keras.ops.convert_to_tensor(f, dtype=dtype) for f in features]
+    return keras.ops.convert_to_tensor(features, dtype=dtype)
 
 
 class Alignment:
@@ -45,7 +51,7 @@ class Alignment:
     
     def __init__(
         self,
-        reference_features: Optional[List[Union[tf.Tensor, np.ndarray]]] = None,
+        reference_features: Optional[List[Union[Tensor, np.ndarray]]] = None,
         metric: str = "mutual_knn",
         topk: int = 10,
         normalize: bool = True,
@@ -76,29 +82,13 @@ class Alignment:
             )
         
         # Store reference features
+        self.reference_features = None
         if reference_features is not None:
-            self.reference_features = [
-                keras.ops.convert_to_tensor(f, dtype=dtype)
-                for f in reference_features
-            ]
-            
-            # Prepare (normalize and remove outliers)
-            self.reference_features = [
-                prepare_features(f, exact=True)
-                for f in self.reference_features
-            ]
-            
-            if self.normalize:
-                self.reference_features = [
-                    normalize_features(f)
-                    for f in self.reference_features
-                ]
-        else:
-            self.reference_features = None
-    
+            self.set_reference_features(reference_features)
+
     def score(
         self,
-        features: Union[tf.Tensor, List[tf.Tensor], np.ndarray],
+        features: Union[Tensor, List[Tensor], np.ndarray],
         return_layer_indices: bool = True,
         **kwargs
     ) -> Union[float, Tuple[float, Tuple[int, int]]]:
@@ -133,7 +123,7 @@ class Alignment:
         
         # Prepare features
         features = [
-            prepare_features(keras.ops.convert_to_tensor(f, dtype=self.dtype), exact=True)
+            prepare_features(_to_tensors(f, self.dtype), exact=True)
             for f in features
         ]
         
@@ -141,7 +131,7 @@ class Alignment:
             features = [normalize_features(f) for f in features]
         
         # Find best alignment across all reference features
-        best_score = 0.0
+        best_score = float('-inf')
         best_indices = (0, 0)
         
         for ref_idx, ref_feats in enumerate(self.reference_features):
@@ -181,8 +171,8 @@ class Alignment:
     
     def compute_pairwise_alignment(
         self,
-        features_a: Union[tf.Tensor, List[tf.Tensor], np.ndarray],
-        features_b: Union[tf.Tensor, List[tf.Tensor], np.ndarray],
+        features_a: Union[Tensor, List[Tensor], np.ndarray],
+        features_b: Union[Tensor, List[Tensor], np.ndarray],
         return_layer_indices: bool = True,
         **kwargs
     ) -> Union[float, Tuple[float, Tuple[int, int]]]:
@@ -200,14 +190,8 @@ class Alignment:
             If return_layer_indices=False: score
         """
         # Prepare features
-        features_a = prepare_features(
-            keras.ops.convert_to_tensor(features_a, dtype=self.dtype),
-            exact=True
-        )
-        features_b = prepare_features(
-            keras.ops.convert_to_tensor(features_b, dtype=self.dtype),
-            exact=True
-        )
+        features_a = prepare_features(_to_tensors(features_a, self.dtype), exact=True)
+        features_b = prepare_features(_to_tensors(features_b, self.dtype), exact=True)
         
         # Compute score
         metric_kwargs = kwargs.copy()
@@ -227,8 +211,8 @@ class Alignment:
     
     def compute_alignment_matrix(
         self,
-        features_list_a: List[Union[tf.Tensor, np.ndarray]],
-        features_list_b: Optional[List[Union[tf.Tensor, np.ndarray]]] = None,
+        features_list_a: List[Union[Tensor, np.ndarray]],
+        features_list_b: Optional[List[Union[Tensor, np.ndarray]]] = None,
         **kwargs
     ) -> Dict[str, np.ndarray]:
         """
@@ -287,7 +271,7 @@ class Alignment:
     
     def set_reference_features(
         self,
-        reference_features: List[Union[tf.Tensor, np.ndarray]]
+        reference_features: List[Union[Tensor, np.ndarray]]
     ) -> None:
         """
         Set or update reference features.
@@ -295,23 +279,19 @@ class Alignment:
         Args:
             reference_features: List of reference feature tensors
         """
+        # Each entry is one model: a tensor or a list of per-layer tensors
+        # (layers of one model usually differ in width, so never stack them).
         self.reference_features = [
-            keras.ops.convert_to_tensor(f, dtype=self.dtype)
+            prepare_features(_to_tensors(f, self.dtype), exact=True)
             for f in reference_features
         ]
-        
-        # Prepare features
-        self.reference_features = [
-            prepare_features(f, exact=True)
-            for f in self.reference_features
-        ]
-        
+
         if self.normalize:
             self.reference_features = [
                 normalize_features(f)
                 for f in self.reference_features
             ]
-    
+
     def get_supported_metrics(self) -> List[str]:
         """
         Get list of supported metrics.
@@ -324,7 +304,7 @@ class Alignment:
     @staticmethod
     def from_models(
         reference_models: List[keras.Model],
-        data: Union[tf.Tensor, np.ndarray],
+        data: Union[Tensor, np.ndarray],
         layer_names: Optional[List[List[str]]] = None,
         metric: str = "mutual_knn",
         topk: int = 10,
@@ -381,7 +361,7 @@ class AlignmentLogger:
     def __init__(
         self,
         alignment_scorer: Alignment,
-        validation_data: Union[tf.Tensor, np.ndarray],
+        validation_data: Union[Tensor, np.ndarray],
         log_freq: int = 1,
         log_dir: Optional[str] = None
     ):
@@ -470,11 +450,8 @@ class AlignmentLogger:
                 is library code and must not decide to block on a GUI. See
                 decisions.md D-051.
         """
-        try:
-            import matplotlib.pyplot as plt
-        except ImportError:
-            logger.warning("matplotlib not available for plotting")
-            return
+        from dl_techniques.utils.matplotlib_backend import import_pyplot
+        plt = import_pyplot()
 
         if not self.scores:
             logger.info("No scores to plot")

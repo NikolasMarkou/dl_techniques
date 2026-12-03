@@ -14,8 +14,7 @@ src/dl_techniques/utils/alignment/
 ├── metrics.py           # Alignment metrics implementations
 ├── alignment.py         # High-level Alignment API
 ├── utils.py             # Helper utilities
-├── README.md            # User documentation
-└── test_alignment.py    # Tests and examples
+└── README.md            # User documentation
 ```
 
 ## Integration Steps
@@ -50,13 +49,12 @@ Ensure these are in your project requirements:
 - tensorflow >= 2.18.0
 - numpy
 - scikit-learn
-- tensorflow-probability (optional, for better quantile estimation)
 
 ### Step 4: Testing
 
 Run the tests to verify integration:
 ```bash
-python src/dl_techniques/utils/alignment/test_alignment.py
+python -m pytest tests/test_utils/test_alignment.py
 ```
 
 ## Usage After Integration
@@ -156,44 +154,27 @@ scorer = Alignment(reference_features=reference_feats, metric="mutual_knn")
 alignment_score, _ = scorer.score(layer_features)
 ```
 
-### With Training Utilities
+### With a training loop
+
+`AlignmentLogger` is not a Keras callback: call `on_epoch_end(epoch, model)` from
+your own callback (or loop) and read the history with `get_scores()`.
 
 ```python
-from dl_techniques.utils.train import train_model
-from dl_techniques.utils.alignment import AlignmentLogger
+from dl_techniques.utils.alignment import Alignment, AlignmentLogger
+from dl_techniques.utils.alignment.utils import extract_layer_features
 
-# Add alignment tracking to training
-def train_with_alignment(model, train_data, val_data, reference_model):
-    # Set up alignment logger
-    ref_features = extract_layer_features(reference_model, val_data)
-    scorer = Alignment(reference_features=[ref_features], metric="cka")
-    logger = AlignmentLogger(scorer, val_data, log_freq=1)
-    
-    # Training with callbacks
-    history = train_model(
-        model,
-        train_data,
-        validation_data=val_data,
-        epochs=50,
-        # Note: Need to adapt logger for Keras callback interface
-    )
-    
-    return history, logger.get_scores()
-```
+ref_features = extract_layer_features(reference_model, val_data)
+scorer = Alignment(reference_features=[ref_features], metric="cka")
+alignment_logger = AlignmentLogger(scorer, val_data, log_freq=1)
 
-### With Visualization Manager
+class AlignmentCallback(keras.callbacks.Callback):
+    def on_epoch_end(self, epoch, logs=None):
+        alignment_logger.on_epoch_end(epoch, self.model, logs)
 
-```python
-from dl_techniques.utils.visualization_manager import VisualizationManager
-from dl_techniques.utils.alignment import AlignmentLogger
+model.fit(train_data, validation_data=val_data, epochs=50,
+          callbacks=[AlignmentCallback()])
 
-# Integrate alignment plots with visualization manager
-viz_manager = VisualizationManager(output_dir="./visualizations")
-
-# After training with alignment logging
-logger.plot_scores(
-    save_path=viz_manager.get_path("alignment_training.png")
-)
+alignment_logger.plot_scores(save_path="alignment_training.png")
 ```
 
 ## Module Design Philosophy
@@ -218,7 +199,6 @@ The module includes comprehensive error handling:
 - Input validation
 - Shape checking
 - Metric parameter validation
-- Graceful degradation (e.g., without tensorflow_probability)
 
 ## Advanced Integration Examples
 
@@ -304,7 +284,7 @@ comparison = compare_models(models, test_images, reference)
 
 ### Unit Tests
 
-Basic tests are included in `test_alignment.py`. For full integration testing:
+The tests are in `tests/test_utils/test_alignment.py`. For full integration testing:
 
 ```python
 # tests/test_utils_alignment.py
@@ -387,7 +367,7 @@ Potential additions:
 
 For issues specific to this module:
 1. Check the README.md for usage examples
-2. Run test_alignment.py to verify installation
+2. Run `python -m pytest tests/test_utils/test_alignment.py` to verify installation
 3. Review the docstrings for API details
 
 For integration with dl_techniques:

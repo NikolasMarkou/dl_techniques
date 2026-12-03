@@ -4,16 +4,17 @@ Utility functions for alignment computation and feature processing.
 
 import os
 import keras
-import tensorflow as tf
 import numpy as np
 from typing import Union, Optional, List, Tuple
 
+from .metrics import Tensor
+
 
 def prepare_features(
-    feats: Union[tf.Tensor, keras.KerasTensor, List],
+    feats: Union[Tensor, List],
     q: float = 0.95,
     exact: bool = False
-) -> Union[tf.Tensor, List[tf.Tensor]]:
+) -> Union[Tensor, List[Tensor]]:
     """
     Prepare features by removing outliers and converting to tensor.
     
@@ -42,8 +43,8 @@ def prepare_features(
 
 
 def compute_score(
-    x_feats: Union[tf.Tensor, List[tf.Tensor]],
-    y_feats: Union[tf.Tensor, List[tf.Tensor]],
+    x_feats: Union[Tensor, List[Tensor]],
+    y_feats: Union[Tensor, List[Tensor]],
     metric: str = "mutual_knn",
     topk: int = 10,
     normalize: bool = True,
@@ -69,7 +70,7 @@ def compute_score(
     from .metrics import AlignmentMetrics
     
     # Convert to list of layers
-    if isinstance(x_feats, (tf.Tensor, keras.KerasTensor)):
+    if not isinstance(x_feats, (list, tuple)):
         if len(x_feats.shape) == 3:
             # Shape (N, L, D) -> list of (N, D)
             x_layers = [x_feats[:, i, :] for i in range(x_feats.shape[1])]
@@ -78,7 +79,7 @@ def compute_score(
     else:
         x_layers = x_feats
     
-    if isinstance(y_feats, (tf.Tensor, keras.ops.Tensor)):
+    if not isinstance(y_feats, (list, tuple)):
         if len(y_feats.shape) == 3:
             y_layers = [y_feats[:, i, :] for i in range(y_feats.shape[1])]
         else:
@@ -87,7 +88,7 @@ def compute_score(
         y_layers = y_feats
     
     # Find best alignment across layers
-    best_score = 0.0
+    best_score = float('-inf')
     best_indices = (0, 0)
     
     for i, x_layer in enumerate(x_layers):
@@ -122,8 +123,8 @@ def compute_score(
 
 
 def compute_alignment_matrix(
-    x_feat_list: List[tf.Tensor],
-    y_feat_list: List[tf.Tensor],
+    x_feat_list: List[Tensor],
+    y_feat_list: List[Tensor],
     metric: str = "mutual_knn",
     topk: int = 10,
     normalize: bool = True,
@@ -192,9 +193,9 @@ def compute_alignment_matrix(
 
 
 def normalize_features(
-    feats: Union[tf.Tensor, keras.ops.Tensor, List],
+    feats: Union[Tensor, List],
     axis: int = -1
-) -> Union[tf.Tensor, List[tf.Tensor]]:
+) -> Union[Tensor, List[Tensor]]:
     """
     L2-normalize features.
     
@@ -213,10 +214,10 @@ def normalize_features(
 
 def extract_layer_features(
     model: keras.Model,
-    inputs: Union[tf.Tensor, keras.ops.Tensor],
+    inputs: Tensor,
     layer_names: Optional[List[str]] = None,
     batch_size: int = 32
-) -> List[tf.Tensor]:
+) -> List[Tensor]:
     """
     Extract features from multiple layers of a Keras model.
     
@@ -264,7 +265,7 @@ def extract_layer_features(
 
 
 def save_features(
-    features: Union[tf.Tensor, List[tf.Tensor]],
+    features: Union[Tensor, List[Tensor]],
     save_path: str,
     metadata: Optional[dict] = None
 ) -> None:
@@ -276,7 +277,9 @@ def save_features(
         save_path: Path to save file (.npz format)
         metadata: Optional metadata dictionary
     """
-    os.makedirs(os.path.dirname(save_path), exist_ok=True)
+    save_dir = os.path.dirname(save_path)
+    if save_dir:
+        os.makedirs(save_dir, exist_ok=True)
     
     # Convert to numpy
     if isinstance(features, list):
@@ -299,7 +302,7 @@ def save_features(
 
 def load_features(
     load_path: str
-) -> Union[tf.Tensor, List[tf.Tensor]]:
+) -> Union[Tensor, List[Tensor]]:
     """
     Load features from disk.
     
@@ -327,10 +330,10 @@ def load_features(
 
 
 def pool_features(
-    features: Union[tf.Tensor, keras.ops.Tensor],
+    features: Tensor,
     pool_type: str = "mean",
     axis: Union[int, Tuple[int, ...]] = 1
-) -> tf.Tensor:
+) -> Tensor:
     """
     Pool features along specified axis.
     
@@ -451,7 +454,7 @@ def create_alignment_filename(
 
 
 def compute_statistics(
-    features: Union[tf.Tensor, keras.ops.Tensor]
+    features: Tensor
 ) -> dict:
     """
     Compute statistics of features.
@@ -477,7 +480,7 @@ def compute_statistics(
 
 
 def batch_generator(
-    data: Union[tf.Tensor, keras.ops.Tensor, np.ndarray],
+    data: Union[Tensor, np.ndarray],
     batch_size: int
 ):
     """
