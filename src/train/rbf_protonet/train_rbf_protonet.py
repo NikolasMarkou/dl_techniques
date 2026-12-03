@@ -6,7 +6,7 @@ Training pipeline for RBF prototype-classification heads
 variants (``--model-variant``):
 
 - ``rbf_protonet`` (default): ``RBFProtoNet``'s CNN backbone. Modeled on
-  ``train.vit.train_vit`` (the repo's Pattern-1 vision-classification
+  ``train.vit.train_vit`` (deleted by plan 0cf2bb0d; the repo's Pattern-1 vision-classification
   exemplar, see ``src/train/AGENTS.md``), with the deviations required by the
   RBF head documented inline where they occur (see decisions.md D-003 for
   this plan).
@@ -67,7 +67,7 @@ class TrainingConfig:
     """Configuration for RBFProtoNet CIFAR-100 classification training.
 
     CIFAR-100-only -- no ``dataset`` field, unlike the multi-dataset
-    ``train_vit.TrainingConfig``. Image size is fixed at 32 (CIFAR native
+    ``train_vit.TrainingConfig`` (deleted by plan 0cf2bb0d). Image size is fixed at 32 (CIFAR native
     resolution), not exposed as a CLI override.
     """
 
@@ -270,7 +270,7 @@ def train_rbf_protonet(
 
     # ---- Loss + metrics ----
     # DECISION plan-2026-09-16T052349-7dfede94/D-003: from_logits=False, deliberately
-    # deviating from train_vit.py's from_logits=True. RBFProtoNet's RBF head
+    # deviating from train_vit.py's (deleted by plan 0cf2bb0d) from_logits=True. RBFProtoNet's RBF head
     # is constructed with output_mode='normalized' (softmax-over-negative-
     # distance), which IS already a probability vector, not logits. Passing
     # from_logits=True here would silently re-apply softmax to an

@@ -2,8 +2,8 @@
 AlexNet classification training (Pattern 1: vision classification).
 
 Trains ``dl_techniques.models.vision.alexnet.AlexNet`` on Imagenette (the default),
-CIFAR-10, CIFAR-100 or ImageNet. Structure follows ``train/vit/train_vit.py``
-(Pattern 1 exemplar) without ViT's deep-supervision or patch-embedding paths, none of
+CIFAR-10, CIFAR-100 or ImageNet. Structure followed ``train/vit/train_vit.py`` (deleted by plan 0cf2bb0d)
+(the Pattern 1 exemplar then) without ViT's deep-supervision or patch-embedding paths, none of
 which apply here.
 
 Default recipe: 90 epochs, SGD with momentum 0.9, learning rate 0.1 **divided by 10

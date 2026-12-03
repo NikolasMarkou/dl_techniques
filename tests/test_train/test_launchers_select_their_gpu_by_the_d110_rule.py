@@ -5,8 +5,8 @@ Guard for plan-2026-10-14T062616-81938e81 step 13.7 (a) (D-116). Step 13.6
 ``CUDA_VISIBLE_DEVICES``, but six scripts kept their own write. Measured at
 b50fd4e80:
 
-- ``rms_variants_train/sweep.py``, ``vae/run_sampler_comparison.py`` and ``convnext/run_stochastic_comparison.py``
-  gave each child ``CUDA_VISIBLE_DEVICES=str(--gpu)``, so
+- ``rms_variants_train/sweep.py``, ``vae/run_sampler_comparison.py`` and ``convnext/run_stochastic_comparison.py`` (the last deleted by plan 0cf2bb0d,
+  with its test arms) gave each child ``CUDA_VISIBLE_DEVICES=str(--gpu)``, so
   ``CUDA_VISIBLE_DEVICES=1 ... --gpu 0`` trained every child on physical GPU 0.
 - The VAE launcher also passed its own ``--gpu`` (default 1) to a child whose
   list it had already narrowed to one entry, so the child's ``setup_gpu(1)``
@@ -157,26 +157,6 @@ def test_the_vae_comparison_child_gets_the_resolved_device(
     args = driver.build_argument_parser().parse_args(argv)
     with pytest.raises(_Stop):
         # main() hands over what it inherited (proven below, D-118).
-        driver.run_comparison(args, visible)
-    cmd, env = seen[0]
-    assert env[VAR] == expected
-    _child_setup_gpu_accepts(cmd, env[VAR])
-
-
-@pytest.mark.parametrize("visible, gpu, expected", [
-    ("1", "0", "1"),
-    ("1,0", "1", "0"),
-    (None, "0", "0"),
-    ("1", "-1", ""),                 # the driver's documented CPU mode
-])
-def test_the_convnext_comparison_child_gets_the_resolved_device(
-        monkeypatch, tmp_path, visible, gpu, expected):
-    _set_visible(monkeypatch, visible)
-    driver = importlib.import_module("train.convnext.run_stochastic_comparison")
-    seen = _capture_launch(monkeypatch, driver)
-    args = driver.build_argument_parser().parse_args(
-        ["--gpu", gpu, "--output-dir", str(tmp_path)])
-    with pytest.raises(_Stop):
         driver.run_comparison(args, visible)
     cmd, env = seen[0]
     assert env[VAR] == expected
@@ -476,19 +456,6 @@ def test_the_rms_sweep_without_gpu_flag_keeps_the_export(
     assert seen[0][1][VAR] == expected
 
 
-@pytest.mark.parametrize("visible, expected", _NO_FLAG)
-def test_the_convnext_driver_without_gpu_flag_keeps_the_export(
-        monkeypatch, tmp_path, visible, expected):
-    _set_visible(monkeypatch, visible)
-    driver = importlib.import_module("train.convnext.run_stochastic_comparison")
-    seen = _capture_launch(monkeypatch, driver)
-    args = driver.build_argument_parser().parse_args(
-        ["--output-dir", str(tmp_path)])
-    with pytest.raises(_Stop):
-        driver.run_comparison(args, visible)
-    assert seen[0][1][VAR] == expected
-
-
 # --- shell launchers ----------------------------------------------------------
 
 _EXPORT = re.compile(r"^\s*export\s+" + VAR + r"=(\S*)")
@@ -633,25 +600,18 @@ def _gpus_seen_after(prelude):
 
 
 def test_importing_the_comparison_drivers_leaves_the_gpus_visible():
-    """Measured at 7bd01f8c5: importing either driver hid every GPU from the
-    importing process for good, so a pytest run that collected
-    ``test_run_stochastic_comparison.py`` ran every later GPU test on CPU."""
+    """Measured at 7bd01f8c5: importing either comparison driver (the ConvNeXt one is deleted, plan 0cf2bb0d) hid every GPU
+    from the importing process for good, so a pytest run that collected the ConvNeXt driver's test file ran every later
+    GPU test on CPU. The VAE driver is the one left."""
     control = _gpus_seen_after("")
     if control == ["GPUS 0"]:
         pytest.skip("no GPU visible: the probe cannot see one being hidden")
     after = _gpus_seen_after(
-        "import train.convnext.run_stochastic_comparison\n"
-        "import train.vae.run_sampler_comparison\n"
-        "import pytest\n"
-        # The convnext driver's own test module, then a device listing in the
-        # same process: what a later test in that pytest run would see.
-        "pytest.main(['-q', '-p', 'no:cacheprovider', "
-        "'tests/test_train/test_convnext/test_run_stochastic_comparison.py'])\n")
+        "import train.vae.run_sampler_comparison\n")
     assert after == control
 
 
 @pytest.mark.parametrize("module_name, visible", [
-    ("train.convnext.run_stochastic_comparison", "1"),
     ("train.vae.run_sampler_comparison", "0,1"),
     ("train.vae.run_sampler_comparison", None),
 ])

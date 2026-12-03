@@ -23,7 +23,7 @@ outputs                 1                                 4 (deep supervision)
 ======================  ================================  ======================
 
 A single-output arm cannot see a dtype defect confined to the deep-supervision
-heads, and ``src/train/resnet/train_resnet.py`` -- repaired at step 1 of this
+heads, and ``src/train/resnet/train_resnet.py`` (deleted, plan 0cf2bb0d) -- repaired at step 1 of this
 plan -- is a MULTI-OUTPUT trainer. That is the gap.
 
 MEASURED, GPU 1 (RTX 4070), TF32 on by default -- the regime this gate runs in

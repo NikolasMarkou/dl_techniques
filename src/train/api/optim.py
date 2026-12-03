@@ -275,7 +275,7 @@ def build_optimizer_and_schedule(
         # exponential's ``decay_rate`` over the whole decay length. Do NOT add a
         # ``decay_rate`` field "from the legacy parsers": they list
         # ``exponential_decay`` as a choice but pass the builder no ``decay_rate``
-        # (vit/train_vit.py:270-276, resnet/train_resnet.py:396-400,
+        # (vit/train_vit.py:270-276, resnet/train_resnet.py:396-400, both deleted by plan 0cf2bb0d,
         # common/optimizer.py:65-71), so the legacy choice raised KeyError on
         # every run and there is no value to take. Do
         # NOT pass ``alpha`` for it either: the builder reads the key it needs and

@@ -3,7 +3,7 @@
 Review iter 2, concerns 3 and 7.
 
 * C3: the default cliffordnet recipe erases to the DATASET MEAN, as
-  ``train_cliffordnet.py`` does. Left at ``build_op``'s default the fill is zero:
+  ``train_cliffordnet.py`` (deleted, plan 0cf2bb0d) did. Left at ``build_op``'s default the fill is zero:
   black on the [0, 1] image, ``-1.99`` after standardize. The arm reads erased
   pixels of the real training pipeline.
 * C7: ``config.json`` holds the resolved config AND, under ``used``, the model

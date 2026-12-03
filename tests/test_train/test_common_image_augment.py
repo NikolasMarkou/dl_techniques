@@ -1,6 +1,6 @@
 """``train.common.image_augment``: the seeded, size-agnostic augmentation every trainer shares.
 
-The operations used to live (unseeded and hard-coded to 32 px) in ``train_cliffordnet``, with
+The operations used to live (unseeded and hard-coded to 32 px) in ``train_cliffordnet`` (deleted, plan 0cf2bb0d), with
 siblings in vit, alexnet, the SOM and the CLIP paths. Nothing pinned the ops themselves, so
 these tests do: the AutoAugment table, magnitude mapping and fill against LITERALS copied from
 torchvision's ``AutoAugment(AutoAugmentPolicy.CIFAR10)`` (D-040: ``transforms/autoaugment.py``,

@@ -41,7 +41,7 @@ There is no committed documentation tree and no doc generator: `generate_docs.py
 `src/` is the import root. The editable install puts it on `sys.path` process-wide, so the
 library is imported as `dl_techniques.*`, the trainers as `train.*`, and the apps as
 `applications.*` — from any working directory. That is why documentation in this repo
-legitimately writes a trainer path as `train/vit/` rather than `src/train/vit/`.
+legitimately writes a trainer path as `train/bert/` rather than `src/train/bert/`.
 
 ## src/dl_techniques/ — the 13 subpackages
 

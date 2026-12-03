@@ -255,11 +255,11 @@ class TestSupervisionHeadsDoNotDuplicateTheMainHead:
             np.testing.assert_allclose(probs.sum(axis=-1), 1.0, rtol=0, atol=atol)
 
     def test_output_count_matches_the_schedule_width_the_trainer_builds(self):
-        """`src/train/resnet/train_resnet.py` derives ``num_outputs`` from
+        """`src/train/resnet/train_resnet.py` (deleted, plan 0cf2bb0d) derived ``num_outputs`` from
         ``len(model.output)`` and hands it to ``schedule_builder(...,
         invert_order=True)``, which SIZES its per-epoch weight array from it.
-        `DeepSupervisionWeightScheduler` has no coverage of its own; this pins
-        the coupling."""
+        its `DeepSupervisionWeightScheduler` was deleted with it (plan 0cf2bb0d); this pins
+        the coupling of the model's outputs to the width of any such schedule."""
         model = _model()
         x = tf.constant(np.random.rand(2, *INPUT_SHAPE).astype("float32"))
         num_outputs = len(model(x, training=False))

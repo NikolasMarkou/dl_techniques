@@ -1,10 +1,10 @@
 """Seeded, size-agnostic image augmentation shared by every vision trainer.
 
-One home for what trainers used to hand-roll (``train_cliffordnet``'s AutoAugment and random
-erasing, ``train_vit``'s brightness/contrast, the flips of alexnet, clip, the SOM and the CLIP
+One home for what trainers used to hand-roll (``train_cliffordnet`` (plan 0cf2bb0d)'s AutoAugment and random
+erasing, ``train_vit``'s brightness/contrast; both trainers deleted by plan 0cf2bb0d, the flips of alexnet, clip, the SOM and the CLIP
 image-text path). Every operation:
 
-* sees a ``[0, 1]`` float ``(H, W, C)`` image, BEFORE normalization (the ``train_vit``
+* sees a ``[0, 1]`` float ``(H, W, C)`` image, BEFORE normalization (the ``train_vit`` (deleted, plan 0cf2bb0d)
   D-006/D-007 rule: no ``clip_by_value`` on normalized data, none here either);
 * takes an ``int32`` seed pair first, ``op(seed, image) -> image``, and draws all its
   randomness from it (``tf.random.stateless_*``, or ``np.random.default_rng(seed)`` inside
@@ -467,7 +467,7 @@ def build_op(
     * ``flip``: horizontal flip.
     * ``flip_pad_crop``: flip, then a ``pad``-pixel zero pad and a random crop back.
     * ``cifar_light``: flip, ``pad``-pixel REFLECT pad-crop, brightness 0.1, contrast 0.9-1.1
-      (``train_vit``'s CIFAR recipe).
+      (``train_vit``'s CIFAR recipe; deleted by plan 0cf2bb0d).
     * ``cifar_autoaugment``: flip, ``pad``-pixel zero pad-crop, torchvision's CIFAR-10 AutoAugment
       policy (25 sub-policies, 10 magnitude bins, fill 0), then random erasing with
       ``random_erasing_prob`` and ``fill`` (arXiv:2601.06793v2's recipe).

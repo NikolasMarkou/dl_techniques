@@ -3,14 +3,14 @@
 Keras ``L2(l)`` adds ``l * sum(w^2)`` to the loss, whose gradient is ``2 * l * w``; the SGD weight decay of He et al. 2015 and of
 ``torch.optim.SGD(weight_decay=wd)`` adds ``wd * w`` to the gradient. ``L2(wd)`` is therefore twice the decay the number names
 (measured in D-042 of plan 98b866fb: a real SGD step shrinks a weight 2.0000 times as far). Step 10e fixed the ResNet trainer and
-the API recipes; ``train_vit`` and ``train_rbf_protonet`` kept ``L2(config.weight_decay)`` under ``--optimizer sgd`` until D-048.
+the API recipes; ``train_vit`` (deleted by plan 0cf2bb0d with its test arm) and ``train_rbf_protonet`` kept ``L2(config.weight_decay)`` under ``--optimizer sgd`` until D-048.
 
 What is pinned, each against a gradient and not against a spelling:
 
 * the shared function ``train.common.optimizer.sgd_weight_decay_regularizer``: gradient ``wd`` at ``w = 1`` and ``wd * w`` at a
   random ``w``, for three decays, and no penalty for ``None``, zero or a negative number;
 * the API rule ``recipes._weight_decay_regularizer`` hands the model that very penalty for sgd and none for adamw;
-* the real ``train_vit`` and ``train_rbf_protonet`` bodies, stopped at the model factory: under sgd the ``kernel_regularizer`` they
+* the real ``train_rbf_protonet`` body (and, before plan 0cf2bb0d deleted it, ``train_vit``), stopped at the model factory: under sgd the ``kernel_regularizer`` they
   pass has the gradient ``wd``, under adamw they pass none (the decay is the optimizer's: a penalty as well would apply it twice);
 * an AST guard over ``src/train`` and ``src/applications``: no module builds an ``L2`` from a name that mentions a decay except
   the shared function itself (the guard's own positive control is a planted source).
@@ -31,7 +31,6 @@ import tensorflow as tf
 
 import train.api.recipes as recipes
 import train.rbf_protonet.train_rbf_protonet as train_rbf_protonet
-import train.vit.train_vit as train_vit
 from train.api.args import OptimArgs
 from train.api.errors import ConfigValidationError
 from train.api.optim import check_optim_args
@@ -114,16 +113,11 @@ def regularizer_handed_to(monkeypatch, tmp_path, module, factory_name, build_con
     return seen["kernel_regularizer"]
 
 
-def vit_config(**settings):
-    return train_vit.TrainingConfig(dataset="cifar10", num_classes=10, model_variant="vit_pico", **settings)
-
-
 def rbf_config(**settings):
     return train_rbf_protonet.TrainingConfig(num_classes=100, **settings)
 
 
 TRAINERS = [
-    pytest.param(train_vit, "create_vit", vit_config, id="train_vit"),
     pytest.param(train_rbf_protonet, "create_rbf_protonet", rbf_config, id="train_rbf_protonet"),
 ]
 

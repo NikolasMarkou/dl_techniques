@@ -4,7 +4,7 @@ Each :class:`~train.api.registry.ModelSpec` below carries the defaults of one
 legacy trainer (``vit``, ``resnet``, ``convnext``, ``cliffordnet``; ``beit`` and
 ``energy_transformer`` take their classification trainers' optimizer and the ``vit`` recipe's
 epochs, batch and overlays), so
-``model=vit/vit_pico`` trains the way ``train.vit.train_vit`` does unless the
+``model=vit/vit_pico`` trains the way ``train.vit.train_vit`` (deleted by plan 0cf2bb0d) did unless the
 caller says otherwise (D-003, D-013). A comment beside each value names the
 legacy line it was read from.
 
@@ -236,7 +236,7 @@ def _recipe(
 # The recipes. Paths are under src/train/.
 # ---------------------------------------------------------------------
 
-# vit/train_vit.py: epochs :83, batch :67, lr :84, warmup :87, wd :88, clip :89
+# vit/train_vit.py (deleted by plan 0cf2bb0d): epochs :83, batch :67, lr :84, warmup :87, wd :88, clip :89
 # (a GLOBAL norm, optimizer_builder "gradient_clipping_by_norm" :296), patience
 # :103, monitor val_accuracy :198, schedule decay_steps = spe * epochs :289
 # (decay_over total), alpha 0.01 :291. dropout 0.1 and attention dropout 0.1
@@ -261,10 +261,10 @@ VIT = _recipe(
     per_dataset={
         "cifar10": {"transform_args": {"augment": "cifar_light"}},
         "cifar100": {"transform_args": {"augment": "cifar_light"}},
-        # ImageNet is the base recipe (train_vit.py:83-89 and the loader's own crop and flip,
+        # ImageNet is the base recipe (train_vit.py:83-89, deleted by plan 0cf2bb0d, and the loader's own crop and flip,
         # augment None :151-157); the entry says so. Label smoothing is 0 (:99, :125).
         "imagenet": {"transform_args": {"augment": "none"}},
-        # NEW, no legacy source (train_vit.py offers cifar10, cifar100 and imagenet only, :375).
+        # NEW, no legacy source (train_vit.py, deleted by plan 0cf2bb0d, offered cifar10, cifar100 and imagenet only, :375).
         # 200 epochs of 66 steps (8,523 images, batch 128) is the step budget of the one legacy
         # Imagenette recipe (cliffordnet, 200 epochs :664); the warmup keeps the legacy 10% of the
         # schedule (5 of 50 epochs, :83 and :87). Every rule is in the README table and D-035.
@@ -276,7 +276,7 @@ VIT = _recipe(
     },
 )
 
-# resnet/train_resnet.py: epochs :74, batch :61, sgd :76, lr :75, warmup :78,
+# resnet/train_resnet.py (deleted by plan 0cf2bb0d): epochs :74, batch :61, sgd :76, lr :75, warmup :78,
 # wd :79 (an L2 penalty on the model, `L2(wd / 2)`, :372; the optimizer gets none),
 # momentum :80, patience :87, monitor val_loss :305, schedule decay_steps = spe * epochs
 # :391 with alpha 0.01. The legacy trainer had a label_smoothing field the loss never read
@@ -302,7 +302,7 @@ RESNET = _recipe(
     model_args={},
     per_dataset={
         "imagenet": {"loader": {"imagenet_augment_color": True}},
-        # NEW, no legacy source (train_resnet.py is ImageNet only). Batch 128, because batch 256 is
+        # NEW, no legacy source (train_resnet.py, deleted by plan 0cf2bb0d, was ImageNet only). Batch 128, because batch 256 is
         # 33 steps an epoch on 8,523 images; lr 0.05 is the linear rule of Goyal et al. 2017
         # (0.1 * 128 / 256); 200 epochs of 66 steps is the cliffordnet Imagenette step budget;
         # warmup 10 epochs keeps the legacy 5% of the schedule (5 of 100, :74 and :78). The loader
@@ -328,7 +328,7 @@ def _convnext(strides: int, drop_path_rate: float, dropout_rate: float) -> Dict[
     }
 
 
-# convnext/common.py: epochs :258, batch :259, lr :260, wd :261, warmup :264,
+# convnext/common.py (deleted by plan 0cf2bb0d): epochs :258, batch :259, lr :260, wd :261, warmup :264,
 # patience :265, MONITOR val_loss :176. A direct AdamW with a PER-VARIABLE
 # clipnorm 1.0 (GRADIENT_CLIP_NORM :173), the schedule decaying over
 # `total - warmup` (decay_over post_warmup; it refuses warmup >= epochs).
@@ -372,7 +372,7 @@ def _convnext_recipe() -> Dict[str, Any]:
     )
 
 
-# cliffordnet/train_cliffordnet.py: epochs 200 :664, batch 128 :653, wd 0.1 :652,
+# cliffordnet/train_cliffordnet.py (deleted by plan 0cf2bb0d): epochs 200 :664, batch 128 :653, wd 0.1 :652,
 # patience 30 :655, monitor val_accuracy :354, warmup 0 :642, lr 1e-3
 # (train/common/args.py:345). AdamW with betas 0.9/0.999 and epsilon 1e-8
 # :313-319, NO clipping, the schedule over `total - warmup` with alpha 1e-2 and
@@ -664,7 +664,7 @@ def require_global_clip(optim_args: OptimArgs, family: str) -> None:
 
 
 def vit_patch_size(context: AutoContext) -> int:
-    """Return the ViT-style patch for ``context.image_size``; see the module contract (train_vit.py:426-428)."""
+    """Return the ViT-style patch for ``context.image_size``; see the module contract (train_vit.py:426-428, deleted by plan 0cf2bb0d)."""
     # DECISION plan-2026-11-19T081214-5c6cc105/D-047
     # 4 at a side of at most 32 px that 4 divides, 16 otherwise. Do NOT go back to 4 at exactly 32 px: MNIST's 28 px then
     # took 16 and failed in the factory after the claim, for vit, beit and energy_transformer alike. A 16 px run takes 4
@@ -689,7 +689,7 @@ def resolve_vit_args(
 ) -> Dict[str, Any]:
     """Return the ``create_vit`` keywords; see the module contract.
 
-    ``patch_size`` is :func:`vit_patch_size` (train_vit.py:426-428 gives 4 on CIFAR and 16 otherwise, by dataset there),
+    ``patch_size`` is :func:`vit_patch_size` (train_vit.py:426-428, deleted by plan 0cf2bb0d, gave 4 on CIFAR and 16 otherwise, by dataset there),
     and a patch that does not tile the side is refused. ``kernel_regularizer`` is always passed, as the legacy trainer does.
     """
     refuse_classifier_pretrained(model_args)

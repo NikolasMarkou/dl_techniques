@@ -3249,7 +3249,7 @@ def _train_in_run_dir(
     final_path = output_dir / "final_model.keras"
     # Capture a small synthetic sample + its prediction BEFORE saving so we can
     # verify the .keras round-trip reproduces outputs (sibling pattern:
-    # train/convnext/train_convnext_v1.py:200-211). Log-only: a mismatch — or any
+    # train/convnext/train_convnext_v1.py:200-211, deleted by plan 0cf2bb0d). Log-only: a mismatch — or any
     # check failure — NEVER crashes the trainer tail; the in-memory model is fine.
     round_trip_sample = None
     round_trip_pred = None

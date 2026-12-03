@@ -508,7 +508,7 @@ def plot_results(
 # DECISION plan-2026-09-17T052443-2c932602/D-005
 # `--dataset`/`--patience` are dead in THIS script but live in several other
 # Pattern-1 trainers that share `create_base_argument_parser()`
-# (train_capsnet.py, train_convnext_v1.py, train_convnext_v2.py). Do NOT
+# (train_capsnet.py, and train_convnext_v1.py and train_convnext_v2.py, both deleted by plan 0cf2bb0d). Do NOT
 # "fix" this by deleting the two `add_argument()` calls from
 # `create_base_argument_parser()` itself -- that would silently break every
 # other caller's live `--dataset`/`--patience` consumption. Instead, this
@@ -529,7 +529,7 @@ def _drop_base_parser_args(parser: argparse.ArgumentParser, *dests: str) -> None
     `create_callbacks()`'s EarlyStopping, so there is no patience knob to
     gate. `create_base_argument_parser()` itself is left untouched -- these
     two flags are live for the OTHER Pattern-1 trainers that share it (e.g.
-    `train_capsnet.py`, `train_convnext_v1.py`); only THIS script's own
+    `train_capsnet.py`, and `train_convnext_v1.py` until plan 0cf2bb0d deleted it); only THIS script's own
     parser instance is pruned, post-construction, by `dest`.
 
     Args:

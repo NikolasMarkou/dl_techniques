@@ -251,7 +251,7 @@ class ImageClassificationTrainer(TaskTrainer):
 
         def hook(fill: Any) -> Any:
             # DECISION plan-2026-10-30T132432-a865fa08/D-049: random erasing paints the
-            # dataset's per-channel MEAN, as ``train_cliffordnet.py`` does. Do NOT leave
+            # dataset's per-channel MEAN, as ``train_cliffordnet.py`` (deleted by plan 0cf2bb0d) did. Do NOT leave
             # ``fill`` at ``build_op``'s default of zero: it erases to black on the [0, 1]
             # image, which is -1.99 after standardize, where the legacy trainer erases to 0.
             return build_augment(

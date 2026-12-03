@@ -2584,10 +2584,10 @@ so the config files are not package data.
 
 | Config | Replaces | Keys that differ from the script's defaults, on purpose | Stated in |
 |---|---|---|---|
-| `image_classification/vit_cifar10` | `vit/train_vit.py` | none | |
-| `image_classification/resnet_imagenet` | `resnet/train_resnet.py` | none; the deep-supervision flags are not offered | the refusals below |
-| `image_classification/cliffordnet_cifar100` | `cliffordnet/train_cliffordnet.py` | none on CIFAR-100 (on ImageNet and Imagenette the batch is measured) | "Recipes on ImageNet and Imagenette" |
-| `image_classification/convnext_v1_cifar10`, `convnext_v2_cifar10` | `convnext/train_convnext_v1.py`, `train_convnext_v2.py` | none; `--stochastic-mode gradient` is not offered | the refusals below |
+| `image_classification/vit_cifar10` | `vit/train_vit.py` (deleted, plan 0cf2bb0d) | none | |
+| `image_classification/resnet_imagenet` | `resnet/train_resnet.py` (deleted, plan 0cf2bb0d) | none; the deep-supervision flags are not offered | the refusals below |
+| `image_classification/cliffordnet_cifar100` | `cliffordnet/train_cliffordnet.py` (deleted, plan 0cf2bb0d) | none on CIFAR-100 (on ImageNet and Imagenette the batch is measured) | "Recipes on ImageNet and Imagenette" |
+| `image_classification/convnext_v1_cifar10`, `convnext_v2_cifar10` | `convnext/train_convnext_v1.py`, `train_convnext_v2.py` (deleted, plan 0cf2bb0d) | none; `--stochastic-mode gradient` is not carried (it is `model_args.stochastic_mode=gradient`) | the refusals below |
 | `image_classification/beit_imagenette`, `energy_transformer_imagenette` | `beit/train_classification.py`, `energy_transformer/train_classification.py` | `epochs`, `batch_size` | "Recipes on ImageNet and Imagenette" |
 | `image_segmentation/convunext_oxford_pet` | `convunext/train_convunext_segmentation.py` (deleted, plan 0cf2bb0d) | the monitor | "Recipes" of the segmentation task |
 | `image_segmentation/accunet_oxford_pet` | `accunet/train_accunet.py` (deleted, plan 0cf2bb0d) | `batch_size`, the monitor, the loss, the data | "Recipes" of the segmentation task, the refusals below |
@@ -3145,14 +3145,14 @@ these pairs resolves to, with every value `auto`:
 
 | Family | Dataset | Epochs | Batch | Optimizer | Peak lr | Weight decay | Warmup epochs | Augment | Smoothing | Image size | Patience | Source |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|
-| vit | imagenet | 50 | 128 | adamw | 3e-4 | 0.05 | 5 | none | 0 | 224 | 15 | legacy: `vit/train_vit.py:67,83-89,98,290` |
+| vit | imagenet | 50 | 128 | adamw | 3e-4 | 0.05 | 5 | none | 0 | 224 | 15 | legacy (deleted, plan 0cf2bb0d): `vit/train_vit.py:67,83-89,98,290` |
 | vit | imagenette | 200 | 128 | adamw | 3e-4 | 0.05 | 20 | none | 0 | 224 | 15 | new: rules E, W below |
-| resnet | imagenet | 100 | 256 | sgd | 0.1 | 1e-4 as `L2(5e-5)` | 5 | none, loader colour jitter | 0 | 224 | 15 | legacy: `resnet/train_resnet.py:61,74-80,87,345` |
+| resnet | imagenet | 100 | 256 | sgd | 0.1 | 1e-4 as `L2(5e-5)` | 5 | none, loader colour jitter | 0 | 224 | 15 | legacy (deleted, plan 0cf2bb0d): `resnet/train_resnet.py:61,74-80,87,345` |
 | resnet | imagenette | 200 | 128 | sgd | 0.05 | 1e-4 as `L2(5e-5)` | 10 | none | 0 | 224 | 15 | new: rules E, B, L, W |
-| convnext_v1, convnext_v2 | imagenet | 100 | 64 | adamw | 1e-3 | 1e-4 | 0 | none | 0 | 224 | 50 | legacy: `convnext/common.py:155,160-165,258-265` |
+| convnext_v1, convnext_v2 | imagenet | 100 | 64 | adamw | 1e-3 | 1e-4 | 0 | none | 0 | 224 | 50 | legacy (deleted, plan 0cf2bb0d): `convnext/common.py:155,160-165,258-265` |
 | convnext_v1, convnext_v2 | imagenette | 100 | 64 | adamw | 1e-3 | 1e-4 | 0 | none | 0 | 224 | 50 | new (the legacy trainer refuses Imagenette): rules E, M |
-| cliffordnet | imagenet | 200 | 8 | adamw | 1e-3 | 0.1 | 0 | none | 0 | 224 | 30 | legacy except the batch (legacy 128): `cliffordnet/train_cliffordnet.py:241-246,611,652-664,681`, `common/args.py:345`; batch measured, see Memory fit |
-| cliffordnet | imagenette | 200 | 8 | adamw | 1e-3 | 0.1 | 0 | none | 0 | 224 | 30 | legacy except the batch (legacy 128): `cliffordnet/train_cliffordnet.py:247-251,611,652-664,681`; batch measured, see Memory fit |
+| cliffordnet | imagenet | 200 | 8 | adamw | 1e-3 | 0.1 | 0 | none | 0 | 224 | 30 | legacy (deleted, plan 0cf2bb0d) except the batch (legacy 128): `cliffordnet/train_cliffordnet.py:241-246,611,652-664,681`, `common/args.py:345`; batch measured, see Memory fit |
+| cliffordnet | imagenette | 200 | 8 | adamw | 1e-3 | 0.1 | 0 | none | 0 | 224 | 30 | legacy (deleted, plan 0cf2bb0d) except the batch (legacy 128): `cliffordnet/train_cliffordnet.py:247-251,611,652-664,681`; batch measured, see Memory fit |
 | cliffordnet_hier | imagenet | 200 | 16 | adamw | 1e-3 | 0.1 | 0 | none | 0 | 224 | 30 | legacy except the batch (legacy 128): same lines as `cliffordnet`; batch measured, see Memory fit |
 | cliffordnet_hier | imagenette | 200 | 16 | adamw | 1e-3 | 0.1 | 0 | none | 0 | 224 | 30 | legacy except the batch (legacy 128): same lines as `cliffordnet`; batch measured, see Memory fit |
 | beit | imagenet | 50 | 128 | adamw | 5e-4 | 0.05 | 5 | none | 0 | 224 | 15 | the optimizer of `beit/train_classification.py`, the epochs and batch of `vit` (plan 5c6cc105 D-028) |
@@ -3163,10 +3163,10 @@ these pairs resolves to, with every value `auto`:
 "Augment none" adds nothing to the loader's own random-resized-crop and flip, which every ImageNet and Imagenette
 run has (`resnet` on ImageNet adds the loader's colour jitter through `imagenet_augment_color`, which the loader
 refuses for Imagenette). "Smoothing" is the label smoothing of the loss, 0 everywhere: the task builds a plain sparse
-cross-entropy, `vit` has no smoothing (`vit/train_vit.py:290`; its `label_smoothing` field, which only refused a nonzero value, is deleted with its flag), the `label_smoothing` field of `resnet/train_resnet.py`
+cross-entropy, `vit` has no smoothing (`vit/train_vit.py:290`, deleted, plan 0cf2bb0d; its `label_smoothing` field, which only refused a nonzero value, is deleted with its flag), the `label_smoothing` field of `resnet/train_resnet.py` (deleted, plan 0cf2bb0d)
 (default 0.1, never read by its loss) is deleted with its flag, and the other two trainers default to 0. "Image size" is the dataset's own 224 (`transform_args.image_size`
 can change it). Other values of the recipes: ViT uses patch 16 at 224 with dropout 0.1 and attention dropout 0.1
-(`vit/train_vit.py:79-80,426-428`); the patch of `vit`, `beit` and `energy_transformer` is 4 at a side of at most 32 px that 4
+(`vit/train_vit.py:79-80,426-428`, deleted, plan 0cf2bb0d); the patch of `vit`, `beit` and `energy_transformer` is 4 at a side of at most 32 px that 4
 divides (CIFAR's 32, MNIST's 28; a 16 px run went from one patch of 16 to 16 patches of 4, D-047) and 16 otherwise, and a patch
 that does not tile the side is refused before the claim (`Invalid value for 'model_args.patch_size': 'vit' cuts its input into
 square patches of 16 px (model_args.patch_size), which do not tile the image side of 30 px (transform_args.image_size); ask for a
@@ -3195,7 +3195,7 @@ clip alone (`optim_args.global_clipnorm=1.0`) costs 3.4 and 1.4 points against t
 0.8150 against 0.8150). So at this length the doubled decay cost nothing measurable, and the clip cost about two points; a 30-epoch run
 of a small model is not a statement about the 100-epoch ImageNet recipe.
 
-**The `resnet` legacy trainer and the API on ImageNet** (step 11 of plan 98b866fb, no parity claim). `resnet/train_resnet.py` reads ImageNet
+**The `resnet` legacy trainer and the API on ImageNet** (step 11 of plan 98b866fb, no parity claim; the trainer was deleted by plan 0cf2bb0d). `resnet/train_resnet.py` reads ImageNet
 only: `TrainingConfig.imagenet_root` is checked by `require_imagenet_root` and `train_resnet_imagenet` loads the dataset `"imagenet"`, with no
 `--dataset` flag, so only the API can train a `resnet` on Imagenette or CIFAR-10. Both arms apply the decay as `L2(wd / 2)` on the kernels
 (`train.common.optimizer.sgd_weight_decay_regularizer`) and neither clips the gradient. On one subset (`resnet18`, 224 px, batch 256, seed 42,
@@ -3214,12 +3214,12 @@ has been made, so read them as starting points. Only `cliffordnet` has an Imagen
 
 | Rule | Value | Basis |
 |---|---|---|
-| E, epochs | 200 for `vit` and `resnet` at batch 128, 100 for `convnext` at batch 64 | The fit split is 8,523 images (9,469 train records less 946 held out), 66 steps an epoch at batch 128 and 133 at batch 64, so 200 and 100 epochs are 13,200 and 13,300 steps: the step count of the one legacy Imagenette recipe, `cliffordnet` at 200 epochs (`cliffordnet/train_cliffordnet.py:664`). The ImageNet epochs (50, 100) would be 3,300 and 6,600 steps |
-| B, batch | `vit` 128 and `convnext` 64 unchanged; `resnet` 128 | `resnet`'s 256 is 33 steps an epoch on this split (`resnet/train_resnet.py:61`) |
+| E, epochs | 200 for `vit` and `resnet` at batch 128, 100 for `convnext` at batch 64 | The fit split is 8,523 images (9,469 train records less 946 held out), 66 steps an epoch at batch 128 and 133 at batch 64, so 200 and 100 epochs are 13,200 and 13,300 steps: the step count of the one legacy Imagenette recipe, `cliffordnet` at 200 epochs (`cliffordnet/train_cliffordnet.py:664`, deleted, plan 0cf2bb0d). The ImageNet epochs (50, 100) would be 3,300 and 6,600 steps |
+| B, batch | `vit` 128 and `convnext` 64 unchanged; `resnet` 128 | `resnet`'s 256 is 33 steps an epoch on this split (`resnet/train_resnet.py:61`, deleted, plan 0cf2bb0d) |
 | L, learning rate | `resnet` 0.05; the others unchanged | linear scaling of the SGD rate with the batch, 0.1 x 128 / 256 (Goyal et al. 2017, "Accurate, Large Minibatch SGD"); the adamw rates are the legacy ones at the legacy batch |
-| W, warmup | `vit` 20 epochs, `resnet` 10, `convnext` 0 | the legacy share of the schedule: `vit` 5 of 50 epochs (`vit/train_vit.py:83,87`), `resnet` 5 of 100 (`resnet/train_resnet.py:74,78`), `convnext` none (`convnext/common.py:264`) |
+| W, warmup | `vit` 20 epochs, `resnet` 10, `convnext` 0 | the legacy share of the schedule: `vit` 5 of 50 epochs (`vit/train_vit.py:83,87`), `resnet` 5 of 100 (`resnet/train_resnet.py:74,78`), `convnext` none (`convnext/common.py:264`), all deleted by plan 0cf2bb0d |
 | Weight decay, patience, dropout | the legacy values (`resnet`: `wd` 1e-4 applied as `L2(wd / 2)`, the paper's strength) | no cited recipe changes them with the size of the data |
-| M, `convnext` model arguments | strides 4, drop path 0.1, dropout 0 | the legacy table's only 224 px row (`convnext/common.py:155,160-165`), the ConvNeXt-T values; without an entry the factory would apply drop path 0 |
+| M, `convnext` model arguments | strides 4, drop path 0.1, dropout 0 | the legacy table's only 224 px row (`convnext/common.py:155,160-165`, deleted, plan 0cf2bb0d), the ConvNeXt-T values; without an entry the factory would apply drop path 0 |
 
 **Memory fit** (measured, GPU 0; `beit` and `energy_transformer` are not measured, and their recipe notice says so): for the smallest variant of each of the six other families on both datasets, for
 `cliffordnet/lite` (the factory's default variant) and `cliffordnet/cn_64_5` (its largest), and for `resnet/resnet50`
@@ -3301,7 +3301,7 @@ What the table settles, in the recipes:
   also needs **8** (peak 16,456 MiB). `cliffordnet_hier/hier_345` fits at **16** (peak 11,601 MiB; 32 completes with a
   garbage collection). So the `cliffordnet` recipe on ImageNet and Imagenette is batch 8, the `cliffordnet_hier` recipe
   is 16, and both were 128. The CIFAR recipes keep 128 (32 px).
-* **The learning rate is not scaled with the batch.** `cliffordnet/train_cliffordnet.py` has no batch rule (its learning rate
+* **The learning rate is not scaled with the batch.** `cliffordnet/train_cliffordnet.py` (deleted, plan 0cf2bb0d) had no batch rule (its learning rate
   is 1e-3 at batch 128 in the paper recipe and at batch 32 in its own README), so none is invented, and no run has
   checked that 1e-3 suits a batch of 8 or 16. (`resnet` is different: its Imagenette lr 0.05 is the linear rule of
   Goyal et al. 2017, as the rules above say.)

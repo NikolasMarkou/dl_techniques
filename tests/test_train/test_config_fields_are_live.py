@@ -130,8 +130,6 @@ REGISTERED: List[Tuple[str, str]] = [
     ("train/ntm/config.py", "AssociativeRecallConfig"),
     ("train/som_nd_soft/train_cifar.py", "CIFARSOMConfig"),
     ("train/rms_variants_train/config.py", "ExperimentConfig"),
-    ("train/resnet/train_resnet.py", "TrainingConfig"),
-    ("train/vit/train_vit.py", "TrainingConfig"),
     ("train/rms_variants_train/sweep.py", "RunSpec"),
     ("train/common/clm_pretrain.py", "ClmPretrainConfig"),
     ("train/gpt2/pretrain.py", "TrainingConfig"),
@@ -157,7 +155,6 @@ REGISTERED: List[Tuple[str, str]] = [
     ("train/modern_bert/pretrain.py", "ModernBertTrainingConfig"),
     ("train/mini_vec2vec/train_mini_vec2vec.py", "MiniVec2VecTrainingConfig"),
     ("train/power_mlp/train_power_mlp.py", "TrainingConfig"),
-    ("train/convnext/common.py", "TrainingConfig"),
     ("train/bfunet/common.py", "BFUnetTrainingConfig"),
     ("train/bfunet/train_convunext_denoiser.py", "TrainingConfig"),
     ("train/lightglue/train_lightglue.py", "LightGlueTrainConfig"),
@@ -222,8 +219,8 @@ REGISTERED: List[Tuple[str, str]] = [
 # `CopyTaskConfig.max_sequence_length` (with its `:param:` line),
 # `ExperimentConfig.csv_filename`, `RunSpec.csv_filename`, and
 # `save_best_only` on both resnet's and vit's `TrainingConfig`. Every one of
-# those six classes is in REGISTERED, so `test_config_declares_no_field_it_
-# never_consumes` -- not an exemption -- is what covers them now. Do not add a
+# those six classes was in REGISTERED (resnet's and vit's `TrainingConfig` left it when plan 0cf2bb0d deleted their
+# modules), so `test_config_declares_no_field_it_never_consumes` -- not an exemption -- is what covered them. Do not add a
 # row here to make a newly-dead field go green; wire it or delete it.
 KNOWN_DEAD: Dict[Tuple[str, str], Set[str]] = {}
 

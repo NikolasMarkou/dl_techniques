@@ -68,7 +68,7 @@ def flip_and_pad_crop(
 ) -> tf.Tensor:
     """Random horizontal flip, then a ``pad``-pixel pad and a random crop back to the size.
 
-    Runs on the ``[0, 1]`` image, BEFORE normalization, on purpose (the ``train_vit``
+    Runs on the ``[0, 1]`` image, BEFORE normalization, on purpose (the ``train_vit`` (deleted, plan 0cf2bb0d)
     D-006/D-007 lesson: augmenting normalized data and then clipping to ``[0, 1]`` saturates
     most pixels and silently creates a train/validation distribution mismatch). No
     ``clip_by_value`` here.

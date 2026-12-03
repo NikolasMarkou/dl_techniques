@@ -219,7 +219,8 @@ def test_the_census_sees_every_call():
             continue
         text_calls += len(re.findall(rf"\b{WRITER}\(", path.read_text()))
     assert len(SITES) == text_calls
-    assert len(SITES) >= 50
+    # 53 until plan 0cf2bb0d step 9 deleted four trainers (vit, resnet, convnext common, cliffordnet: one site each); 49 now.
+    assert len(SITES) >= 49
 
 
 @pytest.mark.parametrize("site", SITES, ids=lambda s: f"{s.path}:{s.line}")
@@ -317,7 +318,7 @@ def test_positive_control_a_planted_bad_site_is_caught(name):
 # Every run_io writer (iteration 2 step 4.1, D-177)
 # ---------------------------------------------------------------------------
 #
-# Measured at 3da9b5075: ``train/cliffordnet/train_cliffordnet.py`` wrapped its
+# Measured at 3da9b5075: ``train/cliffordnet/train_cliffordnet.py`` (deleted, plan 0cf2bb0d) wrapped its
 # ``save_config_json`` in ``try/except Exception`` that logged a warning, so a run
 # whose config could not be written exited 0. The writers raise; no ``except``
 # may enclose a call to any of them.
@@ -377,7 +378,8 @@ def test_the_writer_census_sees_every_call():
     """No call escapes the AST walk (an alias or a wrapper would hide a site)."""
     token_calls = sum(_token_calls(path.read_text()) for path in SRC.rglob("*.py"))
     assert len(WRITER_SITES) == token_calls
-    assert len(WRITER_SITES) >= 120
+    # 122 until plan 0cf2bb0d step 9 deleted four trainers (two writer sites each); 114 now.
+    assert len(WRITER_SITES) >= 114
 
 
 def test_no_except_encloses_a_run_io_write():

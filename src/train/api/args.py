@@ -73,7 +73,7 @@ SUCCESS_THRESHOLD_CEILING = 0.95
 
 #: Momentum an sgd run gets when the caller switched to sgd from another
 #: family optimizer and gave none (the legacy ``--optimizer sgd`` default of
-#: ``train_vit`` and ``train_resnet``).
+#: ``train_vit`` and ``train_resnet``, both deleted by plan 0cf2bb0d).
 SGD_MOMENTUM = 0.9
 
 #: The one augmentation preset that takes a random-erasing probability
@@ -420,7 +420,7 @@ class TransformArgs(StrictConfig):
         # random_erasing_prob is the recipe's value only under the preset it
         # belongs to. Do NOT take it from the recipe whatever the augment is:
         # the recipe's erasing probability is the cifar_autoaugment recipe's
-        # (train_cliffordnet.py:684-685 gives 0.25 to that preset on ANY dataset
+        # (train_cliffordnet.py:684-685, deleted by plan 0cf2bb0d, gave 0.25 to that preset on ANY dataset
         # and 0.0 to every other), and image_augment.build_augment refuses a
         # nonzero probability with another preset.
         augment = found.get("augment", self.augment)

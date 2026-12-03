@@ -116,14 +116,14 @@ def sgd_weight_decay_regularizer(weight_decay: Optional[float]) -> Optional[kera
     goes to a model's ``kernel_regularizer`` and is then the ONLY decay: the optimizer gets none (an optimizer with decoupled decay,
     AdamW, must not be paired with this at all: the weights would decay twice). The same rule serves Adam without the W, whose
     coupled decay adds ``wd * w`` to the gradient as well. Callers: ``train.api.recipes._weight_decay_regularizer``,
-    ``train.resnet.train_resnet``, ``train.vit.train_vit``, ``train.rbf_protonet.train_rbf_protonet``;
+    ``train.rbf_protonet.train_rbf_protonet`` (and, until plan 0cf2bb0d deleted them, ``train.resnet.train_resnet`` and ``train.vit.train_vit``);
     ``tests/test_train/test_the_sgd_weight_decay_has_one_rule.py`` finds, by AST, any other module under ``src/train`` or
     ``src/applications`` that builds an ``L2`` from a decay. Failure mode: none (a plain number in, a regularizer or ``None`` out).
     """
     # DECISION plan-2026-11-03T221936-98b866fb/D-042 (the rule, step 10e) and D-048 (one function for it, step 10f)
     # The penalty is `L2(weight_decay / 2)`, NOT `L2(weight_decay)`. Keras `L2(l)` adds `l * sum(w^2)` to the loss, whose
     # gradient is `2 * l * w`; the SGD weight decay adds `wd * w`. `L2(wd)` decayed twice as hard as the number says (measured in
-    # D-042: a real SGD step shrinks a weight 2.0000 times as far). `train_vit` and `train_rbf_protonet` kept `L2(config.weight_decay)`
+    # D-042: a real SGD step shrinks a weight 2.0000 times as far). `train_vit` (deleted, plan 0cf2bb0d) and `train_rbf_protonet` kept `L2(config.weight_decay)`
     # under `--optimizer sgd` until D-048. Do NOT build an `L2` from a decay inline in a trainer: call this function.
     if weight_decay is None or weight_decay <= 0:
         return None

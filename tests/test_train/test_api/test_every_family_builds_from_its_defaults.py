@@ -509,7 +509,7 @@ def test_the_per_dataset_and_per_variant_rules(
 @pytest.mark.parametrize(
     "family, variant, dataset, image_size, explicit, erasing",
     [
-        # train_cliffordnet.py:684-685: the preset carries 0.25 on ANY dataset.
+        # train_cliffordnet.py:684-685 (deleted, plan 0cf2bb0d): the preset carries 0.25 on ANY dataset.
         ("cliffordnet", "nano", "imagenet", 224, "cifar_autoaugment", 0.25),
         ("cliffordnet", "lite", "imagenette", 224, "cifar_autoaugment", 0.25),
         ("cliffordnet_hier", "hier_345", "imagenet", 224, "cifar_autoaugment", 0.25),

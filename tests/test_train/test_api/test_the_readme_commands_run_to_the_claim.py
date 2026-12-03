@@ -72,9 +72,18 @@ DOCUMENTS = [ROOT / "README.md", ROOT / "AGENTS.md", ROOT / "src" / "train" / "R
 # The rewritten per-model READMEs of a batch join DOCUMENTS as their batch deletes the scripts they used to document: their config commands are then run up to the
 # claim like every other documented command. Do NOT leave a rewritten README out "because src/train/README.md cites the same config": a command that only the per-model
 # README prints is unrun, and the set test (every config cited, every cited config existing) holds either way.
-DOCUMENTS += [ROOT / "src" / "train" / name / "README.md" for name in ("convunext", "accunet")]
+DOCUMENTS += [ROOT / "src" / "train" / name / "README.md" for name in ("convunext", "accunet", "convnext", "cliffordnet")]  # the last two: plan 0cf2bb0d step 9
 #: The commands of the segmentation trainers plan 0cf2bb0d deleted: no document prints one.
 DELETED_SEGMENTATION_COMMANDS = ("python -m train.convunext.train_convunext_segmentation", "python -m train.accunet.train_accunet")  # plan 0cf2bb0d
+# DECISION plan-2026-12-02T123554-0cf2bb0d/D-038
+# The classification batch (plan 0cf2bb0d) adds its deleted commands to a SECOND tuple and its own test, matched at a word boundary: ``python -m train.convnext.train_convnext_v2`` (plan 0cf2bb0d) is a prefix of the
+# command of the RETAINED MAE script (``train_convnext_v2_mae``), which a README may print. Do NOT merge the tuple into DELETED_SEGMENTATION_COMMANDS and do NOT test by plain substring.
+#: The commands of the classification trainers plan 0cf2bb0d step 9 deleted (the vit, resnet, convnext and cliffordnet scripts and the stochastic-mode driver): no document prints one.
+DELETED_CLASSIFICATION_COMMANDS = (
+    "python -m train.vit.train_vit", "python -m train.resnet.train_resnet",  # plan 0cf2bb0d
+    "python -m train.convnext.train_convnext_v1", "python -m train.convnext.train_convnext_v2",  # plan 0cf2bb0d
+    "python -m train.convnext.run_stochastic_comparison", "python -m train.cliffordnet.train_cliffordnet",  # plan 0cf2bb0d
+)  # plan 0cf2bb0d
 FORECASTING, LANGUAGE, CLASSIFICATION = "time_series_forecasting", "language_model_pretraining", "text_classification"
 TOKENIZER, PRETRAIN = "beit_tokenizer", "pretrain"
 DINO, CLASSIFIER = "dino", "image_classification"
@@ -590,6 +599,18 @@ def test_no_document_prints_a_command_of_a_deleted_segmentation_trainer():
         "the rewritten READMEs of the segmentation batch are documents of this test")
 
 
+def test_no_document_prints_a_command_of_a_deleted_classification_trainer():
+    """The vit, resnet, convnext and cliffordnet scripts were replaced by configs (plan 0cf2bb0d step 9): the command that trains them is `python -m train image_classification config=...`.
+
+    A word-boundary match (plan 0cf2bb0d): ``python -m train.convnext.train_convnext_v2`` is a prefix of the command of the retained MAE script (``train_convnext_v2_mae``), which a README may print.
+    """
+    printed = [(source_name(document), command) for document in DOCUMENTS if document.is_file()
+               for command in DELETED_CLASSIFICATION_COMMANDS if re.search(re.escape(command) + r"(?![\w])", document.read_text())]
+    assert printed == [], f"a document prints a command line of a deleted classification trainer: {printed}"
+    assert {document.parent.name for document in DOCUMENTS if document.name == "README.md" and document.is_file()} >= {"convnext", "cliffordnet"}, (
+        "the rewritten READMEs of the classification batch are documents of this test")
+
+
 def test_the_config_tree_holds_only_configs_in_the_directory_of_a_registered_task(world):
     files = [path for path in CONFIGS.rglob("*") if path.is_file()]
     assert files, "no config under src/train/configs"
@@ -643,7 +664,8 @@ def test_a_documented_config_command_passes_the_cli_up_to_the_claim(source, task
     assert code in (0, None), f"{source}: `python -m train {task} {tail}` exited {code}:\n{error[-1500:]}"
     assert code == 0 or len(claimed) == 1, "a command that is not help reaches the claim exactly once, and the claim is never made"
     if code is None:
-        dataset = (load_yaml_mapping(config_file).get("data") or {}).get("dataset")
+        # A command may override the dataset of its file (plan 0cf2bb0d step 9: the ConvNeXt README's ImageNet command); the data check that is reached is the command's own.
+        dataset = next((token.split("=", 1)[1] for token in tokens if token.startswith("data.dataset=")), None) or (load_yaml_mapping(config_file).get("data") or {}).get("dataset")
         assert set(reached) == ({dataset} & CHECKED_DATASETS), f"the data check a stand-in replaced was reached for {sorted(set(reached))}, the config names {dataset!r}"
 
 

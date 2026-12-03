@@ -877,7 +877,7 @@ def _config_pair(
     """
     # DECISION plan-2026-10-26T125959-7af851e5/D-044: compare the wrapped model's
     # config when the archive is a functional wrapper around ONE model of the target's
-    # class (`train_resnet.py` saves `inference_model.keras` as exactly that). Do NOT
+    # class (`train_resnet.py`, deleted by plan 0cf2bb0d, saved `inference_model.keras` as exactly that). Do NOT
     # skip the comparison because the archive's top-level class is not the model's:
     # a relu ResNet wrapped that way loaded into a gelu one, outputs 1.457 apart. When
     # no single model can be found, say so (warning); never skip silently.
