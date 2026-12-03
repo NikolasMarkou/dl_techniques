@@ -6,17 +6,24 @@ Ready-made templates for visualizing training dynamics, model performance,
 and experiment comparisons.
 """
 
+import dataclasses
 import numpy as np
 import matplotlib.pyplot as plt
 from dataclasses import dataclass
 import matplotlib.gridspec as gridspec
-from typing import Dict, List, Optional, Any, Union
+from typing import Dict, List, Optional, Any, Union, Tuple
 
 # ---------------------------------------------------------------------
 # local imports
 # ---------------------------------------------------------------------
 
-from .core import VisualizationPlugin, CompositeVisualization, PlotConfig, VisualizationContext
+from .core import (
+    VisualizationPlugin,
+    CompositeVisualization,
+    PlotConfig,
+    VisualizationContext,
+    legend_if_labelled,
+)
 
 # ---------------------------------------------------------------------
 # Data Structures
@@ -24,14 +31,18 @@ from .core import VisualizationPlugin, CompositeVisualization, PlotConfig, Visua
 
 @dataclass
 class TrainingHistory:
-    """Container for training history data."""
+    """Container for training history data.
+
+    ``grad_norms`` is one global gradient norm per epoch (a flat list), the shape
+    ``ConvergenceAnalysis`` plots.
+    """
 
     epochs: List[int]
     train_loss: List[float]
     val_loss: Optional[List[float]] = None
     train_metrics: Dict[str, List[float]] = None
     val_metrics: Dict[str, List[float]] = None
-    grad_norms: Optional[Dict[str, List[float]]] = None
+    grad_norms: Optional[List[float]] = None
 
     def __post_init__(self):
         if self.train_metrics is None:
@@ -39,17 +50,96 @@ class TrainingHistory:
         if self.val_metrics is None:
             self.val_metrics = {}
         if self.grad_norms is None:
-            self.grad_norms = {}
+            self.grad_norms = []
 
 
 @dataclass
 class ModelComparison:
-    """Container for comparing multiple models."""
+    """Container for comparing multiple models.
+
+    ``lower_is_better`` names the metrics where a smaller value wins. ``None``
+    infers it from the metric name (loss, error, latency, ...).
+    """
 
     model_names: List[str]
     metrics: Dict[str, Dict[str, float]]  # model_name -> metric_name -> value
     histories: Optional[Dict[str, TrainingHistory]] = None
     predictions: Optional[Dict[str, np.ndarray]] = None
+    lower_is_better: Optional[List[str]] = None
+
+
+# ---------------------------------------------------------------------
+# Input normalisation helpers
+# ---------------------------------------------------------------------
+
+_LOWER_IS_BETTER_TOKENS = (
+    "loss", "error", "err", "mse", "mae", "rmse", "mape", "latency",
+    "time", "params", "flops", "size", "memory", "cost",
+)
+
+_HISTORY_FIELDS = {f.name for f in dataclasses.fields(TrainingHistory)}
+
+
+def _is_number(x: Any) -> bool:
+    return isinstance(x, (int, float, np.number)) and not isinstance(x, bool)
+
+
+def _is_history_dict(data: Any) -> bool:
+    """A single history as a plain dict (the callback shape): has epochs and train_loss."""
+    return isinstance(data, dict) and 'epochs' in data and 'train_loss' in data
+
+
+def _is_history_mapping(data: Any) -> bool:
+    """A non-empty ``{name: TrainingHistory}`` mapping."""
+    return (isinstance(data, dict) and len(data) > 0
+            and all(isinstance(v, TrainingHistory) for v in data.values()))
+
+
+def _is_history_like(data: Any) -> bool:
+    return isinstance(data, TrainingHistory) or _is_history_dict(data) or _is_history_mapping(data)
+
+
+def _is_metrics_mapping(data: Any) -> bool:
+    """A non-empty ``{model: {metric: number}}`` mapping."""
+    return (isinstance(data, dict) and len(data) > 0
+            and all(isinstance(v, dict) and all(_is_number(x) for x in v.values())
+                    for v in data.values()))
+
+
+def _as_histories(data: Any) -> Dict[str, TrainingHistory]:
+    """Normalise every accepted history input to ``{name: TrainingHistory}``."""
+    if isinstance(data, TrainingHistory):
+        return {"Model": data}
+    if _is_history_dict(data):
+        return {"Model": TrainingHistory(**{k: v for k, v in data.items() if k in _HISTORY_FIELDS})}
+    if _is_history_mapping(data):
+        return dict(data)
+    raise ValueError(
+        "expected a TrainingHistory, a history dict with 'epochs' and 'train_loss', "
+        "or a non-empty {name: TrainingHistory} mapping"
+    )
+
+
+def _is_lower_better(metric: str, override: Optional[List[str]]) -> bool:
+    if override is not None:
+        return metric in override
+    name = metric.lower()
+    return any(token in name for token in _LOWER_IS_BETTER_TOKENS)
+
+
+def _metric_names(metrics_dict: Dict[str, Dict[str, float]]) -> List[str]:
+    return sorted({m for model_metrics in metrics_dict.values() for m in model_metrics})
+
+
+def _empty_figure(figsize: Tuple[float, float], message: str, ax: Optional[plt.Axes] = None) -> plt.Figure:
+    """A figure (or the given axes) carrying only a centred note."""
+    if ax is None:
+        fig, ax = plt.subplots(figsize=figsize)
+    else:
+        fig = ax.get_figure()
+    ax.text(0.5, 0.5, message, ha='center', va='center', transform=ax.transAxes)
+    ax.set_axis_off()
+    return fig
 
 
 # ---------------------------------------------------------------------
@@ -58,6 +148,8 @@ class ModelComparison:
 
 class TrainingCurvesVisualization(VisualizationPlugin):
     """Visualization for training curves with multiple metrics."""
+
+    supports_ax = False
 
     @property
     def name(self) -> str:
@@ -68,7 +160,7 @@ class TrainingCurvesVisualization(VisualizationPlugin):
         return "Visualize training and validation curves for loss and metrics"
 
     def can_handle(self, data: Any) -> bool:
-        return isinstance(data, (TrainingHistory, dict))
+        return _is_history_like(data)
 
     def create_visualization(
             self,
@@ -87,11 +179,7 @@ class TrainingCurvesVisualization(VisualizationPlugin):
             smooth_factor: Smoothing factor for curves (0-1)
             show_best_epoch: Whether to mark best validation epoch
         """
-        # Handle single or multiple histories
-        if isinstance(data, TrainingHistory):
-            histories = {"Model": data}
-        else:
-            histories = data
+        histories = _as_histories(data)
 
         # Determine metrics to plot
         if metrics_to_plot is None:
@@ -108,12 +196,7 @@ class TrainingCurvesVisualization(VisualizationPlugin):
         rows = (n_metrics + cols - 1) // cols
 
         fig, axes = plt.subplots(rows, cols, figsize=(5 * cols, 4 * rows))
-        if n_metrics == 1:
-            axes = [axes]
-        elif rows == 1 or cols == 1:
-            axes = axes.flatten()
-        else:
-            axes = axes.flatten()
+        axes = np.atleast_1d(axes).flatten()
 
         # Plot each metric
         for idx, metric in enumerate(metrics_to_plot[:n_metrics]):
@@ -151,7 +234,7 @@ class TrainingCurvesVisualization(VisualizationPlugin):
             ax.set_title(metric.replace('_', ' ').title())
             ax.set_xlabel('Epoch')
             ax.set_ylabel('Value')
-            ax.legend(fontsize=8)
+            legend_if_labelled(ax, fontsize=8)
             ax.grid(True, alpha=0.3)
 
             # Log scale for loss
@@ -162,8 +245,8 @@ class TrainingCurvesVisualization(VisualizationPlugin):
         for idx in range(n_metrics, len(axes)):
             axes[idx].set_visible(False)
 
-        plt.suptitle('Training History', fontsize=16, fontweight='bold')
-        plt.tight_layout()
+        fig.suptitle('Training History', fontsize=16, fontweight='bold')
+        fig.tight_layout()
 
         return fig
 
@@ -197,34 +280,31 @@ class LearningRateScheduleVisualization(VisualizationPlugin):
         Check if this plugin can handle the given data.
 
         Accepts:
-        - A list of numeric values (learning rates)
-        - A dict where values are lists of numeric values
+        - A non-empty list of numeric values (learning rates)
+        - A non-empty dict where values are lists of numeric values
         """
-        # Check if data is a list of numbers
         if isinstance(data, list):
-            return all(isinstance(x, (int, float, np.number)) for x in data)
+            return len(data) > 0 and all(_is_number(x) for x in data)
 
-        # Check if data is a dict with list values
         if isinstance(data, dict):
-            for value in data.values():
-                if not isinstance(value, list):
-                    return False
-                if not all(isinstance(x, (int, float, np.number)) for x in value):
-                    return False
-            return True
+            return len(data) > 0 and all(
+                isinstance(v, list) and all(_is_number(x) for x in v)
+                for v in data.values()
+            )
 
         return False
 
     def create_visualization(
             self,
             data: Union[List[float], Dict[str, List[float]]],
+            ax: Optional[plt.Axes] = None,
             show_phases: bool = True,
             phase_boundaries: Optional[List[int]] = None,
             **kwargs
     ) -> plt.Figure:
         """Create learning rate schedule visualization."""
 
-        fig, ax = plt.subplots(figsize=self.config.fig_size)
+        fig, ax = self._resolve_axes(ax, figsize=self.config.fig_size)
 
         # Handle single or multiple schedules
         if isinstance(data, list):
@@ -246,7 +326,7 @@ class LearningRateScheduleVisualization(VisualizationPlugin):
         ax.set_ylabel('Learning Rate')
         ax.set_title('Learning Rate Schedule')
         ax.set_yscale('log')
-        ax.legend()
+        legend_if_labelled(ax)
         ax.grid(True, alpha=0.3)
 
         return fig
@@ -268,11 +348,12 @@ class ModelComparisonBarChart(VisualizationPlugin):
         return "Compare models using grouped bar charts"
 
     def can_handle(self, data: Any) -> bool:
-        return isinstance(data, (ModelComparison, dict))
+        return isinstance(data, ModelComparison) or _is_metrics_mapping(data)
 
     def create_visualization(
             self,
             data: Union[ModelComparison, Dict[str, Dict[str, float]]],
+            ax: Optional[plt.Axes] = None,
             metrics_to_show: Optional[List[str]] = None,
             sort_by: Optional[str] = None,
             show_values: bool = True,
@@ -290,10 +371,10 @@ class ModelComparisonBarChart(VisualizationPlugin):
 
         # Determine metrics to show
         if metrics_to_show is None:
-            all_metrics = set()
-            for model_metrics in metrics_dict.values():
-                all_metrics.update(model_metrics.keys())
-            metrics_to_show = sorted(list(all_metrics))
+            metrics_to_show = _metric_names(metrics_dict)
+
+        if not metrics_to_show:
+            return _empty_figure(self.config.fig_size, 'No metrics available', ax)
 
         # Sort models if requested
         if sort_by and sort_by in metrics_to_show:
@@ -307,7 +388,7 @@ class ModelComparisonBarChart(VisualizationPlugin):
         x = np.arange(n_models)
         width = 0.8 / n_metrics
 
-        fig, ax = plt.subplots(figsize=self.config.fig_size)
+        fig, ax = self._resolve_axes(ax, figsize=self.config.fig_size)
 
         # Plot bars for each metric
         for i, metric in enumerate(metrics_to_show):
@@ -329,15 +410,17 @@ class ModelComparisonBarChart(VisualizationPlugin):
         ax.set_title('Model Performance Comparison')
         ax.set_xticks(x)
         ax.set_xticklabels(model_names, rotation=45, ha='right')
-        ax.legend(loc='upper right')
+        legend_if_labelled(ax, loc='upper right')
         ax.grid(True, alpha=0.3, axis='y')
 
-        plt.tight_layout()
+        fig.tight_layout()
         return fig
 
 
 class PerformanceRadarChart(VisualizationPlugin):
     """Radar chart for multi-metric model comparison."""
+
+    supports_ax = False  # needs a polar projection of its own
 
     @property
     def name(self) -> str:
@@ -348,7 +431,7 @@ class PerformanceRadarChart(VisualizationPlugin):
         return "Compare models using radar charts"
 
     def can_handle(self, data: Any) -> bool:
-        return isinstance(data, (ModelComparison, dict))
+        return isinstance(data, ModelComparison) or _is_metrics_mapping(data)
 
     def create_visualization(
             self,
@@ -369,10 +452,10 @@ class PerformanceRadarChart(VisualizationPlugin):
 
         # Determine metrics
         if metrics_to_show is None:
-            all_metrics = set()
-            for model_metrics in metrics_dict.values():
-                all_metrics.update(model_metrics.keys())
-            metrics_to_show = sorted(list(all_metrics))
+            metrics_to_show = _metric_names(metrics_dict)
+
+        if not metrics_to_show:
+            return _empty_figure((10, 10), 'No metrics available')
 
         # Prepare data
         angles = np.linspace(0, 2 * np.pi, len(metrics_to_show), endpoint=False).tolist()
@@ -399,7 +482,7 @@ class PerformanceRadarChart(VisualizationPlugin):
         ax.set_xticklabels(metrics_to_show)
         ax.set_ylim(0, 1 if normalize else None)
         ax.set_title('Model Performance Radar Chart', y=1.08)
-        ax.legend(loc='upper right', bbox_to_anchor=(1.3, 1.0))
+        legend_if_labelled(ax, loc='upper right', bbox_to_anchor=(1.3, 1.0))
         ax.grid(True)
 
         return fig
@@ -421,7 +504,7 @@ class ConvergenceAnalysis(CompositeVisualization):
         return "Analyze training convergence patterns"
 
     def can_handle(self, data: Any) -> bool:
-        return isinstance(data, (TrainingHistory, dict))
+        return _is_history_like(data)
 
     def __init__(self, config: PlotConfig, context: VisualizationContext):
         super().__init__(config, context)
@@ -430,56 +513,34 @@ class ConvergenceAnalysis(CompositeVisualization):
         self.add_subplot("Validation Gap", self._plot_validation_gap)
         self.add_subplot("Convergence Rate", self._plot_convergence_rate)
 
-    def _normalize_histories(self, data: Any) -> Dict[str, Dict]:
-        """
-        Standardize input data into a dictionary of history dictionaries.
-        This handles TrainingHistory objects, single history dicts from the callback,
-        and multi-model dicts.
-        """
-        if isinstance(data, TrainingHistory):
-            # Convert a single TrainingHistory object to the standard format
-            return {"Model": data.__dict__}
-        if isinstance(data, dict) and 'epochs' in data:
-            # This is the primary case from the callback: a single history dict
-            return {"Model": data}
-
-        # Handle dict of TrainingHistory objects
-        normalized_data = {}
-        for name, hist_obj in data.items():
-            if isinstance(hist_obj, TrainingHistory):
-                normalized_data[name] = hist_obj.__dict__
-            else:
-                normalized_data[name] = hist_obj  # Assume it's already a dict
-        return normalized_data
-
     def _plot_loss_convergence(self, ax: plt.Axes, data: Any, **kwargs):
         """Plot loss convergence patterns."""
-        histories = self._normalize_histories(data)
+        histories = _as_histories(data)
 
         for idx, (name, hist) in enumerate(histories.items()):
             color = self.config.color_scheme.get_model_color(name, idx)
 
-            ax.semilogy(hist['epochs'], hist['train_loss'],
+            ax.semilogy(hist.epochs[:len(hist.train_loss)], hist.train_loss,
                         label=f"{name} (train)", color=color, alpha=0.7)
-            if hist.get('val_loss'):
-                ax.semilogy(hist['epochs'][:len(hist['val_loss'])], hist['val_loss'],
+            if hist.val_loss:
+                ax.semilogy(hist.epochs[:len(hist.val_loss)], hist.val_loss,
                             label=f"{name} (val)", color=color, linestyle='--')
 
         ax.set_xlabel('Epoch')
         ax.set_ylabel('Loss (log scale)')
-        ax.legend(fontsize=8)
+        legend_if_labelled(ax, fontsize=8)
         ax.grid(True, alpha=0.3)
 
     def _plot_gradient_flow(self, ax: plt.Axes, data: Any, **kwargs):
         """Plot gradient flow magnitude over time."""
-        histories = self._normalize_histories(data)
+        histories = _as_histories(data)
         plotted_anything = False
 
         for idx, (name, hist) in enumerate(histories.items()):
-            if hist.get('grad_norms') and hist['grad_norms']:
-                grad_data = hist['grad_norms']
+            if hist.grad_norms:
+                grad_data = hist.grad_norms
                 # Align epochs with potentially fewer grad_norm data points
-                epochs_for_grads = hist['epochs'][-len(grad_data):]
+                epochs_for_grads = hist.epochs[-len(grad_data):]
 
                 color = self.config.color_scheme.get_model_color(name, idx)
                 ax.plot(epochs_for_grads, grad_data,
@@ -488,11 +549,11 @@ class ConvergenceAnalysis(CompositeVisualization):
 
         ax.set_xlabel('Epoch')
         ax.set_ylabel('Global Gradient Norm (L2)')
-        ax.set_yscale('log')
         ax.grid(True, which="both", ls="--", alpha=0.3)
 
         if plotted_anything:
-            ax.legend(fontsize=8)
+            ax.set_yscale('log')
+            legend_if_labelled(ax, fontsize=8)
         else:
             ax.text(0.5, 0.5,
                     'Gradient Flow\n(No gradient data found)',
@@ -501,16 +562,16 @@ class ConvergenceAnalysis(CompositeVisualization):
 
     def _plot_validation_gap(self, ax: plt.Axes, data: Any, **kwargs):
         """Plot gap between training and validation loss."""
-        histories = self._normalize_histories(data)
+        histories = _as_histories(data)
 
         for idx, (name, hist) in enumerate(histories.items()):
-            if hist.get('val_loss'):
+            if hist.val_loss:
                 color = self.config.color_scheme.get_model_color(name, idx)
 
-                # Ensure arrays are same length before subtraction
-                val_len = len(hist['val_loss'])
-                gap = np.array(hist['val_loss']) - np.array(hist['train_loss'][:val_len])
-                epochs = hist['epochs'][:val_len]
+                # Pair the series over their common length
+                n = min(len(hist.val_loss), len(hist.train_loss), len(hist.epochs))
+                gap = np.array(hist.val_loss[:n]) - np.array(hist.train_loss[:n])
+                epochs = hist.epochs[:n]
 
                 ax.plot(epochs, gap, label=name, color=color, linewidth=2)
                 ax.fill_between(epochs, 0, gap,
@@ -519,25 +580,25 @@ class ConvergenceAnalysis(CompositeVisualization):
         ax.axhline(y=0, color='black', linestyle='-', alpha=0.3)
         ax.set_xlabel('Epoch')
         ax.set_ylabel('Validation - Training Loss')
-        ax.legend(fontsize=8)
+        legend_if_labelled(ax, fontsize=8)
         ax.grid(True, alpha=0.3)
 
     def _plot_convergence_rate(self, ax: plt.Axes, data: Any, **kwargs):
         """Plot convergence rate (loss reduction per epoch)."""
-        histories = self._normalize_histories(data)
+        histories = _as_histories(data)
 
         for idx, (name, hist) in enumerate(histories.items()):
             color = self.config.color_scheme.get_model_color(name, idx)
 
-            if len(hist['train_loss']) > 1:
-                loss_diff = np.diff(hist['train_loss'])
+            if len(hist.train_loss) > 1:
+                loss_diff = np.diff(hist.train_loss)
                 rate = -loss_diff  # Negative because loss should decrease
-                epochs = hist['epochs'][1:len(rate) + 1]
+                epochs = hist.epochs[1:len(rate) + 1]
                 ax.plot(epochs, rate, label=name, color=color, alpha=0.7)
 
         ax.set_xlabel('Epoch')
         ax.set_ylabel('Loss Reduction Rate')
-        ax.legend(fontsize=8)
+        legend_if_labelled(ax, fontsize=8)
         ax.grid(True, alpha=0.3)
 
 # ---------------------------------------------------------------------
@@ -546,6 +607,8 @@ class ConvergenceAnalysis(CompositeVisualization):
 
 class OverfittingAnalysis(VisualizationPlugin):
     """Visualization for detecting and analyzing overfitting."""
+
+    supports_ax = False
 
     @property
     def name(self) -> str:
@@ -556,7 +619,7 @@ class OverfittingAnalysis(VisualizationPlugin):
         return "Detect and visualize overfitting patterns"
 
     def can_handle(self, data: Any) -> bool:
-        return isinstance(data, (TrainingHistory, dict))
+        return _is_history_like(data)
 
     def create_visualization(
             self,
@@ -564,12 +627,12 @@ class OverfittingAnalysis(VisualizationPlugin):
             patience: int = 10,
             **kwargs
     ) -> plt.Figure:
-        """Create overfitting analysis visualization."""
+        """Create overfitting analysis visualization.
 
-        if isinstance(data, TrainingHistory):
-            histories = {"Model": data}
-        else:
-            histories = data
+        Epoch positions always come from ``hist.epochs``; ``_detect_overfitting``
+        and ``argmin`` return list indices, which are translated before plotting.
+        """
+        histories = _as_histories(data)
 
         fig, axes = plt.subplots(2, 2, figsize=(12, 10))
 
@@ -585,8 +648,9 @@ class OverfittingAnalysis(VisualizationPlugin):
                         label=f"{name} (val)", color=color, linestyle='--')
 
                 # Detect overfitting point
-                overfit_epoch = self._detect_overfitting(hist.val_loss, patience)
-                if overfit_epoch:
+                overfit_idx = self._detect_overfitting(hist.val_loss, patience)
+                if overfit_idx is not None:
+                    overfit_epoch = hist.epochs[overfit_idx]
                     ax.axvline(x=overfit_epoch, color=color, alpha=0.5, linestyle=':')
                     # y as a fraction of the axes height, x in epochs: a data-range
                     # label would leave the axes (and blow up a tight bbox) when the
@@ -599,7 +663,7 @@ class OverfittingAnalysis(VisualizationPlugin):
         ax.set_title('Loss Curves with Overfitting Detection')
         ax.set_xlabel('Epoch')
         ax.set_ylabel('Loss')
-        ax.legend(fontsize=8)
+        legend_if_labelled(ax, fontsize=8)
         ax.grid(True, alpha=0.3)
 
         # 2. Generalization gap over time
@@ -607,14 +671,15 @@ class OverfittingAnalysis(VisualizationPlugin):
         for idx, (name, hist) in enumerate(histories.items()):
             if hist.val_loss:
                 color = self.config.color_scheme.get_model_color(name, idx)
-                gap = np.array(hist.val_loss) - np.array(hist.train_loss[:len(hist.val_loss)])
-                ax.plot(hist.epochs[:len(gap)], gap, label=name, color=color, linewidth=2)
+                n = min(len(hist.val_loss), len(hist.train_loss), len(hist.epochs))
+                gap = np.array(hist.val_loss[:n]) - np.array(hist.train_loss[:n])
+                ax.plot(hist.epochs[:n], gap, label=name, color=color, linewidth=2)
 
         ax.axhline(y=0, color='red', linestyle='--', alpha=0.5)
         ax.set_title('Generalization Gap')
         ax.set_xlabel('Epoch')
         ax.set_ylabel('Val Loss - Train Loss')
-        ax.legend(fontsize=8)
+        legend_if_labelled(ax, fontsize=8)
         ax.grid(True, alpha=0.3)
 
         # 3. Early stopping points
@@ -622,8 +687,8 @@ class OverfittingAnalysis(VisualizationPlugin):
         for idx, (name, hist) in enumerate(histories.items()):
             if hist.val_loss:
                 color = self.config.color_scheme.get_model_color(name, idx)
-                best_epoch = np.argmin(hist.val_loss)
-                ax.scatter(best_epoch, hist.val_loss[best_epoch],
+                best_idx = int(np.argmin(hist.val_loss))
+                ax.scatter(hist.epochs[best_idx], hist.val_loss[best_idx],
                            color=color, s=100, label=f"{name} (best)")
                 ax.plot(hist.epochs[:len(hist.val_loss)], hist.val_loss,
                         color=color, alpha=0.3)
@@ -631,7 +696,7 @@ class OverfittingAnalysis(VisualizationPlugin):
         ax.set_title('Optimal Stopping Points')
         ax.set_xlabel('Epoch')
         ax.set_ylabel('Validation Loss')
-        ax.legend(fontsize=8)
+        legend_if_labelled(ax, fontsize=8)
         ax.grid(True, alpha=0.3)
 
         # 4. Overfitting metrics summary
@@ -639,13 +704,14 @@ class OverfittingAnalysis(VisualizationPlugin):
         metrics_data = []
         for name, hist in histories.items():
             if hist.val_loss:
-                overfit_epoch = self._detect_overfitting(hist.val_loss, patience)
-                best_epoch = np.argmin(hist.val_loss)
-                final_gap = hist.val_loss[-1] - hist.train_loss[-1]
+                overfit_idx = self._detect_overfitting(hist.val_loss, patience)
+                best_idx = int(np.argmin(hist.val_loss))
+                n = min(len(hist.val_loss), len(hist.train_loss))
+                final_gap = hist.val_loss[n - 1] - hist.train_loss[n - 1]
                 metrics_data.append([
                     name[:15],
-                    best_epoch,
-                    overfit_epoch if overfit_epoch else 'No',
+                    hist.epochs[best_idx],
+                    hist.epochs[overfit_idx] if overfit_idx is not None else 'No',
                     f"{final_gap:.3f}"
                 ])
 
@@ -660,13 +726,13 @@ class OverfittingAnalysis(VisualizationPlugin):
         ax.axis('off')
         ax.set_title('Overfitting Metrics Summary')
 
-        plt.suptitle('Overfitting Analysis', fontsize=16, fontweight='bold')
-        plt.tight_layout()
+        fig.suptitle('Overfitting Analysis', fontsize=16, fontweight='bold')
+        fig.tight_layout()
 
         return fig
 
     def _detect_overfitting(self, val_loss: List[float], patience: int) -> Optional[int]:
-        """Detect epoch where overfitting begins."""
+        """Return the list INDEX where overfitting begins, or None."""
         best_loss = float('inf')
         patience_counter = 0
 
@@ -690,6 +756,8 @@ class OverfittingAnalysis(VisualizationPlugin):
 class PerformanceDashboard(CompositeVisualization):
     """Comprehensive performance dashboard."""
 
+    supports_ax = False
+
     @property
     def name(self) -> str:
         return "performance_dashboard"
@@ -707,7 +775,7 @@ class PerformanceDashboard(CompositeVisualization):
     def create_visualization(
             self,
             data: ModelComparison,
-            metric_to_display: Optional[str] = None,  # FIXED: Allow user to specify metric
+            metric_to_display: Optional[str] = None,
             **kwargs
     ) -> plt.Figure:
         """
@@ -726,7 +794,7 @@ class PerformanceDashboard(CompositeVisualization):
             ax1 = fig.add_subplot(gs[0, :2])
             self._plot_training_curves(ax1, data.histories)
 
-        # 2. Metric comparison bars - FIXED
+        # 2. Metric comparison bars
         ax2 = fig.add_subplot(gs[0, 2])
         self._plot_metric_bars(ax2, data, metric_to_display)
 
@@ -742,12 +810,14 @@ class PerformanceDashboard(CompositeVisualization):
         ax5 = fig.add_subplot(gs[2, :])
         self._plot_statistical_comparison(ax5, data)
 
-        plt.suptitle('Performance Dashboard', fontsize=18, fontweight='bold')
+        fig.suptitle('Performance Dashboard', fontsize=18, fontweight='bold')
         return fig
 
     def _plot_training_curves(self, ax: plt.Axes, histories: Dict[str, TrainingHistory]):
-        """Plot training curves."""
+        """Plot validation loss curves of the models that recorded one."""
         for idx, (name, hist) in enumerate(histories.items()):
+            if not hist.val_loss:
+                continue
             color = self.config.color_scheme.get_model_color(name, idx)
             ax.plot(hist.epochs[:len(hist.val_loss)], hist.val_loss,
                     label=name, color=color, linewidth=2)
@@ -755,16 +825,17 @@ class PerformanceDashboard(CompositeVisualization):
         ax.set_title('Validation Loss Comparison')
         ax.set_xlabel('Epoch')
         ax.set_ylabel('Loss')
-        ax.legend()
+        if not legend_if_labelled(ax):
+            ax.text(0.5, 0.5, 'No validation loss recorded',
+                    ha='center', va='center', transform=ax.transAxes)
         ax.grid(True, alpha=0.3)
 
     def _plot_metric_bars(self, ax: plt.Axes, data: ModelComparison,
-                         metric_to_display: Optional[str] = None):
+                          metric_to_display: Optional[str] = None):
         """
         Plot metrics as bars.
 
-        FIXED: Now allows specification of which metric to display,
-        or displays all metrics as grouped bars if not specified.
+        Shows ``metric_to_display`` alone, or every metric as grouped bars.
         """
         # Get all available metrics
         all_metrics = set()
@@ -832,57 +903,79 @@ class PerformanceDashboard(CompositeVisualization):
             ax.set_xticklabels(data.model_names, rotation=45, ha='right')
             ax.set_title('Metrics Comparison')
             ax.set_ylabel('Value')
-            ax.legend(fontsize=8)
+            legend_if_labelled(ax, fontsize=8)
 
         ax.grid(True, alpha=0.3, axis='y')
 
-    def _plot_performance_heatmap(self, ax: plt.Axes, data: ModelComparison):
-        """Plot performance metrics heatmap."""
-        # Create matrix
-        metrics = sorted(set(m for model_metrics in data.metrics.values()
-                             for m in model_metrics.keys()))
-        matrix = np.zeros((len(data.model_names), len(metrics)))
+    @staticmethod
+    def _scores(data: ModelComparison) -> Tuple[List[str], np.ndarray]:
+        """Min-max scores in ``[0, 1]``, one column per metric, 1 = best.
 
+        A lower-is-better metric is flipped so that a higher score always means
+        a better model. A metric every model ties on scores 0.5; a value a model
+        did not report is NaN.
+        """
+        metrics = _metric_names(data.metrics)
+        matrix = np.full((len(data.model_names), len(metrics)), np.nan)
         for i, model in enumerate(data.model_names):
             for j, metric in enumerate(metrics):
-                matrix[i, j] = data.metrics[model].get(metric, 0)
+                if metric in data.metrics[model]:
+                    matrix[i, j] = data.metrics[model][metric]
 
-        # Normalize columns
-        matrix_norm = matrix / (matrix.max(axis=0) + 1e-10)
+        scores = np.full_like(matrix, np.nan)
+        for j, metric in enumerate(metrics):
+            column = matrix[:, j]
+            known = ~np.isnan(column)
+            if not known.any():
+                continue
+            lo, hi = column[known].min(), column[known].max()
+            scaled = np.full(column.shape, 0.5) if hi == lo else (column - lo) / (hi - lo)
+            if _is_lower_better(metric, data.lower_is_better):
+                scaled = 1.0 - scaled
+            scores[:, j] = np.where(known, scaled, np.nan)
+        return metrics, scores
 
-        im = ax.imshow(matrix_norm, cmap='RdYlGn', aspect='auto', vmin=0, vmax=1)
+    def _plot_performance_heatmap(self, ax: plt.Axes, data: ModelComparison):
+        """Plot per-metric min-max scores (green = better, direction-aware)."""
+        metrics, scores = self._scores(data)
+
+        if not metrics:
+            ax.text(0.5, 0.5, 'No metrics available',
+                    ha='center', va='center', transform=ax.transAxes)
+            ax.axis('off')
+            return
+
+        im = ax.imshow(np.ma.masked_invalid(scores), cmap='RdYlGn', aspect='auto', vmin=0, vmax=1)
         ax.set_xticks(range(len(metrics)))
         ax.set_xticklabels(metrics, rotation=45, ha='right')
         ax.set_yticks(range(len(data.model_names)))
         ax.set_yticklabels(data.model_names)
-        ax.set_title('Performance Heatmap (Normalized)')
+        ax.set_title('Performance Heatmap (min-max scaled, green = better)')
 
-        plt.colorbar(im, ax=ax, fraction=0.046, pad=0.04)
+        ax.figure.colorbar(im, ax=ax, fraction=0.046, pad=0.04)
 
     def _plot_ranking_table(self, ax: plt.Axes, data: ModelComparison):
-        """Plot model ranking table."""
-        # Calculate average rank
-        rankings = {}
-        metrics = list(set(m for model_metrics in data.metrics.values()
-                           for m in model_metrics.keys()))
+        """Plot model ranking table (average rank over the metrics, 1 = best)."""
+        metrics = _metric_names(data.metrics)
+        rankings: Dict[str, List[int]] = {model: [] for model in data.model_names}
 
         for metric in metrics:
-            values = [(model, data.metrics[model].get(metric, 0))
-                      for model in data.model_names]
-            sorted_models = sorted(values, key=lambda x: x[1], reverse=True)
+            values = [(model, data.metrics[model][metric])
+                      for model in data.model_names if metric in data.metrics[model]]
+            lower = _is_lower_better(metric, data.lower_is_better)
+            ordered = sorted(values, key=lambda x: x[1], reverse=not lower)
 
-            for rank, (model, _) in enumerate(sorted_models, 1):
-                if model not in rankings:
-                    rankings[model] = []
+            for rank, (model, _) in enumerate(ordered, 1):
                 rankings[model].append(rank)
 
         # Create table data
         table_data = []
         for model in data.model_names:
-            avg_rank = np.mean(rankings.get(model, []))
+            ranks = rankings[model]
+            avg_rank = float(np.mean(ranks)) if ranks else float('nan')
             table_data.append([model[:15], f"{avg_rank:.1f}"])
 
-        table_data.sort(key=lambda x: float(x[1]))
+        table_data.sort(key=lambda x: (np.isnan(float(x[1])), float(x[1])))
 
         table = ax.table(cellText=table_data,
                          colLabels=['Model', 'Avg Rank'],
@@ -895,17 +988,18 @@ class PerformanceDashboard(CompositeVisualization):
         ax.set_title('Model Rankings')
 
     def _plot_statistical_comparison(self, ax: plt.Axes, data: ModelComparison):
-        """Plot statistical comparison."""
-        # Box plot of all metrics
-        all_values = []
-        labels = []
+        """Box plot of each model's min-max scores across the metrics."""
+        _, scores = self._scores(data)
 
-        for model in data.model_names:
-            values = list(data.metrics[model].values())
-            all_values.append(values)
-            labels.append(model[:15])
+        all_values = [row[~np.isnan(row)] for row in scores]
+        if not any(len(v) for v in all_values):
+            ax.text(0.5, 0.5, 'No metrics available',
+                    ha='center', va='center', transform=ax.transAxes)
+            ax.axis('off')
+            return
 
-        bp = ax.boxplot(all_values, labels=labels, patch_artist=True)
+        labels = [model[:15] for model in data.model_names]
+        bp = ax.boxplot(all_values, tick_labels=labels, patch_artist=True)
 
         # Color boxes
         for patch, model in zip(bp['boxes'], data.model_names):
@@ -914,8 +1008,8 @@ class PerformanceDashboard(CompositeVisualization):
             patch.set_facecolor(color)
             patch.set_alpha(0.5)
 
-        ax.set_title('Statistical Distribution of All Metrics')
-        ax.set_ylabel('Metric Values')
+        ax.set_title('Distribution of Scaled Scores per Model (1 = best)')
+        ax.set_ylabel('Scaled score')
         ax.set_xlabel('Models')
         ax.grid(True, alpha=0.3, axis='y')
         plt.setp(ax.xaxis.get_majorticklabels(), rotation=45, ha='right')

@@ -440,13 +440,13 @@ def create_regression_results(
 ) -> RegressionResults:
     """Create ``RegressionResults``, the input every regression plugin requires.
 
-    ``dl_techniques.visualization.regression`` ships six plugins —
+    ``dl_techniques.visualization.regression`` ships five plugins —
     ``prediction_error``, ``residuals_plot``, ``residual_distribution``,
-    ``qq_plot``, ``regression_evaluation_dashboard`` and the
-    ``MultiModelRegression`` comparison dashboard — and every one of them
-    type-checks its input with ``isinstance(data, RegressionResults)``.
-    Nothing in the tree constructed this container, which is why all six
-    were unreachable; this is that constructor.
+    ``qq_plot`` and ``regression_dashboard`` — and every one of them
+    accepts ``RegressionResults`` (the first three also accept
+    ``MultiModelRegression``). Nothing in the tree constructed this
+    container, which is why all five were unreachable; this is that
+    constructor.
 
     Args:
         y_true: Ground-truth targets, flattened to ``(N,)``.
@@ -471,7 +471,7 @@ def create_multi_model_regression(
         results: Dict[str, Any],
         dataset_name: Optional[str] = None,
 ) -> MultiModelRegression:
-    """Bundle per-model ``RegressionResults`` for the comparison dashboard.
+    """Bundle per-model ``RegressionResults`` for the multi-model overlay plots.
 
     Args:
         results: ``{model_name: RegressionResults}``, or ``{model_name:
@@ -937,7 +937,7 @@ def setup_visualization_manager(
         title_fontsize=14,
         label_fontsize=12,
         save_format="png",
-        dpi=300,
+        save_dpi=300,
         fig_size=(12, 8)
     )
 

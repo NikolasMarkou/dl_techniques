@@ -15,7 +15,7 @@ from typing import List, Optional, Any
 # local imports
 # ---------------------------------------------------------------------
 
-from .core import VisualizationPlugin
+from .core import VisualizationPlugin, legend_if_labelled
 
 # ---------------------------------------------------------------------
 # Data Structures
@@ -54,7 +54,11 @@ class ForecastVisualization(VisualizationPlugin):
 
     This plugin can visualize point forecasts, probabilistic forecasts with
     quantile-based uncertainty bands, and compare them against the ground truth.
+    It always draws several panels on a figure of its own, so it cannot be
+    embedded in a dashboard cell (``supports_ax`` is False).
     """
+
+    supports_ax = False
 
     @property
     def name(self) -> str:
@@ -73,6 +77,7 @@ class ForecastVisualization(VisualizationPlugin):
             ax: Optional[plt.Axes] = None,
             num_samples: int = 6,
             plot_type: str = 'auto',  # 'auto', 'point', 'quantile'
+            seed: Optional[int] = None,
             **kwargs
     ) -> plt.Figure:
         """
@@ -80,32 +85,48 @@ class ForecastVisualization(VisualizationPlugin):
 
         Args:
             data: TimeSeriesEvaluationResults data container.
-            ax: Optional axes. Note: This plugin creates multiple subplots
-                and will generate its own figure, ignoring this argument.
+            ax: Ignored: this plugin creates its own multi-panel figure.
             num_samples: Number of random samples to plot.
-            plot_type: Type of plot ('auto', 'point', 'quantile').
-                       'auto' will plot quantiles if available, else point.
+            plot_type: ``'auto'`` plots quantile bands when both
+                ``all_predicted_quantiles`` and ``quantile_levels`` exist, else
+                point forecasts when present; ``'point'`` or ``'quantile'`` force one.
+            seed: Seed of the generator that picks the samples (``None`` = fresh
+                entropy). The global NumPy RNG is never touched.
+
+        Raises:
+            ValueError: ``plot_type='quantile'`` without quantiles and levels, or
+                quantiles not shaped ``(num_samples, n_quantiles, horizon)``.
         """
         if data.all_inputs.shape[0] == 0:
             fig, ax = plt.subplots()
             ax.text(0.5, 0.5, "No data available for visualization.", ha='center')
             return fig
 
-        # Determine plot type automatically
+        has_quantiles = (data.all_predicted_quantiles is not None
+                         and data.quantile_levels is not None)
         if plot_type == 'auto':
-            plot_type_to_use = 'quantile' if data.all_predicted_quantiles is not None else 'point'
+            plot_type_to_use = 'quantile' if has_quantiles else 'point'
         else:
             plot_type_to_use = plot_type
+        if plot_type_to_use == 'quantile' and not has_quantiles:
+            raise ValueError(
+                "plot_type='quantile' needs both all_predicted_quantiles and quantile_levels")
+
+        levels, quantile_preds = None, None
+        if plot_type_to_use == 'quantile':
+            levels, quantile_preds = self._sorted_quantiles(data)
 
         # Create figure layout
-        cols = min(3, num_samples)
-        rows = (num_samples + cols - 1) // cols
+        total_samples = data.all_inputs.shape[0]
+        n_plot = max(1, min(num_samples, total_samples))
+        cols = min(3, n_plot)
+        rows = (n_plot + cols - 1) // cols
         fig, axes = plt.subplots(rows, cols, figsize=(6 * cols, 4 * rows))
-        axes = axes.flatten()
+        axes = np.atleast_1d(axes).flatten()
 
         # Select random samples
-        total_samples = data.all_inputs.shape[0]
-        sample_indices = np.random.choice(total_samples, size=min(num_samples, total_samples), replace=False)
+        rng = np.random.default_rng(seed)
+        sample_indices = rng.choice(total_samples, size=n_plot, replace=False)
 
         for i, sample_idx in enumerate(sample_indices):
             ax_sub = axes[i]
@@ -125,48 +146,62 @@ class ForecastVisualization(VisualizationPlugin):
 
             # Plot predictions
             if plot_type_to_use == 'quantile':
-                self._plot_quantiles(ax_sub, data, sample_idx, forecast_x)
+                self._plot_quantiles(ax_sub, levels, quantile_preds[sample_idx], forecast_x)
             elif plot_type_to_use == 'point' and data.all_predicted_forecasts is not None:
                 predicted_forecast = data.all_predicted_forecasts[sample_idx]
                 ax_sub.plot(forecast_x, predicted_forecast, color='red', linewidth=2, label='Point Forecast')
 
             ax_sub.set_title(f'Sample {sample_idx}')
-            ax_sub.legend()
+            legend_if_labelled(ax_sub)
             ax_sub.grid(True, alpha=0.3)
 
         # Hide unused subplots
         for i in range(len(sample_indices), len(axes)):
             axes[i].set_visible(False)
 
-        plt.suptitle(f'Forecast Visualization - {data.model_name}', fontsize=16)
-        plt.tight_layout()
+        fig.suptitle(f'Forecast Visualization - {data.model_name}', fontsize=16)
+        fig.tight_layout()
         return fig
 
-    def _plot_quantiles(self, ax: plt.Axes, data: TimeSeriesEvaluationResults, sample_idx: int, forecast_x: np.ndarray):
-        """Helper function to plot quantile bands."""
-        if data.all_predicted_quantiles is None or data.quantile_levels is None:
-            return
+    @staticmethod
+    def _sorted_quantiles(data: TimeSeriesEvaluationResults):
+        """Return ``(levels, predictions)`` with the levels ascending.
 
-        quantiles = np.array(data.quantile_levels)
-        predictions = data.all_predicted_quantiles[sample_idx]  # Shape: [num_quantiles, forecast_len]
-        n_quantiles = len(quantiles)
+        ``predictions`` is ``(num_samples, n_quantiles, horizon)`` reordered to match.
+        """
+        levels = np.asarray(data.quantile_levels, dtype=float)
+        preds = np.asarray(data.all_predicted_quantiles)
+        horizon = data.all_true_forecasts.shape[1]
+        expected = (data.all_inputs.shape[0], len(levels), horizon)
+        if preds.shape != expected:
+            raise ValueError(
+                f"all_predicted_quantiles must be shaped (num_samples, n_quantiles, horizon) "
+                f"= {expected}, got {preds.shape}")
+        order = np.argsort(levels)
+        return levels[order], preds[:, order, :]
 
-        # Find median and symmetric pairs for shading
-        median_idx = np.argmin(np.abs(quantiles - 0.5))
+    @staticmethod
+    def _plot_quantiles(ax: plt.Axes, levels: np.ndarray, predictions: np.ndarray,
+                        forecast_x: np.ndarray):
+        """Shade nested bands and draw the median.
+
+        ``levels`` is ascending and ``predictions`` is ``(n_quantiles, horizon)``.
+        Levels below 0.5 are paired outermost-first with levels above 0.5; a level
+        with no partner on the other side of the median gets no band.
+        """
         colors = ['lightcoral', 'lightblue', 'lightgreen', 'orange']
-        num_bands = median_idx
+        lower = [i for i, q in enumerate(levels) if q < 0.5]
+        upper = [i for i, q in enumerate(levels) if q > 0.5][::-1]
 
-        for i in range(num_bands):
-            lower_quantile = predictions[i, :]
-            upper_quantile = predictions[-(i + 1), :]
-            alpha = 0.4 - i * 0.08  # Decrease alpha for outer bands
+        for band, (lo, hi) in enumerate(zip(lower, upper)):
             ax.fill_between(
-                forecast_x, lower_quantile, upper_quantile,
-                alpha=alpha, color=colors[i % len(colors)],
-                label=f'{quantiles[i]:.1f}-{quantiles[-(i + 1)]:.1f} Quantile'
+                forecast_x, predictions[lo], predictions[hi],
+                alpha=max(0.4 - band * 0.08, 0.1), color=colors[band % len(colors)],
+                label=f'{levels[lo]:.2f}-{levels[hi]:.2f} Quantile'
             )
 
-        # Plot median
-        if median_idx < n_quantiles:
-            ax.plot(forecast_x, predictions[median_idx, :],
-                      label='Median Forecast', color='red', linewidth=2)
+        # Median: the level closest to 0.5
+        median_idx = int(np.argmin(np.abs(levels - 0.5)))
+        label = 'Median Forecast' if abs(levels[median_idx] - 0.5) <= 0.05 \
+            else f'Quantile {levels[median_idx]:.2f}'
+        ax.plot(forecast_x, predictions[median_idx], label=label, color='red', linewidth=2)

@@ -666,43 +666,28 @@ def test_heatmap_activation_call_receives_column_binned_mushroom_body_data(
 
 
 @pytest.mark.integration
-def test_confusion_matrix_class_names_match_the_classes_actually_present(
+def test_confusion_matrix_keeps_every_class_id_when_classes_are_absent(
     tmp_path: Path, monkeypatch,
 ) -> None:
-    """Step 5.2 completion-fix (`plan-2026-09-18T080513-debe8b11` D-007,
-    adversarial-review finding 2, WARNING): the confusion-matrix render must
-    not silently mislabel its axes when a class is absent from BOTH
-    ``y_true`` and ``y_pred`` in the val subsample.
+    """``class_names[i]`` names class id ``i`` (the visualization package's contract),
+    so the confusion matrix must keep a labelled row and column for EVERY class id
+    even when classes 3 and 7 are absent from both ``y_true`` and ``y_pred``.
 
-    ``ConfusionMatrixVisualization`` calls
-    ``sklearn.metrics.confusion_matrix(y_true, y_pred)`` with no ``labels=``
-    argument — sklearn's own default there orders the matrix by the SORTED
-    UNION of values appearing at least once in ``y_true`` or ``y_pred``. A
-    hardcoded ``class_names=[str(i) for i in range(10)]`` therefore silently
-    mismatches the matrix's actual size the moment any class is absent from
-    both arrays. This test forces classes 3 and 7 out of BOTH sides:
+    Until 2026-12-03 the trainer passed only the PRESENT classes (D-007) because
+    ``ConfusionMatrixVisualization`` called sklearn without ``labels=``. The plugin
+    now passes ``labels=range(n)``, so the trainer passes all ten ids and no tick
+    shifts past a missing class.
 
-    - ``load_mnist_data`` is wrapped (real call, then filtered) to drop every
-      TRUE class-3/class-7 row from the val split, so ``y_true`` genuinely
-      never contains 3 or 7.
-    - ``_predict_in_batches`` is wrapped (real call, then masked) to set
-      columns 3 and 7 to ``-inf`` before the caller's own ``argmax``, so
-      ``y_pred`` genuinely never contains 3 or 7 either — this mirrors the
-      review's own exact reproduction (classes absent from BOTH arrays, not
-      just one).
+    This test forces classes 3 and 7 out of BOTH sides:
 
-    ``VisualizationManager.visualize`` is wrapped (record-then-call-through,
-    the same shape ``test_heatmap_activation_call_receives_column_binned_
-    mushroom_body_data`` above uses) to capture the ``ClassificationResults``
-    object actually passed to the ``confusion_matrix`` plugin. The proof:
-    independently recomputing ``sklearn.metrics.confusion_matrix(y_true,
-    y_pred)`` (no ``labels=``) on that SAME data must yield a matrix whose
-    row/column count equals ``len(classification_results.class_names)`` — a
-    fixed, hardcoded-10 ``class_names`` would fail this under the forced
-    8-class scenario, since the real matrix collapses to 8x8.
+    - ``load_mnist_data`` is wrapped to drop every TRUE class-3/class-7 val row.
+    - ``_predict_in_batches`` is wrapped to set columns 3 and 7 to ``-inf``
+      before the caller's ``argmax``.
+
+    ``VisualizationManager.visualize`` is wrapped (record, then call through) to
+    capture the ``ClassificationResults`` handed to the ``confusion_matrix``
+    plugin; the real plugin is then rendered on that data and its tick labels read.
     """
-    from sklearn.metrics import confusion_matrix as sklearn_confusion_matrix
-
     _real_load_mnist_data = train_mothnet.load_mnist_data
 
     def _load_data_without_classes_3_and_7_in_val(config):
@@ -769,20 +754,17 @@ def test_confusion_matrix_class_names_match_the_classes_actually_present(
         "test setup: class 3/7 must be absent from y_pred"
     )
 
-    actual_cm = sklearn_confusion_matrix(
-        classification_results.y_true, classification_results.y_pred
+    assert classification_results.class_names == [str(i) for i in range(10)]
+
+    from dl_techniques.visualization import (
+        ConfusionMatrixVisualization, PlotConfig, VisualizationContext,
     )
-    assert actual_cm.shape[0] == len(classification_results.class_names), (
-        "class_names length does not match the ACTUAL confusion-matrix size "
-        f"sklearn produced — matrix is {actual_cm.shape}, "
-        f"class_names={classification_results.class_names!r} "
-        "(this is the exact silent axis-mislabeling defect)"
-    )
-    assert "3" not in classification_results.class_names, (
-        "class_names still includes an absent class — not dynamically derived"
-    )
-    assert "7" not in classification_results.class_names, (
-        "class_names still includes an absent class — not dynamically derived"
+    plugin = ConfusionMatrixVisualization(
+        PlotConfig(), VisualizationContext(experiment_name="", output_dir=tmp_path))
+    figure = plugin.create_visualization(classification_results)
+    tick_labels = [t.get_text() for t in figure.axes[0].get_yticklabels()]
+    assert tick_labels == [str(i) for i in range(10)], (
+        f"a class absent from both arrays lost or shifted its tick label: {tick_labels}"
     )
 
 

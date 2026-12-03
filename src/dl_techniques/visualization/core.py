@@ -14,6 +14,8 @@ import json
 import logging
 import contextlib
 import seaborn as sns
+import numpy as np
+from cycler import cycler
 from enum import Enum
 from pathlib import Path
 from datetime import datetime
@@ -22,10 +24,11 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Tuple, Any, Union, Callable, Type
 
-
-# Configure matplotlib and seaborn defaults
-plt.style.use('seaborn-v0_8-whitegrid')
-sns.set_palette("husl")
+# The base look (seaborn whitegrid + husl palette) is applied by
+# ``PlotConfig.style_context`` only. Importing this module must not mutate the
+# process-wide matplotlib/seaborn state.
+BASE_STYLE = 'seaborn-v0_8-whitegrid'
+BASE_PALETTE = 'husl'
 
 # ---------------------------------------------------------------------
 # local imports
@@ -77,40 +80,29 @@ class ColorScheme:
 
 @dataclass
 class PlotConfig:
-    """Configuration for plot appearance and behavior."""
+    """Configuration for plot appearance and behavior.
+
+    The font fields default to ``None``, meaning "use the size of the chosen
+    :class:`PlotStyle`". A value set here overrides the style.
+    """
 
     # Figure settings
     fig_size: Tuple[float, float] = (12, 8)
-    dpi: int = 100
     save_dpi: int = 300
 
     # Style settings
     style: PlotStyle = PlotStyle.SCIENTIFIC
     color_scheme: ColorScheme = field(default_factory=ColorScheme)
 
-    # Font settings
-    font_family: str = "sans-serif"
-    title_fontsize: int = 16
-    label_fontsize: int = 12
-    tick_fontsize: int = 10
-    legend_fontsize: int = 10
-    annotation_fontsize: int = 9
+    # Font settings (None = take the value from ``style``)
+    font_family: Optional[str] = None
+    title_fontsize: Optional[float] = None
+    label_fontsize: Optional[float] = None
+    tick_fontsize: Optional[float] = None
+    legend_fontsize: Optional[float] = None
 
     # Layout settings
     tight_layout: bool = True
-    constrained_layout: bool = False
-    subplot_spacing: float = 0.3
-
-    # Grid settings
-    show_grid: bool = True
-    grid_alpha: float = 0.3
-    grid_style: str = "--"
-
-    # Legend settings
-    legend_location: str = "best"
-    legend_frameon: bool = True
-    legend_shadow: bool = True
-    legend_fancybox: bool = True
 
     # Save settings
     save_format: str = "png"
@@ -118,9 +110,21 @@ class PlotConfig:
     bbox_inches: str = "tight"
 
     def get_style_params(self) -> Dict[str, Any]:
-        """Get matplotlib rcParams for the configured style."""
+        """Get matplotlib rcParams for the configured style.
+
+        The style's own values are applied first; only the font fields the caller
+        set explicitly override them.
+        """
+        base_fonts = {
+            'axes.titlesize': 16,
+            'axes.labelsize': 12,
+            'xtick.labelsize': 10,
+            'ytick.labelsize': 10,
+            'legend.fontsize': 10,
+        }
         style_map = {
             PlotStyle.MINIMAL: {
+                **base_fonts,
                 'axes.spines.top': False,
                 'axes.spines.right': False,
                 'axes.grid': False,
@@ -128,11 +132,13 @@ class PlotConfig:
                 'ytick.right': False,
             },
             PlotStyle.SCIENTIFIC: {
+                **base_fonts,
                 'axes.grid': True,
                 'grid.alpha': 0.3,
                 'axes.axisbelow': True,
             },
             PlotStyle.DARK: {
+                **base_fonts,
                 'figure.facecolor': '#2b2b2b',
                 'axes.facecolor': '#2b2b2b',
                 'axes.edgecolor': 'white',
@@ -155,6 +161,11 @@ class PlotConfig:
                 'font.family': 'serif',
                 'font.serif': ['Times New Roman'],
                 'font.size': 10,
+                'axes.titlesize': 12,
+                'axes.labelsize': 10,
+                'xtick.labelsize': 9,
+                'ytick.labelsize': 9,
+                'legend.fontsize': 9,
                 'axes.linewidth': 0.5,
                 'lines.linewidth': 1,
                 'patch.linewidth': 0.5,
@@ -162,36 +173,38 @@ class PlotConfig:
             }
         }
 
-        params = {}
-        if self.style in style_map:
-            params.update(style_map[self.style])
+        params = dict(style_map[self.style])
 
-        # Apply font settings
-        params.update({
+        overrides = {
             'font.family': self.font_family,
             'axes.titlesize': self.title_fontsize,
             'axes.labelsize': self.label_fontsize,
             'xtick.labelsize': self.tick_fontsize,
             'ytick.labelsize': self.tick_fontsize,
             'legend.fontsize': self.legend_fontsize,
-        })
+        }
+        params.update({k: v for k, v in overrides.items() if v is not None})
 
         return params
 
+    def resolved_title_fontsize(self) -> float:
+        """Title size in points: the explicit field, else the style's value."""
+        if self.title_fontsize is not None:
+            return float(self.title_fontsize)
+        return float(self.get_style_params()['axes.titlesize'])
+
     @contextlib.contextmanager
     def style_context(self):
-        """Context manager for temporarily applying style settings."""
-        # Store current rcParams
-        old_params = {key: plt.rcParams[key] for key in self.get_style_params().keys()
-                      if key in plt.rcParams}
+        """Context manager applying the base look and this config's style.
 
-        try:
-            # Apply new params
-            plt.rcParams.update(self.get_style_params())
-            yield
-        finally:
-            # Restore old params
-            plt.rcParams.update(old_params)
+        Everything it changes (the whitegrid style, the husl palette, the style
+        params) is restored on exit, so nothing leaks into the host process.
+        """
+        palette = cycler(color=sns.color_palette(BASE_PALETTE).as_hex())
+        with plt.style.context(BASE_STYLE):
+            with plt.rc_context({'axes.prop_cycle': palette}):
+                with plt.rc_context(self.get_style_params()):
+                    yield
 
 
 @dataclass
@@ -223,6 +236,11 @@ class VisualizationContext:
 
 class VisualizationPlugin(ABC):
     """Abstract base class for visualization plugins."""
+
+    #: Whether ``create_visualization(data, ax=ax)`` draws on the given axes.
+    #: ``VisualizationManager.create_dashboard`` draws a placeholder instead of
+    #: calling a plugin that sets this to ``False``.
+    supports_ax: bool = True
 
     def __init__(self, config: PlotConfig, context: VisualizationContext):
         """
@@ -280,6 +298,18 @@ class VisualizationPlugin(ABC):
         """
         pass
 
+    @staticmethod
+    def _resolve_axes(
+            ax: Optional[plt.Axes],
+            figsize: Optional[Tuple[float, float]] = None,
+            **subplot_kw: Any
+    ) -> Tuple[plt.Figure, plt.Axes]:
+        """Return ``(fig, ax)``: the given axes' figure, or a new single-axes figure."""
+        if ax is not None:
+            return ax.get_figure(), ax
+        fig, new_ax = plt.subplots(figsize=figsize, subplot_kw=subplot_kw or None)
+        return fig, new_ax
+
     def save_figure(self, fig: plt.Figure, name: str, subdir: Optional[str] = None) -> Path:
         """
         Save a figure with proper configuration.
@@ -295,7 +325,9 @@ class VisualizationPlugin(ABC):
         filename = f"{name}.{self.config.save_format}"
         save_path = self.context.get_save_path(filename, subdir)
 
-        if self.config.tight_layout:
+        # A figure that already has a layout engine (constrained/compressed) must
+        # not be re-laid-out by tight_layout.
+        if self.config.tight_layout and fig.get_layout_engine() is None:
             fig.tight_layout()
 
         fig.savefig(
@@ -356,20 +388,17 @@ class CompositeVisualization(VisualizationPlugin):
                 ax_sub = axes_list[idx]
                 plot_func(ax_sub, data, **kwargs)
                 ax_sub.set_title(name,
-                                 fontsize=self.config.title_fontsize * 0.8)  # Slightly smaller titles for subplots
+                                 fontsize=self.config.resolved_title_fontsize() * 0.8)  # Slightly smaller titles for subplots
 
         else:
             # Original behavior: create a new figure if no axis is provided.
             fig, axes = plt.subplots(*layout, figsize=self.config.fig_size)
-            if n_plots == 1:
-                axes_list = [axes]
-            else:
-                axes_list = axes.flatten()
+            axes_list = np.atleast_1d(axes).flatten()
 
             for idx, (name, plot_func) in enumerate(self.subplots[:n_plots]):
                 ax_sub = axes_list[idx]
                 plot_func(ax_sub, data, **kwargs)
-                ax_sub.set_title(name, fontsize=self.config.title_fontsize)
+                ax_sub.set_title(name, fontsize=self.config.resolved_title_fontsize())
 
             # Hide unused subplots
             for idx in range(n_plots, len(axes_list)):
@@ -486,7 +515,11 @@ class VisualizationManager:
             plugin = self.plugins[plugin_name]
         else:
             # Auto-detect suitable plugin
-            plugin = self._find_suitable_plugin(data)
+            try:
+                plugin = self._find_suitable_plugin(data)
+            except ValueError as e:
+                logger.error(str(e))
+                return None
             if not plugin:
                 logger.warning("No suitable plugin found for data")
                 return None
@@ -531,6 +564,9 @@ class VisualizationManager:
         Returns:
             The created dashboard figure
         """
+        if not data:
+            raise ValueError("create_dashboard needs at least one plugin entry in `data`")
+
         if not layout:
             n_plots = len(data)
             cols = min(3, n_plots)
@@ -562,11 +598,25 @@ class VisualizationManager:
                         logger.warning(f"Plugin '{plugin_name}' not found, skipping")
                         continue
 
-                # Create visualization in subplot
+                if not plugin.supports_ax:
+                    logger.warning(
+                        f"Plugin '{plugin_name}' cannot draw on a dashboard cell; "
+                        f"render it with visualize() instead"
+                    )
+                    self._placeholder(ax, f"{plugin_name}\n(cannot be embedded in a dashboard)")
+                    continue
+
+                # Create visualization in subplot; close any figure the plugin
+                # opened for itself so it cannot outlive the dashboard.
+                opened_before = set(plt.get_fignums())
                 try:
                     plugin.create_visualization(plugin_data, ax=ax)
                 except Exception as e:
                     logger.error(f"Error creating visualization for {plugin_name}: {e}")
+                    self._placeholder(ax, f"{plugin_name}\n(failed: see log)")
+                finally:
+                    for num in set(plt.get_fignums()) - opened_before:
+                        plt.close(num)
 
             if save:
                 save_path = self.context.get_save_path(f"dashboard.{self.config.save_format}")
@@ -583,6 +633,12 @@ class VisualizationManager:
                 plt.close(fig)
 
         return fig
+
+    @staticmethod
+    def _placeholder(ax: plt.Axes, text: str) -> None:
+        """Fill a dashboard cell with a centred note instead of leaving it blank."""
+        ax.text(0.5, 0.5, text, ha='center', va='center', transform=ax.transAxes)
+        ax.set_axis_off()
 
     def _find_suitable_plugin(self, data: Any) -> Optional[VisualizationPlugin]:
         """
@@ -646,6 +702,19 @@ def setup_logging(level: str = "INFO") -> None:
         format='%(asctime)s - %(name)s - %(levelname)s - %(message)s',
         datefmt='%Y-%m-%d %H:%M:%S'
     )
+
+
+def legend_if_labelled(ax: plt.Axes, **kwargs: Any) -> Optional[Any]:
+    """Draw a legend only when ``ax`` holds labelled artists.
+
+    A bare ``ax.legend()`` on an axes with nothing labelled emits a
+    ``UserWarning`` ("No artists with labels found"), which this repository's
+    pytest configuration promotes to an error.
+    """
+    handles, _ = ax.get_legend_handles_labels()
+    if not handles:
+        return None
+    return ax.legend(**kwargs)
 
 
 def create_color_palette(n_colors: int, palette_type: str = "husl") -> List[str]:

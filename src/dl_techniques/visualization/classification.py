@@ -23,11 +23,13 @@ from sklearn.metrics import (
 # local imports
 # ---------------------------------------------------------------------
 
+from dl_techniques.utils.logger import logger
 from .core import (
     VisualizationPlugin,
     CompositeVisualization,
     PlotConfig,
-    VisualizationContext
+    VisualizationContext,
+    legend_if_labelled,
 )
 
 
@@ -55,11 +57,73 @@ class MultiModelClassification:
 
 
 # ---------------------------------------------------------------------
+# Shared helpers
+# ---------------------------------------------------------------------
+
+def _axis_classes(class_names, n_classes: int) -> list:
+    """Return exactly ``n_classes`` tick labels for ``n_classes`` data points.
+
+    ``class_names[i]`` names class id ``i``. A list shorter than the number of
+    classes the data reaches is padded with plain indices and a longer one is
+    trimmed, so neither direction can make ``set_xticklabels`` or ``ax.bar``
+    raise ``shape mismatch``.
+    """
+    if class_names is None:
+        return [str(i) for i in range(n_classes)]
+    names = [str(n) for n in class_names]
+    if len(names) >= n_classes:
+        return names[:n_classes]
+    return names + [str(i) for i in range(len(names), n_classes)]
+
+
+def _class_axis(results: ClassificationResults):
+    """Return ``(labels, names)`` for every class axis of ``results``.
+
+    ``labels`` is ``arange(n)`` with ``n = max(len(class_names), max_label + 1)``;
+    pass it as ``labels=`` to sklearn so a class missing from one array, or from
+    both, still owns its row, column and tick label.
+    """
+    y_true = np.asarray(results.y_true)
+    y_pred = np.asarray(results.y_pred)
+    if y_true.size == 0 and y_pred.size == 0:
+        raise ValueError("classification results are empty")
+    n = int(max(y_true.max(initial=-1), y_pred.max(initial=-1))) + 1
+    if results.class_names is not None:
+        n = max(n, len(results.class_names))
+    return np.arange(n), _axis_classes(results.class_names, n)
+
+
+def _positive_scores(y_prob: np.ndarray) -> np.ndarray:
+    """Positive-class score of a binary model: ``(N,)``, ``(N, 1)`` or ``(N, 2)``."""
+    prob = np.asarray(y_prob)
+    if prob.ndim == 2:
+        return prob[:, 1] if prob.shape[1] >= 2 else prob[:, 0]
+    return prob
+
+
+def _confidence(y_prob: np.ndarray) -> np.ndarray:
+    """Confidence in the PREDICTED class.
+
+    A binary score ``p`` (shape ``(N,)`` or ``(N, 1)``) is the positive-class
+    probability, so the confidence of the class actually predicted is
+    ``max(p, 1 - p)``; a probability matrix uses its row maximum.
+    """
+    prob = np.asarray(y_prob)
+    if prob.ndim == 2 and prob.shape[1] == 1:
+        prob = prob[:, 0]
+    if prob.ndim == 1:
+        return np.maximum(prob, 1.0 - prob)
+    return prob.max(axis=1)
+
+
+# ---------------------------------------------------------------------
 # Confusion Matrix Templates
 # ---------------------------------------------------------------------
 
 class ConfusionMatrixVisualization(VisualizationPlugin):
     """Enhanced confusion matrix visualization."""
+
+    NORMALIZATIONS = ('true', 'pred', 'all', None)
 
     @property
     def name(self) -> str:
@@ -76,7 +140,7 @@ class ConfusionMatrixVisualization(VisualizationPlugin):
             self,
             data: Union[ClassificationResults, MultiModelClassification],
             ax: Optional[plt.Axes] = None,
-            normalize: str = 'true',  # 'true', 'pred', 'all', None
+            normalize: Optional[str] = 'true',  # 'true', 'pred', 'all', None
             show_percentages: bool = True,
             show_counts: bool = True,
             cmap: str = 'Blues',
@@ -88,52 +152,61 @@ class ConfusionMatrixVisualization(VisualizationPlugin):
         Args:
             data: Classification results
             ax: Optional matplotlib axes to plot on.
-            normalize: Normalization mode
-            show_percentages: Show percentages in cells
+            normalize: ``'true'`` (rows sum to 1), ``'pred'`` (columns sum to 1),
+                ``'all'`` (the whole matrix sums to 1) or ``None`` (raw counts)
+            show_percentages: Show the normalised value in cells (needs ``normalize``)
             show_counts: Show raw counts in cells
             cmap: Colormap to use
         """
+        if normalize not in self.NORMALIZATIONS:
+            raise ValueError(
+                f"normalize must be one of {self.NORMALIZATIONS}, got {normalize!r}")
+
         if isinstance(data, ClassificationResults):
-            if ax is None:
+            owns_figure = ax is None
+            if owns_figure:
                 # Give single plots more room
                 fig, ax = plt.subplots(figsize=(10, 8))
             else:
                 fig = ax.get_figure()
-            # Pass the new parameter
             self._single_confusion_matrix(ax, data, normalize, show_percentages, show_counts, cmap)
-            plt.tight_layout()
+            if owns_figure:
+                fig.tight_layout()
             return fig
         else:
-            # Pass the new parameter
             return self._multi_confusion_matrix(data, normalize, show_percentages, show_counts, cmap)
+
+    @staticmethod
+    def _normalise(cm: np.ndarray, normalize: Optional[str]):
+        """Return ``(matrix, title_suffix)`` for the requested normalisation."""
+        cm = cm.astype('float')
+        if normalize == 'true':
+            return cm / (cm.sum(axis=1, keepdims=True) + 1e-10), ' (Row Normalized)'
+        if normalize == 'pred':
+            return cm / (cm.sum(axis=0, keepdims=True) + 1e-10), ' (Column Normalized)'
+        if normalize == 'all':
+            return cm / (cm.sum() + 1e-10), ' (Normalized by Total)'
+        return cm, ''
 
     def _single_confusion_matrix(
             self,
             ax: plt.Axes,
             results: ClassificationResults,
-            normalize: str,
+            normalize: Optional[str],
             show_percentages: bool,
-            show_counts: bool,  # --- NEW ---
+            show_counts: bool,
             cmap: str
     ):
         """Create single confusion matrix on a given axis."""
         fig = ax.get_figure()
 
-        cm = confusion_matrix(results.y_true, results.y_pred)
-
-        # Normalization logic remains the same
-        if normalize == 'true':
-            cm_norm = cm.astype('float') / (cm.sum(axis=1)[:, np.newaxis] + 1e-10)
-            title_suffix = ' (Row Normalized)'
-        # ... (other normalization cases remain the same)
-        else:
-            cm_norm = cm.astype('float')
-            title_suffix = ''
+        labels, classes = _class_axis(results)
+        cm = confusion_matrix(results.y_true, results.y_pred, labels=labels)
+        cm_norm, title_suffix = self._normalise(cm, normalize)
 
         im = ax.imshow(cm_norm, interpolation='nearest', cmap=cmap)
         fig.colorbar(im, ax=ax)
 
-        classes = results.class_names if results.class_names else range(len(cm))
         tick_marks = np.arange(len(classes))
         ax.set_xticks(tick_marks)
         ax.set_yticks(tick_marks)
@@ -146,7 +219,7 @@ class ConfusionMatrixVisualization(VisualizationPlugin):
                 text_parts = []
                 if show_counts:
                     text_parts.append(f'{cm[i, j]}')
-                if show_percentages and normalize:
+                if show_percentages and normalize is not None:
                     text_parts.append(f'({cm_norm[i, j]:.1%})')
 
                 text = '\n'.join(text_parts)
@@ -165,7 +238,7 @@ class ConfusionMatrixVisualization(VisualizationPlugin):
     def _multi_confusion_matrix(
             self,
             data: MultiModelClassification,
-            normalize: str,
+            normalize: Optional[str],
             show_percentages: bool,
             show_counts: bool,
             cmap: str
@@ -185,7 +258,6 @@ class ConfusionMatrixVisualization(VisualizationPlugin):
 
         for idx, (model_name, results) in enumerate(sorted_models):
             ax = axes[idx]
-            # Pass the new show_counts parameter
             self._single_confusion_matrix(ax, results, normalize, show_percentages, show_counts, cmap)
 
         # Hide any unused subplots
@@ -193,11 +265,11 @@ class ConfusionMatrixVisualization(VisualizationPlugin):
             axes[idx].set_visible(False)
 
         dataset_name = data.dataset_name if data.dataset_name else "Dataset"
-        plt.suptitle(f'Confusion Matrices Comparison - {dataset_name}',
+        fig.suptitle(f'Confusion Matrices Comparison - {dataset_name}',
                      fontsize=16, fontweight='bold')
 
         # Use tight_layout with padding for the suptitle
-        plt.tight_layout(rect=[0, 0.03, 1, 0.95])
+        fig.tight_layout(rect=[0, 0.03, 1, 0.95])
 
         return fig
 
@@ -228,67 +300,79 @@ class ROCPRCurves(VisualizationPlugin):
             show_thresholds: bool = False,
             **kwargs
     ) -> plt.Figure:
-        """Create ROC and/or PR curves."""
+        """Create ROC and/or PR curves.
+
+        Raises:
+            ValueError: if no model carries ``y_prob``; there is nothing to draw.
+        """
+        results_dict = self._results_dict(data)
+        if not any(r.y_prob is not None for r in results_dict.values()):
+            raise ValueError(
+                "ROCPRCurves needs y_prob: none of the models supplied probabilities")
+
         if ax is not None and plot_type == 'both':
             # In a dashboard context, cannot plot both on one axis.
             # Default to showing the ROC curve, which is more common.
             plot_type = 'roc'
 
+        owns_figure = ax is None
         if plot_type == 'both':
             fig, axes = plt.subplots(1, 2, figsize=(12, 5))
-            self._plot_roc_curves(axes[0], data, show_thresholds)
-            self._plot_pr_curves(axes[1], data, show_thresholds)
+            self._plot_roc_curves(axes[0], results_dict, show_thresholds)
+            self._plot_pr_curves(axes[1], results_dict, show_thresholds)
         elif plot_type == 'roc':
-            if ax is None:
+            if owns_figure:
                 fig, ax = plt.subplots(figsize=(8, 6))
             else:
                 fig = ax.get_figure()
-            self._plot_roc_curves(ax, data, show_thresholds)
+            self._plot_roc_curves(ax, results_dict, show_thresholds)
         else:  # pr
-            if ax is None:
+            if owns_figure:
                 fig, ax = plt.subplots(figsize=(8, 6))
             else:
                 fig = ax.get_figure()
-            self._plot_pr_curves(ax, data, show_thresholds)
+            self._plot_pr_curves(ax, results_dict, show_thresholds)
 
-        plt.suptitle('Model Performance Curves', fontsize=14, fontweight='bold')
-        plt.tight_layout()
+        if owns_figure:
+            fig.suptitle('Model Performance Curves', fontsize=14, fontweight='bold')
+            fig.tight_layout()
         return fig
 
-    def _plot_roc_curves(self, ax: plt.Axes, data: Any, show_thresholds: bool):
+    @staticmethod
+    def _results_dict(data: Any) -> Dict[str, ClassificationResults]:
+        if isinstance(data, ClassificationResults):
+            return {data.model_name or "Model": data}
+        return data.results
+
+    @staticmethod
+    def _curve_inputs(results: ClassificationResults):
+        """Return ``(y, scores, is_binary)``; multi-class is micro-averaged."""
+        prob = np.asarray(results.y_prob)
+        if prob.ndim == 2 and prob.shape[1] > 2:
+            from sklearn.preprocessing import label_binarize
+            y_bin = label_binarize(results.y_true, classes=range(prob.shape[1]))
+            return y_bin.ravel(), prob.ravel(), False
+        return results.y_true, _positive_scores(prob), True
+
+    def _plot_roc_curves(self, ax: plt.Axes, results_dict: Dict[str, ClassificationResults],
+                         show_thresholds: bool):
         """Plot ROC curves."""
 
-        # Convert single result to multi-model format
-        if isinstance(data, ClassificationResults):
-            results_dict = {data.model_name or "Model": data}
-        else:
-            results_dict = data.results
-
-        # Plot ROC for each model
         for idx, (model_name, results) in enumerate(results_dict.items()):
             if results.y_prob is None:
+                logger.warning(f"ROCPRCurves: '{model_name}' has no y_prob, skipped")
                 continue
 
-            # Handle multi-class
-            if len(results.y_prob.shape) == 2 and results.y_prob.shape[1] > 2:
-                # Use micro-average for multi-class
-                from sklearn.preprocessing import label_binarize
-                n_classes = results.y_prob.shape[1]
-                y_true_bin = label_binarize(results.y_true, classes=range(n_classes))
-                fpr, tpr, _ = roc_curve(y_true_bin.ravel(), results.y_prob.ravel())
-            else:
-                # Binary classification
-                y_prob_pos = results.y_prob[:, 1] if len(results.y_prob.shape) == 2 else results.y_prob
-                fpr, tpr, thresholds = roc_curve(results.y_true, y_prob_pos)
-
+            y, scores, is_binary = self._curve_inputs(results)
+            fpr, tpr, thresholds = roc_curve(y, scores)
             roc_auc = auc(fpr, tpr)
 
             color = self.config.color_scheme.get_model_color(model_name, idx)
             ax.plot(fpr, tpr, color=color, linewidth=2,
                     label=f'{model_name} (AUC = {roc_auc:.3f})')
 
-            # Mark thresholds if requested
-            if show_thresholds and 'thresholds' in locals():
+            # Mark thresholds if requested (binary only: micro-averaged curves have none)
+            if show_thresholds and is_binary:
                 n_points = min(10, len(thresholds))
                 indices = np.linspace(0, len(thresholds) - 1, n_points, dtype=int)
                 ax.scatter(fpr[indices], tpr[indices], color=color, s=30, alpha=0.6)
@@ -304,42 +388,27 @@ class ROCPRCurves(VisualizationPlugin):
         ax.set_xlabel('False Positive Rate')
         ax.set_ylabel('True Positive Rate')
         ax.set_title('ROC Curves')
-        ax.legend(loc="lower right")
+        legend_if_labelled(ax, loc="lower right")
         ax.grid(True, alpha=0.3)
 
-    def _plot_pr_curves(self, ax: plt.Axes, data: Any, show_thresholds: bool):
+    def _plot_pr_curves(self, ax: plt.Axes, results_dict: Dict[str, ClassificationResults],
+                        show_thresholds: bool):
         """Plot Precision-Recall curves."""
-
-        # Convert single result to multi-model format
-        if isinstance(data, ClassificationResults):
-            results_dict = {data.model_name or "Model": data}
-        else:
-            results_dict = data.results
 
         for idx, (model_name, results) in enumerate(results_dict.items()):
             if results.y_prob is None:
                 continue
 
-            # Handle multi-class
-            if len(results.y_prob.shape) == 2 and results.y_prob.shape[1] > 2:
-                # Use micro-average for multi-class
-                from sklearn.preprocessing import label_binarize
-                n_classes = results.y_prob.shape[1]
-                y_true_bin = label_binarize(results.y_true, classes=range(n_classes))
-                precision, recall, _ = precision_recall_curve(y_true_bin.ravel(), results.y_prob.ravel())
-            else:
-                # Binary classification
-                y_prob_pos = results.y_prob[:, 1] if len(results.y_prob.shape) == 2 else results.y_prob
-                precision, recall, thresholds = precision_recall_curve(results.y_true, y_prob_pos)
-
+            y, scores, is_binary = self._curve_inputs(results)
+            precision, recall, thresholds = precision_recall_curve(y, scores)
             pr_auc = auc(recall, precision)
 
             color = self.config.color_scheme.get_model_color(model_name, idx)
             ax.plot(recall, precision, color=color, linewidth=2,
                     label=f'{model_name} (AUC = {pr_auc:.3f})')
 
-            # Mark thresholds if requested
-            if show_thresholds and 'thresholds' in locals():
+            # Mark thresholds if requested (binary only)
+            if show_thresholds and is_binary:
                 n_points = min(10, len(thresholds))
                 indices = np.linspace(0, len(thresholds) - 1, n_points, dtype=int)
                 ax.scatter(recall[indices], precision[indices],
@@ -350,7 +419,7 @@ class ROCPRCurves(VisualizationPlugin):
         ax.set_xlabel('Recall')
         ax.set_ylabel('Precision')
         ax.set_title('Precision-Recall Curves')
-        ax.legend(loc="lower left")
+        legend_if_labelled(ax, loc="lower left")
         ax.grid(True, alpha=0.3)
 
 
@@ -380,38 +449,39 @@ class ClassificationReportVisualization(VisualizationPlugin):
             **kwargs
     ) -> plt.Figure:
         """Create classification report visualization."""
+        metrics = list(metrics)
 
         if isinstance(data, ClassificationResults):
-            if ax is None:
+            owns_figure = ax is None
+            if owns_figure:
                 fig, ax = plt.subplots(figsize=(10, 6))
             else:
                 fig = ax.get_figure()
             self._single_report(ax, data, metrics)
-            plt.tight_layout()
+            if owns_figure:
+                fig.tight_layout()
             return fig
         else:
             return self._multi_report(data, metrics)
 
-    def _single_report(self, ax: plt.Axes, results: ClassificationResults, metrics: List[str]):
-        """Create single classification report on a given axis."""
-
-        # Get classification report as dict
+    @staticmethod
+    def _report_frame(results: ClassificationResults, metrics: List[str]) -> pd.DataFrame:
+        """Per-class rows of ``metrics``; every class id owns a row, even if absent."""
+        labels, classes = _class_axis(results)
         report = classification_report(
             results.y_true, results.y_pred,
-            target_names=results.class_names,
-            output_dict=True
+            labels=labels, target_names=classes,
+            output_dict=True, zero_division=0,
         )
+        return pd.DataFrame(report).transpose().loc[classes, metrics].astype(float)
 
-        # Convert to dataframe
-        df = pd.DataFrame(report).transpose()
+    def _single_report(self, ax: plt.Axes, results: ClassificationResults, metrics: List[str],
+                       vmin: float = 0.0, vmax: float = 1.0):
+        """Create single classification report on a given axis."""
+        df_filtered = self._report_frame(results, metrics)
 
-        # Filter metrics and classes
-        classes = results.class_names if results.class_names else [str(i) for i in range(max(results.y_true) + 1)]
-        df_filtered = df.loc[classes, metrics]
-
-        # Plot heatmap
-        sns.heatmap(df_filtered.astype(float), annot=True, fmt='.2f',
-                    cmap='RdYlGn', vmin=0, vmax=1, ax=ax,
+        sns.heatmap(df_filtered, annot=True, fmt='.2f',
+                    cmap='RdYlGn', vmin=vmin, vmax=vmax, ax=ax,
                     cbar_kws={'label': 'Score'})
 
         ax.set_title(f'Classification Report - {results.model_name or "Model"}')
@@ -419,38 +489,28 @@ class ClassificationReportVisualization(VisualizationPlugin):
         ax.set_ylabel('Classes')
 
     def _multi_report(self, data: MultiModelClassification, metrics: List[str]) -> plt.Figure:
-        """Create comparison of classification reports."""
+        """Create comparison of classification reports on one shared colour scale."""
 
         n_models = len(data.results)
         fig, axes = plt.subplots(1, n_models, figsize=(5 * n_models, 6))
-        if n_models == 1:
-            axes = [axes]
+        axes = np.atleast_1d(axes)
 
-        vmin, vmax = 1, 0  # For consistent color scale
-
-        # First pass to get value range
-        for results in data.results.values():
-            report = classification_report(
-                results.y_true, results.y_pred,
-                target_names=results.class_names,
-                output_dict=True
-            )
-            df = pd.DataFrame(report).transpose()
-            classes = results.class_names if results.class_names else [str(i) for i in range(max(results.y_true) + 1)]
-            df_filtered = df.loc[classes, metrics]
-            vmin = min(vmin, df_filtered.min().min())
-            vmax = max(vmax, df_filtered.max().max())
+        frames = [self._report_frame(results, metrics) for results in data.results.values()]
+        vmin = min(float(f.min().min()) for f in frames)
+        vmax = max(float(f.max().max()) for f in frames)
+        if vmin == vmax:
+            vmin, vmax = min(vmin, 0.0), max(vmax, 1.0)
 
         # Plot each model's report
         for idx, (model_name, results) in enumerate(data.results.items()):
             ax = axes[idx]
-            self._single_report(ax, results, metrics)
+            self._single_report(ax, results, metrics, vmin=vmin, vmax=vmax)
             ax.set_title(model_name)
             ax.set_xlabel('Metrics' if idx == 0 else '')
             ax.set_ylabel('Classes' if idx == 0 else '')
 
-        plt.suptitle('Classification Reports Comparison', fontsize=14, fontweight='bold')
-        plt.tight_layout()
+        fig.suptitle('Classification Reports Comparison', fontsize=14, fontweight='bold')
+        fig.tight_layout()
         return fig
 
 
@@ -479,60 +539,30 @@ class PerClassAnalysis(CompositeVisualization):
         self.add_subplot("Class Confusion", self._plot_class_confusion)
         self.add_subplot("Hardest Examples", self._plot_hardest_examples)
 
+    _axis_classes = staticmethod(_axis_classes)
+
     @staticmethod
-    def _axis_classes(class_names, n_classes: int) -> list:
-        """Return exactly ``n_classes`` tick labels for ``n_classes`` data points.
-
-        A caller that derives its class list from the labels actually PRESENT in
-        ``y_true``/``y_pred`` — which is what ``ConfusionMatrixVisualization``
-        requires, because it calls ``sklearn.metrics.confusion_matrix`` with no
-        ``labels=`` and sklearn's default is the sorted union of the two label
-        arrays — can end up with FEWER names than there are classes. The original
-        ``train/mothnet`` D-007 decision derives ``class_names`` that way
-        precisely so the confusion matrix stays aligned.
-
-        ``set_xticklabels`` then raises ``shape mismatch: objects cannot be
-        broadcast to a single shape`` because the tick count comes from the data
-        while the label count comes from ``class_names``. Pad a short list with
-        plain indices and trim a long one, so neither direction can raise and no
-        data point loses its bar.
-        """
-        if class_names is None:
-            return [str(i) for i in range(n_classes)]
-        names = list(class_names)
-        if len(names) >= n_classes:
-            return names[:n_classes]
-        return names + [str(i) for i in range(len(names), n_classes)]
+    def _shown_result(data: Any, ax: plt.Axes) -> ClassificationResults:
+        """The result a single-model panel draws; a multi-model panel names its model."""
+        if isinstance(data, ClassificationResults):
+            return data
+        model_name, results = next(iter(data.results.items()))
+        ax.text(0.02, 0.98, f'Model: {model_name}', transform=ax.transAxes,
+                ha='left', va='top', fontsize=8, alpha=0.8)
+        return results
 
     def _plot_class_distribution(self, ax: plt.Axes, data: Any, **kwargs):
         """Plot distribution of classes in predictions vs true."""
 
-        if isinstance(data, ClassificationResults):
-            results = data
-        else:
-            # Use first model for multi-model data
-            results = list(data.results.values())[0]
+        results = self._shown_result(data, ax)
+        labels, classes = _class_axis(results)
+        n_classes = len(labels)
 
-        # Count occurrences
-        true_counts = np.bincount(results.y_true)
-        pred_counts = np.bincount(results.y_pred)
-
-        # The axis spans the widest class index either array mentions, so a
-        # class_names list derived from the labels actually present cannot
-        # under-count it (it used to be sliced to `len(classes)`, which
-        # silently dropped the tail bars).
-        #
-        # `np.bincount` returns length `max(label) + 1`, so the two count arrays
-        # can DIFFER in length whenever one label array's maximum is lower than
-        # the other's — e.g. y_true reaching class 9 while y_pred stops at 8
-        # gives lengths 10 and 9. `ax.bar` requires matching lengths and raises
-        # `shape mismatch: ... (10,) ... (9,)` otherwise, which is how this panel
-        # failed on a real run: the old code only sliced the counts DOWN to
-        # `len(classes)`, which never lengthened the short one. Pad both.
-        n_classes = max(len(true_counts), len(pred_counts))
-        classes = self._axis_classes(results.class_names, n_classes)
-        true_counts = np.pad(true_counts, (0, n_classes - len(true_counts)))
-        pred_counts = np.pad(pred_counts, (0, n_classes - len(pred_counts)))
+        # Counts are sized to the shared class axis, so a label array that stops
+        # short of the other's maximum still gets a zero bar (np.bincount alone
+        # returns max(label) + 1 entries, which differ between the two arrays).
+        true_counts = np.bincount(results.y_true, minlength=n_classes)
+        pred_counts = np.bincount(results.y_pred, minlength=n_classes)
 
         x = np.arange(n_classes)
         width = 0.35
@@ -544,54 +574,53 @@ class PerClassAnalysis(CompositeVisualization):
         ax.set_ylabel('Count')
         ax.set_xticks(x)
         ax.set_xticklabels(classes, rotation=45, ha='right')
-        ax.legend()
+        legend_if_labelled(ax)
         ax.grid(True, alpha=0.3, axis='y')
 
     def _plot_per_class_accuracy(self, ax: plt.Axes, data: Any, **kwargs):
         """Plot accuracy for each class."""
 
         if isinstance(data, MultiModelClassification):
-            # Multiple models
-            for idx, (model_name, results) in enumerate(data.results.items()):
-                accuracies = self._calculate_per_class_accuracy(results)
+            all_results = list(data.results.items())
+            n_classes = max(len(_class_axis(r)[0]) for _, r in all_results)
+            classes = _axis_classes(all_results[0][1].class_names, n_classes)
+            for idx, (model_name, results) in enumerate(all_results):
+                accuracies = self._calculate_per_class_accuracy(results, n_classes)
                 color = self.config.color_scheme.get_model_color(model_name, idx)
                 ax.plot(range(len(accuracies)), accuracies, 'o-',
                         label=model_name, color=color, linewidth=2)
         else:
-            # Single model
             accuracies = self._calculate_per_class_accuracy(data)
-            classes = self._axis_classes(data.class_names, len(accuracies))
-            # Labelled because this panel calls `ax.legend()` further down, and an
-            # unlabelled bar makes that a `UserWarning: No artists with labels
-            # found to put in legend` — which this repo's pytest config
-            # (`filterwarnings = ["error::UserWarning", ...]` in pyproject.toml)
-            # promotes to a test failure. Naming the series is also simply correct:
-            # the legend was previously empty in every real run too.
+            classes = _axis_classes(data.class_names, len(accuracies))
+            # Labelled: an unlabelled bar would make the legend call below warn.
             ax.bar(
                 range(len(accuracies)), accuracies, alpha=0.8, label='Per-class accuracy'
             )
-            ax.set_xticks(range(len(classes)))
-            ax.set_xticklabels(classes, rotation=45, ha='right')
 
+        ax.set_xticks(range(len(classes)))
+        ax.set_xticklabels(classes, rotation=45, ha='right')
         ax.set_xlabel('Class')
         ax.set_ylabel('Accuracy')
         ax.set_ylim([0, 1])
         ax.axhline(y=0.5, color='r', linestyle='--', alpha=0.5)
-        ax.legend()
+        legend_if_labelled(ax)
         ax.grid(True, alpha=0.3)
 
-    def _calculate_per_class_accuracy(self, results: ClassificationResults) -> List[float]:
-        """Calculate accuracy for each class."""
+    def _calculate_per_class_accuracy(
+            self, results: ClassificationResults, n_classes: Optional[int] = None
+    ) -> List[float]:
+        """Calculate accuracy for each class id (0 for a class with no true samples)."""
 
-        n_classes = max(max(results.y_true), max(results.y_pred)) + 1
+        if n_classes is None:
+            n_classes = len(_class_axis(results)[0])
+        y_true = np.asarray(results.y_true)
+        y_pred = np.asarray(results.y_pred)
         accuracies = []
 
         for class_id in range(n_classes):
-            mask = results.y_true == class_id
+            mask = y_true == class_id
             if mask.sum() > 0:
-                correct = (results.y_pred[mask] == class_id).sum()
-                accuracy = correct / mask.sum()
-                accuracies.append(accuracy)
+                accuracies.append((y_pred[mask] == class_id).sum() / mask.sum())
             else:
                 accuracies.append(0)
 
@@ -600,14 +629,10 @@ class PerClassAnalysis(CompositeVisualization):
     def _plot_class_confusion(self, ax: plt.Axes, data: Any, **kwargs):
         """Plot which classes are confused with each other."""
 
-        if isinstance(data, ClassificationResults):
-            results = data
-        else:
-            # Use first model
-            results = list(data.results.values())[0]
+        results = self._shown_result(data, ax)
+        labels, classes = _class_axis(results)
 
-        # Get confusion matrix
-        cm = confusion_matrix(results.y_true, results.y_pred)
+        cm = confusion_matrix(results.y_true, results.y_pred, labels=labels)
 
         # Remove diagonal (correct predictions)
         cm_no_diag = cm.copy()
@@ -625,7 +650,7 @@ class PerClassAnalysis(CompositeVisualization):
         # Plot top confused pairs
         top_n = min(10, len(confused_pairs))
         if top_n > 0:
-            pairs_labels = [f'{p[0]}→{p[1]}' for p in confused_pairs[:top_n]]
+            pairs_labels = [f'{classes[p[0]]}→{classes[p[1]]}' for p in confused_pairs[:top_n]]
             values = [p[2] for p in confused_pairs[:top_n]]
 
             ax.barh(range(top_n), values, alpha=0.8)
@@ -642,21 +667,16 @@ class PerClassAnalysis(CompositeVisualization):
     def _plot_hardest_examples(self, ax: plt.Axes, data: Any, **kwargs):
         """Identify hardest examples based on prediction confidence."""
 
-        if isinstance(data, ClassificationResults):
-            results = data
-        else:
-            results = list(data.results.values())[0]
+        results = self._shown_result(data, ax)
 
         if results.y_prob is not None:
-            # Get maximum probability for each sample
-            max_probs = results.y_prob.max(axis=1) if len(results.y_prob.shape) == 2 else results.y_prob
+            confidence = _confidence(results.y_prob)
 
             # Find incorrectly classified samples
-            incorrect_mask = results.y_true != results.y_pred
+            incorrect_mask = np.asarray(results.y_true) != np.asarray(results.y_pred)
 
             if incorrect_mask.sum() > 0:
-                # Get confidence for incorrect predictions
-                incorrect_confidence = max_probs[incorrect_mask]
+                incorrect_confidence = confidence[incorrect_mask]
 
                 # Plot distribution
                 ax.hist(incorrect_confidence, bins=20, alpha=0.8, edgecolor='black')
@@ -665,7 +685,7 @@ class PerClassAnalysis(CompositeVisualization):
                 ax.set_title('Confidence Distribution of Errors')
                 ax.axvline(x=incorrect_confidence.mean(), color='r',
                            linestyle='--', label=f'Mean: {incorrect_confidence.mean():.2f}')
-                ax.legend()
+                legend_if_labelled(ax)
             else:
                 ax.text(0.5, 0.5, 'No misclassifications found',
                         ha='center', va='center', transform=ax.transAxes)
@@ -682,6 +702,8 @@ class PerClassAnalysis(CompositeVisualization):
 
 class ErrorAnalysisDashboard(VisualizationPlugin):
     """Comprehensive error analysis dashboard."""
+
+    supports_ax = False
 
     @property
     def name(self) -> str:
@@ -702,12 +724,7 @@ class ErrorAnalysisDashboard(VisualizationPlugin):
             x_data: Optional[np.ndarray] = None,
             **kwargs
     ) -> plt.Figure:
-        """Create error analysis dashboard."""
-        if ax is not None:
-            # This complex dashboard cannot render on a single provided axis.
-            # It will create its own figure.
-            pass
-
+        """Create error analysis dashboard (always on a figure of its own; ``ax`` is ignored)."""
         fig = plt.figure(figsize=(16, 12))
         gs = gridspec.GridSpec(3, 3, figure=fig, hspace=0.3, wspace=0.3)
 
@@ -737,29 +754,28 @@ class ErrorAnalysisDashboard(VisualizationPlugin):
             self._plot_error_summary(ax5, data)
 
         model_name = data.model_name if data.model_name else "Model"
-        plt.suptitle(f'Error Analysis - {model_name}', fontsize=16, fontweight='bold')
+        fig.suptitle(f'Error Analysis - {model_name}', fontsize=16, fontweight='bold')
 
         return fig
+
+    @staticmethod
+    def _per_class_errors(data: ClassificationResults):
+        """Return ``(names, error_rates, support)`` with one entry per class id."""
+        labels, names = _class_axis(data)
+        y_true = np.asarray(data.y_true)
+        y_pred = np.asarray(data.y_pred)
+        error_rates, support = [], []
+        for class_id in labels:
+            mask = y_true == class_id
+            n = int(mask.sum())
+            support.append(n)
+            error_rates.append(float((y_pred[mask] != class_id).sum() / n) if n else 0.0)
+        return names, error_rates, support
 
     def _plot_error_rate_by_class(self, ax: plt.Axes, data: ClassificationResults):
         """Plot error rate for each class."""
 
-        n_classes = max(max(data.y_true), max(data.y_pred)) + 1
-        error_rates = []
-        support = []
-
-        for class_id in range(n_classes):
-            mask = data.y_true == class_id
-            if mask.sum() > 0:
-                errors = (data.y_pred[mask] != class_id).sum()
-                error_rate = errors / mask.sum()
-                error_rates.append(error_rate)
-                support.append(mask.sum())
-            else:
-                error_rates.append(0)
-                support.append(0)
-
-        classes = data.class_names if data.class_names else range(n_classes)
+        classes, error_rates, support = self._per_class_errors(data)
         x = np.arange(len(classes))
 
         # Color bars by error rate
@@ -769,7 +785,7 @@ class ErrorAnalysisDashboard(VisualizationPlugin):
         bars = ax.bar(x, error_rates, color=colors, alpha=0.7, edgecolor='black')
 
         # Add support as text
-        for i, (bar, sup) in enumerate(zip(bars, support)):
+        for bar, sup in zip(bars, support):
             height = bar.get_height()
             ax.text(bar.get_x() + bar.get_width() / 2, height,
                     f'n={sup}', ha='center', va='bottom', fontsize=8)
@@ -791,20 +807,19 @@ class ErrorAnalysisDashboard(VisualizationPlugin):
                     ha='center', va='center', transform=ax.transAxes)
             return
 
-        # Get prediction confidence
-        max_probs = data.y_prob.max(axis=1) if len(data.y_prob.shape) == 2 else data.y_prob
+        confidence = _confidence(data.y_prob)
 
         # Split by correct/incorrect
-        correct_mask = data.y_true == data.y_pred
+        correct_mask = np.asarray(data.y_true) == np.asarray(data.y_pred)
 
-        ax.hist([max_probs[correct_mask], max_probs[~correct_mask]],
+        ax.hist([confidence[correct_mask], confidence[~correct_mask]],
                 bins=20, label=['Correct', 'Incorrect'],
                 alpha=0.7, color=['green', 'red'])
 
         ax.set_xlabel('Prediction Confidence')
         ax.set_ylabel('Count')
         ax.set_title('Confidence Distribution')
-        ax.legend()
+        legend_if_labelled(ax)
         ax.grid(True, alpha=0.3)
 
     def _plot_error_types(self, ax: plt.Axes, data: ClassificationResults):
@@ -812,11 +827,11 @@ class ErrorAnalysisDashboard(VisualizationPlugin):
 
         # Simple categorization based on confidence
         if data.y_prob is not None:
-            max_probs = data.y_prob.max(axis=1) if len(data.y_prob.shape) == 2 else data.y_prob
-            incorrect_mask = data.y_true != data.y_pred
+            confidence = _confidence(data.y_prob)
+            incorrect_mask = np.asarray(data.y_true) != np.asarray(data.y_pred)
 
             if incorrect_mask.sum() > 0:
-                incorrect_conf = max_probs[incorrect_mask]
+                incorrect_conf = confidence[incorrect_mask]
 
                 # Categorize errors
                 high_conf_errors = (incorrect_conf > 0.8).sum()
@@ -839,7 +854,8 @@ class ErrorAnalysisDashboard(VisualizationPlugin):
     def _plot_confusion_hotspots(self, ax: plt.Axes, data: ClassificationResults):
         """Show hotspots in confusion matrix."""
 
-        cm = confusion_matrix(data.y_true, data.y_pred)
+        labels, classes = _class_axis(data)
+        cm = confusion_matrix(data.y_true, data.y_pred, labels=labels)
 
         # Normalize by row (true class)
         cm_norm = cm.astype('float') / (cm.sum(axis=1)[:, np.newaxis] + 1e-10)
@@ -850,7 +866,6 @@ class ErrorAnalysisDashboard(VisualizationPlugin):
         # Plot heatmap
         im = ax.imshow(cm_norm, cmap='Reds', aspect='auto')
 
-        classes = data.class_names if data.class_names else range(cm.shape[0])
         ax.set_xticks(range(len(classes)))
         ax.set_yticks(range(len(classes)))
         ax.set_xticklabels(classes, rotation=45, ha='right', fontsize=8)
@@ -860,7 +875,7 @@ class ErrorAnalysisDashboard(VisualizationPlugin):
         ax.set_ylabel('True')
         ax.set_title('Error Hotspots')
 
-        plt.colorbar(im, ax=ax, fraction=0.046, pad=0.04)
+        ax.get_figure().colorbar(im, ax=ax, fraction=0.046, pad=0.04)
 
     def _plot_error_examples(
             self,
@@ -870,7 +885,8 @@ class ErrorAnalysisDashboard(VisualizationPlugin):
             x_data: np.ndarray
     ):
         """Show examples of errors within a container axis."""
-        incorrect_mask = data.y_true != data.y_pred
+        _, names = _class_axis(data)
+        incorrect_mask = np.asarray(data.y_true) != np.asarray(data.y_pred)
         incorrect_indices = np.where(incorrect_mask)[0]
 
         ax_container.set_title('Error Examples')
@@ -896,8 +912,8 @@ class ErrorAnalysisDashboard(VisualizationPlugin):
                 elif len(x_data.shape) == 3:  # (N, H, W)
                     ax_sub.imshow(x_data[idx], cmap='gray')
 
-                true_label = data.class_names[data.y_true[idx]] if data.class_names else data.y_true[idx]
-                pred_label = data.class_names[data.y_pred[idx]] if data.class_names else data.y_pred[idx]
+                true_label = names[int(data.y_true[idx])]
+                pred_label = names[int(data.y_pred[idx])]
 
                 ax_sub.set_title(f'T:{true_label}\nP:{pred_label}', fontsize=8)
                 ax_sub.axis('off')
@@ -910,17 +926,15 @@ class ErrorAnalysisDashboard(VisualizationPlugin):
 
         # Calculate metrics
         total_samples = len(data.y_true)
-        total_errors = (data.y_true != data.y_pred).sum()
+        total_errors = int((np.asarray(data.y_true) != np.asarray(data.y_pred)).sum())
         accuracy = accuracy_score(data.y_true, data.y_pred)
 
         # Per-class errors
-        n_classes = max(max(data.y_true), max(data.y_pred)) + 1
-        class_errors = []
-        for class_id in range(n_classes):
-            mask = data.y_true == class_id
-            if mask.sum() > 0:
-                errors = (data.y_pred[mask] != class_id).sum()
-                class_errors.append((class_id, errors, mask.sum()))
+        names, error_rates, support = self._per_class_errors(data)
+        class_errors = [
+            (names[i], int(round(rate * sup)), sup)
+            for i, (rate, sup) in enumerate(zip(error_rates, support)) if sup > 0
+        ]
 
         # Sort by error count
         class_errors.sort(key=lambda x: x[1], reverse=True)
@@ -937,9 +951,8 @@ class ErrorAnalysisDashboard(VisualizationPlugin):
         Top Error Classes:
         """
 
-        for i, (class_id, errors, support) in enumerate(class_errors[:5]):
-            class_name = data.class_names[class_id] if data.class_names else f"Class {class_id}"
-            summary_text += f"\n  {i + 1}. {class_name}: {errors}/{support} errors ({errors / support:.1%})"
+        for i, (class_name, errors, support_n) in enumerate(class_errors[:5]):
+            summary_text += f"\n  {i + 1}. {class_name}: {errors}/{support_n} errors ({errors / support_n:.1%})"
 
         ax.text(0.1, 0.9, summary_text, transform=ax.transAxes,
                 fontsize=11, verticalalignment='top', family='monospace')

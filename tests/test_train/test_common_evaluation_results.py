@@ -8,7 +8,7 @@ input:
 
 | container                    | constructed by                        | plugins stranded without it |
 |------------------------------|---------------------------------------|-----------------------------|
-| `RegressionResults`          | **nothing, anywhere**                 | 6 (regression family)       |
+| `RegressionResults`          | **nothing, anywhere**                 | 5 (regression family)       |
 | `TimeSeriesEvaluationResults`| **nothing, anywhere**                 | `ForecastVisualization`     |
 | `ClassificationResults`      | one dead helper + one live trainer    | 5 of 7                      |
 
@@ -17,16 +17,14 @@ are those missing constructors. Each guard below was proven RED before the build
 — the container classes imported and asserted against, the plugin `can_handle` calls
 returning `False`.
 
-The trap this file exists to pin is `ROCPRCurves`. Every other classification plugin
-degrades honestly without probabilities, but that one does not: its per-model loop is
-`if results.y_prob is None: continue`, so it draws no curves, its `legend()` then raises
-'No artists with labels found', and `VisualizationManager.visualize` swallows that and
-returns None (core.py:508-512). The caller gets a MISSING file and no exception — only a
-log line — so a trainer registering `roc_pr_curves` on a probability-free model reads as
-a successful run that happened to produce no ROC figure. (It does NOT write a blank PNG;
-`visualize` never reaches `save_figure`, because `create_visualization` raises first.
-That correction is measured, not assumed.) The xfail test at the bottom is the RED proof
-of exactly that, so nobody adds the registration later thinking it is free.
+The trap this file pins is `ROCPRCurves`. Every other classification plugin degrades
+honestly without probabilities, but that one cannot draw anything: it raises a
+`ValueError` naming `y_prob`, and `VisualizationManager.visualize` swallows it and
+returns None, so the caller gets a MISSING file and no exception, only a log line. A
+trainer registering `roc_pr_curves` on a probability-free model therefore reads as a
+successful run that happened to produce no ROC figure. (Before 2026-12-03 the plugin
+instead drew empty axes and saved a blank PNG outside pytest.) The test at the bottom
+pins the refusal so nobody adds the registration later thinking it is free.
 """
 
 import os
@@ -45,6 +43,7 @@ from dl_techniques.visualization import (  # noqa: E402
     MultiModelRegression,
     PredictionErrorVisualization,
     QQPlotVisualization,
+    RegressionEvaluationDashboard,
     RegressionResults,
     ResidualDistributionVisualization,
     ResidualsPlotVisualization,
@@ -92,7 +91,7 @@ def forecast_triple():
 
 
 class TestTheRegressionContainerIsNowReachable:
-    """The six regression plugins type-check against `RegressionResults`."""
+    """The five regression plugins accept `RegressionResults`."""
 
     def test_the_builder_produces_what_every_regression_plugin_demands(
         self, regression_pair, viz_manager
@@ -106,6 +105,7 @@ class TestTheRegressionContainerIsNowReachable:
             ("residuals_plot", ResidualsPlotVisualization),
             ("residual_distribution", ResidualDistributionVisualization),
             ("qq_plot", QQPlotVisualization),
+            ("regression_dashboard", RegressionEvaluationDashboard),
         ):
             viz_manager.register_template(registry_name, plugin_cls)
             assert viz_manager.create_plugin_from_template(registry_name).can_handle(
@@ -128,6 +128,7 @@ class TestTheRegressionContainerIsNowReachable:
             ("residuals_plot", ResidualsPlotVisualization),
             ("residual_distribution", ResidualDistributionVisualization),
             ("qq_plot", QQPlotVisualization),
+            ("regression_dashboard", RegressionEvaluationDashboard),
         ):
             viz_manager.register_template(registry_name, plugin_cls)
             assert viz_manager.create_plugin_from_template(registry_name).name == (
@@ -262,7 +263,8 @@ class TestThePluginsActuallyRenderWhatTheBuildersHandThem:
 
     @pytest.mark.parametrize(
         "plugin_name",
-        ["prediction_error", "residuals_plot", "residual_distribution", "qq_plot"],
+        ["prediction_error", "residuals_plot", "residual_distribution", "qq_plot",
+         "regression_dashboard"],
     )
     def test_each_regression_plugin_writes_a_figure(
         self, regression_pair, plugin_name, tmp_path
@@ -313,29 +315,18 @@ def _plugin_class(plugin_name: str):
         "residuals_plot": ResidualsPlotVisualization,
         "residual_distribution": ResidualDistributionVisualization,
         "qq_plot": QQPlotVisualization,
+        "regression_dashboard": RegressionEvaluationDashboard,
     }[plugin_name]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "ROCPRCurves SKIPS a model whose y_prob is None (classification.py:269 "
-        "`if results.y_prob is None: continue`), so it draws no curves, then its "
-        "legend() call raises 'No artists with labels found'. "
-        "VisualizationManager.visualize swallows that and returns None "
-        "(core.py:508-512), so the caller sees a MISSING file and no exception — "
-        "only a log line. mothnet builds exactly such a probability-free object, "
-        "which is why roc_pr_curves is deliberately NOT registered there. This RED "
-        "proof fails while that silent no-output stands; it should XPASS once the "
-        "plugin refuses the missing probabilities or visualize propagates the "
-        "error, at which point the mothnet exclusion can be revisited."
-    ),
-)
-def test_the_roc_pr_trap_yields_no_figure_and_raises_nothing(viz_manager, tmp_path):
-    """MEASURED correction to an earlier assumption: the failure mode is a MISSING
-    file plus a swallowed error, NOT a blank PNG. `visualize` never reaches
-    `save_figure` because `create_visualization` raises first, so a blank image is
-    not what a caller gets."""
+def test_the_roc_pr_plugin_refuses_probability_free_data_and_writes_no_file(
+        viz_manager, tmp_path, caplog):
+    """`ROCPRCurves` has nothing to draw without `y_prob`. It raises a `ValueError`
+    that names `y_prob` (before 2026-12-03 it drew empty axes and only warned, so
+    outside pytest `visualize` saved a BLANK `roc_pr_curves.png`). `visualize` still
+    swallows exceptions, so the caller sees `None`, no file, and a log line that says
+    why. mothnet builds exactly such a probability-free object, which is why
+    `roc_pr_curves` is deliberately not registered there."""
     from dl_techniques.visualization import (
         ClassificationResults,
         ClassificationReportVisualization,
@@ -357,22 +348,17 @@ def test_the_roc_pr_trap_yields_no_figure_and_raises_nothing(viz_manager, tmp_pa
     )
 
     # The control: a plugin needing only y_true/y_pred draws and saves fine, which is
-    # what separates "the container is unusable" from "this one plugin yields nothing".
+    # what separates "the container is unusable" from "this one plugin refuses".
     assert viz_manager.visualize(
         data=probability_free, plugin_name="classification_report", show=False
     ) is not None
     assert (tmp_path / "classification_report.png").exists()
 
-    figure = viz_manager.visualize(
-        data=probability_free, plugin_name="roc_pr_curves", show=False
-    )
+    with caplog.at_level("ERROR"):
+        figure = viz_manager.visualize(
+            data=probability_free, plugin_name="roc_pr_curves", show=False
+        )
 
-    assert figure is not None, (
-        "ROC/PR is expected to be impossible without probabilities. If this XPASSes "
-        "the plugin now handles the missing y_prob — revisit mothnet's deliberate "
-        "exclusion of roc_pr_curves."
-    )
-    assert (tmp_path / "roc_pr_curves.png").exists(), (
-        "ROC/PR produced no file without raising. visualize() swallows the error, "
-        "so a registration that cannot work shows up as a silently absent figure."
-    )
+    assert figure is None
+    assert not (tmp_path / "roc_pr_curves.png").exists(), "a blank ROC figure was saved"
+    assert "y_prob" in caplog.text

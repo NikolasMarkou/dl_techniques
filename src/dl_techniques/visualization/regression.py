@@ -11,7 +11,7 @@ import seaborn as sns
 import matplotlib.pyplot as plt
 import scipy.stats as stats
 from dataclasses import dataclass
-from typing import Dict, List, Optional, Any
+from typing import Dict, List, Optional, Any, Tuple, Union
 from sklearn.metrics import mean_squared_error, mean_absolute_error, r2_score
 
 # ---------------------------------------------------------------------
@@ -22,7 +22,8 @@ from .core import (
     VisualizationPlugin,
     CompositeVisualization,
     PlotConfig,
-    VisualizationContext
+    VisualizationContext,
+    legend_if_labelled,
 )
 
 
@@ -32,7 +33,10 @@ from .core import (
 
 @dataclass
 class RegressionResults:
-    """Container for regression evaluation results."""
+    """Container for regression evaluation results.
+
+    ``feature_names`` is carried metadata for callers; no plugin reads it.
+    """
 
     y_true: np.ndarray
     y_pred: np.ndarray
@@ -54,6 +58,50 @@ class MultiModelRegression:
 
 
 # ---------------------------------------------------------------------
+# Shared helpers
+# ---------------------------------------------------------------------
+
+def _iter_models(
+        data: Union[RegressionResults, MultiModelRegression]
+) -> List[Tuple[str, RegressionResults]]:
+    """``[(name, results)]`` for either container."""
+    if isinstance(data, MultiModelRegression):
+        return list(data.results.items())
+    return [(data.model_name or "Model", data)]
+
+
+def _lowess(x: np.ndarray, y: np.ndarray, frac: float = 2.0 / 3.0,
+            n_grid: int = 60) -> Tuple[np.ndarray, np.ndarray]:
+    """Locally weighted linear regression (tricube weights) on a grid.
+
+    A small numpy implementation so ``lowess=True`` does not depend on the
+    optional ``statsmodels`` package (which ``seaborn.residplot(lowess=True)``
+    needs and which is not installed). It has no robustness iterations.
+    """
+    x = np.asarray(x, dtype=float)
+    y = np.asarray(y, dtype=float)
+    n = len(x)
+    k = max(3, min(n, int(np.ceil(frac * n))))
+    grid = np.linspace(x.min(), x.max(), n_grid)
+    smooth = np.empty_like(grid)
+    for i, x0 in enumerate(grid):
+        dist = np.abs(x - x0)
+        idx = np.argpartition(dist, k - 1)[:k]
+        h = dist[idx].max()
+        h = h if h > 0 else 1.0
+        w = (1 - (dist[idx] / h) ** 3) ** 3
+        sw = np.sqrt(np.clip(w, 0, None))
+        design = np.stack([np.ones(k), x[idx] - x0], axis=1) * sw[:, None]
+        coef, *_ = np.linalg.lstsq(design, y[idx] * sw, rcond=None)
+        smooth[i] = coef[0]
+    return grid, smooth
+
+
+def _accepts_either(data: Any) -> bool:
+    return isinstance(data, (RegressionResults, MultiModelRegression))
+
+
+# ---------------------------------------------------------------------
 # Prediction Error Templates
 # ---------------------------------------------------------------------
 
@@ -69,11 +117,11 @@ class PredictionErrorVisualization(VisualizationPlugin):
         return "Scatter plot of Predicted vs Actual values (Identity Plot)"
 
     def can_handle(self, data: Any) -> bool:
-        return isinstance(data, RegressionResults)
+        return _accepts_either(data)
 
     def create_visualization(
             self,
-            data: RegressionResults,
+            data: Union[RegressionResults, MultiModelRegression],
             ax: Optional[plt.Axes] = None,
             show_identity: bool = True,
             **kwargs
@@ -82,38 +130,38 @@ class PredictionErrorVisualization(VisualizationPlugin):
         Create prediction error visualization.
 
         Args:
-            data: Regression results
+            data: Regression results (one model, or several overlaid)
             ax: Optional matplotlib axes
             show_identity: Whether to show the perfect prediction line (y=x)
         """
-        if ax is None:
-            fig, ax = plt.subplots(figsize=self.config.fig_size)
-        else:
-            fig = ax.get_figure()
+        fig, ax = self._resolve_axes(ax, figsize=self.config.fig_size)
+        models = _iter_models(data)
+        single = isinstance(data, RegressionResults)
 
-        # Calculate metrics for title/annotation
-        r2 = r2_score(data.y_true, data.y_pred)
-
-        # Plot data
-        color = self.config.color_scheme.primary
-        ax.scatter(data.y_true, data.y_pred, alpha=0.6,
-                   color=color, edgecolor='white', linewidth=0.5, label='Predictions')
-
-        # Determine limits
-        min_val = min(data.y_true.min(), data.y_pred.min())
-        max_val = max(data.y_true.max(), data.y_pred.max())
-        padding = (max_val - min_val) * 0.05
+        for idx, (name, res) in enumerate(models):
+            r2 = r2_score(res.y_true, res.y_pred)
+            color = (self.config.color_scheme.primary if single
+                     else self.config.color_scheme.get_model_color(name, idx))
+            label = 'Predictions' if single else f'{name} ($R^2$={r2:.3f})'
+            ax.scatter(res.y_true, res.y_pred, alpha=0.6,
+                       color=color, edgecolor='white', linewidth=0.5, label=label)
 
         if show_identity:
+            min_val = min(min(r.y_true.min(), r.y_pred.min()) for _, r in models)
+            max_val = max(max(r.y_true.max(), r.y_pred.max()) for _, r in models)
+            padding = (max_val - min_val) * 0.05
             line_range = [min_val - padding, max_val + padding]
             ax.plot(line_range, line_range, 'k--', alpha=0.7, label='Perfect Fit')
 
         ax.set_xlabel('True Values')
         ax.set_ylabel('Predicted Values')
-        model_name = data.model_name if data.model_name else "Model"
-        ax.set_title(f'Prediction Error - {model_name} ($R^2$={r2:.3f})')
+        if single:
+            r2 = r2_score(data.y_true, data.y_pred)
+            ax.set_title(f'Prediction Error - {models[0][0]} ($R^2$={r2:.3f})')
+        else:
+            ax.set_title('Prediction Error')
 
-        ax.legend()
+        legend_if_labelled(ax)
         ax.grid(True, alpha=0.3)
 
         return fig
@@ -135,11 +183,11 @@ class ResidualsPlotVisualization(VisualizationPlugin):
         return "Plot residuals vs predicted values to check for heteroscedasticity"
 
     def can_handle(self, data: Any) -> bool:
-        return isinstance(data, RegressionResults)
+        return _accepts_either(data)
 
     def create_visualization(
             self,
-            data: RegressionResults,
+            data: Union[RegressionResults, MultiModelRegression],
             ax: Optional[plt.Axes] = None,
             lowess: bool = False,
             **kwargs
@@ -148,37 +196,35 @@ class ResidualsPlotVisualization(VisualizationPlugin):
         Create residuals plot.
 
         Args:
-            data: Regression results
+            data: Regression results (one model, or several overlaid)
             ax: Optional matplotlib axes
-            lowess: If True, uses seaborn to draw a locally weighted regression line
-                    (useful for detecting non-linearity)
+            lowess: If True, draws a locally weighted regression line (useful for
+                    detecting non-linearity); see :func:`_lowess`
         """
-        if ax is None:
-            fig, ax = plt.subplots(figsize=self.config.fig_size)
-        else:
-            fig = ax.get_figure()
+        fig, ax = self._resolve_axes(ax, figsize=self.config.fig_size)
+        models = _iter_models(data)
+        single = isinstance(data, RegressionResults)
 
-        residuals = data.y_true - data.y_pred
-        color = self.config.color_scheme.secondary
+        for idx, (name, res) in enumerate(models):
+            residuals = res.y_true - res.y_pred
+            color = (self.config.color_scheme.secondary if single
+                     else self.config.color_scheme.get_model_color(name, idx))
+            label = None if single else name
 
-        if lowess:
-            sns.residplot(
-                x=data.y_pred,
-                y=residuals,
-                lowess=True,
-                color=color,
-                scatter_kws={'alpha': 0.6, 'edgecolor': 'white', 'linewidth': 0.5},
-                line_kws={'color': 'red', 'lw': 2},
-                ax=ax
-            )
-        else:
-            ax.scatter(data.y_pred, residuals, alpha=0.6,
-                       color=color, edgecolor='white', linewidth=0.5)
-            ax.axhline(0, color='black', linestyle='--', linewidth=1)
+            ax.scatter(res.y_pred, residuals, alpha=0.6,
+                       color=color, edgecolor='white', linewidth=0.5, label=label)
+
+            if lowess:
+                grid, smooth = _lowess(res.y_pred, residuals)
+                ax.plot(grid, smooth, color='red' if single else color, linewidth=2)
+
+        ax.axhline(0, color='black', linestyle='--', linewidth=1)
 
         ax.set_xlabel('Predicted Values')
         ax.set_ylabel('Residuals')
-        ax.set_title(f'Residuals vs Predicted')
+        ax.set_title('Residuals vs Predicted')
+        if not single:
+            legend_if_labelled(ax)
         ax.grid(True, alpha=0.3)
 
         return fig
@@ -196,35 +242,39 @@ class ResidualDistributionVisualization(VisualizationPlugin):
         return "Histogram and KDE of residuals to check normality"
 
     def can_handle(self, data: Any) -> bool:
-        return isinstance(data, RegressionResults)
+        return _accepts_either(data)
 
     def create_visualization(
             self,
-            data: RegressionResults,
+            data: Union[RegressionResults, MultiModelRegression],
             ax: Optional[plt.Axes] = None,
             bins: int = 30,
             **kwargs
     ) -> plt.Figure:
-        """Create residual distribution plot."""
-        if ax is None:
-            fig, ax = plt.subplots(figsize=self.config.fig_size)
-        else:
-            fig = ax.get_figure()
+        """Create residual distribution plot (models overlaid in multi-model mode)."""
+        fig, ax = self._resolve_axes(ax, figsize=self.config.fig_size)
+        models = _iter_models(data)
+        single = isinstance(data, RegressionResults)
 
-        residuals = data.y_true - data.y_pred
+        for idx, (name, res) in enumerate(models):
+            residuals = res.y_true - res.y_pred
+            color = (self.config.color_scheme.info if single
+                     else self.config.color_scheme.get_model_color(name, idx))
 
-        # Plot Histogram
-        sns.histplot(residuals, kde=True, bins=bins, ax=ax,
-                     color=self.config.color_scheme.info, edgecolor='black', alpha=0.6)
+            # Plot Histogram
+            sns.histplot(residuals, kde=True, bins=bins, ax=ax,
+                         color=color, edgecolor='black', alpha=0.6 if single else 0.4,
+                         label=None if single else name)
 
-        # Add mean line
-        mean_res = np.mean(residuals)
-        ax.axvline(mean_res, color='red', linestyle='--', label=f'Mean: {mean_res:.3f}')
+            # Add mean line
+            mean_res = np.mean(residuals)
+            mean_label = f'Mean: {mean_res:.3f}' if single else f'{name} mean: {mean_res:.3f}'
+            ax.axvline(mean_res, color='red' if single else color, linestyle='--', label=mean_label)
 
         ax.set_xlabel('Residual Value')
         ax.set_ylabel('Frequency')
         ax.set_title('Residual Distribution')
-        ax.legend()
+        legend_if_labelled(ax)
         ax.grid(True, alpha=0.3)
 
         return fig
@@ -251,22 +301,19 @@ class QQPlotVisualization(VisualizationPlugin):
             **kwargs
     ) -> plt.Figure:
         """Create Q-Q plot."""
-        if ax is None:
-            fig, ax = plt.subplots(figsize=self.config.fig_size)
-        else:
-            fig = ax.get_figure()
+        fig, ax = self._resolve_axes(ax, figsize=self.config.fig_size)
 
         residuals = data.y_true - data.y_pred
 
-        # Calculate quantiles
-        stats.probplot(residuals, dist="norm", plot=ax)
+        # Compute the quantiles and draw them ourselves, so the styled artists are
+        # exactly the ones this plot added (probplot(plot=ax) leaves no handle).
+        (osm, osr), (slope, intercept, _) = stats.probplot(residuals, dist="norm")
+        ax.plot(osm, osr, linestyle='none', marker='o', alpha=0.6,
+                markerfacecolor=self.config.color_scheme.primary, markeredgecolor='white')
+        ax.plot(osm, slope * osm + intercept, color='red')
 
-        # Customize appearance
-        ax.get_lines()[0].set_markerfacecolor(self.config.color_scheme.primary)
-        ax.get_lines()[0].set_markeredgecolor('white')
-        ax.get_lines()[0].set_alpha(0.6)
-        ax.get_lines()[1].set_color('red')  # The fit line
-
+        ax.set_xlabel('Theoretical Quantiles')
+        ax.set_ylabel('Ordered Values')
         ax.set_title('Q-Q Plot (Residuals)')
         ax.grid(True, alpha=0.3)
 
@@ -321,27 +368,31 @@ class RegressionEvaluationDashboard(CompositeVisualization):
     def create_visualization(
             self,
             data: RegressionResults,
+            ax: Optional[plt.Axes] = None,
             **kwargs
     ) -> plt.Figure:
         """
-        Overridden to add a metrics table to the dashboard.
+        Create the 2x2 composite and add a metrics line.
+
+        On a figure of its own the line is the suptitle; inside a dashboard cell
+        (``ax`` given) it titles that cell, so the host figure is left alone.
         """
         # Create the standard composite layout (2x2)
-        fig = super().create_visualization(data, layout=(2, 2), **kwargs)
+        fig = super().create_visualization(data, ax=ax, layout=(2, 2), **kwargs)
 
-        # Calculate metrics
         rmse = np.sqrt(mean_squared_error(data.y_true, data.y_pred))
         mae = mean_absolute_error(data.y_true, data.y_pred)
         r2 = r2_score(data.y_true, data.y_pred)
 
-        # Add a text box with metrics in the figure suptitle or bottom
         metrics_text = (f"Model: {data.model_name or 'Unknown'} | "
                         f"RMSE: {rmse:.4f} | MAE: {mae:.4f} | R²: {r2:.4f}")
 
-        plt.suptitle(f"Regression Analysis Dashboard\n{metrics_text}",
-                     fontsize=14, fontweight='bold')
-
-        # Adjust layout to make room for the larger title
-        plt.tight_layout(rect=[0, 0.03, 1, 0.92])
+        if ax is None:
+            fig.suptitle(f"Regression Analysis Dashboard\n{metrics_text}",
+                         fontsize=14, fontweight='bold')
+            # Adjust layout to make room for the larger title
+            fig.tight_layout(rect=[0, 0.03, 1, 0.92])
+        else:
+            ax.set_title(f"Regression Analysis Dashboard\n{metrics_text}", fontsize=11)
 
         return fig
