@@ -5,11 +5,9 @@ D-145, D-146). Each arm drives the trainer's own code, not a re-implementation:
 
 - CoShNet: ``train_model`` runs up to its compile on a tiny stand-in dataset;
   the compiled loss must read logits.
-- AccUNet: ``compile_model`` builds every segmentation loss with
-  ``LossConfig(from_logits=True)``, thresholds binary accuracy at the logit 0,
-  and the binary Dice metric thresholds the logit at 0. The synthetic
-  multi-class labels are one-hot (D-145), the layout the losses validate, and
-  one multi-class epoch of ``run_training`` completes.
+- AccUNet: its three arms (``compile_model`` on logits, the one-hot synthetic labels, a multi-class
+  ``run_training``) tested ``train.accunet.train_accunet``, which plan 0cf2bb0d deleted; the api's
+  ``accunet`` family has its own contract tests (``test_image_segmentation_task.py``).
 - DocScanner: the segmenter stage's loss is ``BinaryCrossentropy(from_logits=True)``.
 
 The PowerMLP and NAM trainers are guarded in their own directories.
@@ -18,7 +16,6 @@ The PowerMLP and NAM trainers are guarded in their own directories.
 import argparse
 
 import keras
-import numpy as np
 import pytest
 
 from tests.classification_fakes import use_tiny_raw
@@ -53,43 +50,6 @@ def test_the_coshnet_trainer_compiles_from_logits(monkeypatch):
         trainer.train_model(args)
     assert isinstance(seen["loss"], keras.losses.SparseCategoricalCrossentropy)
     assert seen["loss"].get_config()["from_logits"] is True
-
-
-@pytest.mark.parametrize("num_classes", [1, 3])
-def test_the_accunet_trainer_compiles_on_logits(num_classes):
-    from train.accunet import train_accunet as trainer
-
-    config = trainer.AccUNetTrainingConfig(
-        num_classes=num_classes, image_size=32, base_filters=8, mlfc_iterations=1)
-    model = trainer.build_model(config)
-    trainer.compile_model(model, config, steps_per_epoch=1)
-    assert model.loss.config.from_logits is True
-    if num_classes == 1:
-        accuracy = [m for m in model._compile_metrics._user_metrics if getattr(m, "name", "") == "binary_accuracy"]
-        assert accuracy and accuracy[0].threshold == 0.0
-        dice = trainer.BinaryDiceMetric()
-        dice.update_state(np.array([[1.0], [0.0]]), np.array([[0.3], [-0.3]]))  # logits
-        assert float(dice.result()) == pytest.approx((2.0 + 1.0) / (2.0 + 1.0))
-
-
-def test_the_accunet_multiclass_labels_are_one_hot():
-    from train.accunet import train_accunet as trainer
-
-    x, y = trainer.generate_synthetic_segmentation_data(
-        4, 32, 32, 3, rng=np.random.default_rng(0))
-    assert y.shape == (4, 32, 32, 3)
-    np.testing.assert_array_equal(y.sum(-1), 1.0)
-
-
-def test_a_multiclass_accunet_run_completes(tmp_path):
-    """Exit 1 with a y_true/y_pred shape mismatch at the first step before D-145."""
-    from train.accunet import train_accunet as trainer
-
-    config = trainer.AccUNetTrainingConfig(
-        num_classes=3, image_size=32, num_samples=8, base_filters=8, mlfc_iterations=1,
-        epochs=1, batch_size=4, output_dir=str(tmp_path), grid_every_n_epochs=1)
-    model, results_dir = trainer.run_training(config)
-    assert model.output_shape[-1] == 3
 
 
 def test_the_doc_scanner_segmenter_loss_reads_logits():

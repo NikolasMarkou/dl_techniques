@@ -532,7 +532,7 @@ class SegmentationLosses:
         # Do NOT offer this as a training objective and do NOT "fix" it with more
         # dilation iterations: a real version needs a signed-distance map
         # (precomputed in the data pipeline, or a ``py_function``), which is a
-        # separate design. ``train_accunet --loss`` no longer lists it.
+        # separate design. the api's ``loss_args.name`` does not list it.
         self._validate_inputs(y_true, y_pred)
         y_true = keras.ops.cast(y_true, "float32")
 

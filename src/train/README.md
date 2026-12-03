@@ -168,7 +168,7 @@ python -m train image_segmentation out=auto model=accunet/base data.format=folde
   460 s of `fit`. A one-seed result on 26 test photographs of a 94-pair fit split, not a benchmark: the split rule is this
   repository's own, so it is not comparable to a published SUT-Crack number. **Re-run on the corrected ConvNeXt V2 block** (step 10c, D-037); the step 7 run on the
   old block stopped after 15 epochs (best epoch 5) with `val_miou` 0.6666, test mIoU 0.7155 (0.7071 final), pixel accuracy 0.9907 and crack IoU 0.4403.
-* **Recipes** are the legacy trainers' defaults (`train.convunext`, `train.accunet`): AdamW, 30 epochs, batch 16, a
+* **Recipes** are the legacy trainers' defaults (`train.convunext`, `train.accunet`, both deleted by plan 0cf2bb0d; the defaults are frozen with their lines in `tests/test_train/test_api/test_image_segmentation_task.py`): AdamW, 30 epochs, batch 16, a
   horizontal flip; ConvUNext lr 1e-3, AccUNet lr 1e-4 with 2 warmup epochs. Three values differ on purpose. The monitor is
   `val_miou`, a maximum; both legacy trainers default to `val_loss`. AccUNet trains the cross-entropy, where its
   legacy trainer trains `combo` (0.5 dice + 0.5 cross-entropy, one-hot targets, no void label); `loss_args.name=ce_dice` is
@@ -2589,8 +2589,8 @@ so the config files are not package data.
 | `image_classification/cliffordnet_cifar100` | `cliffordnet/train_cliffordnet.py` | none on CIFAR-100 (on ImageNet and Imagenette the batch is measured) | "Recipes on ImageNet and Imagenette" |
 | `image_classification/convnext_v1_cifar10`, `convnext_v2_cifar10` | `convnext/train_convnext_v1.py`, `train_convnext_v2.py` | none; `--stochastic-mode gradient` is not offered | the refusals below |
 | `image_classification/beit_imagenette`, `energy_transformer_imagenette` | `beit/train_classification.py`, `energy_transformer/train_classification.py` | `epochs`, `batch_size` | "Recipes on ImageNet and Imagenette" |
-| `image_segmentation/convunext_oxford_pet` | `convunext/train_convunext_segmentation.py` | the monitor | "Recipes" of the segmentation task |
-| `image_segmentation/accunet_oxford_pet` | `accunet/train_accunet.py` | `batch_size`, the monitor, the loss, the data | "Recipes" of the segmentation task, the refusals below |
+| `image_segmentation/convunext_oxford_pet` | `convunext/train_convunext_segmentation.py` (deleted, plan 0cf2bb0d) | the monitor | "Recipes" of the segmentation task |
+| `image_segmentation/accunet_oxford_pet` | `accunet/train_accunet.py` (deleted, plan 0cf2bb0d) | `batch_size`, the monitor, the loss, the data | "Recipes" of the segmentation task, the refusals below |
 | `beit_tokenizer/vq_vae_rotation_imagenette` | `beit/train_tokenizer.py` | none | |
 | `pretrain/beit_mim_imagenette`, `et_mim_imagenette` | `beit/train_mim.py`, `energy_transformer/train_masked_completion.py` | the masks and the loss | "Defaults that differ from the legacy trainers" of the pretrain task |
 | `dino/dino_v1_imagenette` | `dino/train_dino.py` | `epochs`, patience, the head width, the crop size | "Family and recipe" of the dino task |

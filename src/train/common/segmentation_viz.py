@@ -1,5 +1,5 @@
 """
-Figures and the per-epoch grid callback of the ConvUNext segmentation trainer.
+Figures and the per-epoch grid callback of the ``image_segmentation`` task (first written for the ConvUNext segmentation trainer that plan 0cf2bb0d replaced).
 
 Pure plotting plus one Keras callback; nothing here imports the trainer, so every function is
 testable from hand-built arrays. Figures are drawn on ``matplotlib.figure.Figure`` objects
@@ -182,7 +182,7 @@ def class_scores(confusion: np.ndarray) -> Dict[str, Any]:
     ``precision = TP / pred``, ``recall = TP / true``. A score with a zero denominator is
     ``None`` (never NaN, so the report stays strict JSON) and a ``None`` IoU is left out of
     ``miou``, the convention of ``keras.metrics.MeanIoU``. This is the ONE implementation of
-    IoU in the package: the trainer's ``segmentation_scores`` delegates here.
+    IoU in the package: the report and the run's summary read it (the deleted ConvUNext trainer's ``segmentation_scores`` delegated here, plan 0cf2bb0d).
 
     Args:
         confusion: ``(C, C)`` non-negative integer counts.

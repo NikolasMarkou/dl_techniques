@@ -11,8 +11,8 @@ D-036's procedure applies: halve until the rule holds. The rows are in ``accunet
   had no allocator collection and kept the peak and the device under the limits;
 * batch 16 does NOT fit, through the API and through the legacy trainer, and the recipe's batch is the largest
   batch with a row that fits (8) with the next one up a row that does not;
-* the recipe is half the legacy trainer's batch, the learning rate is the legacy trainer's (D-036 scales no
-  rate without a source rule) and the evaluation batch is the training batch;
+* the recipe is half the legacy trainer's batch (frozen here: the trainer was deleted by plan 0cf2bb0d), the learning rate
+  is the legacy trainer's (D-036 scales no rate without a source rule) and the evaluation batch is the training batch;
 * the README says it.
 
 NOT checked: that a batch which fit 21 steps fits 30 epochs (the review's 3-epoch run at batch 8 completed),
@@ -62,16 +62,20 @@ def test_the_recipe_batch_is_the_largest_that_fits(monkeypatch):
     assert recipe["analysis_args"]["eval_batch_size"] == recipe["batch_size"]
 
 
-def test_the_learning_rate_is_the_legacy_trainers_and_the_batch_is_its_batch_halved(monkeypatch):
-    from train.accunet.train_accunet import AccUNetTrainingConfig
+# DECISION plan-2026-12-02T123554-0cf2bb0d/D-031
+#: The legacy trainer's batch and learning rate, FROZEN: the AccUNet trainer's ``AccUNetTrainingConfig`` :98 (``batch_size = 16``) and :99
+#: (``lr = 1e-4``) at BASE ba16da8fb of plan 0cf2bb0d, file sha256 77989d61266f03258c6eec590b366f44c2749bf72f5b9f1456d7f0bbe8c4e40f (D-005, D-031). The file is
+#: deleted; do NOT re-import it and do NOT make these two read the recipe (a literal that follows the recipe holds nothing).
+LEGACY_BATCH_SIZE, LEGACY_LR = 16, 1e-4
 
-    legacy = AccUNetTrainingConfig()
+
+def test_the_learning_rate_is_the_legacy_trainers_and_the_batch_is_its_batch_halved(monkeypatch):
     with monkeypatch.context() as patch:
         patch.setattr(registry, "MODELS", {})
         recipes.register_builtin_models()
         recipe = registry.MODELS["accunet"].recipe("oxford_pet", "base")
-    assert legacy.batch_size == 16 and recipe["batch_size"] == legacy.batch_size // 2
-    assert recipe["optim_args"]["lr"] == legacy.lr == 1e-4
+    assert recipe["batch_size"] == LEGACY_BATCH_SIZE // 2
+    assert recipe["optim_args"]["lr"] == LEGACY_LR == 1e-4
 
 
 def test_the_readme_says_batch_8_and_why():

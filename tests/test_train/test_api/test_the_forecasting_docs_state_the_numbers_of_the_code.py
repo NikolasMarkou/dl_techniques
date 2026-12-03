@@ -1048,7 +1048,11 @@ TRUE_UNMEASURED = (
     "do not list was not trained by a gate", "the restore of the best weights), is not trained again", "`beit` and `energy_transformer` are not measured",
     "(`vit_tiny` and up, `resnet101`, `convnext` above `tiny`) were not measured.", "It is not measured for the shipped `cliffordnet` recipe",
     "no longer say a recipe is unmeasured", "Everything marked UNMEASURED was to be settled", "UNMEASURED:", "authors' statement, not measured here", "not measured here).", "whose effect on transferred features is unmeasured",
-    "Fine-tune learning-rate defaults per family", "Recipe rates are adequate starting points for a fine-tune (unmeasured;")
+    "Fine-tune learning-rate defaults per family", "Recipe rates are adequate starting points for a fine-tune (unmeasured;",
+    # DECISION plan-2026-12-02T123554-0cf2bb0d/D-035
+    # The refusal list of "Run configs" (Step 7) says the YOLOv12 scales m, l and x are not offered because their memory was never measured: true until
+    # a night measures them, and the sentence is the reason a config does not carry them. Do NOT reword it to dodge the stems; it would hide the reason.
+    "YOLOv12 scales m, l and x (memory not measured)")
 
 
 def paragraphs_outside_the_gate_blocks():

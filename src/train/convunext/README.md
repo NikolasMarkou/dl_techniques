@@ -1,248 +1,158 @@
 # convunext - ConvUNext semantic-segmentation training (Oxford-IIIT Pet, 3 classes)
 
 Trains `create_convunext` (`use_bias=True`, `output_channels=3`, a linear head that emits logits)
-as a per-pixel classifier on Oxford-IIIT Pet: pet / background / border. One entry point,
-`train_convunext_segmentation.py`; the orchestrator is `common.py`, the figures and the
-per-epoch grid callback are `segmentation_viz.py`.
+as a per-pixel classifier on Oxford-IIIT Pet: pet / background / border. It is trained by the
+`image_segmentation` task of `python -m train` (`src/train/api/tasks/image_segmentation.py`) from the run config
+`src/train/configs/image_segmentation/convunext_oxford_pet.yaml`. This directory holds only this README: the script
+`train_convunext_segmentation.py`, its orchestrator `common.py` and the package file were deleted in plan 0cf2bb0d (the figures and the grid callback moved to
+`src/train/common/segmentation_viz.py` in the same plan). The sections below are the key table that replaces the old flags,
+what the front door does not offer and why, the data, and the measured runs of the deleted script, kept as history.
 
 ## How it relates to its neighbours
 
-- **`src/train/convnext/` (sibling).** Same run-directory contract and the same shared pieces
-  from `src/train/common/` (run directory and log, `LearningRateLogger`, `EpochLogLine`,
-  `TrainingDashboardCallback`, summary helpers, `run_model_analysis`), but a separate package:
-  the ConvNeXt trainer threads classification through about thirty places (dataset enum,
-  per-image labels, `ln(C)` initial-loss check, calibration and misclassification figures), so a
-  task switch would be an `if` ladder through a trainer that has its own audit history. The
-  two share the split arithmetic and constants by import (`split_sizes`, `steps_per_epoch_for`,
-  `MONITOR`, `GRADIENT_CLIP_NORM`), not by copy. It does not reuse the classification figures,
-  which read probabilities per image.
+- **`src/train/convnext/` (the classifier).** A separate trainer of the same ConvNeXt family. The segmentation task shares the
+  run-directory contract, the callbacks and the summary helpers with every other task of `python -m train` through
+  `src/train/common/`, and does not reuse the classification figures, which read probabilities per image.
 - **`src/train/bfunet/` (the denoiser).** The bias-free ConvUNeXt DENOISER (`use_bias=False`,
   noisy image in, clean image out) is trained by `src/train/bfunet/train_convunext_denoiser.py`
   and stays there; it shares a `common.py` with the unet and bfcnn denoisers, which is why it
-  was not moved. This package is the biased segmentation arm of the same model.
+  was not moved. The segmentation arm here is the biased arm of the same model.
 - **The model** is `src/dl_techniques/models/vision/convunext/model.py`; its README is next to it.
+- **The task** is documented once, in `src/train/README.md` ("`image_segmentation`": data, recipes, losses, the figures, the success bar).
 
 ## Quick start
 
 Repo root, `.venv` active, GPU chosen with `CUDA_VISIBLE_DEVICES` (see "GPU selection"). The
-dataset is read from the local TFDS cache with `download=False`; set `TFDS_DATA_DIR` to the
+dataset is read from the local TFDS cache and never downloaded; set `TFDS_DATA_DIR` to the
 directory that holds `oxford_iiit_pet/4.0.0` if it is not your default.
 
 ```bash
-# The defaults: variant tiny, 128 px, 30 epochs, batch 16, whole train split
-CUDA_VISIBLE_DEVICES=1 MPLBACKEND=Agg .venv/bin/python -m train.convunext.train_convunext_segmentation
+# The defaults: variant tiny, 128 px, 30 epochs, batch 16, whole train split, a new directory under results/
+MPLBACKEND=Agg .venv/bin/python -m train image_segmentation config=src/train/configs/image_segmentation/convunext_oxford_pet.yaml
 
 # A named short run: 2 epochs on 1600 train images
-CUDA_VISIBLE_DEVICES=1 MPLBACKEND=Agg .venv/bin/python -m train.convunext.train_convunext_segmentation \
-    --variant tiny --image-size 128 --epochs 2 --batch-size 16 --max-samples 1600 \
-    --experiment-name my_segmentation_run
+MPLBACKEND=Agg .venv/bin/python -m train image_segmentation config=src/train/configs/image_segmentation/convunext_oxford_pet.yaml epochs=2 data.max_samples=1600 out=results/my_segmentation_run
 
-# Smoke run: 64 train images at 64 px, 2 epochs, a grid after every epoch
-CUDA_VISIBLE_DEVICES=1 MPLBACKEND=Agg .venv/bin/python -m train.convunext.train_convunext_segmentation \
-    --variant tiny --image-size 64 --epochs 2 --max-samples 64 --batch-size 8 --viz-freq 1 \
-    --experiment-name convunext_seg_smoke
+# Smoke run: 64 train images at 64 px, 2 epochs
+MPLBACKEND=Agg .venv/bin/python -m train image_segmentation config=src/train/configs/image_segmentation/convunext_oxford_pet.yaml transform_args.image_size=64 epochs=2 data.max_samples=64 batch_size=8 out=results/convunext_seg_smoke
 
-# The flag list is the source of truth for names and defaults
-.venv/bin/python -m train.convunext.train_convunext_segmentation --help
+# The keys of the task, their types and defaults
+MPLBACKEND=Agg .venv/bin/python -m train image_segmentation
 ```
 
-A reused `--experiment-name` is refused before anything is written. `--help` allocates no GPU
-and no directory.
+The config holds `out: auto` (a new directory per run), `model: convunext/tiny` and `data.dataset: oxford_pet`; every other value is the
+recipe's (`train/api/recipes.py`), and a key on the command line wins over the file. A reused `out` is refused before anything is
+written; `python -m train image_segmentation` with no keys prints the key list and allocates no GPU and no directory. The same config
+as JSON works too (JSON is a subset of YAML; see "Run configs" in `src/train/README.md`).
 
-## Command-line flags
+## Keys that replace the old flags
 
-Defaults are read off `SegTrainingConfig` (the parser cannot drift from the config; a test
-pins each one) and were checked against `--help`.
+The old script took 18 flags. Each is a key of the task now, or is not offered (next section).
 
-| Flag | Default | Meaning |
+| Old flag (default) | New key (default now) | Note |
 |---|---|---|
-| `--variant` | `tiny` | ConvUNext variant: `tiny`, `small`, `base`, `large`, `xlarge` (the keys of `CONVUNEXT_CONFIGS`). |
-| `--image-size` | `128` | Square side images and masks are resized to. Refused below `2 ** depth` of the variant (tiny and small 8, base and large 16, xlarge 32); odd sizes are fine. |
-| `--validation-split` | `0.1` | Fraction of the TRAIN split held out (seeded) for early stopping and checkpoint selection, strictly inside (0, 1). |
-| `--max-samples` | none (whole train split) | Caps the train pool (fit and validation together). The test split is never capped. |
-| `--epochs` | `30` | Maximum epochs; the cosine schedule spans this many. |
-| `--batch-size` | `16` | Training batch size; the fit split must hold at least one full batch (refused at config time otherwise). |
-| `--learning-rate` | `0.001` | Peak learning rate. |
-| `--weight-decay` | `0.0001` | Decoupled AdamW weight decay. |
-| `--warmup-epochs` | `0` | Linear warmup epochs before the cosine; smaller than `--epochs`. |
-| `--patience` | `10` | Early-stopping patience in epochs on the `--monitor` metric. |
-| `--monitor` | `val_loss` | Metric that picks `best_model.keras` and drives early stopping: `val_loss` (minimised, the default, unchanged) or `val_miou` (maximised). The summary's `monitor`, `best_epoch`, `final_is_best`, the dashboard's best-epoch marker and the label of `miou_curve.png` follow it. Opt-in: three seeds of the default recipe showed the final weights beating the `val_loss` checkpoint, and no run had scored a checkpoint taken at the `val_miou` peak before this flag. |
-| `--seed` | `42` | Seeds weights, shuffling, augmentation, the validation split and the grid's sample choice. |
-| `--viz-freq` | `1` | Write the segmentation grid every this many epochs (the last epoch is always written). |
-| `--viz-samples` | `4` | Validation images in each grid. |
-| `--model-analysis` / `--no-model-analysis` | on | End-of-run ModelAnalyzer, weights and spectral analyses only, into `model_analysis/`. |
-| `--output-dir` | `results` | Output root; a relative path is anchored at the repo root. |
-| `--experiment-name` | `convunext_seg_<variant>_<timestamp>` | Run directory name. |
-| `--gpu` | none | Counts within an exported `CUDA_VISIBLE_DEVICES` (names a physical GPU only when it is unset) and narrows the variable to that GPU. Not a config field. |
+| `--variant` (`tiny`) | `model=convunext/<variant>` (`convunext/tiny`) | `tiny`, `small`, `base`, `large`, `xlarge` (the keys of `CONVUNEXT_CONFIGS`) |
+| `--image-size` (`128`) | `transform_args.image_size` (`128`) | one int or `[height, width]`; each side a multiple of `2 ** depth` of the variant (tiny and small 8, base and large 16, xlarge 32), refused before the run otherwise |
+| `--validation-split` (`0.1`) | `data.validation_split` (null, the loader's `0.1`) | the fraction of the TRAIN split held out, seeded, to select the best epoch; strictly inside (0, 1) |
+| `--max-samples` (none) | `data.max_samples` (null) | caps the train pool (fit and selection together); the test split is never capped |
+| `--epochs` (`30`) | `epochs` (`30`) | the cosine spans this many |
+| `--batch-size` (`16`) | `batch_size` (`16`) | the fit split must hold at least one batch |
+| `--learning-rate` (`0.001`) | `optim_args.lr` (`0.001`) | peak learning rate |
+| `--weight-decay` (`0.0001`) | `optim_args.weight_decay` (`0.0001`) | decoupled AdamW decay |
+| `--warmup-epochs` (`0`) | `optim_args.warmup_epochs` (`0`) | linear warmup before the cosine |
+| `--patience` (`10`) | `checkpoint_args.early_stopping_patience` (`10`) | on the watched metric |
+| `--monitor` (`val_loss`) | `metric_args.watch_metric` (**`val_miou`**, a maximum) | the default changed on purpose (next section); `metric_args.watch_metric=val_loss` is the old default, `val_accuracy` is the third choice |
+| `--seed` (`42`) | `seed` (`42`) | weights, shuffling, augmentation and the split |
+| `--model-analysis` / `--no-model-analysis` (on) | `analysis_args.model_analysis` (`true`) | the end-of-run ModelAnalyzer into `model_analysis/` |
+| `--output-dir`, `--experiment-name` | `out` (`auto` in the config) | a path, or `auto` for a new name under `results/`; a name that already holds a run is refused |
+| `--gpu` | `devices` (all visible), or `CUDA_VISIBLE_DEVICES` | counts within an exported `CUDA_VISIBLE_DEVICES` |
+| not a flag: AdamW, `clipnorm=1.0`, cosine to 1%, flip, plain cross-entropy | `optim_args.optimizer`, `optim_args.clipnorm`, `optim_args.schedule` and `optim_args.min_lr_ratio`, `transform_args.augment`, `loss_args.name` | the recipe's values are the old script's; the keys are new, and `loss_args.name` also offers `dice`, `ce_dice` and `focal` |
+| `--viz-freq` (`1`), `--viz-samples` (`4`) | none | see below |
 
-Fixed, not flags: optimizer AdamW with `clipnorm=1.0`, cosine schedule, loss
-`SparseCategoricalCrossentropy(from_logits=True)`, random horizontal flip
-(image and mask together) as the only augmentation, deep supervision off. The training defaults are
-the ConvNeXt trainer's and have NOT been tuned for this task.
+## What the front door does not offer, and what differs
+
+- **`--viz-freq` and `--viz-samples` are not keys.** The per-epoch grid is four fixed pairs after every epoch (`GRID_SAMPLES = 4`,
+  `GRID_EVERY = 1` in `api/tasks/image_segmentation.py`, the old defaults), plus the untrained model as `epoch_000`. A cadence key
+  would be a knob nobody measured; the generic curves and the dashboard already follow the run.
+- **The grid shows TEST pairs, the old grid showed validation images.** `val_miou` is scored on the selection split; the grid
+  and the end-of-run figures draw the first test pairs, and the title of the grid says so ("the pairs shown are test pairs").
+- **The monitor is `val_miou`.** Keras' `val_loss` is a mean of per-batch valid-pixel means weighted by images, not the pooled pixel
+  cross-entropy, and three seeds of the old default recipe showed the final weights beating the `val_loss` checkpoint (Loops 3 to 5
+  below, the `val_miou` peak 6 to 9 epochs after the `val_loss` best). The success verdict is `val_miou` as well, so the epoch kept and the
+  number judged are one metric. This is the one value of the config that differs from the script's default (`src/train/README.md`,
+  "Recipes" of the segmentation task).
+- **The run directory and the summary are the task's, not the old script's.** One shared layout for every task (`task.json`,
+  `config.json`, `config_requested.json`, `run.log`, `training_log.csv`, `best_model.keras`, `final_model.keras`,
+  `results_summary.json`, `visualizations/`, `model_analysis/`, `checkpoints/`); the summary keys of a segmentation run are listed in
+  `src/train/README.md`. `trivial_baseline` is `majority_class_baseline`, the absence of `best_vs_final_predictions.png` is stated under
+  `visualizations.not_drawn`, and the figure `per_class_metrics.png` is `per_class_scores.png`. Nothing in the tree reads the old summary.
+- **Deep supervision and a softmax head were never offered** and still are not: the model is built with
+  `use_bias=True`, `final_activation=linear` and `output_channels=3` by the adapter, and `model_args` may not set them (refused by key).
+- **Resume and export are new**: `resume_interrupted=true` continues a killed run, `python -m train predict` and `export` read the run
+  directory (`src/train/README.md`). The old script had neither.
 
 ## Data
 
-- **Oxford-IIIT Pet 4.x** from the local TFDS cache (`oxford_iiit_pet:4.*.*`,
-  `download=False`); the trainer never downloads. 3680 train and 3669 test images. If the cache
-  is missing or the wrong version, `load_oxford_pet` raises a `RuntimeError` naming
-  `TFDS_DATA_DIR` before any run directory exists.
-- **3 classes**: TFDS mask values 1, 2, 3 minus 1 give 0 `pet`, 1 `background`, 2 `border`.
-- **Resize** to `--image-size` squares: images bilinear with antialiasing, masks NEAREST (no
+- **Oxford-IIIT Pet 4.x** from the local TFDS cache (version 4.0.0 only); the task never downloads. 3680 train and 3669 test images. If the cache
+  is missing or the wrong version, the run is refused before the run directory is claimed, with a message naming `TFDS_DATA_DIR`.
+- **3 classes**: TFDS mask values 1, 2, 3 minus 1 give 0 `pet`, 1 `background`, 2 `border`. There is no void label.
+- **Resize** to `transform_args.image_size` squares: images bilinear with antialiasing (rounded to a byte), masks nearest neighbour (no
   invented class value), stored as uint8 arrays in memory and scaled to [0, 1] in the pipeline.
-- **Split**: a seeded slice of the TRAIN split is the validation set (drives early stopping,
-  checkpoint selection and the grids); the rest is the fit split. The TEST split is read only
-  after `fit` and selects nothing. `--max-samples` caps the train pool only, so test numbers
+- **Split**: a seeded slice of the TRAIN split is the selection set (drives early stopping and checkpoint selection); the rest is the fit
+  split. The TEST split is read only after `fit` and selects nothing. `data.max_samples` caps the train pool only, so test numbers
   are comparable across runs.
-- The train pipeline drops the incomplete last batch and reshuffles every epoch. The horizontal
-  flip is a STATELESS draw keyed by `(seed, position in the epoch's shuffled order)`, so the
-  batches (images and masks) of every epoch are reproducible from `--seed` whatever order the
-  parallel map workers run in; a stateful `tf.random.uniform` in that map assigned the flips in
-  worker-scheduling order and changed the batches between two same-seed runs (measured on random
-  1440 x 128 px arrays with the global and shuffle seed both fixed: at least 39 of 90 batches
-  differed between two builds of the old pipeline, compared only on each batch's first sample).
+- The horizontal flip is a STATELESS draw, a function of the loader's seed and the element's seed pair, applied to the image and the mask
+  together, so the batches of every epoch are reproducible from `seed` whatever order the parallel map workers run in. The old script
+  needed that fix too: a stateful `tf.random.uniform` in its map assigned the flips in worker-scheduling order and changed the batches
+  between two same-seed runs (measured on the old script: at least 39 of 90 batches differed between two builds of its old pipeline).
+  Files of images and masks, and a CSV, are other data sources of the same task (`src/train/README.md`).
 
 ## What mIoU means here
 
 `mIoU` is the mean over classes of `TP / (true + predicted - TP)` computed from a pixel
 confusion matrix; a class with no true and no predicted pixel has no IoU and is left out of the
-mean (the `keras.metrics.MeanIoU` convention). The summary carries two independent measurements
-of it, `miou` and `miou_from_confusion`. A TEST block is ONE pass over the split (the loss is the
-compiled loss of the predicted logits, `accuracy` and `miou` are read off the confusion matrix, so
-they equal `pixel_accuracy` and `miou_from_confusion`); `test_the_one_pass_evaluation_equals_keras_evaluate`
-compares them with Keras' `evaluate` to 1e-5. The validation metrics are Keras' own.
-
-Read a mIoU next to `trivial_baseline`: the scores of predicting the majority class of the
-test masks for every pixel (its pixel accuracy is that class's share of pixels, its mIoU that
-share divided by 3). A segmenter that does not beat it, or that predicts one class, has learned
-nothing about the image. `accuracy` is pixel accuracy and is dominated by the large classes;
-per-class IoU (and the `border` class in particular, a thin band) is the honest view.
+mean (the `keras.metrics.MeanIoU` convention). Read a mIoU next to `majority_class_baseline`: the mIoU of predicting the majority class
+of the selection split for every pixel (its pixel accuracy is that class's share of pixels, its mIoU that share divided by 3). A segmenter that
+does not beat it, or that predicts one class, has learned nothing about the image, and the run's success bar is that baseline (or
+`metric_args.success_threshold`). `accuracy` is pixel accuracy and is dominated by the large classes; per-class IoU (and the `border`
+class in particular, a thin band) is the honest view.
 
 ## GPU selection
 
-`CUDA_VISIBLE_DEVICES` exported in the shell is the supported control. `--gpu N` also works
-(`main()` parses first, then calls `setup_gpu(gpu_id=N)`, which sets the variable before
-TensorFlow first enumerates devices; with an exported variable, `N` counts within it, so
-`CUDA_VISIBLE_DEVICES=1 ... --gpu 0` runs on physical GPU 1). Do not rely on it after any earlier
-device query in the process.
-The summary stores `gpu_name`, `tf_visible_devices` and `cuda_visible_devices`, and `run.log`
-names all three before data loading.
+`CUDA_VISIBLE_DEVICES` exported in the shell is the supported control. `devices=N` also works and counts within it: with
+`CUDA_VISIBLE_DEVICES=1`, `devices=0` runs on physical GPU 1. `run.log` names the devices the run saw.
 
-## Run-directory layout
+## What a run writes, besides the shared run directory
 
-```
-results/<experiment_name>/
-    config.json                     resolved SegTrainingConfig
-    run.log                         the dl logger for this run
-    training_log.csv                one row per epoch: epoch (0-based), accuracy, loss, lr, miou, val_* ...
-    training_history.json           per-epoch lists of every history metric
-    best_model.keras                checkpoint of the best epoch by --monitor (default: the lowest val_loss)
-    final_model.keras               the LAST epoch's weights (not the best)
-    results_summary.json            the run's record (strict JSON, keys below)
-    visualizations/
-        training_dashboard.png      shared per-epoch curves (loss, accuracy, mIoU, lr, ...), redrawn on a cadence; the best epoch by `--monitor` so far (default: the lowest val_loss) is a green dashed line and star on the val curves
-        epoch_000_seg_grid.png      the UNTRAINED model on the fixed validation batch
-        epoch_NNN_seg_grid.png      after epoch NNN (every --viz-freq epochs, and the last epoch)
-        confusion_matrix.png        TEST split, best weights: pixel counts and row-normalized recall
-        per_class_metrics.png       grouped bars of IoU, Dice, precision and recall per class
-        segmentation_report.json    the same per-class numbers plus the confusion counts (strict JSON, null where undefined)
-        best_vs_final_predictions.png   image | ground truth | best weights | final weights, on the grid's samples (NOT written when the best epoch is the last: `visualizations.skipped` says so)
-        miou_curve.png              train and validation mIoU per epoch, the best epoch marked
-    model_analysis/                 weights + spectral ModelAnalyzer output (analysis_results.json, PNGs); absent with --no-model-analysis
-```
-
-Grid figures show `viz_samples` validation images chosen ONCE with `numpy.random.RandomState(seed)`,
-so every epoch and every run of one seed shows the same images. Rows are image | ground truth |
-prediction; ground truth and prediction share one palette (pet orange, background dark blue,
-border yellow) with a legend, and each prediction title carries that row's pixel accuracy. The
-figure title carries the validation mIoU of the WHOLE validation set, written
-`val mIoU 0.390 (all 160)`; the sheet itself shows only `--viz-samples` of those images.
-
-Notes:
-
-- `epoch` in the CSV is 0-based, `best_epoch` in the summary is 1-based. CSV `lr` is the rate at
-  the START of the epoch.
-- `final_model.keras` is the real last epoch: `EarlyStopping` is built with
-  `restore_best_weights=False` (Keras 3.8 would otherwise restore the best weights at train end).
-  When the best epoch is the last one the two files hold the same weights.
-- `model_analysis/` describes the LAST epoch's weights (the in-memory model). Its spectral
-  verdicts are heuristics and unreliable for a short run. Calibration, information flow and
-  training dynamics are off: they read per-image labels and probabilities.
-- `model_analysis/` holds `analysis_results.json` plus three PNGs: `spectral_summary.png`,
-  `spectral_funnel_diagram.png` and `weight_learning_journey.png`. The library also writes
-  `summary_dashboard.png`, which is EMPTY for a data-free analysis (every panel reads "No ...
-  data available"); the run deletes that one file after an `ok` analysis and records it as
-  `analyzer.removed: ["summary_dashboard.png"]`. Two smoke runs (tiny, 64 px, `convunext_seg_smoke_step4` and `convunext_seg_smoke_step6`) read `analyzer.seconds` 18.1 and 16.4.
-- Against the denoiser, this trainer writes no `model_summary.txt` and no `tensorboard/`: the ConvNeXt
-  reference has neither, so the segmentation trainer follows the reference (the parameter total
-  is in `run.log`; the denoiser's `initial_loss_sanity_eval` carries `steps`, this
-  one `n_samples`, because the denoiser's validation stream is repeated).
-- `run.log` names what was written: one `Segmentation grid written: <file>` line per grid and one
-  `Visualizations: N written (...), M failed[: names], K skipped[: names], grids plus end-of-run figures took S s` line after the
-  end-of-run figures.
-- Every figure is isolated: one that raises is recorded by name under `visualizations.failed` (a
-  list, as in the ConvNeXt reference; the error text is the `Visualization <name> failed: ...`
-  WARNING in `run.log`) and the run stays `status: "ok"`. The analyzer cannot fail a finished run either: an
-  exception is recorded as `analyzer.status: "error"`.
-
-### `results_summary.json` keys
-
-Identity and setup (present for `status` `ok` and `diverged`): `status`, `run_dir`,
-`experiment_name`, `model_family`, `dataset`, `variant`, `params`, the architecture keys
-(below), `input_shape`, `image_range` (`[0.0, 1.0]`, the image after `/255`; named `data_range` in iteration 3), `num_classes`,
-`class_names`, `optimizer`, `gradient_clip_norm`, `learning_rate`, `lr_schedule`,
-`warmup_epochs`, `steps_per_epoch`, `weight_decay`, `batch_size`, `seed`, `validation_split`,
-`max_samples`, `n_train`, `n_val`, `n_test`, `data_load_seconds`, `epochs_requested`, `monitor`,
-`initial_loss_sanity_eval`, `initial_loss_ratio`, `init_scale_warning`, `gpu_name`,
-`tf_visible_devices`, `cuda_visible_devices`, `epochs_run`, `stopped_early`, `best_epoch`,
-`epoch_times`, `fit_wall_seconds`, `notes`.
-
-| Key (status `ok` only) | Meaning |
-|---|---|
-| `best_epoch_csv_index` | `best_epoch - 1`, the CSV row of the best epoch. |
-| `final_is_best` | Whether the last epoch is the best one. |
-| `final_reused_best` | True when `final_is_best` and `best_model.keras` loaded: the test split was scored ONCE and `test_metrics_final` is the same result as `test_metrics_best` (both keys stay populated). |
-| `lr_first_epoch`, `lr_last_epoch`, `lr_last_step` | CSV `lr` of the first and last epoch; the schedule's value at the final optimizer step. |
-| `best_val_metrics`, `final_val_metrics` | Validation `loss`, `accuracy`, `miou` of the best and the last epoch. |
-| `test_metrics_best`, `test_metrics_final` | Test-split `loss`, `accuracy`, `miou`, `miou_from_confusion`, `pixel_accuracy`, `per_class_iou`, `confusion` for the reloaded `best_model.keras` and for the last-epoch weights. |
-| `trivial_baseline` | Scores of the majority-class predictor on the test masks (`predicted_class`, `miou`, `per_class_iou`, `pixel_accuracy`, `confusion`). |
-| `visualizations` | `{files, failed, skipped, seconds}`: the names that exist on disk (dashboard, per-epoch grids, end-of-run figures), the list of figure names that raised, `{figure: reason}` for those deliberately not drawn (`best_vs_final_predictions.png` when the best epoch is the last), wall seconds of the per-epoch grids plus the end-of-run figures (the dashboard redraw is not timed). |
-| `analyzer` | `{status, analyzers, error, path, seconds}` read back from `model_analysis/analysis_results.json`, plus `removed: ["summary_dashboard.png"]` when the empty library figure was deleted after an `ok` read-back (the key is absent otherwise): status `ok`, `partial`, `missing`, `unreadable` or `error`; `analyzers` lists which of `weights` / `spectral` wrote results. With `--no-model-analysis`: the skipped block (`status: "skipped"`). |
-| `test_eval_seconds` | Wall seconds of the test evaluation (one prediction pass per scored weight set; the split is scored once when `final_reused_best`, twice otherwise) plus the baseline. |
-| `best_checkpoint_load_error`, `best_checkpoint_max_abs_diff` | Whether the best checkpoint reloaded, and the largest gap between its validation metrics and what `fit` recorded for the best epoch. |
-| `model_loading_validated` | Whether `final_model.keras` reloads and reproduces its predictions. |
-
-Architecture keys, resolved by `architecture_of(variant)` the way `create_convunext_variant`
-builds (the variant's row of `CONVUNEXT_CONFIGS` over `create_convunext`'s signature defaults,
-then `use_bias=True`, 3 output channels, linear head), and cross-checked by a test against the
-layers of the built model: `convnext_version`, `depth`, `blocks_per_level`, `dims` (channels of
-the encoder levels and the bottleneck, the model's own `Filter progression`), `kernel_size` (the
-block kernel), `stem_kernel_size`, `block_normalization`, `drop_path_rate` (the configured
-maximum; the model spreads it linearly over the blocks, so the largest per-block rate is below
-it), `dropout_rate`, `use_bias`, `final_activation`. The ConvNeXt summary's `strides`,
-`use_gamma` and `stochastic_mode` are absent on purpose: this model has no such setting
-(its ConvNeXt V2 blocks carry a GRN instead of a layer scale).
-
-A diverged run (`status: "diverged"`) writes the identity block plus `non_finite_metrics` and
-`history`, no evaluation, no figures beyond what training drew, no `final_model.keras`, and then
-raises.
+`visualizations/` (with `analysis_args.figures` true and a test split): `training_dashboard.png`, the generic curves (`curves_*.png`),
+`epoch_000_seg_grid.png` (the UNTRAINED model) and `epoch_NNN_seg_grid.png` after every epoch (image | ground truth | prediction, one palette
+with a legend, each prediction title carrying that row's pixel accuracy, the figure title the selection mIoU), and at the end, for the
+best weights, `predictions_best.png`, `miou_curve.png`, `per_class_scores.png`, `confusion_matrix.png` (pixel counts and row-normalized
+recall over the whole test split) and `segmentation_report.json` (the same per-class numbers plus the confusion, strict JSON with null where
+undefined), and `best_vs_final_predictions.png` (image | ground truth | best weights | last-epoch weights) when the best epoch is not the last
+(`visualizations.not_drawn` says why it is missing otherwise). `model_analysis/` holds the weights and spectral analyses only (the stock
+calibration, information-flow and training-dynamics analyses read per-image probabilities). Every figure is fail-soft: one that raises is
+recorded under `visualizations.failed` and the run goes on. The summary keys are listed in `src/train/README.md`.
 
 ## Tests
 
 ```bash
-# config, CLI contract, refusals, --help
-CUDA_VISIBLE_DEVICES=1 .venv/bin/python -m pytest tests/test_train/test_convunext/test_config_and_cli.py -q
-# one real tiny end-to-end run on synthetic band images (loader stubbed), artifact, split and last-epoch guards
-CUDA_VISIBLE_DEVICES=1 .venv/bin/python -m pytest tests/test_train/test_convunext/test_run.py -q
-# the figures and the grid callback
-CUDA_VISIBLE_DEVICES=1 .venv/bin/python -m pytest tests/test_train/test_common_segmentation_viz.py -q
-# the shared analysis (run and read back) and the shared dashboard with its optional best-epoch marker
-CUDA_VISIBLE_DEVICES=1 .venv/bin/python -m pytest tests/test_train/test_common_run_summary.py tests/test_train/test_common_classification_viz.py -q
+# the task: recipes against the old script's frozen defaults, data, refusals, the run
+CUDA_VISIBLE_DEVICES= .venv/bin/python -m pytest tests/test_train/test_api/test_image_segmentation_task.py -q
+# the figures (confusion matrix, best versus final) and the grid callback
+CUDA_VISIBLE_DEVICES= .venv/bin/python -m pytest tests/test_train/test_api/test_segmentation_figures.py tests/test_train/test_common_segmentation_viz.py -q
+# the config command reaches the run claim
+CUDA_VISIBLE_DEVICES= .venv/bin/python -m pytest tests/test_train/test_api/test_the_readme_commands_run_to_the_claim.py -q
+# the model's minimum image size
+CUDA_VISIBLE_DEVICES= .venv/bin/python -m pytest tests/test_models/test_convunext/test_model.py -q -k min_image_size
 ```
 
-`test_run.py` is slow (several real fits). No test reads the TFDS cache or writes under the
-repo-root `results/`.
+`test_the_convunext_recipe_is_the_legacy_trainers_defaults_but_for_the_monitor` compares the recipe with the old script's `SegTrainingConfig`
+defaults, frozen as literals with their lines and the file's sha256 at the base of plan 0cf2bb0d.
 
-## Measured runs
+## Measured runs (history of a deleted trainer)
+
+**These runs were made with the ConvUNext segmentation script that plan 0cf2bb0d replaced by the run config above** (the module `train.convunext.train_convunext_segmentation` and its orchestrator, both deleted, plan 0cf2bb0d). They are records of finished runs, kept as history: the flags in them are the old script's (the table above maps each to its key), the file names are its run directory's, and no code in the tree reproduces its summary. The plan's own parity measurement of the api against it is in `src/train/README.md`.
 
 **Loops 1 to 4 below were measured on the old ConvNeXt V2 block and on GPU 1 (RTX 4070); "Loop 5" re-measures them on the corrected block.**
 Until plan 98b866fb step 10c (D-036) the V2 block that `create_convunext` builds by default started a layer scale at 1e-4 (the
@@ -255,13 +165,9 @@ the two disagree Loop 5 is the number.
 
 Two runs, audited in plan step 5 (`plans/plan-2026-09-19T224205-49c8bf80/findings/audit-loop-1-seg.md`),
 run names `convunext_audit_seg_l1` and `convunext_audit_seg_l1_rerun` (both under `results/`, which
-is untracked). Command (only the name differs), on GPU 1 (RTX 4070), commit `2c9050f57`:
+is untracked). Command (only the name differs), on GPU 1 (RTX 4070), commit `2c9050f57`.
 
-```bash
-CUDA_VISIBLE_DEVICES=1 MPLBACKEND=Agg .venv/bin/python -m train.convunext.train_convunext_segmentation \
-    --variant tiny --image-size 128 --epochs 2 --batch-size 16 --max-samples 1600 --viz-freq 1 \
-    --experiment-name convunext_audit_seg_l1        # and ..._l1_rerun
-```
+The flags were `--variant tiny --image-size 128 --epochs 2 --batch-size 16 --max-samples 1600 --viz-freq 1`, with `--experiment-name convunext_audit_seg_l1` (and `..._l1_rerun`).
 
 1440 fit images, 160 validation images, the full 3669-image test split, 90 steps per epoch, seed
 42, every other flag at its default. Both runs exited 0 with `status: "ok"`. These are two epochs:
@@ -337,10 +243,7 @@ because the per-epoch grid seconds are now counted, and `best_vs_final_predictio
 **The 10-epoch probe (`convunext_probe_seg_l2_10ep`).** Seed 42, whole train split (3312 fit / 368
 validation images, 207 steps per epoch), every other flag at its default:
 
-```bash
-CUDA_VISIBLE_DEVICES=1 MPLBACKEND=Agg .venv/bin/python -m train.convunext.train_convunext_segmentation \
-    --variant tiny --image-size 128 --epochs 10 --batch-size 16 --experiment-name convunext_probe_seg_l2_10ep
-```
+The flags were `--variant tiny --image-size 128 --epochs 10 --batch-size 16 --experiment-name convunext_probe_seg_l2_10ep`.
 
 Test mIoU 0.6579 (pixel accuracy 0.8611, loss 0.3584), per-class IoU pet / background / border
 0.7446 / 0.8519 / 0.3771, 3.4 times the trivial baseline. `fit_wall_seconds` 291.3, the whole
@@ -492,15 +395,14 @@ all three seeds, by less than before and by an amount that varies 6-fold between
 ## Open items
 
 - The training defaults are the ConvNeXt trainer's, untuned for segmentation. `border` is not stuck:
-  the 10-epoch probe reaches test IoU 0.3771 (2-epoch runs 0.087 to 0.122), so no class weight or
-  Dice term is justified by the evidence. On the corrected V2 block ("Loop 5") the 30-epoch default stops at epoch 26 to 28,
+  the 10-epoch probe reaches test IoU 0.3771 (2-epoch runs 0.087 to 0.122), so no class weight is justified by the evidence of the old script's
+  runs; the task now also offers `loss_args.name=ce_dice`, `dice` and `focal`, none measured on this model. On the corrected V2 block ("Loop 5") the 30-epoch default stops at epoch 26 to 28,
   ends at test mIoU 0.7100 to 0.7233 (best weights) and 0.7229 to 0.7290 (final), above the 10-epoch probe's 0.6818, with `border` IoU 0.4525 to 0.4830
   (best) and 0.4710 to 0.4823 (final). The final weights beat the `val_loss` checkpoint in three of three seeds
-  (gaps 0.0108, 0.0128, 0.0020; old block, "Loop 4": 0.0097, 0.0200, 0.0049); whether `--monitor val_miou` gains test mIoU is unmeasured
-  (no checkpoint is saved at the `val_miou` peak and no 30-epoch run uses the flag).
-- `--deep-supervision`, a Dice or focal loss and a softmax head are not offered: the stock
-  sparse cross-entropy on logits is the whole loss (the library's `SegmentationLosses` need
-  one-hot targets and probabilities).
+  (gaps 0.0108, 0.0128, 0.0020; old block, "Loop 4": 0.0097, 0.0200, 0.0049); that is why the task's monitor is `val_miou`. Whether the
+  `val_miou` checkpoint gains test mIoU over the final weights was not measured on the old script (no checkpoint was saved at the `val_miou` peak and no 30-epoch run used the old flag);
+  the api's own Pet run (`src/train/README.md`, "Measured on Oxford-IIIT Pet": `convunext/tiny`, best `val_miou` 0.720 at epoch 23, test mIoU 0.725) is the
+  measurement of the task as it is now.
 - Two same-seed runs can still differ. The input batches are reproducible (tested), but a
   measurement on this model (20 steps from one seed on the SAME numpy batches, two builds, GPU 1)
   left 172 of 172 weight tensors not bit-identical, largest absolute difference 3.6e-6 to 4.4e-6:
@@ -508,8 +410,3 @@ all three seeds, by less than before and by an amount that varies 6-fold between
   same-seed spread was 0.000014 test mIoU on the old V2 block (n = 3, "Loop 3"; 1.0e-5 again on GPU 0, "Loop 5") and is
   0.00102 on the corrected block (n = 3, "Loop 5"), because the corrected branch is no longer damped by a layer scale of 1e-4;
   the seed spread is 0.0262 (n = 3, "Loop 5"; 0.0174 on the old block).
-- `visualizations.seconds` counts the per-epoch grids and the end-of-run figures, not the
-  dashboard redraw (the shared callback has no clock); `fit_wall_seconds` minus the sum of
-  `epoch_times` is the only account of it.
-- `run.log` records the analyzer, figures and grids; `validate_model_loading` plus the
-  `final_model.keras` save took 11.7 s in `convunext_audit_seg_l2`.

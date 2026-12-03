@@ -58,19 +58,15 @@ trained without an epoch loop: a purpose-built parser, `refuse_existing_run` + `
 `write_summary_json`, repeats with derived seeds, median and IQR in `results_summary.json`. Its README
 lists the flags, the per-mode run directory and the measured runs.
 
-**`src/train/convunext/` (ConvUNext segmentation) is a sibling of `src/train/convnext/`, not a task switch inside it.**
-It writes the same run-directory contract (`config.json`, `run.log`, `training_log.csv`,
-`training_history.json`, `best_model.keras`, `final_model.keras`, `results_summary.json`,
-`visualizations/`, `model_analysis/`) from the shared `train.common` pieces, with segmentation's own
-orchestrator (`common.py`), figures (`segmentation_viz.py`) and `SegTrainingConfig`; its README lists
-the flags and every summary key. Run it with `python -m train.convunext.train_convunext_segmentation`.
-Its denoiser counterpart stays in `src/train/bfunet/` (`train_convunext_denoiser.py`). Notes that hold
-for both ConvUNext trainers: neither puts the Keras layer table in `run.log` (the denoiser writes it to
-`model_summary.txt`); a run whose last epoch is the best epoch scores its test data once and records it
-(`final_reused_best` at the top level of the segmentation summary, `test_eval.final_reused_best` for the
-denoiser); both write one `Visualizations: N written (...)` line to `run.log` and record `visualizations.{files, failed, seconds}` (`failed` is a list of figure names in both)
-(the segmentation block also has `skipped`, the figures deliberately not drawn); the denoiser redraws its dashboard on
-the shared cadence (every epoch up to 39 epochs), the segmentation trainer through `TrainingDashboardCallback`.
+**ConvUNext segmentation is trained through the front door, not by a script of its own.** Its two scripts and its
+orchestrator (`src/train/convunext/`) were replaced in plan 0cf2bb0d by the run config
+`src/train/configs/image_segmentation/convunext_oxford_pet.yaml`, run as
+`python -m train image_segmentation config=src/train/configs/image_segmentation/convunext_oxford_pet.yaml`; the
+directory keeps its README (the key table that replaces the old flags, what is refused and the measured history). Its
+denoiser counterpart stays in `src/train/bfunet/` (`train_convunext_denoiser.py`). Notes that hold for the denoiser: it
+writes the Keras layer table to `model_summary.txt`, records `test_eval.final_reused_best` when its last epoch is the
+best, writes one `Visualizations: N written (...)` line to `run.log` with `visualizations.{files, failed, seconds}`
+(`failed` is a list of figure names), and redraws its dashboard on the shared cadence (every epoch up to 39 epochs).
 
 `create_base_argument_parser()` supplies `--dataset`, `--image-size`, `--epochs`, `--batch-size`,
 `--learning-rate`, `--weight-decay`, `--lr-schedule`, `--patience`, `--gpu` and `--show-plots`; add
@@ -456,7 +452,7 @@ train, and the TEST split never selects.
   the `LOSS_KNOBS` table of `api/segmentation_args.py` says which loss reads which knob (a test holds it equal to the builders); a knob the loss does not
   read is refused by key. For a loss other than `ce` `initial_loss_check` returns a null verdict and `TaskTrainer.unjudged_note`
   names the loss in the summary notes.
-  Oxford-IIIT Pet is read through `load_oxford_pet_arrays`, the one TFDS seam, byte-equal to `train.convunext.common.load_oxford_pet`,
+  Oxford-IIIT Pet is read through `load_oxford_pet_arrays`, the one TFDS seam (byte-equal to the loader of the ConvUNext trainer plan 0cf2bb0d deleted),
   at the ONE version `PET_TFDS_VERSION` (4.0.0) that the pre-claim check also looks for.
 - **The `image_segmentation` task** (D-077): `api/tasks/image_segmentation.py` supplies the hooks and nothing else, so the
   sequence is the shared one (D-070). Its config is the classification one with `SegTransformArgs`, `SegMetricArgs` and a

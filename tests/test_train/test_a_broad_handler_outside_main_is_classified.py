@@ -51,10 +51,6 @@ FORBIDDEN_CALLS = frozenset({
 
 #: Optional output: path -> [(function, text in the handler, text in the try, what it makes)].
 _OPTIONAL_OUTPUT = {
-    'train/accunet/train_accunet.py': [
-        ('on_epoch_end', 'SegmentationGridCallback: predict failed', 'preds = self.model.predict(self.val_x, verbos',
-         'segmentation grid figure'),
-    ],
     'train/bfunet/common.py': [
         ('build_dashboard_from_dir', 'Could not reconstruct sigma_max:', 'cur = NoiseSigmaCurriculumCallback(sigma_max_',
          "dashboard rebuilt from a finished run's CSV"),
@@ -163,10 +159,6 @@ _OPTIONAL_OUTPUT = {
     'train/common/timeseries.py': [
         ('__init__', ': viz-data preparation failed (', 'self.viz_test_data = self._prepare_viz_data()',
          'per-epoch prediction figures'),
-    ],
-    'train/convunext/common.py': [
-        ('attempt', 'Visualization', 'draw()',
-         'a figure, recorded in failed'),
     ],
     'train/common/segmentation_viz.py': [
         ('_draw', 'Segmentation grid', 'plot_segmentation_grid(self.images, self.mask',
@@ -594,6 +586,12 @@ def test_the_census_counts_are_pinned():
     forecasting task's per-epoch figure and the detection overlay, one callback class) and the generation probe's
     ``on_train_batch_end`` round with ``fail_soft=True``.
 
+    Optional 67 -> 65 and raises 9 -> 8 at plan-2026-12-02T123554-0cf2bb0d step 8 (the segmentation trainers left the tree):
+    the two optional-output rows of the AccUNet trainer (the segmentation grid callback's predict handler) and of the ConvUNext
+    trainer (``attempt``, a figure recorded in ``failed``), and the one ``raises`` handler of the ConvUNext trainer's
+    ``load_oxford_pet`` (the TFDS cache error re-raised with the cache directory named; the api's
+    ``segmentation_data.load_oxford_pet_arrays`` keeps its own, counted below). No handler is unclassified.
+
     Raises 8 -> 9 at plan-2026-10-31T180033-2faf890a step 25: ``train/common/segmentation_data.py``
     ``load_oxford_pet_arrays`` wraps ``tfds.load(..., download=False)`` in the legacy Pet loader's
     ``except Exception`` and re-raises a ``RuntimeError`` that names the cache directory (TFDS
@@ -602,9 +600,9 @@ def test_the_census_counts_are_pinned():
     verdicts = [verdict for rows in CENSUS.values() for _l, _n, verdict, _e in rows]
     counts = {kind: verdicts.count(kind)
               for kind in ("raises", "exits", "records", "optional", "exempt", None)}
-    assert counts == {"raises": 9, "exits": 4, "records": 2,
-                      "optional": 67, "exempt": 48, None: 0}
-    assert sum(len(entries) for entries in _OPTIONAL_OUTPUT.values()) == 67
+    assert counts == {"raises": 8, "exits": 4, "records": 2,
+                      "optional": 65, "exempt": 48, None: 0}
+    assert sum(len(entries) for entries in _OPTIONAL_OUTPUT.values()) == 65
     assert sum(len(entries) for entries in _EXEMPT.values()) == 48
 
 

@@ -68,6 +68,13 @@ from ._forecast_fixtures import world, write_series_csv  # noqa: F401  (``world`
 
 ROOT = Path(__file__).resolve().parents[3]
 DOCUMENTS = [ROOT / "README.md", ROOT / "AGENTS.md", ROOT / "src" / "train" / "README.md", ROOT / "src" / "train" / "AGENTS.md"]
+# DECISION plan-2026-12-02T123554-0cf2bb0d/D-032
+# The rewritten per-model READMEs of a batch join DOCUMENTS as their batch deletes the scripts they used to document: their config commands are then run up to the
+# claim like every other documented command. Do NOT leave a rewritten README out "because src/train/README.md cites the same config": a command that only the per-model
+# README prints is unrun, and the set test (every config cited, every cited config existing) holds either way.
+DOCUMENTS += [ROOT / "src" / "train" / name / "README.md" for name in ("convunext", "accunet")]
+#: The commands of the segmentation trainers plan 0cf2bb0d deleted: no document prints one.
+DELETED_SEGMENTATION_COMMANDS = ("python -m train.convunext.train_convunext_segmentation", "python -m train.accunet.train_accunet")  # plan 0cf2bb0d
 FORECASTING, LANGUAGE, CLASSIFICATION = "time_series_forecasting", "language_model_pretraining", "text_classification"
 TOKENIZER, PRETRAIN = "beit_tokenizer", "pretrain"
 DINO, CLASSIFIER = "dino", "image_classification"
@@ -572,6 +579,15 @@ def test_the_documents_cite_every_config_and_every_cited_config_exists():
     assert len(present) >= 22, f"the tree holds one config per replaced legacy script (22), found {len(present)}"
     assert sorted(present - cited) == [], "configs that no documented command cites (add `python -m train <task> config=<file>` to a document)"
     assert sorted(cited - present) == [], "documented commands that name a config no file holds under the directory of the command's task"
+
+
+def test_no_document_prints_a_command_of_a_deleted_segmentation_trainer():
+    """The two segmentation scripts were replaced by configs (plan 0cf2bb0d step 8): the command that trains them is `python -m train image_segmentation config=...`."""
+    printed = [(source_name(document), command) for document in DOCUMENTS if document.is_file()
+               for command in DELETED_SEGMENTATION_COMMANDS if command in document.read_text()]
+    assert printed == [], f"a document prints a command line of a deleted segmentation trainer: {printed}"
+    assert {document.parent.name for document in DOCUMENTS if document.name == "README.md" and document.is_file()} >= {"convunext", "accunet"}, (
+        "the rewritten READMEs of the segmentation batch are documents of this test")
 
 
 def test_the_config_tree_holds_only_configs_in_the_directory_of_a_registered_task(world):

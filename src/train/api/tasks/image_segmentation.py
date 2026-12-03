@@ -482,7 +482,7 @@ class ImageSegmentationTrainer(TaskTrainer):
             notices.append(
                 (
                     "info",
-                    "accunet: the legacy trainer (train.accunet) trains the combo loss (0.5 dice + "
+                    "accunet: the legacy AccUNet trainer (deleted by plan 0cf2bb0d) trained the combo loss (0.5 dice + "
                     "0.5 cross-entropy, one-hot targets, no void label); this recipe trains the "
                     "cross-entropy (loss_args.name=ce), so its numbers are not that trainer's. "
                     "loss_args.name=ce_dice is the same two terms at weight 1 each, per image, with "

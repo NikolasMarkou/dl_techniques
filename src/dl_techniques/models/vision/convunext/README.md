@@ -457,30 +457,30 @@ interpreter, `MPLBACKEND=Agg`, and `CUDA_VISIBLE_DEVICES` (or `--gpu`) choosing 
 | Task | Module | What it builds |
 |---|---|---|
 | Bias-free denoising | `python -m train.bfunet.train_convunext_denoiser` (`src/train/bfunet/`) | the bias-free arm through `bfconvunext` (`use_bias=False`), noisy image in and clean image out; README `src/train/bfunet/README.md` |
-| 3-class segmentation on Oxford-IIIT Pet | `python -m train.convunext.train_convunext_segmentation` (`src/train/convunext/`) | `create_convunext` with `use_bias=True`, `output_channels=3` and a linear head that emits logits, trained with `SparseCategoricalCrossentropy(from_logits=True)`; README `src/train/convunext/README.md` |
+| 3-class segmentation on Oxford-IIIT Pet | `python -m train image_segmentation model=convunext/tiny data.dataset=oxford_pet` (config `src/train/configs/image_segmentation/convunext_oxford_pet.yaml`) | `create_convunext` with `use_bias=True`, `output_channels=3` and a linear head that emits logits, trained with the sparse cross-entropy on logits; README `src/train/convunext/README.md` |
 
 ```bash
 MPLBACKEND=Agg CUDA_VISIBLE_DEVICES=1 .venv/bin/python -m train.bfunet.train_convunext_denoiser --help
-MPLBACKEND=Agg CUDA_VISIBLE_DEVICES=1 .venv/bin/python -m train.convunext.train_convunext_segmentation --help
+MPLBACKEND=Agg CUDA_VISIBLE_DEVICES=1 .venv/bin/python -m train image_segmentation
 ```
 
 The denoiser lives under `bfunet/` because it shares a `common.py` with the unet and bfcnn
-denoisers; the segmentation trainer is a separate package so the two do not share an orchestrator.
+denoisers; the segmentation arm is trained by the api's `image_segmentation` task (its script was deleted in plan 0cf2bb0d).
 
 **Minimum image size.** The builder BUILDS at any spatial size, but the forward pass fails below
 `2 ** depth`: 8 for `tiny` and `small`, 16 for `base` and `large`, 32 for `xlarge`. A CPU
 test runs the real model at min-1, min and min+1 (min+1 is odd) for `tiny`, `base` and `xlarge`,
-the three distinct depths. The segmentation trainer refuses a smaller
-`--image-size` at config time (`min_image_size` in `src/train/convunext/common.py`); a caller
+the three distinct depths. The `image_segmentation` task refuses a smaller
+`transform_args.image_size` before the run (its stride rule is the same `2 ** depth`); a caller
 of `create_convunext` gets the error only when it calls the model. Guard:
 `test_min_image_size_is_the_measured_forward_boundary` in
-`tests/test_train/test_convunext/test_config_and_cli.py`.
+`tests/test_models/test_convunext/test_model.py`.
 
 ## 11. Tests
 
 ```
 tests/test_models/test_convunext/test_model.py                     # both arms, symmetric
-tests/test_train/test_convunext/                                   # the segmentation trainer
+tests/test_train/test_api/test_image_segmentation_task.py        # the segmentation task (the ConvUNext arm through python -m train)
 tests/test_train/test_bfunet/                                      # the denoiser trainer
 tests/test_models/test_bias_free_denoisers/test_bfconvunext_*.py   # the bias-free arm
 tests/test_layers/test_downsample_and_skip.py                      # the shared junction layer

@@ -33,7 +33,6 @@ import keras  # noqa: E402
 import numpy as np  # noqa: E402
 import pytest  # noqa: E402
 
-import train.convunext.common as common  # noqa: E402
 import train.common.segmentation_viz as viz  # noqa: E402
 
 NAMES = ["pet", "background", "border"]
@@ -190,15 +189,6 @@ def test_class_scores_equal_the_hand_computed_values_on_a_3x3_confusion() -> Non
     assert scores["miou"] == pytest.approx((8 / 12 + 6 / 12 + 9 / 13) / 3)
     assert scores["mean_dice"] == pytest.approx((16 / 20 + 12 / 18 + 18 / 22) / 3)
     assert scores["pixel_accuracy"] == pytest.approx(23 / 30)
-
-
-def test_the_trainers_segmentation_scores_delegate_to_the_one_implementation() -> None:
-    """IoU is written once: the trainer's summary and the report cannot disagree."""
-    rng = np.random.default_rng(3)
-    confusion = rng.integers(0, 500, size=(3, 3))
-    theirs = viz.class_scores(confusion)
-    ours = common.segmentation_scores(confusion)
-    assert ours == {k: theirs[k] for k in ("per_class_iou", "miou", "pixel_accuracy")}
 
 
 def test_a_class_with_no_pixels_has_null_scores_and_the_report_stays_strict_json(tmp_path) -> None:

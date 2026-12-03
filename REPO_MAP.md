@@ -207,7 +207,7 @@ same-named trainer is usually still trained, under another name:
 | Model package | Actual trainer |
 |---|---|
 | `models/vision/bias_free_denoisers/` | `src/train/bfunet/` — several `train_*.py` scripts |
-| `models/vision/convunext/` | TWO trainers: the bias-free denoiser arm is `src/train/bfunet/train_convunext_denoiser.py` (it stays under `bfunet/` because it shares `common.py` with the unet and bfcnn denoisers); the segmentation arm (`use_bias=True`, Oxford-IIIT Pet) is `src/train/convunext/train_convunext_segmentation.py` |
+| `models/vision/convunext/` | TWO trainers: the bias-free denoiser arm is `src/train/bfunet/train_convunext_denoiser.py` (it stays under `bfunet/` because it shares `common.py` with the unet and bfcnn denoisers); the segmentation arm (`use_bias=True`, Oxford-IIIT Pet) is trained by `python -m train image_segmentation config=src/train/configs/image_segmentation/convunext_oxford_pet.yaml` (its script was replaced by that config in plan 0cf2bb0d; `src/train/convunext/` keeps only its README) |
 | `models/language/blt/` | `src/train/blt/train_blt.py` |
 | `models/language/hrm/` | `src/train/hrm/train_hrm.py` |
 
@@ -263,7 +263,7 @@ MPLBACKEND=Agg .venv/bin/python -m train.<model>.<script> [args]
 ```
 
 Concretely, `MPLBACKEND=Agg .venv/bin/python -m train.bfunet.train_convunext_denoiser --help`
-or `MPLBACKEND=Agg .venv/bin/python -m train.convunext.train_convunext_segmentation --help`.
+or, for a model trained through the front door, `MPLBACKEND=Agg .venv/bin/python -m train image_segmentation` (every key of the task).
 For the two nested families the module path carries an extra segment —
 `-m train.time_series.nbeats.train_nbeats`, `-m train.language.colbert.train_colbert_v1`.
 `MPLBACKEND=Agg` is mandatory; matplotlib's interactive backend crashes headless.
@@ -391,12 +391,12 @@ the package is tested by `tests/test_visualization/` like any other. Coverage re
 guard, not a suite — so treat that package as **under-tested, not untested**.
 
 **Trainer tests live outside `tests/test_models/`**, in `tests/test_train/test_<trainer>/`, named for
-the trainer directory, not the model package: `src/train/convunext/` (segmentation) is tested by
-`tests/test_train/test_convunext/`, the ConvUNeXt denoiser under `src/train/bfunet/` by
+the trainer directory, not the model package: the ConvUNeXt segmentation (a `python -m train image_segmentation` run;
+its script was deleted in plan 0cf2bb0d) is tested by `tests/test_train/test_api/test_image_segmentation_task.py`,
+the ConvUNeXt denoiser under `src/train/bfunet/` by
 `tests/test_train/test_bfunet/`, and the model itself (both arms) by
 `tests/test_models/test_convunext/`. Config classes are registered in
-`tests/test_train/test_config_fields_are_live.py` (the segmentation trainer's `SegTrainingConfig`
-has a row there).
+`tests/test_train/test_config_fields_are_live.py`.
 
 And one place that only *looks* broken: `src/dl_techniques/layers/sequence_pooling/` has no
 test *directory*, but it is tested by the loose `tests/test_layers/test_sequence_pooling.py`.
