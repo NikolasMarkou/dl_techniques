@@ -168,7 +168,8 @@ def _mutual_nn(
     :return: ``(nn0, nn1, min0, min1, pos0, pos1)``: argmin along each axis,
         the minima, and the bool positive masks (mutual and within threshold).
     """
-    m, n = dist.shape[1], dist.shape[2]
+    # keras.ops.shape keeps a dynamic (None) M or N usable in graph mode.
+    _, m, n = keras.ops.shape(dist)
     nn0 = keras.ops.argmin(dist, axis=2)
     nn1 = keras.ops.argmin(dist, axis=1)
     min0 = keras.ops.min(dist, axis=2)
@@ -219,6 +220,14 @@ def homography_matches(
     real0 = keras.ops.cast(mask0, "bool")
     real1 = keras.ops.cast(mask1, "bool")
     h = keras.ops.cast(H0to1, _F32)
+
+    # A statically empty side has nothing to match (argmin/min over an empty
+    # axis is an error): every real keypoint of the other side is dustbin.
+    if keypoints0.shape[1] == 0 or keypoints1.shape[1] == 0:
+        return {
+            "matches0": keras.ops.cast(keras.ops.where(real0, -1, -2), "int32"),
+            "matches1": keras.ops.cast(keras.ops.where(real1, -1, -2), "int32"),
+        }
     h_inv, ok = invert_3x3(h, image_size0, image_size1)
 
     kp0_in1, inside0 = _project(kp0, h, image_size1)

@@ -31,8 +31,7 @@ import warnings
 import numpy as np
 from keras import ops
 from enum import Enum
-import matplotlib.pyplot as plt
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Optional, Union, Tuple,  Literal, Dict, Any
 
 # ---------------------------------------------------------------------
@@ -350,10 +349,9 @@ class MaskFactory:
                 f"mask_probability must be in [0, 1], got {mask_probability}"
             )
 
-        if seed is not None:
-            keras.utils.set_random_seed(seed)
-
-        random_values = keras.random.uniform((seq_len, seq_len))
+        # `seed=` makes THIS draw reproducible; `set_random_seed` would reset
+        # the Python, NumPy and backend global generators of the whole process.
+        random_values = keras.random.uniform((seq_len, seq_len), seed=seed)
         mask = random_values < mask_probability
 
         if dtype != "bool":
@@ -640,7 +638,8 @@ def create_mask(
             raise ValueError("Either mask_type or config must be provided")
         config = MaskConfig(mask_type=mask_type, **kwargs)
     else:
-        # Override config with kwargs
+        # Override a COPY: the caller's config (and its extra_params) stays as it was
+        config = replace(config, extra_params=dict(config.extra_params))
         for key, value in kwargs.items():
             if hasattr(config, key):
                 setattr(config, key, value)
@@ -901,7 +900,7 @@ def visualize_mask(
         cmap: str = "RdBu_r",
         save_path: Optional[str] = None,
         show: bool = True
-) -> Optional[plt.Figure]:
+) -> Optional["matplotlib.figure.Figure"]:
     """
     Visualize a mask using matplotlib.
 
@@ -911,10 +910,13 @@ def visualize_mask(
         figsize: Figure size as (width, height).
         cmap: Colormap to use.
         save_path: Optional path to save the figure.
-        show: Whether to display the plot.
+        show: Whether to display the plot. With ``show=False`` the figure is
+            built outside ``pyplot``, so it is not registered in global state
+            and leaks nothing; the caller owns the returned figure.
 
     Returns:
-        Optional[plt.Figure]: Figure object if matplotlib is available.
+        Optional[matplotlib.figure.Figure]: The figure, or ``None`` for a mask
+        that is neither 2D nor 3D.
 
     Examples:
         >>> mask = create_mask("causal", seq_len=32)
@@ -937,8 +939,17 @@ def visualize_mask(
         warnings.warn(f"Can only visualize 2D or 3D masks, got shape {mask_np.shape}")
         return None
 
-    # Create figure
-    fig, ax = plt.subplots(figsize=figsize)
+    # Create the figure. pyplot only when it is going to be shown: a figure made
+    # through pyplot stays registered (and alive) until someone closes it.
+    if show:
+        from dl_techniques.utils.matplotlib_backend import import_pyplot
+        plt = import_pyplot()
+        fig, ax = plt.subplots(figsize=figsize)
+    else:
+        from matplotlib.figure import Figure
+        plt = None
+        fig = Figure(figsize=figsize)
+        ax = fig.subplots()
 
     # Plot mask
     im = ax.imshow(mask_np.astype(float), cmap=cmap, interpolation='nearest', aspect='auto')
@@ -949,7 +960,7 @@ def visualize_mask(
     ax.set_ylabel('Query/Row Position')
 
     # Add colorbar
-    cbar = plt.colorbar(im, ax=ax)
+    cbar = fig.colorbar(im, ax=ax)
     cbar.set_label('Masked (1) / Allowed (0)')
 
     # Add grid for better readability (if mask is small enough)
@@ -958,7 +969,7 @@ def visualize_mask(
         ax.set_yticks(np.arange(mask_np.shape[0]))
         ax.grid(True, alpha=0.3, linestyle='--')
 
-    plt.tight_layout()
+    fig.tight_layout()
 
     # Save if requested
     if save_path:

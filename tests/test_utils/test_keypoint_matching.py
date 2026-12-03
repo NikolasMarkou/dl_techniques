@@ -501,6 +501,32 @@ class TestProperties:
         for k in ("matches0", "matches1"):
             np.testing.assert_array_equal(_np(eager[k]), _np(graph[k]))
 
+    @pytest.mark.parametrize("m,n", [(0, 3), (3, 0), (0, 0)])
+    def test_zero_keypoints_on_a_side(self, m, n):
+        kp0 = np.zeros((1, m, 2), "float32")
+        kp1 = np.zeros((1, n, 2), "float32")
+        H = np.eye(3, dtype="float32")[None]
+        g0, g1 = _run(kp0, kp1, np.ones((1, m), bool), np.ones((1, n), bool), H)
+        assert g0.shape == (1, m) and g1.shape == (1, n)
+        assert (g0 == -1).all() and (g1 == -1).all()
+
+    def test_dynamic_keypoint_count_in_graph_mode(self):
+        kp0, kp1, m0, m1, H = _random_case(5)
+        sz = np.tile(np.asarray(SIZE, "float32")[None], (3, 1))
+        eager = km.homography_matches(kp0, kp1, m0, m1, H, sz, sz)
+
+        @tf.function(input_signature=[
+            tf.TensorSpec([None, None, 2]), tf.TensorSpec([None, None, 2]),
+            tf.TensorSpec([None, None], tf.bool), tf.TensorSpec([None, None], tf.bool),
+            tf.TensorSpec([None, 3, 3]), tf.TensorSpec([None, 2]),
+        ])
+        def fn(a, b, c, d, h, s):
+            return km.homography_matches(a, b, c, d, h, s, s)
+
+        graph = fn(kp0, kp1, m0, m1, H, sz)
+        for k in ("matches0", "matches1"):
+            np.testing.assert_array_equal(_np(eager[k]), _np(graph[k]))
+
     def test_label_statistics(self):
         m = np.array([[0, -1, -2, -2]], "int32")
         mask = np.array([[1, 1, 1, 0]], bool)

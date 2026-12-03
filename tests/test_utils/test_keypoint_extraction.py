@@ -285,3 +285,9 @@ class TestMutantsAreRed:
         hm[0, 3, 5] = 0.9
         kp = _np(ke.select_keypoints(hm, 2, 0.1, 2, 0)[0])[0, 0]
         assert kp.tolist() == [5.0, 3.0] and kp[::-1].tolist() != kp.tolist()
+
+
+def test_heatmap_refuses_a_dynamic_channel_count_with_value_error():
+    logits = keras.KerasTensor((None, 4, 4, None))
+    with pytest.raises(ValueError, match="cell\\*cell\\+1"):
+        ke.superpoint_heatmap(logits)

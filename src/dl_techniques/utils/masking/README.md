@@ -1,6 +1,6 @@
 # Masking Utilities Module
 
-The `dl_techniques.layers.masking` module provides a comprehensive collection of attention and segmentation masking utilities for deep learning, accessible through a unified factory interface for consistent mask creation and robust configuration management.
+The `dl_techniques.utils.masking` module provides a comprehensive collection of attention and segmentation masking utilities for deep learning, accessible through a unified factory interface for consistent mask creation and robust configuration management.
 
 ## Overview
 
@@ -29,7 +29,7 @@ The following mask types are supported by the factory system with automated para
 ### Basic Usage
 
 ```python
-from dl_techniques.layers.masking import create_mask
+from dl_techniques.utils.masking import create_mask
 
 # Create a standard causal mask
 causal_mask = create_mask('causal', seq_len=128)
@@ -41,7 +41,7 @@ window_mask = create_mask('sliding_window', seq_len=256, window_size=64)
 ### Configuration-Based Creation
 
 ```python
-from dl_techniques.layers.masking import create_mask, MaskConfig
+from dl_techniques.utils.masking import create_mask, MaskConfig
 
 config = MaskConfig(
     mask_type='block_diagonal',
@@ -56,7 +56,7 @@ block_mask = create_mask(config=config)
 ### Mask Discovery
 
 ```python
-from dl_techniques.layers.masking import get_mask_info
+from dl_techniques.utils.masking import get_mask_info
 
 # Get information about all mask types
 info = get_mask_info()
@@ -70,7 +70,7 @@ print(f"Optional parameters: {sliding_window_info['optional_params']}")
 ### Validation
 
 ```python
-from dl_techniques.layers.masking import MaskConfig
+from dl_techniques.utils.masking import MaskConfig
 
 # Validate configuration before creation
 try:
@@ -236,7 +236,7 @@ separation_mask = create_mask(config=config)
 While the unified interface is recommended, direct factory access is available:
 
 ```python
-from dl_techniques.layers.masking import MaskFactory
+from dl_techniques.utils.masking import MaskFactory
 
 # Direct factory usage (bypasses unified interface)
 causal_mask = MaskFactory.create_causal_mask(seq_len=128)
@@ -249,7 +249,7 @@ window_mask = MaskFactory.create_sliding_window_mask(seq_len=256, window_size=64
 
 ```python
 import keras
-from dl_techniques.layers.masking import create_mask
+from dl_techniques.utils.masking import create_mask
 from dl_techniques.utils.keras_registration import register_dl_technique
 
 # The package string is the defining module's dotted path -- `my_project.<module>` for your
@@ -289,7 +289,7 @@ class MaskedAttention(keras.layers.Layer):
 ### Combining Multiple Masks
 
 ```python
-from dl_techniques.layers.masking import create_mask, combine_masks
+from dl_techniques.utils.masking import create_mask, combine_masks
 
 # Create individual masks
 causal_mask = create_mask('causal', seq_len=128)
@@ -311,7 +311,7 @@ combined_mask = combine_masks(
 ## Visualization
 
 ```python
-from dl_techniques.layers.masking import create_mask, visualize_mask
+from dl_techniques.utils.masking import create_mask, visualize_mask
 
 # Create and visualize a mask
 mask = create_mask('sliding_window', seq_len=64, window_size=16)
@@ -376,7 +376,6 @@ INFO Saved mask visualization to attention_pattern.png
 ### Warning Level Logging
 Alerts about potential issues:
 ```
-WARNING matplotlib not available for visualization
 WARNING Bounding box masking not fully implemented, returning no mask
 ```
 
@@ -433,7 +432,7 @@ Universal interface for creating masks with validation.
 Combine multiple masks using logical operations ('and', 'or', 'xor').
 
 #### `visualize_mask(mask, title='Mask Visualization', **kwargs)`
-Visualize a mask using matplotlib (if available).
+Visualize a mask using matplotlib (imported lazily; with `show=False` the figure is not registered with pyplot).
 
 #### `get_mask_info()`
 Get comprehensive information about all available mask types.

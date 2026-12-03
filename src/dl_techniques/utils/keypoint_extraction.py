@@ -70,7 +70,7 @@ def superpoint_heatmap(logits: "keras.KerasTensor") -> "keras.KerasTensor":
     """
     logits = keras.ops.cast(logits, _F32)
     channels = logits.shape[-1]
-    cell = int(round((channels - 1) ** 0.5))
+    cell = int(round((channels - 1) ** 0.5)) if channels is not None else 0
     if channels is None or cell * cell + 1 != channels or cell < 1:
         raise ValueError(
             f"superpoint_heatmap expects last dim cell*cell+1 (65 for cell 8), got {channels}."

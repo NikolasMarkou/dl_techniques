@@ -107,7 +107,11 @@ def _apply_separable_gaussian_blur(image: keras.KerasTensor, sigma: float) -> ke
         squeeze_batch = False
 
     # Apply separable convolution to each channel
-    channels = ops.shape(image)[-1]
+    channels = image.shape[-1]
+    if channels is None:
+        raise ValueError(
+            f"a per-channel blur needs a static channel count, got {tuple(image.shape)}"
+        )
     blurred_channels = []
 
     for c in range(channels):
@@ -160,6 +164,12 @@ def apply_gaussian_noise(image: keras.KerasTensor, severity: CorruptionSeverity)
         CorruptionSeverity.STRONG: 0.16,
         CorruptionSeverity.SEVERE: 0.20,
     }
+
+    if not str(ops.dtype(image)).startswith(("float", "bfloat")):
+        raise ValueError(
+            f"apply_gaussian_noise expects a float image in [0, 1], got dtype "
+            f"{ops.dtype(image)}; cast and rescale an integer image first."
+        )
 
     noise_std = noise_levels[severity]
     noise = keras.random.normal(ops.shape(image), mean=0.0, stddev=noise_std, dtype=image.dtype)
@@ -327,7 +337,11 @@ def apply_motion_blur(image: keras.KerasTensor, severity: CorruptionSeverity) ->
         squeeze_batch = False
 
     # Apply motion blur to each channel separately
-    channels = ops.shape(image)[-1]
+    channels = image.shape[-1]
+    if channels is None:
+        raise ValueError(
+            f"a per-channel blur needs a static channel count, got {tuple(image.shape)}"
+        )
     blurred_channels = []
 
     for c in range(channels):
@@ -352,97 +366,53 @@ def apply_motion_blur(image: keras.KerasTensor, severity: CorruptionSeverity) ->
 
 def apply_pixelate(image: keras.KerasTensor, severity: CorruptionSeverity) -> keras.KerasTensor:
     """
-    Apply pixelate corruption using pooling operations.
+    Apply pixelate corruption: downsample, then upsample with nearest neighbour.
+
+    The per-severity values are the target resolution on a 32 px image (28 px
+    for MILD down to 12 px for SEVERE), applied as a FRACTION of the actual
+    height and width, so a larger value is a milder corruption at any image
+    size and a batch ``(B, H, W, C)`` is handled like a single image.
 
     Args:
-        image: Input image tensor of shape (height, width, channels)
+        image: Image of shape (height, width, channels) or a batch
+            (batch, height, width, channels), with static height and width.
         severity: Corruption severity level
 
     Returns:
-        Pixelated image tensor
+        Pixelated image tensor of the same shape and dtype
     """
-    pixel_sizes: Dict[CorruptionSeverity, int] = {
+    target_resolution: Dict[CorruptionSeverity, int] = {
         CorruptionSeverity.MILD: 28,
         CorruptionSeverity.MODERATE: 24,
         CorruptionSeverity.MEDIUM: 20,
         CorruptionSeverity.STRONG: 16,
         CorruptionSeverity.SEVERE: 12,
     }
+    fraction = target_resolution[severity] / 32.0
 
-    pixel_size = pixel_sizes[severity]
-
-    original_shape = ops.shape(image)
-    height, width = original_shape[0], original_shape[1]
-
-    # If image is smaller than pixel_size, return original (no pixelation effect)
-    if height < pixel_size or width < pixel_size:
-        return image
-
-    # Add batch dimension if needed
-    if len(original_shape) == 3:
+    squeeze_batch = len(image.shape) == 3
+    if squeeze_batch:
         image = ops.expand_dims(image, axis=0)
-        squeeze_batch = True
-    else:
-        squeeze_batch = False
 
-    # Calculate how many complete blocks we can fit
-    h_blocks = height // pixel_size
-    w_blocks = width // pixel_size
+    height, width = image.shape[1], image.shape[2]
+    if height is None or width is None:
+        raise ValueError(
+            f"apply_pixelate needs a static height and width, got {tuple(image.shape)}"
+        )
+    small_h = max(1, round(height * fraction))
+    small_w = max(1, round(width * fraction))
 
-    # Calculate the dimensions of the area we'll actually pixelate
-    effective_h = h_blocks * pixel_size
-    effective_w = w_blocks * pixel_size
-
-    if h_blocks == 0 or w_blocks == 0:
-        # No complete blocks fit, return original
-        if squeeze_batch:
-            return ops.squeeze(image, axis=0)
-        return image
-
-    # Extract the area that will be pixelated
-    pixelated_area = image[:, :effective_h, :effective_w, :]
-
-    # Reshape to group pixels into blocks for averaging
-    # (batch, h_blocks, pixel_size, w_blocks, pixel_size, channels)
-    reshaped = ops.reshape(
-        pixelated_area,
-        (ops.shape(image)[0], h_blocks, pixel_size, w_blocks, pixel_size, ops.shape(image)[3])
+    small = ops.image.resize(
+        image, (small_h, small_w), interpolation="bilinear", antialias=True,
+        data_format="channels_last",
     )
+    result = ops.image.resize(
+        small, (height, width), interpolation="nearest", data_format="channels_last",
+    )
+    result = ops.cast(result, image.dtype)
 
-    # Average over the pixel_size dimensions (dims 2 and 4)
-    averaged = ops.mean(reshaped, axis=(2, 4))  # (batch, h_blocks, w_blocks, channels)
-
-    # Expand back to original block size
-    expanded = ops.repeat(ops.repeat(averaged, pixel_size, axis=1), pixel_size, axis=2)
-
-    # Reconstruct the full image
-    result = ops.copy(image)
-
-    # Replace the pixelated area - we need to handle this carefully
-    # Since we can't directly assign to slices, we'll build the result
-
-    # Split the image into regions
-    top_left = expanded  # pixelated area
-
-    # Handle remaining areas
-    if effective_w < width:
-        # Right edge
-        right_edge = image[:, :effective_h, effective_w:, :]
-        top_row = ops.concatenate([top_left, right_edge], axis=2)
-    else:
-        top_row = top_left
-
-    if effective_h < height:
-        # Bottom edge
-        bottom_edge = image[:, effective_h:, :, :]
-        result = ops.concatenate([top_row, bottom_edge], axis=1)
-    else:
-        result = top_row
-
-    # Remove batch dimension if it was added
     if squeeze_batch:
         result = ops.squeeze(result, axis=0)
-
     return result
 
 # ---------------------------------------------------------------------

@@ -6,6 +6,7 @@ ensuring robustness, type safety, and proper output characteristics.
 """
 
 import keras
+import numpy as np
 import pytest
 from keras import ops
 from typing import List
@@ -458,3 +459,49 @@ def test_module_imports():
 if __name__ == "__main__":
     # Run the test suite
     pytest.main([__file__, "-v", "--tb=short"])
+
+class TestAuditedPixelateAndFriends:
+    """Defects of the 2026-12-03 audit of ``utils/corruption.py``."""
+
+    @staticmethod
+    def _noise_image(shape):
+        return np.random.default_rng(0).uniform(0, 1, shape).astype("float32")
+
+    @staticmethod
+    def _distinct_values(image) -> int:
+        return len(np.unique(np.asarray(image).reshape(-1, np.asarray(image).shape[-1]), axis=0))
+
+    def test_pixelate_severity_is_monotonic(self):
+        image = self._noise_image((64, 64, 3))
+        counts = [
+            self._distinct_values(apply_pixelate(image, sev))
+            for sev in (CorruptionSeverity.MILD, CorruptionSeverity.MODERATE,
+                        CorruptionSeverity.MEDIUM, CorruptionSeverity.STRONG,
+                        CorruptionSeverity.SEVERE)
+        ]
+        assert counts == sorted(counts, reverse=True) and counts[0] > counts[-1]
+
+    def test_pixelate_changes_a_small_image(self):
+        image = self._noise_image((20, 20, 3))
+        out = np.asarray(apply_pixelate(image, CorruptionSeverity.SEVERE))
+        assert out.shape == image.shape and not np.allclose(out, image)
+
+    @pytest.mark.parametrize("batch", [1, 2, 40])
+    def test_pixelate_of_a_batch_equals_pixelating_each_image(self, batch):
+        images = self._noise_image((batch, 48, 48, 3))
+        out = np.asarray(apply_pixelate(images, CorruptionSeverity.STRONG))
+        assert out.shape == images.shape
+        for i in (0, batch - 1):
+            single = np.asarray(apply_pixelate(images[i], CorruptionSeverity.STRONG))
+            np.testing.assert_allclose(out[i], single, atol=1e-6)
+
+    def test_gaussian_noise_refuses_an_integer_image_by_name(self):
+        image = np.zeros((8, 8, 3), "uint8")
+        with pytest.raises(ValueError, match="float image"):
+            apply_gaussian_noise(image, CorruptionSeverity.MILD)
+
+    @pytest.mark.parametrize("fn", [apply_gaussian_blur, apply_motion_blur])
+    def test_blur_with_unknown_channels_is_refused_by_name(self, fn):
+        symbolic = keras.KerasTensor((16, 16, None))
+        with pytest.raises(ValueError, match="static channel count"):
+            fn(symbolic, CorruptionSeverity.MILD)

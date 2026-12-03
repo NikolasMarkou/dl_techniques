@@ -59,13 +59,15 @@ def _trace_symbolic_outputs(
 def _output_info(outputs: Any) -> Dict[str, Any]:
     """Derive output metadata from a model's output structure.
 
-    :param outputs: A model's output tensor, or a list of them.
+    :param outputs: A model's output tensor, or a list, tuple or dict of them
+        (a dict is read in sorted key order, as ``keras.tree.flatten`` does).
     :return: Dict with ``num_outputs``, ``has_deep_supervision``,
         ``output_shapes``, and ``primary_output_index`` (always 0).
     """
-    if isinstance(outputs, list):
-        num_outputs = len(outputs)
-        output_shapes = [output.shape for output in outputs]
+    if isinstance(outputs, (list, tuple, dict)):
+        flat = keras.tree.flatten(outputs)
+        num_outputs = len(flat)
+        output_shapes = [output.shape for output in flat]
         has_deep_supervision = True
     else:
         num_outputs = 1
@@ -138,7 +140,7 @@ def create_inference_model_from_training_model(
         logger.info("Model already has single output, returning as-is")
         return training_model
 
-    primary_output = outputs[model_info["primary_output_index"]]
+    primary_output = keras.tree.flatten(outputs)[model_info["primary_output_index"]]
 
     inference_model = keras.Model(
         inputs=inputs,
