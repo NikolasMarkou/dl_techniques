@@ -25,6 +25,8 @@ import keras
 import numpy as np
 from typing import Any, Union
 
+from dl_techniques.utils.dtype_policy import _dtype_facts
+
 # ---------------------------------------------------------------------
 
 # How many units-in-the-last-place of the compute dtype the boundary margin must
@@ -225,10 +227,10 @@ class PoincareMath:
         # forbids `keras.backend.*` calls, and a backend tensor's dtype already
         # carries its own `.name`.
         standardized = getattr(dtype, "name", dtype)
-        try:
-            ulp_at_one = float(np.finfo(standardized).eps)
-        except (TypeError, ValueError):
-            ulp_at_one = float(np.finfo("float32").eps)
+        # `_dtype_facts` also knows bfloat16 (via ml_dtypes), which `np.finfo`
+        # does not: a float32 fallback there left the margin 78x below the
+        # bfloat16 ULP and `arctanh(1.0)` back at `inf`.
+        ulp_at_one = float(_dtype_facts(standardized)[1].eps)
 
         # `np.finfo().eps` is the spacing at 1.0; the spacing at `radius` scales
         # with the magnitude, so a curvature far from 1.0 is covered too.

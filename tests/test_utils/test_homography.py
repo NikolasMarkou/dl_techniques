@@ -166,3 +166,19 @@ class TestWarpPoints:
         # nearest-interp on a non-integer mapping: allow 1.5px slack.
         assert abs(got_x - pred_x) <= 1.5, f"x off: got {got_x}, pred {pred_x}"
         assert abs(got_y - pred_y) <= 1.5, f"y off: got {got_y}, pred {pred_y}"
+
+
+class TestNearZeroW:
+    """A tiny NEGATIVE homogeneous w must not become an exact zero divisor."""
+
+    @pytest.mark.parametrize("w", [-5e-13, -1e-20, 0.0, 5e-13])
+    def test_warp_points_stays_finite(self, w: float) -> None:
+        h = np.diag([1.0, 1.0, w])
+        with np.errstate(divide="raise", invalid="raise"):
+            out = warp_points(np.array([[1.0, 2.0]]), h)
+        assert np.all(np.isfinite(out))
+
+    def test_sign_of_the_guard_follows_w(self) -> None:
+        pos = warp_points(np.array([[1.0, 1.0]]), np.diag([1.0, 1.0, 5e-13]))
+        neg = warp_points(np.array([[1.0, 1.0]]), np.diag([1.0, 1.0, -5e-13]))
+        assert np.all(pos > 0) and np.all(neg < 0)

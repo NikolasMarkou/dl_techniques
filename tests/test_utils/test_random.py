@@ -153,3 +153,17 @@ def test_rayleigh_reproducibility():
 
 if __name__ == "__main__":
     pytest.main([__file__])
+
+
+def test_rayleigh_accepts_an_int64_shape_tensor():
+    import tensorflow as tf
+    samples = rayleigh(tf.constant([2, 3], dtype=tf.int64), seed=1)
+    assert tuple(samples.shape) == (2, 3)
+
+
+def test_validate_rayleigh_samples_accepts_a_float64_tensor_scale():
+    import tensorflow as tf
+    scale = tf.constant(2.0, dtype=tf.float64)
+    samples = rayleigh([20000], scale=2.0, dtype=tf.float64, seed=3)
+    stats = validate_rayleigh_samples(samples, scale=scale)
+    assert abs(stats['sample_mean'] - stats['theoretical_mean']) / stats['theoretical_mean'] < 0.05

@@ -1,3 +1,4 @@
+import numbers
 import keras
 import numpy as np
 import tensorflow as tf
@@ -173,9 +174,10 @@ def is_single_shape(shape: Any) -> bool:
         entries = list(shape)
     else:
         return False
-    return not any(
-        isinstance(entry, (list, tuple))
-        or (hasattr(entry, "__len__") and not isinstance(entry, (str, bytes, int)))
+    # A shape's entries are dimensions: ``None`` or an integer (not a bool).
+    return all(
+        entry is None
+        or (isinstance(entry, numbers.Integral) and not isinstance(entry, bool))
         for entry in entries
     )
 
@@ -484,20 +486,31 @@ def l2_normalize(
 # ---------------------------------------------------------------------
 
 def safe_divide(
-        x: tf.Tensor,
-        y: tf.Tensor,
-        eps: float = DEFAULT_EPSILON) -> tf.Tensor:
-    """Safe division with epsilon to prevent div by zero.
+        x: keras.KerasTensor,
+        y: keras.KerasTensor,
+        eps: float = DEFAULT_EPSILON) -> keras.KerasTensor:
+    """Safe division: a denominator closer to zero than ``eps`` is replaced by ``+-eps``.
+
+    The replacement keeps the sign of ``y`` (zero counts as positive), so the
+    result is finite for every finite input and a denominator of either sign
+    never lands exactly on zero. Denominators with ``|y| >= eps`` are untouched.
 
     Args:
-        x: Numerator tensor
-        y: Denominator tensor
-        eps: Small constant for numerical stability
+        x: Numerator tensor.
+        y: Denominator tensor.
+        eps: Smallest denominator magnitude, in the dtype of ``y``.
 
     Returns:
-        Result of safe division
+        ``x / y_safe``.
     """
-    return x / (y + tf.constant(eps))
+    y = keras.ops.convert_to_tensor(y)
+    floor = keras.ops.cast(eps, keras.ops.dtype(y))
+    y_safe = keras.ops.where(
+        keras.ops.abs(y) < floor,
+        keras.ops.where(y < 0, -floor, floor),
+        y,
+    )
+    return x / y_safe
 
 # ---------------------------------------------------------------------
 
@@ -626,9 +639,9 @@ def validate_orthonormality(
         A 2D tensor-like object (e.g., Keras tensor, NumPy array, TensorFlow
         tensor) where each row represents a vector.
     rtol : float, optional
-        Relative tolerance for the `allclose` comparison. Defaults to 1e-5.
+        Relative tolerance for the `allclose` comparison. Defaults to 1e-3.
     atol : float, optional
-        Absolute tolerance for the `allclose` comparison. Defaults to 1e-8.
+        Absolute tolerance for the `allclose` comparison. Defaults to 1e-5.
 
     Returns
     -------
@@ -639,7 +652,8 @@ def validate_orthonormality(
     Raises
     ------
     TypeError
-        If the input `vectors` do not have a floating-point dtype.
+        If the input `vectors` cannot be converted to a tensor. Any numeric
+        dtype is accepted; the comparison itself runs in float64.
     ValueError
         If the input `vectors` is not a 2D matrix.
 
@@ -756,14 +770,19 @@ def gaussian_probability(y: keras.KerasTensor, mu: keras.KerasTensor, sigma: ker
         Probability densities tensor of shape [batch_size, num_mixtures, output_dim]
     """
     # Ensure numerical stability with a minimum standard deviation
-    sigma = keras.ops.maximum(1e-6, sigma)
-    sigma = keras.ops.cast(sigma, "float32")
+    # Compute in float32, or in float64 when any input is float64: narrower
+    # inputs are upcast for the exp, a float64 caller is never narrowed.
+    compute_dtype = (
+        "float64"
+        if "float64" in (keras.ops.dtype(y), keras.ops.dtype(mu), keras.ops.dtype(sigma))
+        else "float32"
+    )
+    y = keras.ops.cast(y, compute_dtype)
+    mu = keras.ops.cast(mu, compute_dtype)
+    sigma = keras.ops.maximum(1e-6, keras.ops.cast(sigma, compute_dtype))
 
     # Compute normalized squared difference
-    norm = keras.ops.sqrt(2.0 * np.pi) * sigma
-    y = keras.ops.cast(y, "float32")
-    mu = keras.ops.cast(mu, "float32")
-    norm = keras.ops.cast(norm, "float32")
+    norm = np.sqrt(2.0 * np.pi) * sigma
     exp_term = -0.5 * keras.ops.square((y - mu) / sigma)
 
     return keras.ops.exp(exp_term) / norm
@@ -791,7 +810,8 @@ def log_gamma(x: keras.KerasTensor) -> keras.KerasTensor:
 
     Interface contract (shared helper, 2+ intended callers):
 
-    - **Parameters**: ``x`` — a float tensor of any shape, strictly positive.
+    - **Parameters**: ``x`` — a tensor of any shape, strictly positive. An
+      integer tensor is computed in ``keras.config.floatx()``.
       The computation is elementwise and shape-preserving.
     - **Returns**: a tensor of the same shape and dtype as ``x`` holding
       ``log(Gamma(x))``.
@@ -821,7 +841,11 @@ def log_gamma(x: keras.KerasTensor) -> keras.KerasTensor:
         - Lanczos, 1964. A Precision Approximation of the Gamma Function.
           J. SIAM Numer. Anal. 1(1): 86-96.
     """
-    dtype = getattr(x, "dtype", None) or keras.config.floatx()
+    x = keras.ops.convert_to_tensor(x)
+    dtype = keras.ops.dtype(x)
+    if not dtype.startswith(("float", "bfloat")):
+        # an integer argument is a number, not a dtype to compute in
+        dtype = keras.config.floatx()
     z = keras.ops.cast(x, dtype) - 1.0
 
     series = keras.ops.full_like(z, _LANCZOS_COEFFS[0])

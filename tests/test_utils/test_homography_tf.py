@@ -153,3 +153,12 @@ class TestSampleHomographyTfValid:
             assert np.isfinite(h).all()
             # Sanity that rotation magnitude is consistent with the bound.
             _ = _DEFAULT_ROTATION  # referenced for documentation/bound intent
+
+
+def test_cell_correspondence_tf_matches_numpy_for_a_tiny_negative_w() -> None:
+    H = W = 64
+    cell = 8
+    h = np.diag([1.0, 1.0, -5e-13]).astype(np.float64)
+    ref = _cell_correspondence(h, H, W, cell)
+    got = _cell_correspondence_tf(tf.constant(h), H, W, cell).numpy()
+    assert np.array_equal(got, ref)

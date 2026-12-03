@@ -97,7 +97,8 @@ def oracle_tables(betas) -> Dict[str, np.ndarray]:
     )
     posterior_log_variance_clipped = np.log(
         np.append(posterior_variance[1], posterior_variance[1:])
-    ) if len(posterior_variance) > 1 else np.array([])
+    ) if len(posterior_variance) > 1 else np.log(
+        np.maximum(posterior_variance, np.finfo(np.float64).tiny))
 
     posterior_mean_coef1 = (
         betas * np.sqrt(alphas_cumprod_prev) / (1.0 - alphas_cumprod)
@@ -516,3 +517,19 @@ def test_two_schedules_from_the_same_name_are_bit_identical() -> None:
     b = DDPMSchedule.from_name("squaredcos_cap_v2", 100)
     for table in TABLE_NAMES:
         np.testing.assert_array_equal(getattr(a, table), getattr(b, table))
+
+
+def test_a_single_step_chain_keeps_the_per_timestep_shape() -> None:
+    schedule = DDPMSchedule.from_betas(get_named_beta_schedule("linear", 1))
+    assert schedule.posterior_log_variance_clipped.shape == (1,)
+    assert np.all(np.isfinite(schedule.posterior_log_variance_clipped))
+
+
+def test_space_timesteps_refuses_an_empty_section_list() -> None:
+    with pytest.raises(ValueError, match="at least one section"):
+        space_timesteps(100, [])
+
+
+def test_the_ddim_error_names_the_requested_count() -> None:
+    with pytest.raises(ValueError, match="exactly 999 steps"):
+        space_timesteps(1000, "ddim999")

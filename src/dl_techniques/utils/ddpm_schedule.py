@@ -328,7 +328,12 @@ class DDPMSchedule:
                 np.append(posterior_variance[1], posterior_variance[1:])
             )
         else:
-            posterior_log_variance_clipped = np.array([], dtype=np.float64)
+            # A one-step chain has no index 1 to borrow; keep the
+            # ``(num_timesteps,)`` contract with the log of the smallest normal
+            # float (the variance there is exactly 0).
+            posterior_log_variance_clipped = np.log(
+                np.maximum(posterior_variance, np.finfo(np.float64).tiny)
+            )
 
         return cls(
             betas=betas_arr,
@@ -465,13 +470,17 @@ def space_timesteps(
                 if len(range(0, num_timesteps, i)) == desired_count:
                     return set(range(0, num_timesteps, i))
             raise ValueError(
-                f"cannot create exactly {num_timesteps} steps with an integer stride"
+                f"cannot create exactly {desired_count} steps with an integer stride "
+                f"out of {num_timesteps}"
             )
         section_counts = [int(x) for x in section_counts.split(",")]
     elif isinstance(section_counts, int):
         section_counts = [section_counts]
     else:
         section_counts = [int(x) for x in section_counts]
+
+    if len(section_counts) == 0:
+        raise ValueError("section_counts must name at least one section")
 
     size_per = num_timesteps // len(section_counts)
     extra = num_timesteps % len(section_counts)

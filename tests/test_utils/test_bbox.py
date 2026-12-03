@@ -316,6 +316,18 @@ class TestBboxNMS:
         # Should not exceed max_outputs
         assert selected_boxes.shape[0] <= max_outputs
 
+    def test_nms_suppressed_candidates_do_not_use_up_output_slots(self):
+        """Box 1 is suppressed by box 0; boxes 2 and 3 are disjoint and must still be found."""
+        boxes = np.array([
+            [0, 0, 10, 10], [1, 1, 10, 10], [50, 50, 60, 60], [100, 100, 110, 110],
+        ], dtype="float32")
+        scores = np.array([0.9, 0.8, 0.7, 0.6], dtype="float32")
+        for max_outputs, expected in ((2, [0, 2]), (3, [0, 2, 3]), (100, [0, 2, 3])):
+            _, _, indices = bbox_nms(
+                ops.convert_to_tensor(boxes), ops.convert_to_tensor(scores),
+                iou_threshold=0.5, score_threshold=0.0, max_outputs=max_outputs, xywh=False)
+            assert indices.numpy().tolist() == expected
+
     def test_nms_no_boxes_pass_threshold(self):
         """Test NMS when no boxes pass the score threshold."""
         boxes = np.array([[10.0, 10.0, 20.0, 20.0]], dtype=np.float32)

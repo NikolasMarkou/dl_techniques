@@ -1,3 +1,4 @@
+import keras
 import pytest
 import tensorflow as tf
 import numpy as np
@@ -7,7 +8,7 @@ from typing import Tuple
 from dl_techniques.utils.tensors import \
     power_iteration, wt_x_w_normalize, gram_matrix, reshape_to_2d, gaussian_kernel, \
     resolve_training_factor, log_gamma, is_power_of_two, \
-    canonical_binary_input_shape
+    canonical_binary_input_shape, safe_divide, gaussian_probability, is_single_shape
 
 
 @pytest.fixture
@@ -531,3 +532,48 @@ class TestCanonicalBinaryInputShape:
             assert (
                 mod.canonical_binary_input_shape is canonical_binary_input_shape
             ), f"{mod.__name__} is not bound to the utils function"
+
+
+class TestAuditedDefects:
+    """Defects of the 2026-12-03 audit of ``utils/tensors.py``."""
+
+    @pytest.mark.parametrize("dtype", ["float16", "bfloat16", "float32", "float64"])
+    def test_safe_divide_runs_in_every_float_dtype(self, dtype: str) -> None:
+        x = keras.ops.cast(keras.ops.convert_to_tensor([1.0, 2.0]), dtype)
+        y = keras.ops.cast(keras.ops.convert_to_tensor([2.0, 4.0]), dtype)
+        out = keras.ops.convert_to_numpy(keras.ops.cast(safe_divide(x, y, eps=1e-3), "float32"))
+        assert_allclose(out, [0.5, 0.5], rtol=1e-2)
+
+    @pytest.mark.parametrize("y", [0.0, 1e-9, -1e-9, -1e-6])
+    def test_safe_divide_is_finite_for_a_denominator_near_zero_of_either_sign(
+        self, y: float
+    ) -> None:
+        out = float(keras.ops.convert_to_numpy(
+            safe_divide(keras.ops.convert_to_tensor([1.0]), keras.ops.convert_to_tensor([y]), eps=1e-6)
+        )[0])
+        assert np.isfinite(out)
+        assert (out < 0) == (y < 0)
+
+    def test_gaussian_probability_does_not_narrow_float64(self) -> None:
+        y = keras.ops.convert_to_tensor(np.zeros((2, 1, 3)), dtype="float64")
+        mu = keras.ops.convert_to_tensor(np.zeros((2, 4, 3)), dtype="float64")
+        sigma = keras.ops.convert_to_tensor(np.ones((2, 4, 3)), dtype="float64")
+        out = gaussian_probability(y, mu, sigma)
+        assert keras.ops.dtype(out) == "float64"
+        assert_allclose(keras.ops.convert_to_numpy(out), 1.0 / np.sqrt(2 * np.pi), rtol=1e-12)
+
+    def test_gaussian_probability_upcasts_float16_to_float32(self) -> None:
+        h = keras.ops.convert_to_tensor(np.ones((1, 2, 3)), dtype="float16")
+        assert keras.ops.dtype(gaussian_probability(h, h, h)) == "float32"
+
+    def test_log_gamma_accepts_an_integer_tensor(self) -> None:
+        out = log_gamma(keras.ops.convert_to_tensor([1, 2, 5], dtype="int32"))
+        assert_allclose(keras.ops.convert_to_numpy(out), [0.0, 0.0, np.log(24.0)], atol=1e-5)
+
+    @pytest.mark.parametrize("shape", [["a", "b"], ("a", "b"), [1.5, 2], [True, False]])
+    def test_is_single_shape_refuses_non_dimensions(self, shape) -> None:
+        assert is_single_shape(shape) is False
+
+    @pytest.mark.parametrize("shape", [[], (), [None, 3], (32, 32, None), [np.int64(3)]])
+    def test_is_single_shape_still_accepts_shapes(self, shape) -> None:
+        assert is_single_shape(shape) is True

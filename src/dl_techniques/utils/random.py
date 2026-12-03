@@ -39,7 +39,8 @@ def rayleigh(
     """
     with tf.name_scope(name or 'rayleigh'):
         # Convert shape to tensor and validate
-        shape_tensor = tf.convert_to_tensor(shape, dtype=tf.int32, name='shape')
+        # cast, not convert_to_tensor(dtype=...): an int64 shape tensor must work
+        shape_tensor = tf.cast(tf.convert_to_tensor(shape, name='shape'), tf.int32)
 
         # Validate shape using tf.debugging
         tf.debugging.assert_greater_equal(
@@ -93,38 +94,35 @@ def rayleigh(
 
 def validate_rayleigh_samples(
         samples: tf.Tensor,
-        scale: float = 1.0,
-        significance_level: float = 0.05
+        scale: float = 1.0
 ) -> dict:
-    """Validates generated Rayleigh samples using statistical tests.
+    """Compares the moments of generated Rayleigh samples with the theoretical ones.
 
     Args:
         samples: Tensor of samples to validate.
         scale: Expected scale parameter of the distribution.
-        significance_level: Significance level for statistical tests.
 
     Returns:
-        Dictionary containing test results and basic statistics.
+        Dictionary containing the sample and theoretical moments and the range.
     """
-    # Convert to numpy for statistical testing
-    samples_np = samples.numpy().flatten()
+    scale = float(scale)
 
     # Calculate theoretical moments
-    theoretical_mean = scale * tf.sqrt(tf.constant(np.pi / 2))
+    theoretical_mean = scale * float(np.sqrt(np.pi / 2))
     theoretical_var = scale ** 2 * (4 - np.pi) / 2
 
     # Calculate sample statistics
-    sample_mean = tf.reduce_mean(samples)
-    sample_var = tf.math.reduce_variance(samples)
+    sample_mean = keras.ops.mean(samples)
+    sample_var = keras.ops.var(samples)
 
     # Basic statistics
     stats = {
         'sample_mean': float(sample_mean),
-        'theoretical_mean': float(theoretical_mean),
+        'theoretical_mean': theoretical_mean,
         'sample_variance': float(sample_var),
         'theoretical_variance': float(theoretical_var),
-        'min': float(tf.reduce_min(samples)),
-        'max': float(tf.reduce_max(samples))
+        'min': float(keras.ops.min(samples)),
+        'max': float(keras.ops.max(samples))
     }
 
     return stats

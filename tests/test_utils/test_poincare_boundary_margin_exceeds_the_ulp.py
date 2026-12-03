@@ -26,7 +26,25 @@ from dl_techniques.utils.geometry.poincare_math import PoincareMath
 
 # ---------------------------------------------------------------------
 
-DTYPES = ["float16", "float32", "float64"]
+
+def _np_dtype(dtype: str):
+    """``np.dtype("bfloat16")`` does not exist; ``ml_dtypes.bfloat16`` does."""
+    import ml_dtypes
+    return ml_dtypes.bfloat16 if dtype == "bfloat16" else np.dtype(dtype)
+
+
+def _as_float(value) -> float:
+    """A margin may be a Python float or a (bfloat16) tensor that numpy cannot read."""
+    return float(keras.ops.convert_to_numpy(keras.ops.cast(value, "float32")))
+
+
+def _eps_of(dtype: str) -> float:
+    """``np.finfo`` cannot see bfloat16; ``ml_dtypes.finfo`` can see everything."""
+    import ml_dtypes
+    return float(ml_dtypes.finfo(_np_dtype(dtype)).eps)
+
+
+DTYPES = ["float16", "bfloat16", "float32", "float64"]
 CURVATURES = [0.25, 1.0, 4.0]
 
 
@@ -40,8 +58,8 @@ def math_util() -> PoincareMath:
 def test_the_margin_spans_at_least_one_ulp(math_util, dtype, c):
     """A margin below one ULP is arithmetically a no-op."""
     radius = 1.0 / np.sqrt(c)
-    margin = float(np.array(math_util.boundary_margin(dtype, radius)))
-    ulp = float(np.finfo(dtype).eps) * max(abs(radius), 1.0)
+    margin = _as_float(math_util.boundary_margin(dtype, radius))
+    ulp = float(_eps_of(dtype)) * max(abs(radius), 1.0)
     assert margin > ulp, (
         f"boundary margin {margin:.6e} for dtype={dtype}, c={c} is not larger "
         f"than one ULP ({ulp:.6e}); `radius - margin` rounds back to `radius` "
@@ -53,24 +71,24 @@ def test_the_margin_spans_at_least_one_ulp(math_util, dtype, c):
 @pytest.mark.parametrize("c", CURVATURES)
 def test_the_clamped_radius_is_strictly_inside_the_ball(math_util, dtype, c):
     """The arithmetic that the ratio test predicts, done in the dtype itself."""
-    radius = np.array(1.0 / np.sqrt(c), dtype=dtype)
+    radius = np.array(1.0 / np.sqrt(c), dtype=_np_dtype(dtype))
     margin = np.array(
-        float(np.array(math_util.boundary_margin(dtype, float(radius)))),
-        dtype=dtype,
+        _as_float(math_util.boundary_margin(dtype, float(radius))),
+        dtype=_np_dtype(dtype),
     )
-    clamped = np.array(radius - margin, dtype=dtype)
+    clamped = np.array(radius - margin, dtype=_np_dtype(dtype))
     assert clamped < radius, (
         f"(1/sqrt(c)) - margin == 1/sqrt(c) exactly in {dtype} at c={c}: "
         f"{clamped!r} vs {radius!r}"
     )
 
 
-@pytest.mark.parametrize("dtype", ["float16", "float32"])
+@pytest.mark.parametrize("dtype", ["float16", "bfloat16", "float32"])
 def test_log_map_0_is_finite_at_the_ball_boundary(math_util, dtype):
     """The end-to-end consequence: arctanh must never be handed exactly 1.0."""
     y = keras.ops.convert_to_tensor(
-        np.array([[1.0, 0.0, 0.0, 0.0]], dtype=dtype), dtype=dtype)
-    out = np.array(math_util.log_map_0(y, c=1.0))
+        np.array([[1.0, 0.0, 0.0, 0.0]], dtype=_np_dtype(dtype)), dtype=dtype)
+    out = np.array(math_util.log_map_0(y, c=1.0)).astype("float32")
     assert np.all(np.isfinite(out)), (
         f"log_map_0 at ||y|| = 1/sqrt(c) is not finite in {dtype}: {out!r}. "
         f"Pre-fix float16 read inf here while float32 read 4.9521313."

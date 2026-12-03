@@ -467,7 +467,11 @@ def bbox_nms(
     selected_scores = []
     selected_indices = []
 
-    for i in range(min(max_outputs, num_boxes)):
+    # Scan EVERY candidate: a box suppressed by an earlier one does not use up
+    # an output slot, so stop on the number SELECTED, not on the index.
+    for i in range(num_boxes):
+        if len(selected_boxes) >= max_outputs:
+            break
         if not keep_mask[i]:
             continue
 

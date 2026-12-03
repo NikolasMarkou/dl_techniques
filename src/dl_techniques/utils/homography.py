@@ -311,7 +311,8 @@ def warp_points(points: ArrayLike, homography: ArrayLike) -> np.ndarray:
 
     w = warped[:, 2:3]
     # Guard against division by ~0 for points on the line at infinity.
-    w = np.where(np.abs(w) < 1e-12, np.sign(w) * 1e-12 + 1e-12, w)
+    # (sign(w) * eps + eps is exactly 0 for w < 0, so pick the signed eps.)
+    w = np.where(np.abs(w) < 1e-12, np.where(w < 0, -1e-12, 1e-12), w)
     out = warped[:, :2] / w
 
     if single:
@@ -564,9 +565,8 @@ def _cell_correspondence_tf(
 
     w = warped[:, 2]
     # Guard division (same intent as numpy warp_points' near-zero guard).
-    w = tf.where(
-        tf.abs(w) < 1e-12, tf.sign(w) * 1e-12 + 1e-12, w
-    )
+    eps = tf.constant(1e-12, dtype=w.dtype)
+    w = tf.where(tf.abs(w) < eps, tf.where(w < 0, -eps, eps), w)
     out_x = warped[:, 0] / w
     out_y = warped[:, 1] / w
 
