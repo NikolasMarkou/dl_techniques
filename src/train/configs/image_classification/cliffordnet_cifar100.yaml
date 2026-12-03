@@ -1,0 +1,11 @@
+# Replaces src/train/cliffordnet/train_cliffordnet.py (as of BASE ba16da8fb of plan 0cf2bb0d), run as
+#   MPLBACKEND=Agg .venv/bin/python -m train image_classification config=src/train/configs/image_classification/cliffordnet_cifar100.yaml
+# Taken from the script's own defaults: --variant nano (train_cliffordnet.py:569) and the dataset cifar100 (create_base_argument_parser(default_dataset="cifar100"), :558).
+# Every other value is the recipe's (train/api/recipes.py): epochs 200 (the script derives it, :547), batch 128, lr 1e-3, weight decay 0.1, patience 30,
+# warmup 0 :642, stochastic depth 0.3 and random erasing 0.25 (the script derives both from the variant and the dataset).
+# No key the script and the api share differs on CIFAR-100. On ImageNet and Imagenette the api's batch is measured, not the legacy 128 (src/train/README.md,
+# "Recipes on ImageNet and Imagenette"). NOT carried: --train-steps and --eval-every-steps (step-based training; the api trains in epochs only).
+out: auto
+model: cliffordnet/nano
+data:
+  dataset: cifar100

@@ -1,0 +1,19 @@
+# Replaces src/train/time_series/xlstm/train_xlstm.py (as of BASE ba16da8fb of plan 0cf2bb0d), run as
+#   MPLBACKEND=Agg .venv/bin/python -m train time_series_forecasting config=src/train/configs/time_series_forecasting/xlstm.yaml
+# Taken from the script's own defaults: the model small (the script has no variant flag: --embed_dim 128 :362, --num_layers 4 :363, --mlstm_ratio 0.5
+# :364, --dropout_rate 0.1 :366 are the library's small row) and the synthetic series bank of TimeSeriesGenerator, which the api calls data.format
+# builtin (the group is required).
+# model_args.mlstm_num_heads: 4 is the script's --mlstm_num_heads (:365); the library's small row has 8, and no document before this plan states that
+# difference, so the config carries the script's value (embed 128 divides by 4).
+# Every other value is the recipe's (train/api/forecast_models.py): lookback 168 (--input_length :360), horizon 24 (:361), adamw lr 1e-4, a global clip of 1.0,
+# a point head (--use_quantile_head :369 is off).
+# Differs on purpose from the script's defaults: 10 epochs of 500 steps (legacy 200 epochs of 1000) and a one-epoch warmup (legacy 1000 steps);
+# src/train/README.md, "Defaults that differ from the legacy trainers" of the forecasting task.
+# DECISION plan-2026-12-02T123554-0cf2bb0d/D-029
+# model_args is carried here because the library's small row (8 heads) is not the script's value (4); do NOT drop the key to follow the variant row, that silently changes the model.
+out: auto
+model: xlstm/small
+data:
+  format: builtin
+model_args:
+  mlstm_num_heads: 4

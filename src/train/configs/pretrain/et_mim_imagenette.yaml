@@ -1,0 +1,11 @@
+# Replaces src/train/energy_transformer/train_masked_completion.py (as of BASE ba16da8fb of plan 0cf2bb0d), run as
+#   MPLBACKEND=Agg .venv/bin/python -m train pretrain config=src/train/configs/pretrain/et_mim_imagenette.yaml
+# Taken from the script's own defaults: --dataset imagenette (train_masked_completion.py:282) and --variant tiny (:293), the family's et_tiny.
+# Every other value is the recipe's (train/api/recipes.py): epochs 100 :303, batch 32 :288, adamw lr 5e-4 :304, weight decay 0.05 :310, warmup 2 :309,
+# clip 1.0 :311, patience 15 :316, mask ratio 0.5 and mask token fraction 0.9, 12 energy steps.
+# Differs on purpose from the script's defaults: fixed selection and test masks (src/train/README.md, "Defaults that differ from the legacy
+# trainers" of the pretrain task).
+out: auto
+model: et_mim/et_tiny
+data:
+  dataset: imagenette

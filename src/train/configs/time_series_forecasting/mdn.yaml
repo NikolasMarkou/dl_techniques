@@ -1,0 +1,14 @@
+# Replaces src/train/time_series/mdn/train_mdn.py (as of BASE ba16da8fb of plan 0cf2bb0d), run as
+#   MPLBACKEND=Agg .venv/bin/python -m train time_series_forecasting config=src/train/configs/time_series_forecasting/mdn.yaml
+# Taken from the script's own defaults: the model base (the script has no variant flag: hidden units 256-128-64 (MDNTrainingConfig.hidden_units, :94),
+# --num_mixtures 12 :644, --dropout_rate 0.3 :646 are the variant base) and the synthetic series bank of TimeSeriesGenerator, which the api calls
+# data.format builtin (the group is required).
+# Every other value is the recipe's (train/api/forecast_models.py): adamw lr 5e-4 (the legacy value), a global clip of 1.0.
+# Differs on purpose from the script's defaults: lookback 168 and horizon 24 (legacy a one-step density over 120 points, :642-643), batch 128
+# (legacy 256), 10 epochs of 500 steps (legacy 100 epochs of 200) and a one-epoch warmup (the legacy warmup fields are unused, MDNTrainingConfig's
+# docstring); src/train/README.md, "Defaults that differ from the legacy trainers" of the forecasting task. NOT carried: the multi-task embedding
+# (--task_embedding_dim :645), attention (:647) and the multi-task data.
+out: auto
+model: mdn/base
+data:
+  format: builtin

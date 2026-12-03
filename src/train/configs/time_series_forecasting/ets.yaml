@@ -1,0 +1,12 @@
+# Replaces src/train/time_series/ets/train_ets.py (as of BASE ba16da8fb of plan 0cf2bb0d), run as
+#   MPLBACKEND=Agg .venv/bin/python -m train time_series_forecasting config=src/train/configs/time_series_forecasting/ets.yaml
+# Taken from the script's own defaults: --variant ANN (train_ets.py:321) and the synthetic series bank of TimeSeriesGenerator, which the api calls
+# data.format builtin (the group is required).
+# Every other value is the recipe's (train/api/forecast_models.py): lookback 168 (--input_length :322), horizon 24 (:323), adamw lr 5e-2 (the legacy
+# value, kept because one scalar parameter does not move at 1e-4), batch 128, a global clip of 1.0, the library's alpha 0.3 (:328).
+# Differs on purpose from the script's defaults: 10 epochs of 500 steps (legacy 50 epochs of 100) and no warmup (legacy 1000 steps, kept off
+# at lr 5e-2); src/train/README.md, "Recipes" of the forecasting task. NOT carried: --track_per_horizon (:343) and the ONNX flags.
+out: auto
+model: ets/ANN
+data:
+  format: builtin

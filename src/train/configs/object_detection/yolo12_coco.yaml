@@ -1,0 +1,12 @@
+# Replaces src/train/yolo12/train_coco.py (as of BASE ba16da8fb of plan 0cf2bb0d), run as
+#   MPLBACKEND=Agg .venv/bin/python -m train object_detection config=src/train/configs/object_detection/yolo12_coco.yaml
+# Taken from the script's own defaults: --scale s (train_coco.py:487); the script trains on COCO only (its docstring, :1).
+# Every other value is the recipe's (train/api/detection_models.py): weight decay 1e-4 :495, adamw :496, seed 42 :507, a per-variable clip of 1.0.
+# Differs on purpose from the script's defaults: 60 epochs (legacy 50 :492), batch 64 (legacy 16 :493), lr 2e-3 (legacy 1e-4 :494), patience 70
+# (legacy 10 :503), 320 px (legacy 640 :488); DIFFERENCES in train/api/detection_models.py and src/train/README.md, "Family and recipe" of the
+# detection task. NOT carried: scales m, l and x (memory not measured) and the segmentation head (the task trains detection only).
+# Needs the COCO tree and its cache (src/train/README.md, the detection section); a run refuses a missing cache before the claim.
+out: auto
+model: yolo12/s
+data:
+  dataset: coco

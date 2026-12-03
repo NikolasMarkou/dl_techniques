@@ -1,0 +1,17 @@
+# Replaces src/train/accunet/train_accunet.py (as of BASE ba16da8fb of plan 0cf2bb0d), run as
+#   MPLBACKEND=Agg .venv/bin/python -m train image_segmentation config=src/train/configs/image_segmentation/accunet_oxford_pet.yaml
+# Taken from the script's own defaults: the only variant, base (base_filters 32 :93, mlfc_iterations 3 :94). The script's default data mode is
+# synthetic (--data-mode :618), which the api does not offer (a smoke device; data.max_samples serves smoke runs): the config names its other
+# mode, Oxford-IIIT Pet (--data-mode oxford_pets, :12).
+# Every other value is the recipe's (train/api/recipes.py): epochs 30 :633, adamw lr 1e-4 :635, weight decay 1e-4 :636, warmup 2 :637, clip 1.0 :640,
+# patience 15 :651, image size 128 :622, a horizontal flip.
+# Differs on purpose from the script's defaults: batch 8 (legacy 16 :634, out of memory on a 24 GB card), the monitor val_miou (legacy val_loss :650)
+# and the cross-entropy (legacy combo :641); src/train/README.md, "Recipes" of the segmentation task. NOT in the README before this plan: the legacy
+# oxford_pets mode collapsed the Pet masks to ONE foreground class (num_classes 1, :85); the api's oxford_pet task has the three classes pet,
+# background and border (src/train/README.md, "Run configs").
+# DECISION plan-2026-12-02T123554-0cf2bb0d/D-028
+# The config carries the api's 3-class oxford_pet, not the legacy binary mask and not the synthetic mode; do NOT add a data_mode key, the task refuses it.
+out: auto
+model: accunet/base
+data:
+  dataset: oxford_pet

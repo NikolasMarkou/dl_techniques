@@ -2535,6 +2535,82 @@ python -m train image_classification out=auto model=vit/vit_pico data=cifar_100.
 python -m train image_segmentation out=auto model=convunext/tiny data=<out>/data.yaml data.max_samples=4000 'transform_args.image_size=[256,256]'
 ```
 
+**Run configs** (plan 0cf2bb0d). The legacy per-model training scripts that the tasks above replace are run, and tested, as checked-in
+config files: `src/train/configs/<task>/<family>_<dataset>.yaml`, one file per replaced script. The TASK is named by the directory (a
+config holds no `task` key, because the task is the command word, so a file serves the one command its directory names), and the file is the
+`config=` file of that command, the lowest layer, with the command line over it. Paths are relative to the repo root, as every `config=`
+path is. The 22 commands (the BEiT MIM run needs a tokenizer run first, so its two commands are one chain with a fixed `out`):
+
+```bash
+python -m train image_classification config=src/train/configs/image_classification/vit_cifar10.yaml
+python -m train image_classification config=src/train/configs/image_classification/resnet_imagenet.yaml
+python -m train image_classification config=src/train/configs/image_classification/cliffordnet_cifar100.yaml
+python -m train image_classification config=src/train/configs/image_classification/convnext_v1_cifar10.yaml
+python -m train image_classification config=src/train/configs/image_classification/convnext_v2_cifar10.yaml
+python -m train image_classification config=src/train/configs/image_classification/beit_imagenette.yaml
+python -m train image_classification config=src/train/configs/image_classification/energy_transformer_imagenette.yaml
+python -m train image_segmentation config=src/train/configs/image_segmentation/convunext_oxford_pet.yaml
+python -m train image_segmentation config=src/train/configs/image_segmentation/accunet_oxford_pet.yaml
+python -m train beit_tokenizer config=src/train/configs/beit_tokenizer/vq_vae_rotation_imagenette.yaml out=results/beit_tokenizer_imagenette
+python -m train pretrain config=src/train/configs/pretrain/beit_mim_imagenette.yaml model_args.tokenizer_checkpoint=results/beit_tokenizer_imagenette/best_model.keras
+python -m train pretrain config=src/train/configs/pretrain/et_mim_imagenette.yaml
+python -m train dino config=src/train/configs/dino/dino_v1_imagenette.yaml
+python -m train depth_estimation config=src/train/configs/depth_estimation/depth_anything_megadepth.yaml
+python -m train object_detection config=src/train/configs/object_detection/yolo12_coco.yaml
+python -m train time_series_forecasting config=src/train/configs/time_series_forecasting/nbeats.yaml
+python -m train time_series_forecasting config=src/train/configs/time_series_forecasting/prism.yaml
+python -m train time_series_forecasting config=src/train/configs/time_series_forecasting/xlstm.yaml
+python -m train time_series_forecasting config=src/train/configs/time_series_forecasting/ets.yaml
+python -m train time_series_forecasting config=src/train/configs/time_series_forecasting/tirex.yaml
+python -m train time_series_forecasting config=src/train/configs/time_series_forecasting/timestral.yaml
+python -m train time_series_forecasting config=src/train/configs/time_series_forecasting/mdn.yaml
+```
+
+A config holds `out: auto` (a new directory per run, so a repeat never collides), `model` and the data group: the model, the variant
+and the dataset are the script's own defaults, and the header comment of the file names the script and the line of each. Every other value
+is the recipe's, which carries the script's values with their lines; where a recipe value differs from the script's default on purpose, the
+header names the row of this README that says so, and the table below lists the keys. Two configs also carry one `model_args` key because
+the library's variant row differs from the script's default and no document said so: `xlstm` carries `mlstm_num_heads: 4` (the
+library's small row has 8) and `tirex` carries `patch_size: 4` (its small row has 12). A key on the command line wins over the file
+(`... config=<file> epochs=2 data.max_samples=256 out=results/mine`). A run that needs data outside the checkout (the TFDS records,
+the ImageNet tree, MegaDepth and the DINOv2 weights, the COCO tree and its cache) is refused before the claim when it is missing, exactly as
+a command with no config is.
+
+A config may be a JSON file instead: JSON is a subset of YAML, `config=` reads both through the same loader, and
+`tests/test_train/test_api/test_the_readme_commands_run_to_the_claim.py` holds the JSON twin of one config equal to its YAML. Reading a
+config needs PyYAML, the optional extra `train` of `pyproject.toml` (`pip install -e .[train]`); without it the command is refused with exit 2
+naming the extra, and the tests that read a config fail with that message, they do not skip. `src/train/` is not part of the installed wheel,
+so the config files are not package data.
+
+| Config | Replaces | Keys that differ from the script's defaults, on purpose | Stated in |
+|---|---|---|---|
+| `image_classification/vit_cifar10` | `vit/train_vit.py` | none | |
+| `image_classification/resnet_imagenet` | `resnet/train_resnet.py` | none; the deep-supervision flags are not offered | the refusals below |
+| `image_classification/cliffordnet_cifar100` | `cliffordnet/train_cliffordnet.py` | none on CIFAR-100 (on ImageNet and Imagenette the batch is measured) | "Recipes on ImageNet and Imagenette" |
+| `image_classification/convnext_v1_cifar10`, `convnext_v2_cifar10` | `convnext/train_convnext_v1.py`, `train_convnext_v2.py` | none; `--stochastic-mode gradient` is not offered | the refusals below |
+| `image_classification/beit_imagenette`, `energy_transformer_imagenette` | `beit/train_classification.py`, `energy_transformer/train_classification.py` | `epochs`, `batch_size` | "Recipes on ImageNet and Imagenette" |
+| `image_segmentation/convunext_oxford_pet` | `convunext/train_convunext_segmentation.py` | the monitor | "Recipes" of the segmentation task |
+| `image_segmentation/accunet_oxford_pet` | `accunet/train_accunet.py` | `batch_size`, the monitor, the loss, the data | "Recipes" of the segmentation task, the refusals below |
+| `beit_tokenizer/vq_vae_rotation_imagenette` | `beit/train_tokenizer.py` | none | |
+| `pretrain/beit_mim_imagenette`, `et_mim_imagenette` | `beit/train_mim.py`, `energy_transformer/train_masked_completion.py` | the masks and the loss | "Defaults that differ from the legacy trainers" of the pretrain task |
+| `dino/dino_v1_imagenette` | `dino/train_dino.py` | `epochs`, patience, the head width, the crop size | "Family and recipe" of the dino task |
+| `depth_estimation/depth_anything_megadepth` | `depth_anything/train_depth_anything.py` | `epochs`, `batch_size`, lr, warmup, patience, image size, a pretrained start | "What differs from the legacy trainer" of the depth task |
+| `object_detection/yolo12_coco` | `yolo12/train_coco.py` | `epochs`, `batch_size`, lr, patience, image size | "Family and recipe" of the detection task |
+| `time_series_forecasting/nbeats`, `prism`, `xlstm`, `ets`, `tirex`, `timestral`, `mdn` | `time_series/<family>/train_<family>.py` | `epochs`, warmup; the batch (prism, mdn), the lookback and horizon (tirex, timestral, mdn), the activation and dropout (nbeats), no warmup (ets) | "Defaults that differ from the legacy trainers" of the forecasting task |
+
+What a config does not carry, each with its reason: ResNet deep supervision (the classification task's model has one logits output for
+`predict`, `export` and the record, and the legacy loss-weight schedule is not offered); CliffordNet step-based training (`--train-steps`;
+the api trains in epochs only); ConvNeXt `--stochastic-mode gradient` (measured 1.8 points below depth mode and 12 percent slower, in the
+5-epoch CIFAR-10 pair of `src/train/convnext/README.md`); the AccUNet synthetic data mode (a smoke device; `data.max_samples` serves smoke
+runs) and its binary Pet mask: the legacy `oxford_pets` mode collapsed Oxford-IIIT Pet to one foreground class, the api's `oxford_pet` has
+the three classes `pet`, `background` and `border`; DINO variants base, large and giant (no measured margin row); YOLOv12 scales m, l and x
+(memory not measured) and its segmentation head (the detection task trains detection only); the MDN multi-task embedding (no multi-task
+series bank). The seven legacy scripts below stay and get no config, each for the reason given: `bfunet/train_unet_denoiser.py`,
+`train_bfcnn_denoiser.py` and `train_convunext_denoiser.py` (the api's parity against them is a recorded miss, and four evaluation scripts
+and five paper scripts import their modules); `gpt2/pretrain.py` (two retained pretrainers import it) and `gpt2/finetune.py` (it continues a
+`.keras` of that trainer, which `init` cannot read); `bert/finetune.py` (`deploy.py` imports it) and `bert/wikipedia/finetune.py` (both
+fine-tune an encoder that only the legacy masked-language pretrainers produce, and the api has no such task).
+
 **The run directory**: `out=auto` makes `results/<timestamp>...`; an existing `out` is refused,
 nothing is overwritten or deleted. A run writes `config_requested.json` (what was asked),
 `config.json` (resolved), `run.log`, `training_log.csv`, `results_summary.json`, `task.json`

@@ -1,0 +1,14 @@
+# Replaces src/train/convunext/train_convunext_segmentation.py and its engine convunext/common.py (as of BASE ba16da8fb of plan 0cf2bb0d), run as
+#   MPLBACKEND=Agg .venv/bin/python -m train image_segmentation config=src/train/configs/image_segmentation/convunext_oxford_pet.yaml
+# Taken from the script's own defaults: --variant tiny (common.py:186, flag :309); the script trains on Oxford-IIIT Pet only (its docstring, :5).
+# Every other value is the recipe's (train/api/recipes.py): epochs 30 :326, batch 16 :328, adamw lr 1e-3 :330, weight decay 1e-4 :332, warmup 0 :334,
+# patience 10 :336, image size 128 :311, validation split 0.1 :316, a horizontal flip, the plain cross-entropy (loss_args.name=ce; the
+# script's loss is SparseCategoricalCrossentropy, common.py:682, and ce_dice is not its loss).
+# Differs on purpose from the script's defaults: the monitor is val_miou, a maximum (legacy val_loss :338); src/train/README.md, "Recipes" of
+# the segmentation task.
+# DECISION plan-2026-12-02T123554-0cf2bb0d/D-028
+# The legacy loss is plain cross-entropy (common.py:682), the recipe's ce; do NOT set ce_dice here to follow the plan's earlier premise, it was wrong.
+out: auto
+model: convunext/tiny
+data:
+  dataset: oxford_pet

@@ -1,0 +1,10 @@
+# Replaces src/train/vit/train_vit.py (as of BASE ba16da8fb of plan 0cf2bb0d), run as
+#   MPLBACKEND=Agg .venv/bin/python -m train image_classification config=src/train/configs/image_classification/vit_cifar10.yaml
+# Taken from the script's own defaults: --variant vit_pico (train_vit.py:363) and --dataset cifar10 (:355).
+# Every other value is the recipe's (train/api/recipes.py), which carries the script's values with their lines (epochs 50 :376, batch 128 :377,
+# lr 3e-4 :378, adamw :379, cosine_decay :381, warmup 5 :383, weight decay 0.05 :384, patience 15 :398, seed 42 :400, dropout 0.1 :372-373).
+# No key the script and the api share differs; the legacy flags the api does not take are listed in src/train/README.md, "Run configs".
+out: auto
+model: vit/vit_pico
+data:
+  dataset: cifar10

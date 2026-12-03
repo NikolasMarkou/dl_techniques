@@ -1,0 +1,14 @@
+# Replaces src/train/time_series/nbeats/train_nbeats.py (as of BASE ba16da8fb of plan 0cf2bb0d), run as
+#   MPLBACKEND=Agg .venv/bin/python -m train time_series_forecasting config=src/train/configs/time_series_forecasting/nbeats.yaml
+# Taken from the script's own defaults: the model base (the script has no variant flag; --hidden_layer_units 256 :405 and the three stacks
+# trend, seasonality, generic :404 are the variant base) and the synthetic series bank of TimeSeriesGenerator, which the api calls
+# data.format builtin (the group is required).
+# Every other value is the recipe's (train/api/forecast_models.py): batch 128, lookback 168 (--backcast_length :402), horizon 24 (:403), adamw lr 1e-4,
+# a global clip of 1.0, 3 blocks per stack.
+# Differs on purpose from the script's defaults: 10 epochs of 500 steps (legacy 200 epochs of 1000), a one-epoch warmup (legacy 1000 steps), ReLU and no
+# dropout (the dataclass has gelu and 0.1, which were not measured), no reconstruction term; src/train/README.md, "Defaults that differ from the
+# legacy trainers" of the forecasting task, and NBEATS_VARIANTS in train/api/forecast_models.py.
+out: auto
+model: nbeats/base
+data:
+  format: builtin

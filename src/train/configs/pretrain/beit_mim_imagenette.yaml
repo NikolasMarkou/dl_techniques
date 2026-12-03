@@ -1,0 +1,14 @@
+# Replaces src/train/beit/train_mim.py (as of BASE ba16da8fb of plan 0cf2bb0d), run after a tokenizer run (the chain is in src/train/README.md, "Run configs"):
+#   MPLBACKEND=Agg .venv/bin/python -m train pretrain config=src/train/configs/pretrain/beit_mim_imagenette.yaml \
+#       model_args.tokenizer_checkpoint=results/<tokenizer run>/best_model.keras
+# Taken from the script's own defaults: --dataset imagenette (train_mim.py:382) and --variant base (:406), the family's beit_base.
+# model_args.tokenizer_checkpoint is NOT in this file: the script requires --tokenizer-checkpoint (no default) and the file is made by an earlier
+# run (python -m train beit_tokenizer config=src/train/configs/beit_tokenizer/vq_vae_rotation_imagenette.yaml).
+# Every other value is the recipe's (train/api/recipes.py): epochs 100 :412, batch 32 :388, adamw lr 1.5e-3 :413, weight decay 0.05 :419, warmup 10 :418,
+# clip 3.0 :420, patience 15 :424, drop path 0.1.
+# Differs on purpose from the script's defaults: the mask counts follow the grid and the loss is the reference's (src/train/README.md, "Defaults that
+# differ from the legacy trainers" of the pretrain task).
+out: auto
+model: beit_mim/beit_base
+data:
+  dataset: imagenette

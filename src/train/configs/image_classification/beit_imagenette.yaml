@@ -1,0 +1,11 @@
+# Replaces src/train/beit/train_classification.py (as of BASE ba16da8fb of plan 0cf2bb0d), run as
+#   MPLBACKEND=Agg .venv/bin/python -m train image_classification config=src/train/configs/image_classification/beit_imagenette.yaml
+# Taken from the script's own defaults: --dataset imagenette (train_classification.py:464) and --variant base (:475), the family's beit_base.
+# Every other value is the recipe's (train/api/recipes.py): adamw lr 5e-4 :492, weight decay 0.05 :498, warmup 5 :497, clip 1.0 :499, patience 15 :503,
+# drop path 0.1 :477, dropout 0.
+# Differs on purpose from the script's defaults: epochs 200 (legacy 100 :491) and batch 128 (legacy 32 :470), the values of the vit recipe; the row
+# `| beit | imagenette | 200 | 128 |` of the table "Recipes on ImageNet and Imagenette" in src/train/README.md names it.
+out: auto
+model: beit/beit_base
+data:
+  dataset: imagenette

@@ -1,0 +1,10 @@
+# Replaces src/train/beit/train_tokenizer.py (as of BASE ba16da8fb of plan 0cf2bb0d), run as
+#   MPLBACKEND=Agg .venv/bin/python -m train beit_tokenizer config=src/train/configs/beit_tokenizer/vq_vae_rotation_imagenette.yaml
+# Taken from the script's own defaults: --dataset imagenette (train_tokenizer.py:381); the script has no variant flag, the family has one variant, small.
+# Every other value is the recipe's (train/api/recipes.py): epochs 50 :404, batch 32 :385, adamw lr 5e-4 :405, weight decay 0.05 :411, warmup 2 :410,
+# clip 1.0 :412, patience 15 :416, 8192 codes, the monitor val_reconstruction_loss.
+# No key the script and the api share differs. The tokenizer run it writes is the input of pretrain/beit_mim_imagenette.yaml.
+out: auto
+model: vq_vae_rotation/small
+data:
+  dataset: imagenette

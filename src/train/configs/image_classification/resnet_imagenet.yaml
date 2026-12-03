@@ -1,0 +1,11 @@
+# Replaces src/train/resnet/train_resnet.py (as of BASE ba16da8fb of plan 0cf2bb0d), run as
+#   MPLBACKEND=Agg .venv/bin/python -m train image_classification config=src/train/configs/image_classification/resnet_imagenet.yaml
+# Taken from the script's own defaults: --variant resnet50 (train_resnet.py:472); the script reads ImageNet only (its docstring, :340), so the dataset is imagenet.
+# Every other value is the recipe's (train/api/recipes.py): epochs 100 :486, batch 256 :487, sgd lr 0.1 :488-489, cosine_decay :490, warmup 5 :492,
+# weight decay 1e-4 :493 (as an L2 penalty of wd/2), patience 15 :500, image size 224 :470.
+# No key the script and the api share differs. NOT carried: the deep-supervision flags (:477-479); the classification task has one logits
+# output (src/train/README.md, "Run configs"). A full ImageNet run takes about two weeks (README, "NOT RUN" block of the ImageNet section).
+out: auto
+model: resnet/resnet50
+data:
+  dataset: imagenet

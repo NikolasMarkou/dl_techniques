@@ -1,0 +1,19 @@
+# Replaces src/train/time_series/tirex/train_tirex.py (as of BASE ba16da8fb of plan 0cf2bb0d), run as
+#   MPLBACKEND=Agg .venv/bin/python -m train time_series_forecasting config=src/train/configs/time_series_forecasting/tirex.yaml
+# Taken from the script's own defaults: --variant small (train_tirex.py:287) and the synthetic series bank of TimeSeriesGenerator, which the api calls
+# data.format builtin (the group is required). The script's --model_type core (:286) is the only kind the api trains.
+# model_args.patch_size: 4 is the script's --patch_size (:290); the library's small row has 12, and no document before this plan states that
+# difference, so the config carries the script's value (168 divides by 4).
+# Every other value is the recipe's (train/api/forecast_models.py): horizon 24 (--prediction_length :289), adamw lr 1e-4, batch 128, a global clip of 1.0,
+# nine quantile levels.
+# Differs on purpose from the script's defaults: lookback 168 (CLI 256 :288; the dataclass and every other family have 168), 10 epochs of 500 steps
+# (legacy 200 epochs of 1000) and a one-epoch warmup (legacy 1000 steps); src/train/README.md, "Defaults that differ from the legacy trainers" of
+# the forecasting task. NOT carried: --model_type extended.
+# DECISION plan-2026-12-02T123554-0cf2bb0d/D-029
+# model_args is carried here because the library's small row (patch 12) is not the script's value (4); do NOT drop the key to follow the variant row.
+out: auto
+model: tirex/small
+data:
+  format: builtin
+model_args:
+  patch_size: 4
