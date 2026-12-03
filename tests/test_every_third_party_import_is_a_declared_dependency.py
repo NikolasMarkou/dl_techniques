@@ -40,7 +40,6 @@ DISTRIBUTION_OF = {
 UNDECLARED = {
     "cv2": "datasets/bdd100k_video.py, datasets/synthetic_shapes.py",
     "ml_dtypes": "utils/dtype_policy.py; installed by TensorFlow as its own dependency",
-    "psutil": "utils/inference.py; listed in requirements.txt only",
 }
 
 
