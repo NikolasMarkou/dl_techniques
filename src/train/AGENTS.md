@@ -58,6 +58,10 @@ trained without an epoch loop: a purpose-built parser, `refuse_existing_run` + `
 `write_summary_json`, repeats with derived seeds, median and IQR in `results_summary.json`. Its README
 lists the flags, the per-mode run directory and the measured runs.
 
+**Every replaced trainer directory keeps a README.** The directories `vit/`, `resnet/`, `beit/`, `energy_transformer/`, `dino/`, `yolo12/` and `time_series/{nbeats,prism,xlstm,ets,tirex,timestral,mdn}/` hold a README each and no trainer
+(`yolo12/` also holds the retained multi-task trainer): the config command, what the config sets, the old-flag to new-key table, what is refused, and the files a run writes. Each is a DOCUMENT of
+`tests/test_train/test_api/test_the_readme_commands_run_to_the_claim.py`, so its commands are run up to the claim; a new replaced directory adds its README there.
+
 **ConvUNext segmentation is trained through the front door, not by a script of its own.** Its two scripts and its
 orchestrator (`src/train/convunext/`) were replaced in plan 0cf2bb0d by the run config
 `src/train/configs/image_segmentation/convunext_oxford_pet.yaml`, run as

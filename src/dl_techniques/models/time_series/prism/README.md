@@ -309,7 +309,7 @@ restored = keras.models.load_model("prism.keras")     # no custom_objects
 The standalone exporter `train/time_series/prism/export.py` was deleted by plan 0cf2bb0d; `python -m train export` replaces it and writes `keras`, `saved_model`, `tflite` and `onnx`, each held to the run's own forecast:
 
 ```bash
-MPLBACKEND=Agg .venv/bin/python -m train export run=<a prism run's out> format=onnx
+MPLBACKEND=Agg .venv/bin/python -m train export model=<a prism run's directory> out=<path> format=onnx
 ```
 
 PRISM emits a single dense tensor, so there is no output key to choose.

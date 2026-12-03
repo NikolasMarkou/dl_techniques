@@ -210,6 +210,7 @@ same-named trainer is usually still trained, under another name:
 | `models/vision/convunext/` | TWO trainers: the bias-free denoiser arm is `src/train/bfunet/train_convunext_denoiser.py` (it stays under `bfunet/` because it shares `common.py` with the unet and bfcnn denoisers); the segmentation arm (`use_bias=True`, Oxford-IIIT Pet) is trained by `python -m train image_segmentation config=src/train/configs/image_segmentation/convunext_oxford_pet.yaml` (its script was replaced by that config in plan 0cf2bb0d; `src/train/convunext/` keeps only its README) |
 | `models/language/blt/` | `src/train/blt/train_blt.py` |
 | `models/language/hrm/` | `src/train/hrm/train_hrm.py` |
+| `models/vision/{vit,resnet,beit,energy_transformer,dino,yolo12}/`, `models/time_series/{nbeats,prism,xlstm,ets,tirex,timestral,mdn}/` | no script: a run config under `src/train/configs/<task>/` run by `python -m train <task> config=...`; the same-named `src/train/` directory keeps only its `README.md` (the old-flag table, what is refused), plus `train_multitask.py` for `yolo12/` |
 
 **2. Some entries under `src/train/` are not model trainers.** `src/train/time_series/` and
 `src/train/language/` are family containers whose own `__init__.py` is a marker and whose

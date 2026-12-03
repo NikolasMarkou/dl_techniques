@@ -34,8 +34,8 @@ them as if it existed is a stale pointer, and nothing else reads prose.
   bounded two ways so that a tag is never a free pass: in ``tests/`` and ``src/train/configs/`` (frozen parity tables, config
   headers, the deleted-command tuples) each file may carry at most the count of tagged citing lines in :data:`TAGGED_LINES_BY_FILE`,
   and a tagged line in a file not in the map fails; in every other file (markdown and non-test source) the total of tagged citing
-  lines is at most :data:`PROSE_TAGGED_LINES_BOUND`, **143 lines, the count measured when plan 0cf2bb0d step 12.1 repaired
-  every untagged one, held equal to the measured count by a test so that it follows the lines down**. To cite a deleted module in new prose, rewrite the sentence so that it names the config or the commit instead.
+  lines is at most :data:`PROSE_TAGGED_LINES_BOUND`, **135 lines, the count measured once every replaced directory kept a README (143 when plan 0cf2bb0d step 12.1 repaired
+  every untagged one: a directory with a tracked README is no longer gone, so its package-slash lines are not citations), held equal to the measured count by a test so that it follows the lines down**. To cite a deleted module in new prose, rewrite the sentence so that it names the config or the commit instead.
 * **Not vacuous.** ``test_the_citation_scan_*`` plant each form that must and must not match and ``test_the_judge_*`` plant an
   untagged citation, a tagged line in an unlisted file, a tagged line past a listed file's count, a prose total past the bound, and
   the control (a tagged line inside its file's count passes).
@@ -283,7 +283,7 @@ TAGGED_LINES_BY_FILE: Mapping[str, int] = {
     "tests/test_datasets/test_multi_crop.py": 1,
     "tests/test_losses/test_yolo12_multitask_loss.py": 1,
     "tests/test_models/test_beit/test_the_classifier_summary_prints.py": 1,
-    "tests/test_models/test_dino/test_dino_package.py": 5,
+    "tests/test_models/test_dino/test_dino_package.py": 3,
     "tests/test_models/test_dino/test_training.py": 1,
     "tests/test_models/test_resnet/test_deep_supervision.py": 1,
     "tests/test_models/test_resnet/test_precision_arm.py": 1,
@@ -314,7 +314,6 @@ TAGGED_LINES_BY_FILE: Mapping[str, int] = {
     "tests/test_train/test_depth_anything/test_the_target_and_loss_match_the_reference.py": 1,
     "tests/test_train/test_every_trainer_seeds_through_the_shared_helper.py": 1,
     "tests/test_train/test_launchers_select_their_gpu_by_the_d110_rule.py": 1,
-    "tests/test_train/test_resnet/__init__.py": 1,
     "tests/test_train/test_resnet/test_deep_supervision_helpers_accept_a_subclassed_model.py": 1,
     "tests/test_train/test_the_image_classification_trainers_share_one_ingestion_path.py": 1,
     "tests/test_train/test_the_sgd_weight_decay_has_one_rule.py": 4,
@@ -322,7 +321,7 @@ TAGGED_LINES_BY_FILE: Mapping[str, int] = {
 }
 
 #: Tagged citing lines in every other tracked text file together (markdown and non-test source): measured after step 12.1.
-PROSE_TAGGED_LINES_BOUND = 143
+PROSE_TAGGED_LINES_BOUND = 135
 
 _BINARY_SUFFIXES = (".png", ".jpg", ".jpeg", ".gif", ".ico", ".pdf", ".keras", ".npz", ".npy", ".pt", ".h5", ".zip", ".gz", ".bin", ".pkl",
                     ".ttf", ".woff", ".woff2", ".parquet", ".csv")
@@ -366,6 +365,10 @@ def citation_patterns(modules: Sequence[str], tracked: Iterable[str]) -> Tuple[L
         ("pkg_dotted", r"(?<![\w])", alt(d[len("src/"):].replace("/", ".") for d in gone + no_python) + r"(?![\w])"),
         ("pkg_slash", r"(?<![\w])(?:src/)?", alt(d[len("src/"):] for d in gone) + r"(?![\w])"),
     ]
+    # An empty alternation is ``(?:)``, which matches the empty string on every line: a tree in which no deleted module's directory is gone
+    # (each keeps its README) has no package-slash citation to find, so the form is left out and not built from nothing.
+    if not gone:
+        specs = [spec for spec in specs if spec[0] != "pkg_slash"]
     patterns = [(form, re.compile(lookbehind + body)) for form, lookbehind, body in specs]
     prefilter = ("train",) + tuple(n for n in bare if "train" not in n)
     return patterns, prefilter
@@ -459,6 +462,18 @@ def test_the_citation_scan_reads_the_tree() -> None:
     assert set(TAGGED_LINES_BY_FILE) == set(by_file), "the map names a file with no tagged citing line, or misses one"
     assert dict(TAGGED_LINES_BY_FILE) == dict(by_file), "a per-file allowance is not the measured count: lower it with the lines"
     assert sum(1 for path, _, _, _, tagged in rows if tagged and not _is_record_file(path)) == PROSE_TAGGED_LINES_BOUND, "the prose bound is the measured count"
+
+
+def test_a_tree_with_no_gone_directory_has_no_empty_package_pattern() -> None:
+    """Every deleted module's directory keeps a tracked README: the package-slash form is left out, not built as an alternation of nothing that matches every line."""
+    dirs = {posixpath.dirname(m) for m in DELETED_MODULES}
+    tree = [f"{d}/README.md" for d in dirs]
+    patterns, prefilter = citation_patterns(DELETED_MODULES, tree)
+    assert "pkg_slash" not in [form for form, _ in patterns]
+    assert citing_lines("the train log of a run, in src/train/convnext/README.md", patterns, prefilter) == []
+    assert citing_lines("package train.vit holds it", patterns, prefilter)[0][1] == "pkg_dotted"            # the dotted package form still counts
+    gone_one = citation_patterns(DELETED_MODULES, tree[1:])[0]
+    assert "pkg_slash" in [form for form, _ in gone_one]                                                   # control: one gone directory brings it back
 
 
 def test_a_bare_name_that_is_a_real_file_is_not_a_citation() -> None:

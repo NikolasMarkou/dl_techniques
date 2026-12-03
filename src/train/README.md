@@ -2611,10 +2611,12 @@ and five paper scripts import their modules); `gpt2/pretrain.py` (two retained p
 `.keras` of that trainer, which `init` cannot read); `bert/finetune.py` (`deploy.py` imports it) and `bert/wikipedia/finetune.py` (both
 fine-tune an encoder that only the legacy masked-language pretrainers produce, and the api has no such task).
 
+**A README in every replaced directory.** A directory whose trainer a run config replaced keeps a `README.md` that says how to train that model through the config: the one command, the config and what it sets, a table from each old flag to its new key (or to the reason it is refused), what is not carried over, and the files a run writes. They are `src/train/vit/`, `resnet/`, `beit/`, `energy_transformer/`, `dino/`, `yolo12/` (which also documents the retained multi-task trainer, run by file path) and `time_series/<nbeats, prism, xlstm, ets, tirex, timestral or mdn>/`, beside the older `convnext/`, `convunext/`, `accunet/`, `cliffordnet/` and `depth_anything/`. Their commands are run up to the claim by `tests/test_train/test_api/test_the_readme_commands_run_to_the_claim.py`, as the commands of this file are.
+
 **The BEiT, Energy Transformer and DINO scripts, flag by flag (plan 0cf2bb0d).** The six scripts of the `beit`, `energy_transformer` and `dino`
 trainer directories (their classification, MIM, tokenizer, masked-completion and DINO trainers) are deleted, and with them the two shared
 `common` modules of the first two directories (the pieces other code used, `load_frozen_tokenizer`, `EnergyTraceCallback`, the optimizer builder and the
-dataset constants, live in `train.common`). None of the three directories had a README, so the flag tables are here. The `--flag`
+dataset constants, live in `train.common`). Each of the three directories keeps a README of its own (`src/train/beit/README.md`, `src/train/energy_transformer/README.md`, `src/train/dino/README.md`) that carries the flag table of its scripts beside its commands; the tables here are the same. The `--flag`
 column is the script's flag as of BASE `ba16da8fb`; the defaults the new commands take are the configs', not the scripts', where the "Keys
 that differ" column above says so. Frozen copies of the scripts' defaults, each with the source line and the file's sha256, are literals of
 `tests/test_train/test_api/test_the_imagenet_and_imagenette_recipes.py`, `test_beit_tokenizer_families.py`, `test_pretrain_families.py` and
@@ -2689,7 +2691,7 @@ The DINO script (task `dino`):
 The refusals of `dino` are `REFUSED` and `SUPPLIED` in `src/train/api/dino_models.py`, each with its reason, and are what a `model_args` key the table does not offer prints.
 
 **The depth, forecasting and COCO scripts, flag by flag (plan 0cf2bb0d).** The depth script, the seven forecasting scripts (`nbeats`, `prism`, `xlstm`, `ets`, `tirex`, `mdn`, `timestral`) and the COCO detection script are deleted,
-and with them the six exporters of the first six forecasting families (`python -m train export run=<a run's out> format=<keras|saved_model|tflite|onnx>`
+and with them the six exporters of the first six forecasting families (`python -m train export model=<a run's directory> out=<path> format=<keras|saved_model|tflite|onnx>`
 writes the same four formats for every family and refuses the cells that do not work, by name and with the measured reason: `tflite` of `timestral`, `onnx` of
 `timestral`, `xlstm` and `ets`). The pieces other code used (the depth loss, metrics and head table in `train.common.depth_run`, the detection overlay in
 `train.common.detection_run`, `seasonal_naive` in `train.common.forecast_run`) already lived in `train.common`. `src/train/depth_anything/README.md` is the depth config guide.
@@ -2762,7 +2764,7 @@ Flags of some of the seven:
 | `--multistep_loss`, `--multistep_h` (nbeats, prism, xlstm, ets) | `loss_args.name` offers `mae`, `mse` and `mase` only; the multistep family (`mseh`, `tmse`, `gtmse`, `msce`) is not offered |
 | `--reconstruction_loss_weight` (nbeats) | not carried: the term pushes the backcasts toward zero (item (1) of the same list) |
 | `--track_per_horizon` (ets) | not carried: the metrics of the task are `mae` and `mse` over the horizon |
-| `--no-onnx`, `--onnx_opset_version` (prism, xlstm, ets, tirex) | `python -m train export run=<out> format=onnx` (the opset is the exporter's) |
+| `--no-onnx`, `--onnx_opset_version` (prism, xlstm, ets, tirex) | `python -m train export model=<run directory> out=<path> format=onnx` (the opset is the exporter's) |
 | `--gpu` and the `export.py` flags (`--model_path`, `--opset_version`, `--verify`, `--output_key`) | `devices`; `export` takes `run`, `format` and verifies every file against the run's own forecast |
 
 The tests of the deleted scripts (`tests/test_train/test_timestral/`, and five files of `tests/test_train/test_depth_anything/` that held the script's init-from, learning-rate and command wiring) are replaced by the task tests of `tests/test_train/test_api/` (`test_depth_task.py`, `test_forecast_families.py`, `test_detection_families.py`); the files of `tests/test_train/test_depth_anything/` that test the shared code (`train.common.megadepth`, `train.common.depth_run`) stay.

@@ -74,6 +74,10 @@ DOCUMENTS = [ROOT / "README.md", ROOT / "AGENTS.md", ROOT / "src" / "train" / "R
 # README prints is unrun, and the set test (every config cited, every cited config existing) holds either way.
 DOCUMENTS += [ROOT / "src" / "train" / name / "README.md" for name in ("convunext", "accunet", "convnext", "cliffordnet")]  # the last two: plan 0cf2bb0d step 9
 DOCUMENTS += [ROOT / "src" / "train" / "depth_anything" / "README.md"]  # plan 0cf2bb0d step 11: the one per-model README of the depth, forecasting and detection batch
+# Every replaced trainer directory keeps a README that explains training through the run config, and each one is a DOCUMENT: its commands are run up to the claim
+# like every other documented command. Do NOT leave one out because ``src/train/README.md`` prints the same config: a command only the per-model README prints is unrun.
+DOCUMENTS += [ROOT / "src" / "train" / name / "README.md" for name in ("vit", "resnet", "beit", "energy_transformer", "dino", "yolo12")]
+DOCUMENTS += [ROOT / "src" / "train" / "time_series" / name / "README.md" for name in ("nbeats", "prism", "xlstm", "ets", "tirex", "timestral", "mdn")]
 #: The commands of the segmentation trainers plan 0cf2bb0d deleted: no document prints one.
 DELETED_SEGMENTATION_COMMANDS = ("python -m train.convunext.train_convunext_segmentation", "python -m train.accunet.train_accunet")  # plan 0cf2bb0d
 # DECISION plan-2026-12-02T123554-0cf2bb0d/D-038
