@@ -430,3 +430,83 @@ class TestFactoryHardening:
             if activation_type in ("monotonicity", "routing_probabilities"):
                 continue
             validate_activation_config(activation_type, **kwargs)
+
+
+# ---------------------------------------------------------------------
+# 2026-12-03 audit: defects that reproduced on the pre-fix code
+# ---------------------------------------------------------------------
+
+
+class TestSecondAuditValidation:
+    def test_probability_output_rejects_reserved_type_config_keys(self):
+        with pytest.raises(ValueError, match="name"):
+            ProbabilityOutput("sparsemax", type_config={"name": "mine"})
+        with pytest.raises(ValueError, match="mode"):
+            ProbabilityOutput(
+                "hierarchical", type_config={"output_dim": 5, "mode": "trainable"}
+            )
+
+    def test_monotonicity_rejects_a_reversed_clip_range(self):
+        with pytest.raises(ValueError, match="min < max"):
+            MonotonicityLayer(method="exponential", input_clip_range=(20.0, -20.0))
+        with pytest.raises(ValueError, match="min < max"):
+            validate_activation_config(
+                "monotonicity", input_clip_range=(20.0, -20.0)
+            )
+
+    def test_monotonicity_rejects_a_non_bool_clip_inputs(self):
+        with pytest.raises(ValueError, match="clip_inputs"):
+            MonotonicityLayer(method="squared", clip_inputs="false")
+        with pytest.raises(ValueError, match="clip_inputs"):
+            validate_activation_config("monotonicity", clip_inputs="false")
+
+    @pytest.mark.parametrize("slope", [True, None, "x"])
+    def test_thresh_max_function_rejects_a_non_number_slope(self, slope):
+        with pytest.raises(ValueError):
+            thresh_max(np.ones((1, 3), "float32"), slope=slope)
+
+    def test_thresh_max_function_still_takes_an_eager_scalar_tensor(self):
+        out = thresh_max(np.ones((1, 3), "float32"), slope=tf.constant(5.0))
+        assert out.shape == (1, 3)
+
+    def test_soft_value_range_rejects_a_non_bool_relative_sharpness(self):
+        with pytest.raises(ValueError, match="relative_sharpness"):
+            SoftValueRange(min_value=0.0, max_value=1.0, relative_sharpness="false")
+        with pytest.raises(ValueError, match="relative_sharpness"):
+            validate_activation_config(
+                "soft_value_range", min_value=0.0, max_value=1.0,
+                relative_sharpness="false",
+            )
+
+    def test_factory_rejects_a_non_bool_trainable_slope(self):
+        with pytest.raises(ValueError, match="trainable_slope"):
+            validate_activation_config("thresh_max", trainable_slope="x")
+
+    @pytest.mark.parametrize("beta", [0.0, -1.0, NAN])
+    def test_saturated_mish_function_validates_alpha_and_beta(self, beta):
+        with pytest.raises(ValueError, match="beta"):
+            saturated_mish(np.ones((2,), "float32"), beta=beta)
+        with pytest.raises(ValueError, match="alpha"):
+            saturated_mish(np.ones((2,), "float32"), alpha=0.0)
+
+    def test_scalable_softmax_function_validates_min_length(self):
+        with pytest.raises(ValueError, match="min_length"):
+            scalable_softmax(np.ones((1, 4), "float32"), scale=1.0, min_length=0.0)
+
+    def test_scalable_softmax_layer_accepts_numpy_scalars(self):
+        from dl_techniques.layers.activations.scalable_softmax import ScalableSoftmax
+        layer = ScalableSoftmax(
+            axis=np.int64(-1), head_axis=np.int64(1), min_length=np.float32(2.0)
+        )
+        assert layer.axis == -1 and type(layer.axis) is int
+        assert layer.head_axis == 1 and type(layer.head_axis) is int
+        assert layer.min_length == 2.0
+
+    def test_adaptive_softmax_compute_output_shape_needs_a_static_last_dim(self):
+        with pytest.raises(ValueError, match="static last dimension"):
+            AdaptiveTemperatureSoftmax().compute_output_shape((None, None))
+        assert AdaptiveTemperatureSoftmax().compute_output_shape((None, 4)) == (None, 4)
+
+    def test_factory_rejects_a_non_sequence_polynomial_coeffs_with_value_error(self):
+        with pytest.raises(ValueError, match="polynomial_coeffs"):
+            validate_activation_config("adaptive_softmax", polynomial_coeffs=5)

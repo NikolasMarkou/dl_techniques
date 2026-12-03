@@ -110,6 +110,8 @@ def saturated_mish(
     :return: Tensor of the same shape as ``inputs``.
     :rtype: keras.KerasTensor
     """
+    alpha = require_finite("alpha", alpha, positive=True)
+    beta = require_finite("beta", beta, positive=True)
     if mish_at_alpha is None:
         mish_at_alpha = _mish_at(alpha)
 

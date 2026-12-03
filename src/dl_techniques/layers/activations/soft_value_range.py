@@ -471,7 +471,12 @@ class SoftValueRange(keras.layers.Layer):
         self.min_value = lo
         self.max_value = hi
         self.sharpness = float(sharpness)
-        self.relative_sharpness = bool(relative_sharpness)
+        if not isinstance(relative_sharpness, bool):
+            raise ValueError(
+                f"relative_sharpness must be a bool, got "
+                f"{type(relative_sharpness).__name__}"
+            )
+        self.relative_sharpness = relative_sharpness
 
         # Elementwise and shape-preserving, so a mask passes straight through.
         self.supports_masking = True

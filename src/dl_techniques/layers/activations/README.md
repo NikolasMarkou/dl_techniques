@@ -131,7 +131,7 @@ Registry keys: `adaptive_softmax`, `basis_function`, `differentiable_step`, `elu
 - **The factory is strict.** An unknown keyword raises `ValueError` and names the accepted ones. Only `name`, `dtype`, `trainable`, `activity_regularizer` and `autocast` are accepted on top of the key's own parameters. Callers only need to catch `ValueError`, even for type errors.
 - **`'relu'` builds `keras.layers.ReLU`**, not a class from this package. `'gelu'` and `'silu'` build the `GELU` and `SiLU` layers from `expanded_activations.py`.
 - **`'routing_probabilities'` and `'hierarchical_routing'` build the same class.** The first defaults to `mode='deterministic'` (cosine basis, no trainable weights), the second to `mode='trainable'` and requires `output_dim`.
-- **`ProbabilityOutput` is not a factory key.** Import it directly. Its `mask` argument reaches only the `softmax` strategy.
+- **`ProbabilityOutput` is not a factory key.** Import it directly. Its `mask` argument reaches the `softmax` and `ssmax` strategies; any other type raises `ValueError` when a mask is passed.
 - **`AdaptiveTemperatureSoftmax` is not monotonic in entropy** at its default polynomial, jumps at `entropy_threshold`, and needs at least 10 classes to reach `min_temp`. Passing `polynomial_coeffs=[]` raises; `None` gives the defaults.
 - **`ThreshMax` suppresses, it does not zero.** Use `Sparsemax` for exact zeros. `slope` is ignored for the initial weight value if you pass a non-default `slope_initializer`.
 - **`DifferentiableStep` and `ThreshMax` use a negative L2 coefficient on purpose** (`L2_custom(-1e-3)` and `L2_custom(-1e-4)`) so the slope drifts steeper. Slope is clipped to `[1, 10]` and `[1, 50]` respectively. Do not flip the sign.

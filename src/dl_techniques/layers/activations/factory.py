@@ -561,8 +561,14 @@ def validate_activation_config(activation_type: str, **kwargs: Any) -> None:
         if eps is not None and not 0.0 < require_finite('eps', eps) < 0.5:
             raise ValueError(f"eps must be in (0, 0.5), got {eps}")
         coeffs = kwargs.get('polynomial_coeffs')
-        if coeffs is not None and len(coeffs) == 0:
-            raise ValueError("polynomial_coeffs must not be empty")
+        if coeffs is not None:
+            if isinstance(coeffs, (str, bytes)) or not hasattr(coeffs, '__len__'):
+                raise ValueError(
+                    f"polynomial_coeffs must be a sequence of numbers, "
+                    f"got {type(coeffs).__name__}"
+                )
+            if len(coeffs) == 0:
+                raise ValueError("polynomial_coeffs must not be empty")
 
     elif activation_type == 'differentiable_step':
         axis = kwargs.get('axis', -1)
@@ -620,6 +626,25 @@ def validate_activation_config(activation_type: str, **kwargs: Any) -> None:
                 f"min_spacing ({min_spacing}) cannot exceed max_spacing ({max_spacing})"
             )
         require_finite('epsilon', kwargs.get('epsilon', 1e-7), positive=True)
+        clip_range = kwargs.get('input_clip_range')
+        if clip_range is not None:
+            if len(clip_range) != 2:
+                raise ValueError(
+                    f"input_clip_range must be (min, max), got {clip_range}"
+                )
+            clip_lo = require_finite('input_clip_range[0]', clip_range[0])
+            clip_hi = require_finite('input_clip_range[1]', clip_range[1])
+            if clip_lo >= clip_hi:
+                raise ValueError(
+                    f"input_clip_range must be (min, max) with min < max, "
+                    f"got {tuple(clip_range)}"
+                )
+        clip_inputs = kwargs.get('clip_inputs')
+        if clip_inputs is not None and not isinstance(clip_inputs, bool):
+            raise ValueError(
+                f"clip_inputs must be a bool or None, got "
+                f"{type(clip_inputs).__name__}"
+            )
 
     elif activation_type == 'relu':
         max_val = kwargs.get('max_value')
@@ -664,6 +689,12 @@ def validate_activation_config(activation_type: str, **kwargs: Any) -> None:
         min_value = require_finite('min_value', kwargs.get('min_value'))
         max_value = kwargs.get('max_value')
         require_finite('sharpness', kwargs.get('sharpness', 50.0), positive=True)
+        relative_sharpness = kwargs.get('relative_sharpness', True)
+        if not isinstance(relative_sharpness, bool):
+            raise ValueError(
+                f"relative_sharpness must be a bool, got "
+                f"{type(relative_sharpness).__name__}"
+            )
         if max_value is not None:
             max_value = require_finite('max_value', max_value)
             if max_value < min_value:
@@ -679,6 +710,12 @@ def validate_activation_config(activation_type: str, **kwargs: Any) -> None:
     elif activation_type == 'thresh_max':
         slope = require_finite('slope', kwargs.get('slope', 10.0), positive=True)
         require_finite('epsilon', kwargs.get('epsilon', 1e-12), positive=True)
+        trainable_slope = kwargs.get('trainable_slope', False)
+        if not isinstance(trainable_slope, bool):
+            raise ValueError(
+                f"trainable_slope must be a bool, got "
+                f"{type(trainable_slope).__name__}"
+            )
         if (
                 kwargs.get('trainable_slope', False)
                 and kwargs.get('slope_constraint') is None

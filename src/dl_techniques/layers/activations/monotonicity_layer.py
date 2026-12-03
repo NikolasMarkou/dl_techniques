@@ -184,6 +184,12 @@ class MonotonicityLayer(keras.layers.Layer):
         unclipped output ``[100.0, inf, inf]``; the clipped default gives
         ``[1.0000000e+02, 4.8516531e+08, 9.7033056e+08]``. Prefer
         ``"cumulative_exp"``, which cannot be talked out of clipping.
+
+        The exponential methods are not float16-safe: the clipped default
+        reaches ``exp(20)``, and a float16 output tops out at 65504, so
+        scores of about 11 or more (or a long accumulation) give ``inf``.
+        Use float32, or lower ``input_clip_range`` to stay under
+        ``log(65504)``, about 11.09.
     """
 
     def __init__(
@@ -290,6 +296,16 @@ class MonotonicityLayer(keras.layers.Layer):
             require_finite("input_clip_range[0]", input_clip_range[0]),
             require_finite("input_clip_range[1]", input_clip_range[1]),
         )
+        if self.input_clip_range[0] >= self.input_clip_range[1]:
+            raise ValueError(
+                f"input_clip_range must be (min, max) with min < max, "
+                f"got {input_clip_range}"
+            )
+        if clip_inputs is not None and not isinstance(clip_inputs, bool):
+            raise ValueError(
+                f"clip_inputs must be a bool or None, got "
+                f"{type(clip_inputs).__name__}"
+            )
 
         # The two exponential methods overflow easily, so clip by default.
         if clip_inputs is None:

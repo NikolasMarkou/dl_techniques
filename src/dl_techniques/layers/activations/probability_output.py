@@ -261,6 +261,18 @@ class ProbabilityOutput(keras.layers.Layer):
         # The strategy runs on this layer's dtype policy unless type_config
         # names one: on the default float32 policy it narrowed a float64 input
         # to float32 (D-218 of plan-2026-10-14T062616-81938e81).
+        # `name` is fixed per strategy, and `mode` is fixed for the hierarchical
+        # delegate; passing either would collide with the hardcoded keyword.
+        reserved = {"name"}
+        if self._probability_type in ("hierarchical", "hierarchical_routing"):
+            reserved.add("mode")
+        clashing = sorted(reserved & set(self._type_config))
+        if clashing:
+            raise ValueError(
+                f"type_config for '{self._probability_type}' may not set "
+                f"{clashing}: the strategy layer fixes them."
+            )
+
         config = {"dtype": self.dtype_policy, **self._type_config}
 
         if self._probability_type == "softmax":

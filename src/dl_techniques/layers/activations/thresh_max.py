@@ -48,6 +48,7 @@ References:
 """
 
 import keras
+import numpy as np
 from typing import Optional, Any, Tuple, Dict, Union
 
 # ---------------------------------------------------------------------
@@ -519,7 +520,15 @@ def thresh_max(
     epsilon = require_finite("epsilon", epsilon, positive=True)
     # `float()` first: an eager scalar tensor is allowed here, and
     # `require_finite` takes Python numbers.
-    slope = require_finite("slope", float(slope), positive=True)
+    if slope is None or isinstance(slope, (bool, np.bool_)):
+        raise ValueError(f"slope must be a positive finite number, got {slope!r}")
+    try:
+        slope = float(slope)
+    except (TypeError, ValueError) as error:
+        raise ValueError(
+            f"slope must be a positive finite number, got {slope!r}"
+        ) from error
+    slope = require_finite("slope", slope, positive=True)
     return _threshmax(x, axis, slope, epsilon)
 
 # ---------------------------------------------------------------------

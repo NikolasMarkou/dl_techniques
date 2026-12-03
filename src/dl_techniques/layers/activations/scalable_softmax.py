@@ -32,7 +32,6 @@ References:
       (https://arxiv.org/abs/2501.19399)
 """
 
-import math
 import keras
 from typing import Any, Dict, Optional, Tuple, Union
 
@@ -40,7 +39,8 @@ from typing import Any, Dict, Optional, Tuple, Union
 # local imports
 # ---------------------------------------------------------------------
 
-from .common import axis_is_in_range, normalize_axis
+import numpy as np
+from .common import axis_is_in_range, normalize_axis, require_finite
 from dl_techniques.utils.dtype_policy import mask_sentinel
 from dl_techniques.utils.keras_registration import register_dl_technique
 
@@ -110,6 +110,9 @@ def scalable_softmax(
         # N is read from the tensor, so it can vary between calls.
         n = keras.ops.cast(keras.ops.shape(x)[axis], reduction_dtype)
 
+    min_length = require_finite("min_length", min_length)
+    if min_length < 1.0:
+        raise ValueError(f"min_length must be a finite number >= 1, got {min_length}")
     log_n = keras.ops.log(keras.ops.maximum(n, min_length))
 
     multiplier = keras.ops.cast(scale, reduction_dtype) * log_n
@@ -294,6 +297,11 @@ class ScalableSoftmax(keras.layers.Layer):
 
         # `bool` is a subclass of `int`, so `isinstance(True, int)` is True and
         # an unguarded `axis=True` would behave as `axis=1`.
+        # NumPy integer scalars are integers too; normalise them to int first.
+        if isinstance(axis, np.integer):
+            axis = int(axis)
+        if isinstance(head_axis, np.integer):
+            head_axis = int(head_axis)
         if isinstance(axis, bool) or not isinstance(axis, int):
             raise ValueError(f"axis must be an integer, got {type(axis).__name__}")
         if head_axis is not None and (
@@ -310,12 +318,8 @@ class ScalableSoftmax(keras.layers.Layer):
             raise ValueError(
                 f"trainable_scale must be a bool, got {type(trainable_scale).__name__}"
             )
-        if (
-                isinstance(min_length, bool)
-                or not isinstance(min_length, (int, float))
-                or not math.isfinite(min_length)
-                or min_length < 1.0
-        ):
+        min_length = require_finite("min_length", min_length)
+        if min_length < 1.0:
             raise ValueError(f"min_length must be a finite number >= 1, got {min_length}")
 
         self.axis = axis

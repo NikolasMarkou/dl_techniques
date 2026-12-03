@@ -105,11 +105,11 @@ Always protect divisions and logarithms.
 
 ```python
 # ✅ CORRECT
-safe_norm = ops.sqrt(squared_norm + self.epsilon)
-log_prob = ops.log(prob + self.epsilon)
+safe_norm = keras.ops.sqrt(squared_norm + self.epsilon)
+log_prob = keras.ops.log(prob + self.epsilon)
 
 # ❌ INCORRECT
-norm = ops.sqrt(squared_norm) # NaN gradient at 0
+norm = keras.ops.sqrt(squared_norm) # NaN gradient at 0
 ```
 
 ### 3.3. Broadcasting
@@ -124,7 +124,7 @@ actual_axis = self.axis if self.axis >= 0 else ndim + self.axis
 # Reshaping scalars/vectors to broadcast
 target_shape = [1] * ndim
 target_shape[actual_axis] = -1
-param_broadcast = ops.reshape(param, target_shape)
+param_broadcast = keras.ops.reshape(param, target_shape)
 ```
 
 ---
@@ -145,7 +145,7 @@ class MyActivation(keras.layers.Layer):
 
     def call(self, inputs):
         # Pure math
-        return inputs * ops.tanh(ops.softplus(inputs))
+        return inputs * keras.ops.tanh(keras.ops.softplus(inputs))
 
     def compute_output_shape(self, input_shape):
         return input_shape
@@ -216,7 +216,7 @@ When adding a new layer, you must update `dl_techniques/layers/activations/facto
     uniform_prob = 1.0 / num_classes 
     
     # Good
-    uniform_prob = 1.0 / ops.cast(num_classes, x.dtype)
+    uniform_prob = 1.0 / keras.ops.cast(num_classes, x.dtype)
     ```
 3.  **Missing `get_config` Updates:** If you add `self.beta` in `__init__`, it **must** appear in `get_config`.
 4.  **Forgetting `@register_dl_technique`:** This causes model loading to fail with "Unknown layer".

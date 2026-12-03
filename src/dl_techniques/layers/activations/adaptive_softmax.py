@@ -442,6 +442,11 @@ class AdaptiveTemperatureSoftmax(keras.layers.Layer):
                 f"AdaptiveTemperatureSoftmax expects at least 2D input, "
                 f"got shape {input_shape}"
             )
+        if input_shape[-1] is None:
+            raise ValueError(
+                f"AdaptiveTemperatureSoftmax needs a static last dimension, "
+                f"got shape {input_shape}"
+            )
         return input_shape
 
     def get_config(
