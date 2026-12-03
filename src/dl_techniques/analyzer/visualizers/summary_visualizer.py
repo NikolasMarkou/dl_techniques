@@ -19,7 +19,7 @@ from matplotlib.figure import Figure
 # ---------------------------------------------------------------------
 
 from .base import BaseVisualizer
-from ..utils import find_model_metric, truncate_model_name
+from ..utils import find_model_metric, truncate_model_name, format_metric
 from dl_techniques.utils.logger import logger
 
 # ---------------------------------------------------------------------
@@ -99,24 +99,6 @@ EQUAL_ASPECT_MAX_SPAN_RATIO = 1e3
 # Do NOT reintroduce a numeric default to keep the column formattable: a real
 # `0.0` must stay printable as `0.000`, which is exactly why the ABSENCE needs a
 # non-numeric rendering. See decisions.md D-004.
-def _format_metric(value: Optional[float], precision: int = 3) -> str:
-    """Render a metric for the performance table, or ``'n/a'`` if unavailable.
-
-    Args:
-        value: The metric, or ``None`` when the analyzer could not compute it.
-        precision: Digits after the decimal point.
-
-    Returns:
-        The formatted number, or ``'n/a'`` for ``None`` and non-finite values.
-    """
-    if value is None:
-        return 'n/a'
-    numeric = float(value)
-    if not np.isfinite(numeric):
-        return 'n/a'
-    return f'{numeric:.{precision}f}'
-
-
 class SummaryVisualizer(BaseVisualizer):
     """
     Creates comprehensive summary dashboard visualization with centralized legend.
@@ -242,12 +224,12 @@ class SummaryVisualizer(BaseVisualizer):
         # The real name is carried alongside for styling. Do NOT "fix" this by
         # un-truncating the display cell: the truncation exists so the name does not
         # overflow the table.
-        display_to_model: Dict[str, str] = {}
+        row_models: List[str] = []
         for model_name in self._sort_models_consistently(list(self.results.model_metrics.keys())):
             # truncate model name to never overflow from the table
             display_name = truncate_model_name(model_name)
             row_data: List[str] = [display_name]
-            display_to_model[display_name] = model_name
+            row_models.append(model_name)
             model_metrics: Dict[str, Any] = self.results.model_metrics.get(
                 model_name, {}
             )
@@ -268,7 +250,7 @@ class SummaryVisualizer(BaseVisualizer):
 
         # Create and style the performance table. F-077: the display->real name map is
         # what lets a truncated row keep its model's colour.
-        self._create_styled_table(ax, table_data, headers, display_to_model)
+        self._create_styled_table(ax, table_data, headers, row_models)
 
     def _add_training_metrics_to_row(
             self,
@@ -290,18 +272,18 @@ class SummaryVisualizer(BaseVisualizer):
             'categorical_accuracy', 'sparse_categorical_accuracy'
         ]
         final_acc = find_model_metric(model_metrics, accuracy_keys)
-        row_data.append(_format_metric(final_acc))
+        row_data.append(format_metric(final_acc))
 
         # Best accuracy from training history
         peak_performance = self.results.training_metrics.peak_performance.get(
             model_name, {}
         )
         best_acc = peak_performance.get('val_accuracy', final_acc)
-        row_data.append(_format_metric(best_acc))
+        row_data.append(format_metric(best_acc))
 
         # Loss value
         loss = find_model_metric(model_metrics, ['loss'])
-        row_data.append(_format_metric(loss))
+        row_data.append(format_metric(loss))
 
         # Calibration metrics
         calibration_metrics = self.results.calibration_metrics.get(
@@ -312,18 +294,19 @@ class SummaryVisualizer(BaseVisualizer):
         # a default of 0.0 read as a perfectly calibrated model, and a per-pixel run whose
         # calibration raised showed ECE 0.000 / Brier 0.000. Do NOT restore `.get(.., 0.0)`.
         row_data.extend([
-            _format_metric(calibration_metrics.get('ece')),
-            _format_metric(calibration_metrics.get('brier_score')),
+            format_metric(calibration_metrics.get('ece')),
+            format_metric(calibration_metrics.get('brier_score')),
         ])
 
         # Training efficiency metrics
-        conv_speed = self.results.training_metrics.epochs_to_convergence.get(
-            model_name, 0
-        )
-        overfit = self.results.training_metrics.overfitting_index.get(
-            model_name, 0.0
-        )
-        row_data.extend([f'{conv_speed}', f'{overfit:+.3f}'])
+        # 'n/a' when the metric was not computed (no validation accuracy, no train loss),
+        # never a default 0 / +0.000.
+        conv_speed = self.results.training_metrics.epochs_to_convergence.get(model_name)
+        overfit = self.results.training_metrics.overfitting_index.get(model_name)
+        row_data.extend([
+            'n/a' if conv_speed is None else f'{conv_speed}',
+            format_metric(overfit, signed=True),
+        ])
 
     def _add_standard_metrics_to_row(
             self,
@@ -345,11 +328,11 @@ class SummaryVisualizer(BaseVisualizer):
             'categorical_accuracy', 'sparse_categorical_accuracy'
         ]
         acc = find_model_metric(model_metrics, accuracy_keys)
-        row_data.append(_format_metric(acc))
+        row_data.append(format_metric(acc))
 
         # Loss metric
         loss = find_model_metric(model_metrics, ['loss'])
-        row_data.append(_format_metric(loss))
+        row_data.append(format_metric(loss))
 
         # Calibration metrics
         calibration_metrics = self.results.calibration_metrics.get(
@@ -357,23 +340,22 @@ class SummaryVisualizer(BaseVisualizer):
         )
         # 'n/a' for a missing entry, as above (plan-2026-10-31T180033-2faf890a/D-020).
         row_data.extend([
-            _format_metric(calibration_metrics.get('ece')),
-            _format_metric(calibration_metrics.get('brier_score')),
+            format_metric(calibration_metrics.get('ece')),
+            format_metric(calibration_metrics.get('brier_score')),
         ])
 
         # Confidence entropy from confidence metrics
         confidence_metrics = self.results.confidence_metrics.get(
             model_name, {}
         )
-        entropy = confidence_metrics.get('mean_entropy', 0.0)
-        row_data.append(f'{entropy:.3f}')
+        row_data.append(format_metric(confidence_metrics.get('mean_entropy')))
 
     def _create_styled_table(
             self,
             ax: Axes,
             table_data: List[List[str]],
             headers: List[str],
-            display_to_model: Optional[Dict[str, str]] = None,
+            row_models: Optional[List[str]] = None,
     ) -> None:
         """
         Create and style the performance metrics table.
@@ -382,10 +364,10 @@ class SummaryVisualizer(BaseVisualizer):
             ax: Matplotlib axes object for the table.
             table_data: 2D list containing table cell data.
             headers: List of column header strings.
-            display_to_model: Maps a DISPLAY name (possibly truncated) back to the full
-                model name, for colour lookup. Without it a truncated name misses
-                ``self.model_colors`` and every long-named model renders in the same
-                fallback grey, i.e. indistinguishable — see F-077.
+            row_models: The FULL model name of each data row, in row order, for the
+                colour lookup. Without it a truncated name misses ``self.model_colors``
+                and every long-named model renders in the same fallback grey (F-077);
+                keyed by row, so colliding truncated names stay distinct.
         """
 
         if not table_data:
@@ -423,10 +405,11 @@ class SummaryVisualizer(BaseVisualizer):
 
         # Style data rows with model-specific colors using consistent ordering
         for i, row_data in enumerate(table_data, 1):
-            display_name = row_data[0]
-            # F-077: resolve the FULL model name for the colour lookup. `row_data[0]` is
-            # the truncated display string, which misses `self.model_colors`.
-            model_name = (display_to_model or {}).get(display_name, display_name)
+            # F-077: the colour lookup needs the FULL model name; `row_data[0]` is the
+            # truncated display string. The name is taken by ROW INDEX, not through a
+            # display-name -> model map: two models whose truncated names collide
+            # overwrote each other in that map and the first row took the second's colour.
+            model_name = row_models[i - 1] if row_models else row_data[0]
             model_color = self._get_model_color(model_name)
             light_color = self._lighten_color(model_color, COLOR_LIGHTEN_FACTOR)
 
@@ -466,14 +449,32 @@ class SummaryVisualizer(BaseVisualizer):
             return
 
         # Extract calibration metrics for all models using consistent ordering
-        models = self._sort_models_consistently(list(self.results.calibration_metrics.keys()))
+        # DECISION plan-2026-12-03-analyzer-audit/multilabel-visuals
+        # A model without a top-1 ECE (`ece` is None for a multi-label head) has no
+        # position on this landscape. It is left off and named in a note, never plotted
+        # at a substituted 0.0: `metrics.get('ece', 0.0)` returns the stored None.
+        models = []
         ece_values: List[float] = []
         brier_values: List[float] = []
+        off_landscape: List[str] = []
 
-        for model_name in models:
+        for model_name in self._sort_models_consistently(list(self.results.calibration_metrics.keys())):
             metrics = self.results.calibration_metrics[model_name]
-            ece_values.append(metrics.get('ece', 0.0))
-            brier_values.append(metrics.get('brier_score', 0.0))
+            ece, brier = metrics.get('ece'), metrics.get('brier_score')
+            if ece is None or brier is None:
+                off_landscape.append(model_name)
+                continue
+            models.append(model_name)
+            ece_values.append(ece)
+            brier_values.append(brier)
+
+        if not models:
+            self._plot_no_data_message(
+                ax,
+                'n/a (multi-label head: no top-1 ECE)',
+                'Calibration Performance'
+            )
+            return
 
         # Create scatter plot for ECE vs Brier Score comparison
         for i, model in enumerate(models):
@@ -488,6 +489,11 @@ class SummaryVisualizer(BaseVisualizer):
         if ece_values and brier_values:
             self._add_calibration_reference_lines(ax)
             self._add_calibration_quadrant_labels(ax)
+
+        if off_landscape:
+            ax.text(0.99, 0.01, 'n/a (no top-1 ECE): ' + ', '.join(off_landscape),
+                    transform=ax.transAxes, ha='right', va='bottom', fontsize=7,
+                    style='italic')
 
         # Configure plot aesthetics and labels
         ax.set_xlabel('Expected Calibration Error (ECE) - Lower is Better')
@@ -652,17 +658,18 @@ class SummaryVisualizer(BaseVisualizer):
         # Prepare confidence data for visualization using consistent ordering
         confidence_data: List[Dict[str, Any]] = []
 
+        undefined: List[str] = []
         for model_name in self._sort_models_consistently(list(self.results.confidence_metrics.keys())):
-            metrics = self.results.confidence_metrics[model_name]
-            # Validate presence of required confidence metrics
-            if 'max_probability' not in metrics:
+            confidences = self._top1_confidence(model_name)
+            if confidences is None:
                 logger.warning(
-                    f"Missing 'max_probability' key for model {model_name}"
+                    f"No top-1 confidence for model {model_name}"
                 )
+                undefined.append(model_name)
                 continue
 
             # Extract confidence values for this model
-            for conf in metrics['max_probability']:
+            for conf in confidences:
                 confidence_data.append({
                     'Model': model_name,
                     'Confidence': conf
@@ -671,9 +678,11 @@ class SummaryVisualizer(BaseVisualizer):
         if confidence_data:
             self._create_confidence_violin_plot(ax, confidence_data)
         else:
+            multilabel_only = bool(undefined) and set(undefined) <= set(self._multilabel_models())
             self._plot_no_data_message(
                 ax,
-                'No confidence data available',
+                'n/a (multi-label head: no single winning class)' if multilabel_only
+                else 'No confidence data available',
                 'Confidence Distribution Profiles'
             )
 

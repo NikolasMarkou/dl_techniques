@@ -144,24 +144,41 @@ class TrainingDynamicsAnalyzer(BaseAnalyzer):
             history: Keras-shaped history mapping metric name to per-epoch values.
             metrics: Container mutated in place with the computed metrics.
         """
-        # Extract metrics using flexible pattern matching
-        train_loss = find_metric_in_history(history, LOSS_PATTERNS)
-        val_loss = find_metric_in_history(history, VAL_LOSS_PATTERNS)
-        train_acc = find_metric_in_history(history, ACC_PATTERNS)
-        val_acc = find_metric_in_history(history, VAL_ACC_PATTERNS)
+        # DECISION plan-2026-12-03-analyzer-audit/training-history
+        # Every series is converted ONCE, here, to a float ndarray (or None). The
+        # history type is `List[float]` but `validate_training_history` admits
+        # `np.ndarray`, and a bare `if val_loss and ...` on an array raises "truth value
+        # of an array is ambiguous", which aborted the whole analysis. The TRAINING
+        # lookups also pass `exclude_prefixes=['val_']` (as `TrainingDynamicsVisualizer`
+        # does): without it a history holding only `val_*` keys resolved `train_loss` to
+        # the VALIDATION curve, so `overfitting_index` and `final_gap` compared the
+        # validation loss against itself and published a plausible 0.0.
+        train_loss = self._series(history, LOSS_PATTERNS, exclude_prefixes=['val_'])
+        val_loss = self._series(history, VAL_LOSS_PATTERNS)
+        train_acc = self._series(history, ACC_PATTERNS, exclude_prefixes=['val_'])
+        val_acc = self._series(history, VAL_ACC_PATTERNS)
 
         # Epochs to convergence (95% of this model's OWN peak validation accuracy;
-        # see the note in the docstring on why that makes it weakly discriminative)
-        if val_acc is not None and len(val_acc) > 0:
-            max_val_acc = max(val_acc)
-            threshold = CONVERGENCE_THRESHOLD * max_val_acc
-            epochs_to_conv = next((i for i, acc in enumerate(val_acc) if acc >= threshold), len(val_acc))
-            metrics.epochs_to_convergence[model_name] = epochs_to_conv
+        # see the note in the docstring on why that makes it weakly discriminative).
+        # A peak of 0 (or below) has no 95%-of-peak epoch: every epoch "reaches" a
+        # threshold of 0, which published epoch 0 for a model that never learned.
+        if val_acc is not None:
+            max_val_acc = float(np.max(val_acc))
+            if max_val_acc > 0.0:
+                threshold = CONVERGENCE_THRESHOLD * max_val_acc
+                epochs_to_conv = next(
+                    (i for i, acc in enumerate(val_acc) if acc >= threshold),
+                    len(val_acc))
+                metrics.epochs_to_convergence[model_name] = int(epochs_to_conv)
+            else:
+                logger.debug(
+                    f"{model_name}: peak validation accuracy is {max_val_acc}, so no "
+                    "epochs_to_convergence is reported")
 
         # Training stability score (lower is more stable)
-        if val_loss and len(val_loss) > TRAINING_STABILITY_WINDOW:
+        if val_loss is not None and len(val_loss) > TRAINING_STABILITY_WINDOW:
             recent_losses = val_loss[-TRAINING_STABILITY_WINDOW:]
-            stability_score = np.std(recent_losses)
+            stability_score = float(np.std(recent_losses))
             metrics.training_stability_score[model_name] = stability_score
 
             # DECISION plan-2026-09-01T225724-e79ad4bd/D-030
@@ -179,7 +196,7 @@ class TrainingDynamicsAnalyzer(BaseAnalyzer):
                     "stability_cv is reported")
 
         # Overfitting index with robust length handling
-        if train_loss and val_loss:
+        if train_loss is not None and val_loss is not None:
             # Use the minimum length to ensure we're comparing the same epochs
             min_length = min(len(train_loss), len(val_loss))
 
@@ -196,10 +213,11 @@ class TrainingDynamicsAnalyzer(BaseAnalyzer):
                 final_third_start = int(min_length * (1 - OVERFITTING_ANALYSIS_FRACTION))
                 final_third_start = max(final_third_start, 1)  # Ensure at least 1 epoch in final third
 
-                train_final = np.mean(train_loss_aligned[final_third_start:])
-                val_final = np.mean(val_loss_aligned[final_third_start:])
+                train_final = float(np.mean(train_loss_aligned[final_third_start:]))
+                val_final = float(np.mean(val_loss_aligned[final_third_start:]))
                 overfitting_index = val_final - train_final
 
+                overfitting_index = float(overfitting_index)
                 metrics.overfitting_index[model_name] = overfitting_index
 
                 # DECISION plan-2026-09-01T225724-e79ad4bd/D-030
@@ -218,40 +236,54 @@ class TrainingDynamicsAnalyzer(BaseAnalyzer):
                         "relative_overfitting_index is reported")
 
                 # Final gap using aligned losses
-                metrics.final_gap[model_name] = val_loss_aligned[-1] - train_loss_aligned[-1]
+                metrics.final_gap[model_name] = float(
+                    val_loss_aligned[-1] - train_loss_aligned[-1])
 
                 # Log if we had to truncate
                 if len(train_loss) != len(val_loss):
                     logger.info(f"Aligned train/val losses for {model_name}: "
                               f"train={len(train_loss)} val={len(val_loss)} → {min_length} epochs")
 
-        # Peak performance
-        if val_acc is not None and len(val_acc) > 0:
-            # Explicitly align val_acc and val_loss to prevent IndexErrors
-            val_loss_safe = val_loss if val_loss is not None else []
-            min_len = min(len(val_acc), len(val_loss_safe))
-            val_acc_aligned = val_acc[:min_len]
-            val_loss_aligned = val_loss_safe[:min_len]
-
-            if val_acc_aligned:
-                best_epoch = np.argmax(val_acc_aligned)
-                peak_performance = {
-                    'epoch': best_epoch,
-                    'val_accuracy': val_acc_aligned[best_epoch]
-                }
-
-                # Add validation loss at best epoch if available
-                if val_loss_aligned:
-                    peak_performance['val_loss'] = val_loss_aligned[best_epoch]
-                else:
-                    peak_performance['val_loss'] = None
-
-                metrics.peak_performance[model_name] = peak_performance
+        # Peak performance. DECISION plan-2026-12-03-analyzer-audit/training-history:
+        # the best epoch is a property of the validation ACCURACY alone. It used to be
+        # computed over `min(len(val_acc), len(val_loss))`, so a history without
+        # `val_loss` had zero aligned epochs and published no peak at all (and the
+        # `val_loss = None` branch below was unreachable). The loss at the best epoch is
+        # reported when the loss series reaches that epoch, and None otherwise.
+        if val_acc is not None:
+            best_epoch = int(np.argmax(val_acc))
+            peak_val_loss = (float(val_loss[best_epoch])
+                             if val_loss is not None and best_epoch < len(val_loss)
+                             else None)
+            metrics.peak_performance[model_name] = {
+                'epoch': best_epoch,
+                'val_accuracy': float(val_acc[best_epoch]),
+                'val_loss': peak_val_loss,
+            }
 
         # Log warning if no metrics found
-        if not any([train_loss, val_loss, train_acc, val_acc]):
+        if all(series is None for series in (train_loss, val_loss, train_acc, val_acc)):
             logger.warning(
                 f"No recognized training metrics found for {model_name}. Available keys: {list(history.keys())}")
+
+    @staticmethod
+    def _series(history: Dict[str, Any], patterns: List[str],
+                exclude_prefixes: Optional[List[str]] = None) -> Optional[np.ndarray]:
+        """Find a metric in ``history`` and return it as a 1-D float array.
+
+        Args:
+            history: Keras-shaped history; each value is a list or an ndarray.
+            patterns: Metric names to look for, in order of preference.
+            exclude_prefixes: Key prefixes that must not match.
+
+        Returns:
+            The series, or None when no key matches or the series is empty.
+        """
+        found = find_metric_in_history(history, patterns, exclude_prefixes)
+        if found is None:
+            return None
+        series = np.asarray(found, dtype=float).ravel()
+        return series if series.size else None
 
     def _smooth_training_curves(self, model_name: str, history: Dict[str, List[float]],
                                 metrics: TrainingMetrics) -> None:
@@ -259,11 +291,13 @@ class TrainingDynamicsAnalyzer(BaseAnalyzer):
         smoothed = {}
 
         for metric_name, values in history.items():
-            if isinstance(values, list) and len(values) > self.config.smoothing_window:
-                smoothed_values = smooth_curve(np.array(values), self.config.smoothing_window)
-                smoothed[metric_name] = smoothed_values
+            series = np.asarray(values)
+            if series.ndim == 1 and len(series) > self.config.smoothing_window:
+                smoothed[metric_name] = smooth_curve(series, self.config.smoothing_window)
             else:
-                smoothed[metric_name] = values
+                # A copy, never the caller's own object (smooth_curve's no-aliasing
+                # guarantee holds on this path too).
+                smoothed[metric_name] = np.array(series, copy=True)
 
         metrics.smoothed_curves[model_name] = smoothed
 

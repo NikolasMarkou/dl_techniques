@@ -37,7 +37,7 @@ from dl_techniques.analyzer import ModelAnalyzer, AnalysisConfig, DataInput
 
 - Analyzers and visualizers follow a base class pattern in their respective subpackages
 - All analysis is config-driven via `AnalysisConfig` flags
-- Version tracked in `__init__.py` (`__version__ = '1.2.0'`)
+- Version tracked in `__init__.py` (`__version__ = '1.3.0'`)
 
 ## Testing
 

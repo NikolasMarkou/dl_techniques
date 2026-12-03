@@ -18,6 +18,7 @@ from typing import List, Optional, Dict, Tuple, Any, Iterator
 
 from dl_techniques.utils.logger import logger
 from dl_techniques.analyzer.data_types import DataInput
+from dl_techniques.analyzer.constants import LOSS_PATTERNS, VAL_LOSS_PATTERNS
 
 # ---------------------------------------------------------------------
 
@@ -272,23 +273,30 @@ class DataSampler:
         total_samples = len(x)
 
         if total_samples <= n_samples:
-            return DataInput(x_data=np.array(x), y_data=np.array(y))
+            return DataInput(x_data=np.array(x),
+                             y_data=None if y is None else np.array(y))
 
         indices = rng.choice(total_samples, n_samples, replace=False)
 
-        # Handle x sampling
-        if isinstance(x, np.ndarray):
-            x_sampled = x[indices]
-        else:
-            x_sampled = np.array([x[i] for i in indices])
+        return DataInput(x_data=DataSampler._take(x, indices),
+                         y_data=DataSampler._take(y, indices))
 
-        # Handle y sampling
-        if isinstance(y, np.ndarray):
-            y_sampled = y[indices]
-        else:
-            y_sampled = np.array([y[i] for i in indices])
+    @staticmethod
+    def _take(values: Any, indices: np.ndarray) -> Optional[np.ndarray]:
+        """Select ``indices`` from an indexable, keeping ``None`` as ``None``.
 
-        return DataInput(x_data=x_sampled, y_data=y_sampled)
+        Args:
+            values: A numpy array, a list-like, or ``None`` (no labels were supplied).
+            indices: The rows to keep.
+
+        Returns:
+            The selected rows as an ndarray, or ``None`` when ``values`` is ``None``.
+        """
+        if values is None:
+            return None
+        if isinstance(values, np.ndarray):
+            return values[indices]
+        return np.array([values[i] for i in indices])
 
     @staticmethod
     def _sample_dict_inputs(
@@ -307,6 +315,10 @@ class DataSampler:
         Returns:
             DataInput with sampled subsets.
         """
+        if not x:
+            raise ValueError(
+                "x_data is an empty dictionary: there is no input to sample from")
+
         # Get length from the first key
         first_key = next(iter(x))
         total_samples = len(x[first_key])
@@ -314,23 +326,28 @@ class DataSampler:
         if total_samples <= n_samples:
             # Convert all values to numpy arrays if they aren't already
             x_out = {k: np.array(v) for k, v in x.items()}
-            return DataInput(x_data=x_out, y_data=np.array(y))
+            return DataInput(x_data=x_out,
+                             y_data=None if y is None else np.array(y))
 
         indices = rng.choice(total_samples, n_samples, replace=False)
 
-        x_sampled = {}
-        for key, val in x.items():
-            if isinstance(val, np.ndarray):
-                x_sampled[key] = val[indices]
-            else:
-                x_sampled[key] = np.array([val[i] for i in indices])
+        x_sampled = {key: DataSampler._take(val, indices) for key, val in x.items()}
+        return DataInput(x_data=x_sampled, y_data=DataSampler._take(y, indices))
 
-        if isinstance(y, np.ndarray):
-            y_sampled = y[indices]
-        else:
-            y_sampled = np.array([y[i] for i in indices])
+    @staticmethod
+    def _stack(items: List[Any]) -> Any:
+        """Stack a list of per-sample inputs; a dict of inputs is stacked key by key.
 
-        return DataInput(x_data=x_sampled, y_data=y_sampled)
+        Args:
+            items: One entry per sample: an array-like, or a dict of array-likes.
+
+        Returns:
+            An ndarray, or a dict of ndarrays (``np.array`` of dicts is an object array
+            that no model can consume).
+        """
+        if items and isinstance(items[0], dict):
+            return {key: np.array([item[key] for item in items]) for key in items[0]}
+        return np.array(items)
 
     @staticmethod
     def _sample_tf_dataset(dataset: Any, n_samples: int) -> DataInput:
@@ -349,9 +366,19 @@ class DataSampler:
         """
         logger.info(f"Sampling {n_samples} from TensorFlow Dataset...")
 
-        # Unbatch to handle individual samples, then take n_samples
-        # This is general but might be slow for huge datasets if not shuffled
-        ds_iter = dataset.unbatch().take(n_samples).as_numpy_iterator()
+        # DECISION plan-2026-12-03-analyzer-audit/data-sampler
+        # The dataset is read in ITERATION ORDER (the first `n_samples` rows), not drawn
+        # at random: a uniform draw from a stream needs the whole stream, which for a
+        # dataset that does not fit in memory is the cost this branch exists to avoid. The
+        # contract is therefore "batched, and already in the order you want sampled";
+        # shuffle upstream for a random subset. `unbatch` needs a batch axis, so a
+        # dataset whose every component is already scalar (rank 0) is taken as it is
+        # instead of failing in `unbatch`.
+        import tensorflow as tf
+        already_unbatched = all(
+            len(spec.shape) == 0 for spec in tf.nest.flatten(dataset.element_spec))
+        source = dataset if already_unbatched else dataset.unbatch()
+        ds_iter = source.take(n_samples).as_numpy_iterator()
 
         x_list = []
         y_list = []
@@ -365,7 +392,7 @@ class DataSampler:
                 x_list.append(item)
                 # We can't recover y if it's not in the dataset
 
-        x_out = np.array(x_list)
+        x_out = DataSampler._stack(x_list)
         if not y_list:
             raise ValueError(
                 "TF Dataset yields only features (no labels). "
@@ -392,9 +419,13 @@ class DataSampler:
         x_list = list(itertools.islice(x_iter, n_samples))
         x_out = np.array(x_list)
 
-        if y_iter:
+        # `if y_iter:` raised "truth value of an array is ambiguous" for an ndarray of
+        # labels passed beside an iterator of inputs.
+        if isinstance(y_iter, Iterator):
             y_list = list(itertools.islice(y_iter, n_samples))
             y_out = np.array(y_list)
+        elif y_iter is not None and hasattr(y_iter, '__len__') and len(y_iter) >= len(x_list):
+            y_out = np.asarray(y_iter)[:len(x_list)]
         else:
             # Fallback if y provided as array but x as iterator?
             # Complex edge case, assume y matches length or isn't provided via iterator
@@ -723,13 +754,18 @@ def validate_training_history(history: Dict[str, List[float]]) -> Dict[str, List
         return report
 
     for key, values in history.items():
-        if not values:
-            report['warnings'].append(f"Metric '{key}' has no values")
-        elif not isinstance(values, (list, np.ndarray)):
+        # `len(...)`, never `not values`: the truth value of a multi-element ndarray is
+        # ambiguous and raises, although ndarray is an accepted history type.
+        if not isinstance(values, (list, np.ndarray)):
             report['errors'].append(f"Metric '{key}' is not a list or array")
+        elif len(values) == 0:
+            report['warnings'].append(f"Metric '{key}' has no values")
 
-    has_train_loss = find_metric_in_history(history, ['loss'], exclude_prefixes=['val_']) is not None
-    has_val_loss = find_metric_in_history(history, ['val_loss']) is not None
+    # The same pattern sets the analyzer uses, so the report never says "no training
+    # loss" about a history `TrainingDynamicsAnalyzer` can read (`training_loss`, ...).
+    has_train_loss = find_metric_in_history(
+        history, LOSS_PATTERNS, exclude_prefixes=['val_']) is not None
+    has_val_loss = find_metric_in_history(history, VAL_LOSS_PATTERNS) is not None
 
     if not has_train_loss:
         report['warnings'].append("No training loss found")
@@ -737,6 +773,28 @@ def validate_training_history(history: Dict[str, List[float]]) -> Dict[str, List
         report['warnings'].append("No validation loss found")
 
     return report
+
+
+def format_metric(value: Optional[float], precision: int = 3, signed: bool = False) -> str:
+    """Render a metric for a table cell, or ``'n/a'`` if it is unavailable.
+
+    A missing metric must read as missing, never as ``0``: a default of 0 reads as a
+    perfectly calibrated, perfectly regularised model.
+
+    Args:
+        value: The metric, or ``None`` when the analyzer could not compute it.
+        precision: Digits after the decimal point.
+        signed: Whether to force a ``+`` on non-negative values.
+
+    Returns:
+        The formatted number, or ``'n/a'`` for ``None`` and non-finite values.
+    """
+    if value is None:
+        return 'n/a'
+    numeric = float(value)
+    if not np.isfinite(numeric):
+        return 'n/a'
+    return f'{numeric:+.{precision}f}' if signed else f'{numeric:.{precision}f}'
 
 
 def truncate_model_name(name: str, max_len: int = 12, filler: str = "...") -> str:
@@ -816,6 +874,55 @@ def _user_property_names(klass: type) -> List[str]:
                 seen.add(attr_name)
                 names.append(attr_name)
     return names
+
+
+# Keras 3's `Bidirectional` derives from `Layer`, not from `Wrapper`, but wraps exactly the
+# same way (its forward and backward sublayers hold every one of its weights).
+_WRAPPER_TYPES = (keras.layers.Wrapper, keras.layers.Bidirectional)
+
+
+def _drop_shared_weight_containers(layers: List[keras.layers.Layer]) -> List[keras.layers.Layer]:
+    """Remove layers whose weights are already reachable through another listed layer.
+
+    DECISION plan-2026-12-03-analyzer-audit/wrapper-dedup. The walk lists a layer AND the
+    sublayers it owns, and a Keras ``Layer.weights`` includes its sublayers' weights, so a
+    consumer that reads ``layer.get_weights()`` per listed layer counted the same tensors
+    twice. MEASURED on the weight analyzer: ``TimeDistributed(Dense)`` gave
+    ``time_distributed_w0`` and ``dense_w0``; a plain ``LSTM`` gave ``lstm_w0/1`` and
+    ``lstm_cell_w0/1``; ``Bidirectional(LSTM)`` gave ten rows for four tensors. Two kinds
+    of layer are dropped, and nothing else:
+
+    * a ``keras.layers.Wrapper`` or ``Bidirectional`` (``TimeDistributed``,
+      ``SpectralNormalization``, ...): its own state is bookkeeping, its kernel is the wrapped
+      layer's;
+    * a layer whose weights are all inside a listed ``keras.layers.RNN`` (the cell of an
+      ``LSTM``/``GRU``/``SimpleRNN``, or a ``StackedRNNCells`` member): the RNN layer is
+      the one a user names, and ``infer_layer_type`` knows ``LSTM``/``GRU``.
+
+    A custom layer wrapping one ``Dense`` is NOT dropped: it is not a Wrapper, and a
+    user-defined block with its own weights beside the sublayer must stay visible. The
+    relative order of the survivors is unchanged, which ``create_smoothed_model`` relies on.
+
+    Args:
+        layers: The leaf layers in walk order.
+
+    Returns:
+        The same list without the dropped layers.
+    """
+    rnn_weight_ids = [
+        {id(w) for w in layer.weights}
+        for layer in layers if isinstance(layer, keras.layers.RNN)
+    ]
+    kept = []
+    for layer in layers:
+        if isinstance(layer, _WRAPPER_TYPES):
+            continue
+        own = {id(w) for w in layer.weights}
+        if own and not isinstance(layer, keras.layers.RNN) and any(
+                own <= owner for owner in rnn_weight_ids):
+            continue
+        kept.append(layer)
+    return kept
 
 
 def recursively_get_layers(layer_or_model: Any) -> List[keras.layers.Layer]:
@@ -905,5 +1012,6 @@ def recursively_get_layers(layer_or_model: Any) -> List[keras.layers.Layer]:
         layer for layer in all_layers
         if not (hasattr(layer, 'layers') and layer.layers)
     ]
+    primitive_layers = _drop_shared_weight_containers(primitive_layers)
 
     return primitive_layers if primitive_layers else all_layers

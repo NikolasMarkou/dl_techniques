@@ -8,6 +8,7 @@ of model weights.
 """
 
 import numpy as np
+import pandas as pd
 from typing import List, Tuple
 import matplotlib.pyplot as plt
 from matplotlib.ticker import LogFormatterSciNotation
@@ -20,8 +21,9 @@ from .base import BaseVisualizer
 from ..constants import (
     SPECTRAL_DEFAULT_BINS, SPECTRAL_DEFAULT_FIG_SIZE, SPECTRAL_DEFAULT_DPI,
     MetricNames, SPECTRAL_OVER_TRAINED_THRESH, SPECTRAL_UNDER_TRAINED_THRESH,
-    SPECTRAL_EPSILON
+    SPECTRAL_EPSILON, SPECTRAL_EVALS_THRESH
 )
+from ..utils import safe_tight_layout
 from dl_techniques.utils.logger import logger
 
 # ---------------------------------------------------------------------
@@ -110,7 +112,7 @@ class SpectralVisualizer(BaseVisualizer):
         if models_with_data:
             self._create_figure_legend(fig, title="Models", specific_models=models_with_data)
 
-        plt.tight_layout(rect=[0, 0, 0.9, 0.96])
+        safe_tight_layout(fig, rect=[0, 0, 0.9, 0.96])
         if self.config.save_plots:
             self._save_figure(fig, 'spectral_summary')
         plt.close(fig)
@@ -201,7 +203,7 @@ class SpectralVisualizer(BaseVisualizer):
         ax.grid(True, linestyle='--', alpha=0.4)
         ax.legend(loc='best', fontsize='small')
 
-        plt.tight_layout()
+        safe_tight_layout(fig)
         if self.config.save_plots:
             self._save_figure(fig, 'spectral_funnel_diagram')
         plt.close(fig)
@@ -248,12 +250,12 @@ class SpectralVisualizer(BaseVisualizer):
 
         # Overfit / Glassy Phase (Pink)
         ax.axvspan(plot_min, SPECTRAL_OVER_TRAINED_THRESH, color='#ffebee', alpha=0.5, zorder=0)
-        ax.text(SPECTRAL_OVER_TRAINED_THRESH - 0.2, ylim[1]*0.8, 'overfit',
+        ax.text(SPECTRAL_OVER_TRAINED_THRESH - 0.2, ylim[1]*0.8, 'over-trained',
                 color='#c62828', fontweight='bold', ha='right')
 
         # Underfit / Random Phase (Yellow)
         ax.axvspan(SPECTRAL_UNDER_TRAINED_THRESH, plot_max, color='#fffde7', alpha=0.5, zorder=0)
-        ax.text(SPECTRAL_UNDER_TRAINED_THRESH + 0.2, ylim[1]*0.8, 'underfit',
+        ax.text(SPECTRAL_UNDER_TRAINED_THRESH + 0.2, ylim[1]*0.8, 'under-trained',
                 color='#f57f17', fontweight='bold', ha='left')
 
         # Vertical Boundary Lines
@@ -299,20 +301,23 @@ class SpectralVisualizer(BaseVisualizer):
 
         model_order = self._get_models_with_data()
 
-        # Sort layers globally by ID
-        all_layers_df = df[['layer_id', 'name']].drop_duplicates().sort_values('layer_id')
-
-        # Generate X-ticks (Truncated)
-        original_names = all_layers_df['name'].tolist()
+        # DECISION plan-2026-12-03-analyzer-audit/layer-axis
+        # ONE tick per `layer_id`. Models of different architectures name the layer at
+        # the same depth differently, so `drop_duplicates()` on `(layer_id, name)` left
+        # several rows per id: the id -> x dict kept only the LAST row's index, every
+        # later point shifted right of its tick, and the tick list was longer than the
+        # axis. The label lists every distinct name at that depth.
+        names_by_id = (df[['layer_id', 'name']].drop_duplicates()
+                       .groupby('layer_id', sort=True)['name']
+                       .agg(lambda names: '/'.join(dict.fromkeys(names))))
         unique_labels = []
         name_counts = {}
-        for name in original_names:
-            name_counts[name] = name_counts.get(name, 0) + 1
-            label = f"{name}_{name_counts[name]}" if name_counts[name] > 1 else name
-            unique_labels.append(label)
+        for label in names_by_id.tolist():
+            name_counts[label] = name_counts.get(label, 0) + 1
+            unique_labels.append(f"{label}_{name_counts[label]}" if name_counts[label] > 1 else label)
 
         # Map ID to x-position
-        layer_id_to_x = {row['layer_id']: i for i, row in all_layers_df.reset_index().iterrows()}
+        layer_id_to_x = {layer_id: i for i, layer_id in enumerate(names_by_id.index)}
 
         # Ticks configuration
         ax.set_xticks(range(len(unique_labels)))
@@ -500,7 +505,12 @@ class SpectralVisualizer(BaseVisualizer):
 
             # --- Panel (d): KS Distance vs xmin (Optimization Landscape) ---
             ax_ks = axes[1, 1]
-            xmins, ks_dists = self._scan_ks_distances(evals_clean)
+            # DECISION plan-2026-12-03-analyzer-audit/ks-filter
+            # `_scan_ks_distances` documents (F-070) that its candidates must be filtered
+            # at `SPECTRAL_EVALS_THRESH`, the SAME floor `fit_powerlaw` uses; the caller
+            # still handed it the `SPECTRAL_EPSILON` (1e-10) set, so the landscape panel
+            # scored candidates in (1e-10, 1e-5] that the fit it sits beside never saw.
+            xmins, ks_dists = self._scan_ks_distances(evals[evals > SPECTRAL_EVALS_THRESH])
 
             if len(xmins) > 0:
                 # DECISION plan-2026-10-05-analyzer-audit/F-070
@@ -528,12 +538,13 @@ class SpectralVisualizer(BaseVisualizer):
             ax_ks.set_ylabel('$D_{KS}$')
             ax_ks.legend(loc='best', fontsize='small')
 
-            plt.tight_layout()
+            safe_tight_layout(fig)
 
             if self.config.save_plots:
                 sane_layer_name = layer_name.replace('/', '_').replace(':', '')
-                filepath = savedir / f"{model_name}_layer_{layer_id}_{sane_layer_name}_diagnostics.png"
-                fig.savefig(filepath, dpi=SPECTRAL_DEFAULT_DPI, bbox_inches='tight')
+                self._save_figure(
+                    fig, f"{model_name}_layer_{layer_id}_{sane_layer_name}_diagnostics",
+                    directory=savedir)
 
             plt.close(fig)
 
@@ -586,7 +597,11 @@ class SpectralVisualizer(BaseVisualizer):
                 continue
 
             # Extract trap metrics from the DataFrame row
-            has_trap = row.get(MetricNames.HAS_TRAP, False)
+            # A NaN `has_trap` (a row whose randomization did not run) is truthy:
+            # `bool(np.nan)` is True, which drew "TRAP (nan)". It means "unknown", so it
+            # is not a trap.
+            raw_has_trap = row.get(MetricNames.HAS_TRAP, False)
+            has_trap = False if pd.isna(raw_has_trap) else bool(raw_has_trap)
             mp_lambda_plus = row.get(MetricNames.MP_LAMBDA_PLUS, 0)
             trap_threshold = row.get(MetricNames.TRAP_THRESHOLD, 0)
             severity_label = row.get(MetricNames.TRAP_SEVERITY_LABEL, 'none')
@@ -717,12 +732,13 @@ class SpectralVisualizer(BaseVisualizer):
         ax_log.legend(loc='upper right', fontsize='small')
         ax_log.grid(True, alpha=0.3)
 
-        plt.tight_layout()
+        safe_tight_layout(fig)
 
         if self.config.save_plots:
             sane_name = layer_name.replace('/', '_').replace(':', '')
-            filepath = savedir / f"{model_name}_layer_{layer_id}_{sane_name}_trap_overlay.png"
-            fig.savefig(filepath, dpi=SPECTRAL_DEFAULT_DPI, bbox_inches='tight')
+            self._save_figure(
+                fig, f"{model_name}_layer_{layer_id}_{sane_name}_trap_overlay",
+                directory=savedir)
 
         plt.close(fig)
 

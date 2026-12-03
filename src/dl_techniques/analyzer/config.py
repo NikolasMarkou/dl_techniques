@@ -209,6 +209,15 @@ class AnalysisConfig:
 
         plt.style.use('default')
 
+        # DECISION plan-2026-12-03-analyzer-audit/plotting-style
+        # `sns.set_theme` goes FIRST. It rewrites `font.size`, `axes.titlesize`,
+        # `axes.linewidth` and the spine flags wholesale, so calling it after the preset
+        # and spine settings (as this method did) made `publication`, `presentation` and
+        # `draft` render identically (MEASURED: font.size 12, titlesize 12, linewidth 1.5
+        # for all three) and put the top/right spines back. The seaborn theme is the base
+        # and the config's own settings are applied on top of it.
+        sns.set_theme(style='whitegrid', palette=self.color_palette)
+
         # Apply style presets
         style_settings = {
             'publication': {
@@ -265,8 +274,6 @@ class AnalysisConfig:
             'axes.axisbelow': True,
             'figure.autolayout': False,
         })
-
-        sns.set_theme(style='whitegrid', palette=self.color_palette)
 
     def restore_plotting_style(self) -> None:
         """Restore the rcParams captured by the last ``setup_plotting_style`` call.

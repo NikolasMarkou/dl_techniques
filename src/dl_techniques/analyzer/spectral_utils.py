@@ -90,6 +90,27 @@ def infer_layer_type(layer: keras.layers.Layer) -> LayerType:
     """
     layer_class = layer.__class__.__name__.lower()
 
+    # DECISION plan-2026-12-03-analyzer-audit/spectral-layer-types
+    # These are decided BEFORE the isinstance chain and the substring fall-through,
+    # because `'conv2d' in 'conv2dtranspose'` (and in `depthwiseconv2d`,
+    # `separableconv2d`) is True and used to route all of them to CONV2D:
+    #   * a TRANSPOSED convolution stores its kernel `(*k, out_c, in_c)`, the two channel
+    #     axes swapped against `Conv2D`, so the Conv2D fold `(-1, last)` put `in_c` in
+    #     the column slot and fed the wrong matrix (and the wrong Glorot fans) to the SVD;
+    #   * a depthwise / separable kernel is `(kh, kw, in_c, multiplier)`, so the fold was
+    #     a `(kh*kw*in_c, 1)` COLUMN with exactly one singular value, and for a separable
+    #     layer the pointwise kernel in `weights_list[1]` was mistaken for the bias.
+    #     Neither has a single-matrix reading, so they are UNKNOWN (skipped) rather than
+    #     analysed as something they are not.
+    if 'transpose' in layer_class:
+        for rank, member in ((1, LayerType.CONV1D_TRANSPOSE),
+                             (2, LayerType.CONV2D_TRANSPOSE),
+                             (3, LayerType.CONV3D_TRANSPOSE)):
+            if f'conv{rank}d' in layer_class:
+                return member
+    if 'depthwise' in layer_class or 'separable' in layer_class:
+        return LayerType.UNKNOWN
+
     # Check by instance type first (more reliable)
     if isinstance(layer, keras.layers.Dense):
         return LayerType.DENSE
@@ -170,6 +191,9 @@ def get_layer_weights_and_bias(layer: keras.layers.Layer) -> Tuple[bool, Optiona
             LayerType.CONV1D,
             LayerType.CONV2D,
             LayerType.CONV3D,
+            LayerType.CONV1D_TRANSPOSE,
+            LayerType.CONV2D_TRANSPOSE,
+            LayerType.CONV3D_TRANSPOSE,
             LayerType.EMBEDDING
         ]:
             has_weights = True
@@ -201,14 +225,30 @@ def get_layer_weights_and_bias(layer: keras.layers.Layer) -> Tuple[bool, Optiona
 
 # ---------------------------------------------------------------------
 
+_TRANSPOSED_CONVS = (
+    LayerType.CONV1D_TRANSPOSE, LayerType.CONV2D_TRANSPOSE, LayerType.CONV3D_TRANSPOSE)
+
+#: Folded convolution types mapped to their number of spatial dimensions.
+_FOLDED_CONVS = {
+    LayerType.CONV1D: 1, LayerType.CONV2D: 2, LayerType.CONV3D: 3,
+    LayerType.CONV1D_TRANSPOSE: 1, LayerType.CONV2D_TRANSPOSE: 2,
+    LayerType.CONV3D_TRANSPOSE: 3,
+}
+
+
 def get_weight_matrices(
         weights: np.ndarray,
         layer_type: LayerType) -> Tuple[List[np.ndarray], int, int, float]:
     """
-    Extract weight matrices from a layer's weights.
+    Extract the weight matrix of a layer's primary kernel.
+
+    A transposed convolution is folded like the matching convolution after its two
+    channel axes are swapped, so its columns are ALWAYS the output channels (see
+    :func:`infer_layer_type`). An LSTM/GRU's recurrent kernel is added by
+    :func:`get_layer_weight_matrices`, which is what the analyzers call.
 
     Args:
-        weights: Layer weights.
+        weights: Layer weights (the primary kernel).
         layer_type: Type of layer.
 
     Returns:
@@ -222,58 +262,75 @@ def get_weight_matrices(
     N, M, rf = 0, 0, 1.0
 
     if layer_type in [LayerType.DENSE, LayerType.EMBEDDING]:
-        # DECISION plan-2026-10-05-analyzer-audit/F-067
-        # `weights is None` (or not an array) is a legitimate input, not a caller error:
-        # `get_layer_weights_and_bias` returns `None` for a layer it cannot read, and a
-        # caller that forwards that value straight here used to get
-        # `AttributeError: 'NoneType' object has no attribute 'shape'` from inside this
-        # function — an unhelpful crash attributed to the wrong module. Return the
-        # documented empty result instead, exactly as the NORM and UNKNOWN branches
-        # already do.
         if weights is None or not isinstance(weights, np.ndarray):
             return [], 0, 0, 1.0
 
         Wmats = [weights]
         N, M = max(weights.shape), min(weights.shape)
 
-    elif layer_type == LayerType.CONV1D:
-        # Conv1D weights shape: (kernel_size, input_dim, output_dim)
-        kernel_size, input_dim, output_dim = weights.shape
-        rf = kernel_size
-
-        # Reshape to 2D matrix for eigenvalue analysis
-        weights_reshaped = weights.reshape(-1, output_dim)
-        N, M = max(weights_reshaped.shape), min(weights_reshaped.shape)
-        Wmats = [weights_reshaped]
-
-    elif layer_type == LayerType.CONV2D:
-        # Conv2D weights shape: (kernel_height, kernel_width, input_channels, output_channels)
-        kh, kw, in_c, out_c = weights.shape
-        rf = kh * kw
-
-        # For analysis, we can either:
-        # 1. Reshape the entire tensor to 2D (simpler)
-        # 2. Extract individual filter matrices (more detailed)
-
-        # Option 1: Reshape entire tensor (more common in practice)
-        weights_reshaped = weights.reshape(-1, out_c)
-        N, M = max(weights_reshaped.shape), min(weights_reshaped.shape)
-        Wmats = [weights_reshaped]
-
-    elif layer_type == LayerType.CONV3D:
-        # Conv3D weights shape: (kernel_d, kernel_h, kernel_w, input_channels, output_channels)
-        kd, kh, kw, in_c, out_c = weights.shape
-        rf = kd * kh * kw
-
-        weights_reshaped = weights.reshape(-1, out_c)
+    elif layer_type in _FOLDED_CONVS:
+        if weights is None or not isinstance(weights, np.ndarray):
+            return [], 0, 0, 1.0
+        kernel = np.swapaxes(weights, -1, -2) if layer_type in _TRANSPOSED_CONVS else weights
+        rf = float(np.prod(kernel.shape[:_FOLDED_CONVS[layer_type]]))
+        weights_reshaped = kernel.reshape(-1, kernel.shape[-1])
         N, M = max(weights_reshaped.shape), min(weights_reshaped.shape)
         Wmats = [weights_reshaped]
 
     elif layer_type in [LayerType.LSTM, LayerType.GRU]:
-        # RNN weights are typically 2D: (input_dim + hidden_dim, hidden_dim * gates)
+        if weights is None or not isinstance(weights, np.ndarray):
+            return [], 0, 0, 1.0
         N, M = max(weights.shape), min(weights.shape)
         Wmats = [weights]
 
     return Wmats, N, M, rf
 
-# ---------------------------------------------------------------------
+
+def restore_kernel_shape(
+        matrix: np.ndarray, shape: Tuple[int, ...], layer_type: LayerType) -> np.ndarray:
+    """Undo :func:`get_weight_matrices`' fold, returning a tensor of the layer's own shape.
+
+    Args:
+        matrix: A matrix of the shape ``get_weight_matrices`` produced (possibly smoothed).
+        shape: The shape of the layer's original kernel.
+        layer_type: The layer's type.
+
+    Returns:
+        ``matrix`` reshaped to ``shape``. For a transposed convolution the two channel
+        axes are swapped back, so the result can be written into the layer unchanged.
+    """
+    if layer_type in _TRANSPOSED_CONVS:
+        swapped = tuple(shape[:-2]) + (shape[-1], shape[-2])
+        return np.swapaxes(matrix.reshape(swapped), -1, -2)
+    return matrix.reshape(shape)
+
+
+def get_layer_weight_matrices(
+        layer: keras.layers.Layer) -> Tuple[List[np.ndarray], int, int, float]:
+    """Every matrix of a layer that the spectral analysis reads, with their dimensions.
+
+    Identical to :func:`get_weight_matrices` on the layer's primary kernel, except that an
+    LSTM/GRU also contributes its RECURRENT kernel. That tensor holds the layer's
+    state-to-state dynamics and was silently ignored. The combined ``N`` is the largest
+    dimension and ``M`` the largest of the per-matrix smaller dimensions, so no
+    matrix is cut below its own rank by the analyzer's ``n_comp = M``.
+
+    Args:
+        layer: The layer to read.
+
+    Returns:
+        ``(matrices, N, M, rf)`` as for :func:`get_weight_matrices`.
+    """
+    has_weights, weights, _, _ = get_layer_weights_and_bias(layer)
+    if not has_weights:
+        return [], 0, 0, 1.0
+    layer_type = infer_layer_type(layer)
+    matrices, N, M, rf = get_weight_matrices(weights, layer_type)
+    if layer_type in (LayerType.LSTM, LayerType.GRU) and matrices:
+        weights_list = layer.get_weights()
+        if len(weights_list) >= 2 and weights_list[1].ndim == 2:
+            recurrent = weights_list[1]
+            matrices = matrices + [recurrent]
+            N = max(N, max(recurrent.shape))
+            M = max(M, min(recurrent.shape))
+    return matrices, N, M, rf

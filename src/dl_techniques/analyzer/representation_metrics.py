@@ -122,6 +122,9 @@ def parallelogram_loss(
     quads = np.asarray(quadruples)
     if quads.ndim != 2 or quads.shape[1] != 4:
         raise ValueError(f"quadruples must have shape (N, 4), got {quads.shape}")
+    if quads.size and not np.issubdtype(quads.dtype, np.integer):
+        # A float index array raises an opaque IndexError at the fancy-indexing below.
+        raise ValueError(f"quadruples must hold integer row indices, got dtype {quads.dtype}")
     e = pca_project(embeddings, n_components)
     if quads.size and (quads.min() < 0 or quads.max() >= e.shape[0]):
         raise ValueError("quadruple index out of range")

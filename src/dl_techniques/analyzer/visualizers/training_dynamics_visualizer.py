@@ -13,7 +13,7 @@ from typing import List
 # ---------------------------------------------------------------------
 
 from .base import BaseVisualizer
-from ..utils import find_metric_in_history, smooth_curve
+from ..utils import find_metric_in_history, format_metric
 from ..constants import LOSS_PATTERNS, VAL_LOSS_PATTERNS, ACC_PATTERNS, VAL_ACC_PATTERNS
 
 # ---------------------------------------------------------------------
@@ -250,29 +250,38 @@ class TrainingDynamicsVisualizer(BaseVisualizer):
             train_loss, _ = self._get_metric_data(
                 model_name, LOSS_PATTERNS, exclude_prefixes=['val_']
             )
-            val_loss, epochs = self._get_metric_data(
+            val_loss, _ = self._get_metric_data(
                 model_name, VAL_LOSS_PATTERNS
             )
 
-            if (train_loss is not None and val_loss is not None and
-                    len(train_loss) > 0 and len(val_loss) == len(train_loss)):
+            if train_loss is None or val_loss is None:
+                continue
 
-                # Calculate gap over time
-                gap = np.array(val_loss) - np.array(train_loss)
+            # DECISION plan-2026-12-03-analyzer-audit/overfitting-plot
+            # `_get_metric_data` ALREADY returns smoothed curves when
+            # `smooth_training_curves` is on, so the gap is of two smoothed series and is
+            # drawn as it is. The line used to be smoothed a SECOND time while
+            # `fill_between` shaded the once-smoothed gap, so the shading did not follow
+            # the line. Train and validation are aligned to the shorter of the two (as
+            # `TrainingDynamicsAnalyzer` does) instead of skipping a model whose lengths
+            # differ by an epoch.
+            n_epochs = min(len(train_loss), len(val_loss))
+            if n_epochs == 0:
+                continue
+            epochs = np.arange(n_epochs)
+            gap = np.asarray(val_loss[:n_epochs], dtype=float) - np.asarray(
+                train_loss[:n_epochs], dtype=float)
 
-                # Apply additional smoothing to gap if requested
-                if self.config.smooth_training_curves:
-                    gap_smooth = smooth_curve(gap, self.config.smoothing_window)
-                    ax.plot(epochs, gap_smooth, '-', color=color,
-                           linewidth=LINE_WIDTH_THICK)
-                else:
-                    ax.plot(epochs, gap, '-', color=color,
-                           linewidth=LINE_WIDTH_STANDARD,
-                           alpha=LINE_ALPHA_STANDARD)
+            if self.config.smooth_training_curves:
+                ax.plot(epochs, gap, '-', color=color, linewidth=LINE_WIDTH_THICK)
+            else:
+                ax.plot(epochs, gap, '-', color=color,
+                       linewidth=LINE_WIDTH_STANDARD,
+                       alpha=LINE_ALPHA_STANDARD)
 
-                # Add shaded region for positive gap (overfitting)
-                ax.fill_between(epochs, 0, gap, where=(gap > 0),
-                               color=color, alpha=FILL_ALPHA)
+            # Add shaded region for positive gap (overfitting)
+            ax.fill_between(epochs, 0, gap, where=(gap > 0),
+                           color=color, alpha=FILL_ALPHA)
 
         # Add reference line at 0
         ax.axhline(y=0, color='black', linestyle='-', alpha=REFERENCE_LINE_ALPHA,
@@ -350,41 +359,35 @@ class TrainingDynamicsVisualizer(BaseVisualizer):
         # name, so every model longer than the truncation length missed and fell back to
         # the literal '#333333' -- all long-named models drawn in the same grey, and so
         # indistinguishable, in a comparison table.
-        display_to_model: dict = {}
+        row_models: list = []
 
         for model_name in self._sort_models_consistently(list(self.results.training_history.keys())):
             display_name = model_name[:MODEL_NAME_TRUNCATE_LENGTH] + MODEL_NAME_ELLIPSIS \
                 if len(model_name) > MODEL_NAME_TRUNCATE_LENGTH else model_name
             row = [display_name]
-            display_to_model[display_name] = model_name
+            row_models.append(model_name)
 
             # Final accuracy - using robust method
             val_acc, _ = self._get_metric_data(model_name, VAL_ACC_PATTERNS)
-            final_acc = val_acc[-1] if val_acc is not None and len(val_acc) > 0 else 0.0
-            row.append(f'{final_acc:.3f}')
+            row.append(format_metric(
+                val_acc[-1] if val_acc is not None and len(val_acc) > 0 else None))
 
             # Best accuracy and epoch
-            peak = self.results.training_metrics.peak_performance.get(model_name, {})
-            best_acc = peak.get('val_accuracy', 0.0)
-            best_epoch = peak.get('epoch', 0)
-            row.append(f'{best_acc:.3f}')
-            row.append(f'{best_epoch}')
+            # A metric that was not computed reads 'n/a', never 0 (D-004): a 0 here is
+            # indistinguishable from a model that converged at epoch 0 or does not overfit.
+            metrics = self.results.training_metrics
+            peak = metrics.peak_performance.get(model_name, {})
+            row.append(format_metric(peak.get('val_accuracy')))
+            best_epoch = peak.get('epoch')
+            row.append('n/a' if best_epoch is None else f'{best_epoch}')
 
             # Convergence speed
-            conv_speed = self.results.training_metrics.epochs_to_convergence.get(model_name, 0)
-            row.append(f'{conv_speed}')
+            conv_speed = metrics.epochs_to_convergence.get(model_name)
+            row.append('n/a' if conv_speed is None else f'{conv_speed}')
 
-            # Stability score
-            stability = self.results.training_metrics.training_stability_score.get(model_name, 0.0)
-            row.append(f'{stability:.3f}')
-
-            # Overfitting index
-            overfit = self.results.training_metrics.overfitting_index.get(model_name, 0.0)
-            row.append(f'{overfit:.3f}')
-
-            # Final gap
-            final_gap = self.results.training_metrics.final_gap.get(model_name, 0.0)
-            row.append(f'{final_gap:.3f}')
+            row.append(format_metric(metrics.training_stability_score.get(model_name)))
+            row.append(format_metric(metrics.overfitting_index.get(model_name)))
+            row.append(format_metric(metrics.final_gap.get(model_name)))
 
             table_data.append(row)
 
@@ -408,9 +411,9 @@ class TrainingDynamicsVisualizer(BaseVisualizer):
 
         # Color model rows with consistent colors
         for i, row_data in enumerate(table_data, 1):
-            display_name = row_data[0]
-            # F-077: resolve the full name for the colour lookup.
-            model_name = display_to_model.get(display_name, display_name)
+            # F-077: the full name for the colour lookup, taken by ROW (two truncated
+            # names can collide, which overwrote one another in a display -> model map).
+            model_name = row_models[i - 1]
             color = self._get_model_color(model_name)
             light_color = self._lighten_color(color, COLOR_LIGHTEN_FACTOR)
 

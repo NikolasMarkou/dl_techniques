@@ -98,7 +98,9 @@ def _get_binary_bin_info(
         else:
             in_bin = (scores > bin_lower) & (scores <= bin_upper)
 
-        prop_in_bin = np.mean(in_bin)
+        # An empty sample has no bin mass; `np.mean` of an empty mask is NaN with a
+        # RuntimeWarning, so say 0.0 (the empty-bin placeholder) explicitly.
+        prop_in_bin = float(np.mean(in_bin)) if in_bin.size else 0.0
 
         if prop_in_bin > 0:
             accuracy_in_bin = np.mean(outcomes[in_bin])
@@ -707,6 +709,17 @@ def compute_prediction_entropy_stats(y_prob: np.ndarray) -> Dict[str, float]:
     epsilon = 1e-9
     y_prob_clipped = np.clip(y_prob, epsilon, 1 - epsilon)
     entropies = -np.sum(y_prob_clipped * np.log(y_prob_clipped), axis=1)
+
+    if entropies.size == 0:
+        # No samples, no distribution of entropies: every summary is undefined (NaN),
+        # not a reduction over an empty array (`np.max` raises "zero-size array").
+        undefined = float('nan')
+        return {
+            'entropy': entropies,
+            'mean_entropy': undefined, 'std_entropy': undefined,
+            'median_entropy': undefined, 'max_entropy': undefined,
+            'min_entropy': undefined,
+        }
 
     return {
         'entropy': entropies,

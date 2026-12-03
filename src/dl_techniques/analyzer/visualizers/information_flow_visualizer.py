@@ -359,7 +359,7 @@ class InformationFlowVisualizer(BaseVisualizer):
 
             # Create heatmap data with consistent model ordering
             models = self._sort_models_consistently(list(df['Model'].unique()))
-            max_layers = getattr(self.config, 'max_layers_info_flow', 8)
+            max_layers = self.config.max_layers_info_flow
 
             # Get unique layers and limit based on config, maintaining order
             unique_layers = sorted(df['Layer_Index'].unique())[:max_layers]
@@ -373,7 +373,7 @@ class InformationFlowVisualizer(BaseVisualizer):
                                              wspace=SUB_WSPACE_WIDE, hspace=SUB_HSPACE_NARROW)
 
             for idx, metric in enumerate(metrics):
-                ax_sub = plt.subplot(gs_sub[0, idx])
+                ax_sub = ax.figure.add_subplot(gs_sub[0, idx])
 
                 # Filter data for layers within our limit
                 df_filtered = df[df['Layer_Index'].isin(unique_layers)]
@@ -469,7 +469,7 @@ class InformationFlowVisualizer(BaseVisualizer):
             if not ordered_layers:
                 continue
 
-            max_layers = getattr(self.config, 'max_layers_info_flow', 10)
+            max_layers = self.config.max_layers_info_flow
             layer_specializations = []
 
             for i, (layer_name, analysis) in enumerate(ordered_layers[:max_layers]):

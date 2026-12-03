@@ -284,8 +284,7 @@ class SpectralAnalyzer(BaseAnalyzer):
             has_weights, weights, _, _ = spectral_utils.get_layer_weights_and_bias(layer)
             if not has_weights: continue
 
-            layer_type = spectral_utils.infer_layer_type(layer)
-            Wmats, N, M, rf = spectral_utils.get_weight_matrices(weights, layer_type)
+            Wmats, N, M, rf = spectral_utils.get_layer_weight_matrices(layer)
 
             if self.config.spectral_glorot_fix and Wmats:
                 # DECISION plan-2026-09-01T225724-e79ad4bd/D-035
@@ -294,9 +293,12 @@ class SpectralAnalyzer(BaseAnalyzer):
                 # `kappa` up to 1.4015x too large for every conv whose
                 # `out_c > kh*kw*in_c` (the canonical `(3,3,3,64)` first conv).
                 # See decisions.md D-035.
-                kappa = spectral_metrics.calculate_glorot_normalization_factor(
-                    Wmats[0].shape, rf)
-                Wmats = [W / kappa for W in Wmats]
+                #
+                # A layer with two matrices (an LSTM/GRU: kernel and recurrent kernel)
+                # is normalised per matrix, each by its OWN fans.
+                Wmats = [
+                    W / spectral_metrics.calculate_glorot_normalization_factor(W.shape, rf)
+                    for W in Wmats]
 
             # DECISION plan-2026-09-01T225724-e79ad4bd/D-002
             # `n_comp` is M, NOT `M * rf`. `get_weight_matrices` returns ONE flattened
@@ -612,7 +614,7 @@ class SpectralAnalyzer(BaseAnalyzer):
             if not has_weights or layer_type == LayerType.UNKNOWN:
                 continue
 
-            Wmats, N, M, rf = spectral_utils.get_weight_matrices(weights, layer_type)
+            Wmats, N, M, rf = spectral_utils.get_layer_weight_matrices(layer)
             # DECISION plan-2026-10-05-analyzer-audit/F-079
             # `spectral_max_evals` is a TRUNCATION CAP, not an admission gate. It used to
             # appear in this condition as well, which made the truncated-SVD path
@@ -774,7 +776,7 @@ class SpectralAnalyzer(BaseAnalyzer):
                     f"{len(poor_fits)} layers have poor power-law fit (p < 0.1). "
                     "Their α values may be unreliable.")
 
-        if 'concentration_score' in summary and summary['concentration_score'] > 5.0:
+        if 'concentration_score' in summary and summary['concentration_score'] > SPECTRAL_HIGH_CONCENTRATION_ABSOLUTE:
             recommendations.append("High information concentration detected. Be careful with pruning/quantization.")
 
         if 'rank_loss' in analysis_df.columns:

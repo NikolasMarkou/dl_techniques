@@ -105,7 +105,7 @@ class TestPublishedFields:
         assert table["gradient_value"].isna().all() and table["gradient_rank"].isna().all()
         for name in ("a", "b"):
             summary = results.fisher_summary_per_model[name]
-            assert summary[FM.STATUS] == "ok"
+            assert summary[FM.STATUS] == "success"
             for key in (FM.TOTAL_FISHER, FM.MEAN_FISHER, FM.STD_FISHER, FM.N_PARAMETERS, FM.N_SAMPLES,
                         FM.SKIPPED_SAMPLES, FM.COMPUTATION_TIME):
                 assert key in summary, key
@@ -148,9 +148,9 @@ class TestFailureIsolation:
         results = run({"good": classifier(0), "bad": flat_output})
         assert "good" in results.fisher_outputs and "bad" not in results.fisher_outputs
         bad = results.fisher_summary_per_model["bad"]
-        assert bad[FM.STATUS] == FM.ERROR and FM.TOTAL_FISHER not in bad  # never a 0.0 row
+        assert bad[FM.STATUS] == "failed" and FM.TOTAL_FISHER not in bad  # never a 0.0 row
         assert results.fisher_summary["failed_models"].keys() == {"bad"}
-        assert results.fisher_summary_per_model["good"][FM.STATUS] == "ok"
+        assert results.fisher_summary_per_model["good"][FM.STATUS] == "success"
 
     def test_programming_errors_are_not_swallowed(self):
         with pytest.raises((AttributeError, TypeError)):
@@ -260,7 +260,7 @@ class TestSerialization:
         analyzer, saved = self.analyze(tmp_path)
         assert saved["schema_version"] == RESULTS_SCHEMA_VERSION
         assert saved["analyzer_version"] == analyzer_package.__version__
-        assert saved["fisher_summary_per_model"]["a"][FM.STATUS] == "ok"
+        assert saved["fisher_summary_per_model"]["a"][FM.STATUS] == "success"
         assert saved["fisher_summary"]["sample_plan"]["fisher_indices"]
         assert "fisher_analysis" not in saved  # the raw gate defaults to closed
         assert saved["config"]["analyze_fisher"] is True

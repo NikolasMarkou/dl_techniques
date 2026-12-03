@@ -5,6 +5,7 @@ Abstract base class for all visualizers with centralized legend management.
 """
 
 from pathlib import Path
+import numpy as np
 import matplotlib.pyplot as plt
 import matplotlib.patches as mpatches
 from abc import ABC, abstractmethod
@@ -92,6 +93,13 @@ class BaseVisualizer(ABC):
             all_models.update(self.results.training_history.keys())
         if self.results.fisher_summary_per_model:
             all_models.update(self.results.fisher_summary_per_model.keys())
+        # A spectral-only run has no other source of model names: without these the
+        # spectral visualizer's legend (filtered against `model_order`) came out empty.
+        if self.results.spectral_summary_per_model:
+            all_models.update(self.results.spectral_summary_per_model.keys())
+        if (self.results.spectral_analysis is not None
+                and not self.results.spectral_analysis.empty):
+            all_models.update(self.results.spectral_analysis['model_name'].unique())
 
         # Return alphabetically sorted list for consistency
         return sorted(list(all_models))
@@ -180,6 +188,40 @@ class BaseVisualizer(ABC):
             Model names with data for this visualization, ordered by ``model_order``.
         """
 
+    def _top1_confidence(self, model_name: str) -> Optional[np.ndarray]:
+        """The per-sample winning-class probability of a model, when it is defined.
+
+        DECISION plan-2026-12-03-analyzer-audit/multilabel-visuals. A multi-label head has
+        no single winning class, so ``compute_confidence_statistics`` publishes
+        ``max_probability`` as an all-NaN vector (the key is present, so a bare
+        ``'max_probability' in metrics`` test passes and the NaNs reach ``violinplot``).
+        Callers must ask for the finite values instead and show "n/a" when there are none.
+
+        Args:
+            model_name: The model.
+
+        Returns:
+            The finite confidences, or None when the model has none (absent key, or an
+            undefined, all-NaN, top-1 confidence).
+        """
+        metrics = self.results.confidence_metrics.get(model_name)
+        if not metrics or 'max_probability' not in metrics:
+            return None
+        values = np.asarray(metrics['max_probability'], dtype=float)
+        values = values[np.isfinite(values)]
+        return values if values.size else None
+
+    def _multilabel_models(self) -> List[str]:
+        """Models whose calibration was scored under the multi-label convention.
+
+        Returns:
+            Model names, in the consistent model order.
+        """
+        return self._sort_models_consistently([
+            name for name, metrics in self.results.calibration_metrics.items()
+            if metrics.get('multilabel')
+        ])
+
     def _get_model_color(self, model_name: str) -> str:
         """
         Get consistent color for a model.
@@ -213,10 +255,18 @@ class BaseVisualizer(ABC):
         """Create all visualizations for this analyzer."""
         pass
 
-    def _save_figure(self, fig: plt.Figure, name: str) -> None:
-        """Save figure with configured settings."""
+    def _save_figure(self, fig: plt.Figure, name: str,
+                     directory: Optional[Path] = None) -> None:
+        """Save figure with configured settings.
+
+        Args:
+            fig: The figure.
+            name: File stem; the extension comes from ``config.save_format``.
+            directory: Target directory; defaults to ``output_dir``. Per-layer plots pass
+                their own sub-directory instead of bypassing this method.
+        """
         try:
-            filepath = self.output_dir / f"{name}.{self.config.save_format}"
+            filepath = (directory or self.output_dir) / f"{name}.{self.config.save_format}"
             tight = fig.get_tightbbox()
             width_px = tight.width * self.config.dpi
             height_px = tight.height * self.config.dpi

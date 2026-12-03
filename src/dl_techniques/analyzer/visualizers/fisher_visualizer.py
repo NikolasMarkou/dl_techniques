@@ -23,6 +23,7 @@ import numpy as np
 
 from .base import BaseVisualizer
 from ..constants import FisherMetricNames as FM
+from ..utils import safe_tight_layout
 from dl_techniques.utils.logger import logger
 
 # ---------------------------------------------------------------------
@@ -107,7 +108,9 @@ class FisherVisualizer(BaseVisualizer):
         threshold = float(self.config.fisher_zero_threshold)
         for name in models:
             fisher = self.results.fisher_outputs[name].fisher_flat
-            alive = fisher[fisher > threshold]
+            # Finite only: a +inf F-hat has no place on a log histogram and makes
+            # `ax.hist` raise on an unbounded range.
+            alive = fisher[np.isfinite(fisher) & (fisher > threshold)]
             dead_fraction = 1.0 - len(alive) / max(len(fisher), 1)
             if len(alive):
                 ax.hist(np.log10(alive), bins=HISTOGRAM_BINS, histtype='step', density=True,
@@ -133,12 +136,18 @@ class FisherVisualizer(BaseVisualizer):
             top = np.argsort(-out.fisher_flat, kind='stable')[:k]
             labels = []
             for idx in top:
-                path = next(p for p, s, e in out.param_slices if s <= idx < e)
-                start = next(s for p, s, e in out.param_slices if p == path)
+                # ONE lookup returns both fields: looking the start up again by PATH
+                # returned the first slice of any path that occurs twice.
+                path, start = next((p, s) for p, s, e in out.param_slices if s <= idx < e)
                 labels.append(f"{_truncate(path)}[{idx - start}]")
             y = np.arange(len(top))
-            ax.hlines(y, 0, out.fisher_flat[top], color=self._get_model_color(name))
-            ax.plot(out.fisher_flat[top], y, 'o', color=self._get_model_color(name))
+            values = out.fisher_flat[top]
+            # The stems start at a POSITIVE x: on the log axis below, x = 0 is not a
+            # position, so the stems of a `hlines(y, 0, ...)` were clipped or dropped.
+            positive = values[values > 0]
+            floor = float(positive.min()) / 2.0 if positive.size else 1.0
+            ax.hlines(y, floor, values, color=self._get_model_color(name))
+            ax.plot(values, y, 'o', color=self._get_model_color(name))
             ax.set_yticks(y)
             ax.set_yticklabels(labels, fontsize=7)
             ax.invert_yaxis()
@@ -147,7 +156,7 @@ class FisherVisualizer(BaseVisualizer):
             ax.set_title(f"{name}: top {len(top)} coordinates", fontsize=TITLE_FONT_SIZE - 2)
         fig.suptitle(self._header(LABEL_SEQUENCE) + "\nlabels: variable path (tail kept) [index in variable]",
                      fontsize=TITLE_FONT_SIZE)
-        fig.tight_layout()
+        safe_tight_layout(fig)
         return fig
 
     def plot_fisher_vs_gradient(self) -> Optional[plt.Figure]:
@@ -184,7 +193,7 @@ class FisherVisualizer(BaseVisualizer):
             ax.set_title(f"{name}\n{status}", fontsize=TITLE_FONT_SIZE - 2)
             ax.legend(fontsize=7)
         fig.suptitle(self._header(LABEL_SEQUENCE), fontsize=TITLE_FONT_SIZE)
-        fig.tight_layout()
+        safe_tight_layout(fig)
         return fig
 
     def plot_gradient_recall(self) -> Optional[plt.Figure]:
@@ -237,7 +246,7 @@ class FisherVisualizer(BaseVisualizer):
             row[2].set_ylabel("Real / Uniform")
             row[2].set_title("ratio < 1: likely tokens agree", fontsize=TITLE_FONT_SIZE - 3)
         fig.suptitle(self._header(LABEL_TOKEN), fontsize=TITLE_FONT_SIZE)
-        fig.tight_layout()
+        safe_tight_layout(fig)
         return fig
 
     def plot_persistence(self) -> Optional[plt.Figure]:
@@ -247,10 +256,11 @@ class FisherVisualizer(BaseVisualizer):
             return None
         fig, axes = plt.subplots(1, 3, figsize=(PANEL_WIDTH * 3, PANEL_HEIGHT + 1))
         checkpoints = list(dict.fromkeys(table['checkpoint']))
-        for i, name in enumerate(checkpoints):
+        for name in checkpoints:
             sub = table[table['checkpoint'] == name].sort_values('q')
             for ax, column in zip(axes, ('retention_high', 'retention_low', 'mass_ratio')):
-                ax.plot(sub['q'], sub[column], 'o-', label=name, color=f"C{i}")
+                ax.plot(sub['q'], sub[column], 'o-', label=name,
+                        color=self._get_model_color(name))
         reference = table[table['checkpoint'] == checkpoints[0]].sort_values('q')
         axes[0].plot(reference['q'], reference['random_high'], 'k--', label="random (q)")
         axes[1].plot(reference['q'], reference['random_low'], 'k--', label="random (100 - q)")
@@ -263,7 +273,7 @@ class FisherVisualizer(BaseVisualizer):
             ax.legend(fontsize=7)
         fig.suptitle(self._header(LABEL_SEQUENCE) + "\npersistence relative to the initial policy",
                      fontsize=TITLE_FONT_SIZE)
-        fig.tight_layout()
+        safe_tight_layout(fig)
         return fig
 
     def plot_variable_summary(self) -> Optional[plt.Figure]:
@@ -273,6 +283,13 @@ class FisherVisualizer(BaseVisualizer):
             return None
         fig, ax = plt.subplots(figsize=(PANEL_WIDTH * 2, 1.2 * len(models) + 2.5))
         cmap = plt.get_cmap('tab20')
+        # DECISION plan-2026-12-03-analyzer-audit/fisher-legend
+        # A layer keeps ONE colour across every model's bar, and every layer that is
+        # drawn gets a legend entry the first time it appears. The legend used to be
+        # built from the FIRST model's rows only while later rows coloured their own
+        # layers by their own rank, so for two architectures the same swatch meant a
+        # different layer in each bar.
+        layer_colour: Dict[str, int] = {}
         for row, name in enumerate(models):
             out = self.results.fisher_outputs[name]
             totals: Dict[str, float] = {}
@@ -283,13 +300,16 @@ class FisherVisualizer(BaseVisualizer):
             grand = sum(totals.values()) or 1.0
             shown, rest = ranked[:MAX_BAR_GROUPS], ranked[MAX_BAR_GROUPS:]
             left = 0.0
-            for i, (layer, value) in enumerate(shown):
-                ax.barh(row, value / grand, left=left, color=cmap(i % 20), edgecolor='white',
-                        label=_truncate(layer, 24) if row == 0 else None)
+            for layer, value in shown:
+                first_use = layer not in layer_colour
+                index = layer_colour.setdefault(layer, len(layer_colour))
+                ax.barh(row, value / grand, left=left, color=cmap(index % 20), edgecolor='white',
+                        label=_truncate(layer, 24) if first_use else None)
                 left += value / grand
             if rest:
                 ax.barh(row, sum(v for _, v in rest) / grand, left=left, color='lightgray',
-                        label="other layers" if row == 0 else None)
+                        label="other layers" if 'other layers' not in layer_colour else None)
+                layer_colour.setdefault('other layers', -1)
         ax.set_yticks(range(len(models)))
         ax.set_yticklabels(models)
         ax.set_xlim(0, 1)

@@ -87,7 +87,7 @@ attributes.
 | `fisher_sft_chi2_cap` / `fisher_assert_no_weight_drift` | `1e4` / `True` | chi^2(nu\|\|pi) above which SFT weights are flagged; hash the trainable variables before and after the pass and raise on drift |
 | `fisher_persistence_indices` | `None` | ordered model names, initial policy first, for the persistence arm |
 | `json_include_fisher_raw` | `False` | emit the per-parameter `fisher_analysis` table and the parameter-sized token-level arrays into the artifact — one row per parameter |
-| `plot_style` | `'publication'` | also `'presentation'`, `'draft'` |
+| `plot_style` | `'publication'` | also `'presentation'`, `'draft'`; the preset is applied on top of the seaborn theme, so the three really differ |
 | `color_palette` / `fig_width` / `fig_height` / `dpi` | `'deep'` / 12 / 8 / 300 | |
 | `save_plots` / `save_format` | `True` / `'png'` | |
 | `json_include_per_sample_data` | `False` | per-sample confidence/entropy arrays — bulky |
@@ -163,6 +163,13 @@ that panel (see `D-033`).
 
 `mean_confidence` is not stored on the results object; it is computed in
 `get_summary_statistics()`.
+
+> **A single sigmoid unit `(N, 1)` is a binary classifier.** `CalibrationAnalyzer` expands it to
+> `[1 - p, p]` and reads `y_true` (1-D or `(N, 1)`, values 0/1) as the class index, so `ece`, the
+> reliability diagram, `per_class_ece` and the entropy are the ordinary top-1 ones, with
+> `multilabel: False`. It used to be routed to the multi-label path and the model was skipped
+> (`ValueError` for a 1-D `y_true`, `IndexError` for an `(N, 1)` one). Only a head with two or more
+> sigmoid columns is multi-label.
 
 > **`brier_score`'s CONVENTION now depends on the head.** For a softmax head it is unchanged:
 > multiclass, `mean(sum_c (p_c - o_c)^2)`, on a `[0, 2]` scale. For a **multi-label (sigmoid)
@@ -289,7 +296,7 @@ results.fisher_summary_per_model["m"]            # totals, skipped samples, sign
 |---|---|
 | `fisher_outputs[m]` | `FisherOutput`: `fisher_flat` (F-hat), `standard_errors`, `param_slices`, `variable_fingerprint`, gradient and token arms |
 | `fisher_analysis` | per-parameter DataFrame: `model_name, variable_path, flat_index, fisher_value, standard_error, gradient_value, gradient_rank` (NaN, never 0.0, where an arm did not run) |
-| `fisher_summary`, `fisher_summary_per_model` | run-level facts (sample plan and fingerprint, batch size) and per-model summary scalars keyed by `FisherMetricNames`; a failed model has `status: 'error'` and no numbers |
+| `fisher_summary`, `fisher_summary_per_model` | run-level facts (sample plan and fingerprint, batch size) and per-model summary scalars keyed by `FisherMetricNames`; a model's `status` is `'success'` or `'failed'` (the package-wide `StatusCode` vocabulary), and a failed one carries an `error` message and no numbers; a failed model is also named in `results.analysis_failures['fisher']` |
 | `fisher_gradient_recall` | `model -> q -> Recall(q)`; the random baseline is `q` |
 | `fisher_token_level` | group-by-position matrices, `real_uniform_ratio` per group, parameter-sized arrays |
 | `fisher_persistence` | retention and magnitude ratio per checkpoint and q |
@@ -344,6 +351,12 @@ have).
 Per layer: `layer_type`, `output_shape`, `mean_activation`, `std_activation`, `sparsity`,
 `positive_ratio`, `effective_rank`, `capture_index`.
 
+Captured layer types: `Conv1D/2D/3D`, `Dense`, `Embedding`, `MultiHeadAttention`, `LSTM`, `GRU`,
+`BatchNormalization`, `LayerNormalization`, `GroupNormalization`, `ReLU`, `PReLU`, `ELU`,
+`LeakyReLU`, `Activation` and the 1-D/2-D/3-D global average/max pools. A layer that returns a
+tuple, list or dict records its FIRST output (before, the tuple was stacked into one array whose
+leading axis was the number of outputs, not the batch).
+
 - `results.information_flow[model][layer]` is keyed in **forward-pass invocation order**, recorded
   at capture time; `capture_index` carries that position so the order survives a dict rebuild. The
   static layer walk is *not* depth order — sort on `capture_index`, never on iteration order.
@@ -372,8 +385,15 @@ go stale silently.
 | `epochs_to_convergence` | first epoch reaching 95% of peak validation performance (`CONVERGENCE_THRESHOLD = 0.95`) |
 | `training_stability_score` | std of validation loss over the last 10 epochs (`TRAINING_STABILITY_WINDOW`) |
 | `overfitting_index` | mean (val loss − train loss) over the final 33% of training (`OVERFITTING_ANALYSIS_FRACTION`) |
-| `peak_performance` | best validation metric and the epoch it happened |
+| `peak_performance` | best validation accuracy, the epoch it happened, and the validation loss at that epoch (`None` when there is no validation loss); needs only a validation accuracy |
 | `final_gap` | val loss − train loss at the last epoch |
+
+A metric that cannot be computed is **absent** from its dict, never `0`: a history with only
+`val_*` keys has no `overfitting_index` or `final_gap` (the training lookup excludes validation
+prefixes, so the validation curve is never compared with itself), and a run whose peak validation
+accuracy is 0 has no `epochs_to_convergence`. Histories may hold lists or `numpy` arrays; outputs
+are native Python `int`/`float`. The dashboard and the training table print `n/a` for an absent
+metric.
 
 ### Spectral (`results.spectral_analysis`, a `pandas.DataFrame`, one row per layer)
 
@@ -525,7 +545,7 @@ replaces. Pinned by `tests/test_analyzer/test_spectral_truncation_policy.py`.
 - **`schema_version` went 4 -> 5 with the Fisher analysis.** Existing keys keep their meaning; the artifact gains
   `fisher_summary`, `fisher_summary_per_model`, `fisher_gradient_recall`, `fisher_token_level` and
   `fisher_persistence`, and (only under `json_include_fisher_raw`) the per-parameter `fisher_analysis` table.
-  `analyzer_version` is `1.2.0`.
+  `analyzer_version` is `1.3.0`.
 - **`loss` is `None` for a model that failed to evaluate, and `schema_version` went 3 -> 4 with
   it.** Until 2026-09-02 both failure branches wrote `0.0`, so the same record reported the
   accuracy honestly as `None` and the loss as a PERFECT `0.0` — the third instance in this package
@@ -612,6 +632,12 @@ replaces. Pinned by `tests/test_analyzer/test_spectral_truncation_policy.py`.
   comparing two architectures; a single row is a within-model ranking quantity.
 - Conv2D kernels are matricized `(kh, kw, in_c, out_c) -> (kh*kw*in_c, out_c)`, which destroys
   spatial structure. Spectral metrics describe the linear map, not the convolution.
+- Which layers are read: `Dense`, `Embedding`, `Conv1D/2D/3D`, their `*Transpose` forms (the two
+  channel axes of the transposed kernel are swapped first, so the columns are always the output
+  channels), `LSTM` and `GRU` (the kernel AND the recurrent kernel; their eigenvalues are pooled).
+  `DepthwiseConv2D` and `SeparableConv2D` have no single-matrix reading and are skipped (layer type
+  `unknown`). A `Wrapper`/`Bidirectional` layer and the cell of an RNN layer are not listed as layers
+  of their own (`utils.recursively_get_layers`), so no tensor is analyzed twice.
 - `concentration_score` has no absolute scale — use it only to rank layers within one model.
 - Layers with fewer than `spectral_min_evals` eigenvalues never appear in the DataFrame at all.
 - `random_state` does **not** reach `_power_iteration`. That function is reachable only via

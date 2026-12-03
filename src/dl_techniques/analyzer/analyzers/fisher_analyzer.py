@@ -44,7 +44,7 @@ import pandas as pd
 
 from .base import BaseAnalyzer
 from ..config import AnalysisConfig
-from ..constants import FisherMetricNames as FM
+from ..constants import FisherMetricNames as FM, StatusCode
 from ..data_types import AnalysisResults, DataInput
 from ..utils import DataSampler, make_rng
 from .. import fisher_metrics as fm
@@ -92,6 +92,8 @@ class FisherAnalyzer(BaseAnalyzer):
                 list naming unknown models. Also when persistence checkpoints do not
                 share one variable fingerprint.
         """
+        if data is None:
+            raise ValueError("Fisher analysis requires data: pass `data` to analyze()")
         fcfg = fm.FisherConfig.from_analysis_config(self.config)
         if fcfg.compute_gradients and self.signal is None:
             raise ValueError("fisher_compute_gradients=True needs a FisherSignal "
@@ -247,10 +249,10 @@ class FisherAnalyzer(BaseAnalyzer):
         }
         per_model: Dict[str, Dict[str, Any]] = {}
         for name, out in outputs.items():
-            per_model[name] = {**out.metrics, FM.STATUS: 'ok'}
+            per_model[name] = {**out.metrics, FM.STATUS: StatusCode.SUCCESS.value}
         for name, message in failures.items():
             # A failed row says so; it never publishes 0.0 (D-036 / D-003).
-            per_model[name] = {FM.STATUS: FM.ERROR, FM.ERROR: message}
+            per_model[name] = {FM.STATUS: StatusCode.FAILED.value, FM.ERROR: message}
         results.fisher_summary_per_model = per_model
 
         results.fisher_gradient_recall = {

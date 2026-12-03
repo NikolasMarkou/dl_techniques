@@ -232,23 +232,25 @@ class CalibrationVisualizer(BaseVisualizer):
             list(self.results.calibration_metrics.keys())
         )
 
+        undefined = []
         for model_name in model_order_source:
-            # Safely access confidence metrics and check for required keys
-            if (model_name not in self.results.confidence_metrics or
-                'max_probability' not in self.results.confidence_metrics[model_name]):
-                logger.warning(f"Missing 'max_probability' data for model {model_name}, skipping confidence plot.")
+            confidences = self._top1_confidence(model_name)
+            if confidences is None:
+                logger.warning(f"No top-1 confidence for model {model_name}, skipping confidence plot.")
+                undefined.append(model_name)
                 continue
-
-            metrics = self.results.confidence_metrics[model_name]
-            for conf in metrics['max_probability']:
+            for conf in confidences:
                 confidence_data.append({
                     'Model': model_name,
                     'Confidence': conf
                 })
 
         if not confidence_data:
+            message = 'No confidence data available'
+            if undefined and set(undefined) <= set(self._multilabel_models()):
+                message = 'n/a (multi-label head:\nno single winning class)'
             ax.text(ANNOTATION_X_CENTER, ANNOTATION_Y_CENTER,
-                   'No confidence data available', ha='center', va='center')
+                   message, ha='center', va='center')
             ax.set_title('Confidence Score Distributions')
             ax.axis('off')
             return

@@ -98,6 +98,27 @@ def _take_samples(x: Any, n: int) -> Any:
     return x[:n]
 
 
+# DECISION plan-2026-12-03-analyzer-audit/info-flow-layers
+# The layers whose output is recorded. The list covered Conv2D, Dense, the norms, three
+# activations and the 2-D global pools only, so a sequence model (Conv1D, Embedding,
+# attention, LSTM/GRU, 1-D pools), a volumetric one (Conv3D) or a model of GroupNorm /
+# `Activation` / `LeakyReLU` layers was analysed on its Dense head alone, or "no layer
+# qualifies". Every type below returns a tensor whose batch axis leads, which is all
+# `_safely_flatten_activations` needs.
+_EXTRACTION_TYPES = (
+    keras.layers.Conv1D, keras.layers.Conv2D, keras.layers.Conv3D,
+    keras.layers.Dense, keras.layers.Embedding, keras.layers.MultiHeadAttention,
+    keras.layers.LSTM, keras.layers.GRU,
+    keras.layers.BatchNormalization, keras.layers.LayerNormalization,
+    keras.layers.GroupNormalization,
+    keras.layers.ReLU, keras.layers.PReLU, keras.layers.ELU, keras.layers.LeakyReLU,
+    keras.layers.Activation,
+    keras.layers.GlobalAveragePooling1D, keras.layers.GlobalAveragePooling2D,
+    keras.layers.GlobalAveragePooling3D, keras.layers.GlobalMaxPooling1D,
+    keras.layers.GlobalMaxPooling2D, keras.layers.GlobalMaxPooling3D,
+)
+
+
 class InformationFlowAnalyzer(BaseAnalyzer):
     """Analyzes information flow through network layers."""
 
@@ -442,7 +463,15 @@ class InformationFlowAnalyzer(BaseAnalyzer):
         @functools.wraps(original_call)
         def recording_call(*args, **kwargs):
             outputs = original_call(*args, **kwargs)
-            store[layer.name] = keras.ops.convert_to_numpy(outputs)
+            # DECISION plan-2026-12-03-analyzer-audit/info-flow-layers
+            # A layer may return a tuple/list/dict of tensors (attention with scores, an
+            # RNN with `return_state`). `convert_to_numpy` takes ONE tensor, and its
+            # TypeError is on the re-raise list of `analyze`, so one such layer would
+            # have aborted the analysis of every model. The FIRST output is the layer's
+            # primary activation in every Keras multi-output layer; it is what is
+            # recorded, and the tuple is passed through to the caller untouched.
+            primary = keras.tree.flatten(outputs)[0]
+            store[layer.name] = keras.ops.convert_to_numpy(primary)
             order[layer.name] = next(counter)
             return outputs
 
@@ -452,10 +481,7 @@ class InformationFlowAnalyzer(BaseAnalyzer):
         """Get a list of layer objects suitable for information flow analysis from a flat list."""
         extraction_layers = []
         for layer in layers:
-            if isinstance(layer, (keras.layers.Conv2D, keras.layers.Dense,
-                                  keras.layers.BatchNormalization, keras.layers.LayerNormalization,
-                                  keras.layers.ReLU, keras.layers.PReLU, keras.layers.ELU,
-                                  keras.layers.GlobalAveragePooling2D, keras.layers.GlobalMaxPooling2D)):
+            if isinstance(layer, _EXTRACTION_TYPES):
                 extraction_layers.append(layer)
         return extraction_layers
 

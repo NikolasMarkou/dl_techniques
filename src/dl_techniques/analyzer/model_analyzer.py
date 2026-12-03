@@ -232,6 +232,10 @@ RESULT_PRODUCED = {
     ANALYSIS_TYPE_INFORMATION_FLOW: lambda r, m: m in r.information_flow,
     ANALYSIS_TYPE_TRAINING_DYNAMICS: _training_metrics_hold,
     ANALYSIS_TYPE_SPECTRAL: lambda r, m: m in r.spectral_summary_per_model,
+    # A failed Fisher model keeps a `fisher_summary_per_model` row (status 'failed'), so the
+    # test is for a COMPLETED output; the failure then reaches `analysis_failures` like
+    # every other analysis'.
+    ANALYSIS_TYPE_FISHER: lambda r, m: m in r.fisher_outputs,
 }
 
 # Visualization parameters
@@ -1831,7 +1835,8 @@ class ModelAnalyzer:
             if not Wmats: continue
 
             W_smoothed = spectral_metrics.smooth_matrix(Wmats[0], num_smooth)
-            new_weights = W_smoothed.reshape(old_weights.shape)
+            new_weights = spectral_utils.restore_kernel_shape(
+                W_smoothed, old_weights.shape, layer_type)
 
             # Write back through the layer's OWN weight list rather than rebuilding it
             # from (kernel, bias). `has_bias` is False for LSTM/GRU even though those

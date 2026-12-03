@@ -134,25 +134,23 @@ class CalibrationAnalyzer(BaseAnalyzer):
 
             if y_pred_proba is None:
                 # DECISION plan-2026-10-05-analyzer-audit/F-045
-                # This branch is UNREACHABLE from `ModelAnalyzer`: `_cache_predictions`
-                # sets `'logits'` only in the branch where it ALSO sets `'predictions'`
-                # to the softmax, so logits non-None implies predictions non-None. It is
-                # retained for hand-built caches, but the `keras.ops.softmax` call it used
-                # to make would have softmaxed ALREADY-softmaxed probabilities — exactly
-                # the D-032 defect, reintroduced inside the analyzer. Convert to a numpy
-                # array and log loudly instead: a cache that needs this repair is a
-                # caller bug, not something to paper over silently.
-                logger.warning(
-                    f"Model '{model_name}' has no 'predictions' in the cache but does "
-                    f"have 'logits'. Refusing to re-softmax them: they are already "
-                    f"probabilities if they came from ModelAnalyzer, and softmaxing "
-                    f"them again would corrupt every calibration metric (D-032). Supply "
-                    f"'predictions' directly.")
-                skipped_models[model_name] = "cache has logits but no predictions"
-                continue
-
-            if y_pred_proba is None:
-                logger.warning(f"Skipping calibration analysis for {model_name}: No predictions / logits available.")
+                # Reached only from a hand-built cache; `ModelAnalyzer._cache_predictions`
+                # sets `'logits'` only in the branch where it ALSO sets `'predictions'`.
+                # Do NOT softmax the logits here: they are already probabilities if they
+                # came from `ModelAnalyzer`, and softmaxing them again would corrupt every
+                # calibration metric (D-032). A cache that needs that repair is a caller
+                # bug, so the model is skipped and the reason says which key is missing.
+                if model_cache.get('logits') is not None:
+                    reason = "cache has logits but no predictions"
+                    logger.warning(
+                        f"Model '{model_name}' has no 'predictions' in the cache but does "
+                        f"have 'logits'. Refusing to re-softmax them (D-032). Supply "
+                        f"'predictions' directly.")
+                else:
+                    reason = "cache has neither predictions nor logits"
+                    logger.warning(
+                        f"Skipping calibration analysis for {model_name}: {reason}.")
+                skipped_models[model_name] = reason
                 continue
 
             # DECISION plan-2026-10-05-analyzer-audit/F-046
@@ -191,6 +189,15 @@ class CalibrationAnalyzer(BaseAnalyzer):
                 #     its own 0/1 indicator (D-015's classwise form).
                 #   * the confidence statistics report the multi-label quantities and NaN
                 #     the single-label ones (F-081).
+                # DECISION plan-2026-12-03-analyzer-audit/binary-head
+                # A single sigmoid unit `(N, 1)` is a BINARY classifier, not a one-label
+                # multi-label head: its row sum is `p`, which `is_multilabel_output` reads
+                # as "does not sum to 1" and routed to the multi-label path, which then
+                # rejected a 1-D `y_true` and crashed on a `(N, 1)` one (the model was
+                # skipped either way). Expand it to the two-class distribution `[1-p, p]`
+                # so every top-1 metric, the reliability diagram and the entropy are
+                # defined, and `y_true` is read as the class index 0/1.
+                y_pred_proba = self._expand_binary_head(y_pred_proba)
                 multilabel = is_multilabel_output(y_pred_proba)
 
                 # Convert to class indices if needed
@@ -322,6 +329,23 @@ class CalibrationAnalyzer(BaseAnalyzer):
                 f"{len(self.models)} model(s): "
                 + "; ".join(f"{name} ({reason})" for name, reason in skipped_models.items())
             )
+
+    @staticmethod
+    def _expand_binary_head(y_pred_proba: np.ndarray) -> np.ndarray:
+        """Turn a single-sigmoid ``(N, 1)`` output into ``(N, 2)`` class probabilities.
+
+        Args:
+            y_pred_proba: The model's probabilities.
+
+        Returns:
+            ``[1 - p, p]`` per row when the input has exactly one column, otherwise the
+            input unchanged.
+        """
+        probabilities = np.asarray(y_pred_proba)
+        if probabilities.ndim == 2 and probabilities.shape[1] == 1:
+            positive = probabilities[:, 0]
+            return np.stack([1.0 - positive, positive], axis=1)
+        return y_pred_proba
 
     def _per_class_bins(self) -> int:
         """Bin count for the per-class calibration metrics.

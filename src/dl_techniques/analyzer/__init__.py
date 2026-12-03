@@ -97,4 +97,4 @@ __all__ = [
     'FisherSignal'
 ]
 
-__version__ = '1.2.0' # Fisher information analysis added
+__version__ = '1.3.0' # 2026-12 audit fixes: binary head, wrapper dedup, spectral layer types

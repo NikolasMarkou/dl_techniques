@@ -246,7 +246,7 @@ class WeightVisualizer(BaseVisualizer):
 
         if health_metrics and display_layers > 0:
             health_array = np.array(health_metrics)
-            custom_cmap = plt.cm.get_cmap('RdYlGn').copy()
+            custom_cmap = plt.get_cmap('RdYlGn').copy()
             custom_cmap.set_bad(color=BBOX_COLOR_GRAY)
             im = ax.imshow(health_array, cmap=custom_cmap, aspect=HEATMAP_ASPECT,
                            vmin=HEATMAP_VMIN, vmax=HEATMAP_VMAX,

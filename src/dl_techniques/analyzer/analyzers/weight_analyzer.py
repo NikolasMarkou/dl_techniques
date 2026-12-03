@@ -435,7 +435,7 @@ class WeightAnalyzer(BaseAnalyzer):
                 # Fallback to model layer order if available
                 model = self.models[model_name]
                 layer_order = []
-                for layer in model.layers:
+                for layer in recursively_get_layers(model):
                     for idx in range(len(layer.get_weights())):
                         weight_name = f"{layer.name}_w{idx}"
                         if weight_name in weight_stats:
