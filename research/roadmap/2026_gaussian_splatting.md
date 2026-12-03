@@ -1,172 +1,154 @@
 # Survey: Neural Network Architectures for Gaussian Splatting
 
-## 1. Scope and framing
+As of 2026-12-03
 
-Vanilla 3D Gaussian Splatting (3DGS, Kerbl et al., SIGGRAPH 2023) is not a neural network. It is an explicit set of
-anisotropic Gaussians (mean, scale + quaternion covariance, opacity, spherical-harmonic color) fit per scene by gradient
-descent through a differentiable tile rasterizer. Neural networks enter the pipeline in five distinct roles:
+## 1. Scope and Framing
 
-| Role                        | What the network does                                                          | Representative work                   |
-|-----------------------------|--------------------------------------------------------------------------------|---------------------------------------|
-| Neural-field hybrid         | Decodes Gaussian attributes from stored features during per-scene optimization | Scaffold-GS, Octree-GS, HAC           |
-| Deformation / motion        | Maps canonical Gaussians to time t                                             | Deformable 3DGS, 4DGaussians, SC-GS   |
-| Feed-forward reconstruction | Predicts all Gaussians from images in one pass                                 | pixelSplat, MVSplat, GS-LRM, AnySplat |
-| Generative                  | Samples Gaussians (or latents decoded to Gaussians)                            | LGM, GaussianCube, TRELLIS, DiffSplat |
-| Auxiliary heads             | Semantics, compression entropy models, avatars                                 | LangSplat, HAC, GaussianAvatars       |
+Vanilla 3D Gaussian Splatting (3DGS; Kerbl et al., SIGGRAPH 2023) is not a neural network. It optimizes an explicit set of anisotropic 3D Gaussians (center, scale + quaternion rotation, opacity, spherical-harmonic color) per scene via gradient descent through a differentiable tile rasterizer. Neural networks enter the 3DGS ecosystem in five distinct roles:
 
-## 2. Neural-field hybrids (per-scene optimization)
+| Role | What the network does | Representative work |
+| --- | --- | --- |
+| Neural-field hybrid | Decodes Gaussian attributes from stored spatial features during per-scene optimization | Scaffold-GS, Octree-GS, Compact-3DGS |
+| Deformation / motion | Maps canonical Gaussians to time $t$ (or predicts 4D trajectories/fields) | Deformable 3DGS, 4DGaussians, SC-GS, 4DGT |
+| Feed-forward reconstruction | Predicts 3D/4D Gaussians from images in one pass (or recurrent refinement steps) | pixelSplat, MVSplat, AnySplat, SparseSplat, ReSplat |
+| Generative | Samples Gaussians or structured 3D latents decoded to Gaussians | GaussianCube, TRELLIS, DiffSplat, WorldSplat |
+| Auxiliary / codec heads | Semantic features, compression entropy/diffusion codecs, avatars, pose/depth priors | LangSplat, HAC/HAC++, FCGS, GaussianAvatars |
 
-**Pattern:** store learnable features on a sparse structure, decode Gaussian attributes with tiny MLPs at render time.
+## 2. Neural-Field Hybrids (Per-Scene Optimization)
 
-| Method                    | Structure                          | Decoder                                                                           | Purpose                          |
-|---------------------------|------------------------------------|-----------------------------------------------------------------------------------|----------------------------------|
-| Scaffold-GS (CVPR 2024)   | Voxel anchors with feature vectors | MLPs emit k "neural Gaussians" per anchor, conditioned on view direction/distance | Less redundancy, view adaptivity |
-| Octree-GS                 | Multi-level octree of anchors      | Same as Scaffold-GS                                                               | Level-of-detail, large scenes    |
-| HAC / HAC++ (ECCV 2024)   | Anchors + hash-grid context        | Entropy model over anchor attributes                                              | Compression (~75x+)              |
-| Compact-3DGS (Lee et al.) | Hash grid                          | MLP color field replacing SH                                                      | Memory                           |
-| GS-W, WildGaussians       | Per-image appearance embeddings    | MLP modulating color                                                              | In-the-wild photo collections    |
+**Pattern:** Store learnable features on a sparse spatial structure and decode Gaussian attributes with small MLPs at render time (sometimes paired with a separate entropy model for storage).
 
-**Trade-off:** MLP evaluation per frame costs FPS; buys memory, generalization across view conditions, and
-compressibility.
+| Method | Structure | Rendering Decoder | Compression / Auxiliary Mechanism | Purpose |
+| --- | --- | --- | --- | --- |
+| Scaffold-GS (CVPR 2024) | Sparse voxel anchors with feature vectors | MLPs emit $k$ "neural Gaussians" per anchor, conditioned on view direction/distance | Anchor growing/pruning | Less redundancy, view adaptivity |
+| Octree-GS (TPAMI 2025) | Multi-level octree of anchors | Same as Scaffold-GS, conditioned on LOD level | — | Consistent LOD, large scenes |
+| HAC (ECCV 2024) / HAC++ (2025) | Scaffold-GS anchors + binary hash grid | Scaffold-GS anchor MLPs | Hash-grid-assisted context + Gaussian entropy model | Compression (~75x in HAC; ~100x+ in HAC++) |
+| Compact-3DGS (Lee et al., CVPR 2024) | Explicit Gaussians + hash grid | Tiny MLP color field replacing SH | Learnable volume/opacity masks + Residual VQ (R-VQ) | Compact memory & storage |
+| GS-W (ECCV 2024), WildGaussians (NeurIPS 2024) | Gaussians + per-image appearance embeddings | MLP modulating color / appearance | Uncertainty / transient-object masking | In-the-wild photo collections |
 
-## 3. Dynamic / 4D architectures
+**Trade-off:** Per-frame MLP evaluation trades raw rasterization FPS for smaller memory footprints, better view extrapolation, and high compressibility.
 
-| Family                           | Architecture                                                                                | Examples                                        |
-|----------------------------------|---------------------------------------------------------------------------------------------|-------------------------------------------------|
-| Deformation MLP                  | Canonical Gaussians + MLP(x, t) -> delta position/rotation/scale                            | Deformable 3D Gaussians (CVPR 2024)             |
-| Factorized plane encoder + heads | HexPlane-style 4D feature planes, small MLP heads                                           | 4DGaussians (Wu et al., CVPR 2024)              |
-| Sparse control points            | MLP predicts 6-DoF trajectories of control nodes, LBS to Gaussians                          | SC-GS (CVPR 2024)                               |
-| Explicit spacetime primitives    | 4D Gaussians sliced at t, or polynomial motion + feature splatting with small color decoder | Real-time 4DGS (ICLR 2024), Spacetime Gaussians |
-| Motion bases / scaffolds         | Low-rank SE(3) motion bases fit with depth/track priors                                     | Shape of Motion, MoSca                          |
+## 3. Dynamic / 4D Architectures
 
-Feed-forward 4D is now an active branch. 4DGT trains a feed-forward Transformer to directly predict consistent 4D
-Gaussians from monocular videos; other entries include DGS-LRM and MoVieS. Driving is a major application: ReconDrive
-maps inputs to a 4D Gaussian Splatting representation that separates static geometry from dynamic traffic participants,
-and DGGT reconstructs dynamic driving scenes from unposed images.
+| Family | Architecture | Examples |
+| --- | --- | --- |
+| Deformation MLP | Canonical Gaussians + $\text{MLP}(x, t) \to (\Delta \mu, \Delta r, \Delta s)$ | Deformable 3D Gaussians (CVPR 2024) |
+| Factorized plane encoder + heads | HexPlane-style 4D feature planes + small MLP heads | 4DGaussians (Wu et al., CVPR 2024) |
+| Sparse control points | MLP predicts 6-DoF trajectories of sparse nodes; LBS skinning to Gaussians | SC-GS (CVPR 2024) |
+| Explicit spacetime primitives | 4D Gaussians sliced at $t$, or polynomial motion + feature splatting with small color decoder | Real-time 4DGS (ICLR 2024), Spacetime Gaussians (CVPR 2024) |
+| Motion bases / scaffolds | Low-rank $SE(3)$ motion bases fit with depth and point-track priors | Shape of Motion, MoSca |
 
-## 4. Feed-forward (generalizable) reconstruction
+**Feed-forward 4D** is a rapidly expanding branch:
+- **Posed monocular video:** `4DGT` (NeurIPS 2025 Spotlight) processes 64-frame rolling windows of *posed* monocular video with a 4D Gaussian Transformer and density-pruning stages to unify static and dynamic primitives in seconds. `DGS-LRM` predicts deformable 3D Gaussians from monocular videos, and `MoVieS` (CVPR 2026) synthesizes dynamic 4D views in ~1 second.
+- **Autonomous driving:** `ReconDrive` (`arXiv:2603.07552`) decomposes static background from dynamic traffic participants (typically conditioned on boxes/velocities in its standard setup), whereas `DGGT` (CVPR 2026) operates **pose-free** from unposed driving images—jointly predicting per-frame Gaussians, camera parameters, dynamic masks, primitive lifespans, and a diffusion rendering refiner.
 
-This is the dominant architecture research area. Four generations:
+## 4. Feed-Forward (Generalizable) Reconstruction
 
-### 4.1 Pixel-aligned with explicit geometry reasoning
+Feed-forward reconstruction is the dominant architectural research thread, evolving across four generations (plus recurrent/streaming variants).
 
-Splatter Image showed single-view object reconstruction with Gaussian maps, while pixelSplat predicts 3D Gaussians from
-posed image pairs by lifting pixel-aligned predictions along camera rays. MVSplat improved on this with a plane-sweep
-cost volume, and DepthSplat links multi-view depth estimation to Gaussian prediction using depth priors.
+### 4.1 Pixel-Aligned with Explicit Geometry Reasoning
 
-| Method                 | Backbone                                                   | Depth mechanism                                    | Notes                             |
-|------------------------|------------------------------------------------------------|----------------------------------------------------|-----------------------------------|
-| Splatter Image         | U-Net                                                      | Direct regression                                  | 1 view, objects                   |
-| pixelSplat (CVPR 2024) | ResNet/ViT + epipolar transformer                          | Probabilistic depth bins, reparameterized sampling | 2 posed views                     |
-| MVSplat (ECCV 2024)    | CNN + cross-view transformer + cost volume + U-Net refiner | Plane sweep                                        | ~10x fewer params than pixelSplat |
-| DepthSplat (CVPR 2025) | Cost volume + monocular depth (Depth Anything) branch      | Fused                                              | Scales to more views              |
-| MVSplat360             | MVSplat + video diffusion                                  | Plane sweep                                        | 360 scenes                        |
+`Splatter Image` (CVPR 2024) demonstrated single-view object reconstruction via 2D U-Net Gaussian maps, while `pixelSplat` (CVPR 2024) lifted posed stereo pairs along epipolar lines. `MVSplat` (ECCV 2024 Oral) replaced heavy epipolar attention with a plane-sweep cost volume (~10x fewer parameters: ~12M vs. ~125M), and `DepthSplat` (CVPR 2025) fused multi-view cost volumes with monocular depth priors (`Depth Anything`).
 
-### 4.2 Large Reconstruction Models (transformer-scale)
+| Method | Backbone | Depth / Geometry Mechanism | Notes |
+| --- | --- | --- | --- |
+| Splatter Image (CVPR 2024) | 2D U-Net | Direct depth regression | 1 view, object-centric |
+| pixelSplat (CVPR 2024) | ResNet/ViT + epipolar transformer | Probabilistic depth bins, reparameterized sampling | 2 posed views (~125M params) |
+| MVSplat (ECCV 2024 Oral) | CNN + cross-view transformer + cost volume + U-Net refiner | Plane-sweep cost volume | ~12M params (~10x fewer than pixelSplat) |
+| DepthSplat (CVPR 2025) | Cost volume + monocular depth (`Depth Anything`) branch | Fused multi-view + monocular depth | Scales cleanly to more views |
+| MVSplat360 (NeurIPS 2024) | MVSplat + latent video diffusion | Plane sweep + generative completion | 360-degree sparse-view synthesis |
 
-| Method             | Tokenization                                           | Backbone                                   | Output                |
-|--------------------|--------------------------------------------------------|--------------------------------------------|-----------------------|
-| LGM (ECCV 2024)    | 4 multi-view images (from MV diffusion) + Plucker rays | Asymmetric U-Net with cross-view attention | Per-pixel Gaussians   |
-| GS-LRM (ECCV 2024) | Image patches + Plucker ray embeddings                 | Plain transformer, linear unpatchify       | Per-pixel Gaussians   |
-| GRM (ECCV 2024)    | Same idea                                              | Transformer + upsampler                    | Pixel-aligned         |
-| Long-LRM           | 32 views at ~960x540                                   | Mamba2 + transformer hybrid, token merging | Scene-scale           |
-| iLRM               | Viewpoint tokens decoupled from inputs                 | Transformer                                | Low-res Gaussian grid |
+### 4.2 Large Reconstruction Models (Transformer-Scale)
 
-iLRM decouples viewpoint tokens from the input images and predicts Gaussians in a separate low-resolution grid, giving a
-more compact set, but such uniform downsampling reduces primitives everywhere regardless of scene complexity.
+*(Note: `LGM` and `GRM` bridge Section 5's multi-view diffusion pipelines and feed-forward LRMs.)*
 
-### 4.3 Pose-free, foundation-model-backed
+| Method | Tokenization | Backbone | Output / Key Mechanism |
+| --- | --- | --- | --- |
+| LGM (ECCV 2024) | 4 generated multi-view images + Plücker rays | Asymmetric U-Net with cross-view attention | Per-pixel Gaussians |
+| GS-LRM (ECCV 2024) | Image patches + Plücker rays | Plain 24-layer ViT (~300M params), linear unpatchify | Per-pixel Gaussians |
+| GRM (ECCV 2024) | Image patches + Plücker rays | Transformer + pixel upsampler | Pixel-aligned Gaussians |
+| Long-LRM (ICCV 2025 Highlight) | 32 views at 960×540 | Hybrid Mamba2 + transformer blocks, token merging | Scene-scale in ~1.3s (`Long-LRM++`, CVPR 2026 Findings, adds semi-explicit feature Gaussians) |
+| iLRM (CVPR 2026) | Decoupled compact viewpoint tokens + high-res image tokens | Two-stage cross/self-attention with token uplifting | Iteratively injects high-res image features across layers rather than full all-to-all view attention |
 
-Built on DUSt3R / MASt3R / VGGT style geometry transformers that regress pointmaps and cameras.
+### 4.3 Pose-Free, Foundation-Model-Backed
 
-| Method                      | Backbone                                    | Key idea                                           |
-|-----------------------------|---------------------------------------------|----------------------------------------------------|
-| Splatt3R                    | MASt3R + Gaussian head                      | Stereo pointmaps to Gaussians                      |
-| NoPoSplat (ICLR 2025)       | CroCo/DUSt3R-initialized ViT                | Predict Gaussians in canonical frame of first view |
-| FLARE (CVPR 2025)           | Cascaded pose then geometry then appearance | Pose as bridge                                     |
-| AnySplat (TOG 2025)         | VGGT-style alternating attention            | Joint Gaussians + intrinsics/extrinsics, voxelized |
-| YoNoSplat, Depth Anything 3 | Geometry foundation models with GS heads    | Unified pose-free/posed                            |
+Built on `DUSt3R` / `MASt3R` / `VGGT` geometry transformers that regress pointmaps and camera parameters jointly.
 
-AnySplat is the reference design for this generation. Its geometry transformer follows VGGT: each image is patchified
-into tokens via a pretrained DINOv2 backbone with patch size 14 and token dimension 1024. It uses a 24-layer
-alternating-attention transformer partially initialized from VGGT, about 886M parameters total. The pipeline comprises
-the geometry transformer, camera pose prediction, pixel-wise Gaussian parameter prediction, and a differentiable
-voxelization module. Pose regularization ties predicted cameras to pseudo ground truth from VGGT, i.e. distillation. It
-scales to hundreds of input views and reconstructs scenes in seconds, versus up to 10 minutes for optimization-based
-dense-view pipelines.
+| Method | Backbone | Key Idea |
+| --- | --- | --- |
+| Splatt3R (3DV 2025) | MASt3R + Gaussian head | Stereo pointmaps to Gaussians |
+| NoPoSplat (ICLR 2025) | CroCo/DUSt3R-initialized ViT | Predicts Gaussians directly in canonical frame of view 1 |
+| FLARE (CVPR 2025) | Cascaded pose → geometry → appearance | Explicit camera pose estimation as structural bridge |
+| AnySplat (SIGGRAPH Asia 2025 / TOG) | DINOv2 patch-14 (dim 1024) + 24-layer alternating-attention transformer (~886M params, VGGT-initialized) | Joint Gaussians + intrinsics/extrinsics + differentiable voxelization; trained on context views via VGGT pseudo-label distillation |
+| TokenSplat (CVPR 2026) | Multi-view transformer + asymmetric `ADF-Decoder` | Fuses tokens in feature space and disentangles camera/image tokens for pose-free scaling |
+| YoNoSplat (ICLR 2026), Depth Anything 3 (ICLR 2026) | Unified geometry foundation models with GS heads | Single model supporting both posed and pose-free inputs |
 
-### 4.4 Beyond pixel alignment (2025-2026 frontier)
+### 4.4 Beyond Pixel Alignment & Recurrent / Streaming Frontiers (2025–2026)
 
-The core critique: most methods map each 2D pixel to a 3D Gaussian, tightly coupling the Gaussian count to the input
-images. This makes reconstructions depend on the number of input views, produces view-biased density, and introduces
-alignment errors under occlusion or low texture.
+Pixel-aligned models bind primitive count to input image resolution and view count, causing view-biased density, redundant splats in textureless areas, and alignment artifacts under occlusion. Recent work decouples primitives from pixels via 3D voxels, adaptive tokens, serialization, or iterative feedback:
 
-| Method              | Venue          | Anchoring                 | Architecture                                                                                                                          |
-|---------------------|----------------|---------------------------|---------------------------------------------------------------------------------------------------------------------------------------|
-| VolSplat            | ECCV 2026      | Voxel-aligned             | Sparse 3D decoder refines features in 3D and predicts one Gaussian per occupied voxel                                                 |
-| AnchorSplat         | CVPR 2026      | 3D anchors                | Two-stage: Gaussian decoder predicts anchor-aligned Gaussians, then a Gaussian refiner improves quality and view consistency          |
-| SparseSplat         | CVPR 2026      | Pixel-unaligned, adaptive | Adjusts density to scene content; SOTA on DL3DV with 150k vs DepthSplat's 688k Gaussians                                              |
-| ATSplat             | 2026           | Adaptive 3D tokens        | Lifts patch-level depth and camera cues into sparse 3D anchor tokens; over 5.7x fewer Gaussians than dense methods on RE10K and DL3DV |
-| Z-Order Transformer | CVPR 2026 oral | Serialized Gaussian set   | Orders unstructured Gaussians along a Z-order curve so sparse attention can model context and compress primitives in one pass         |
-| VG²GT               | 2026           | Voxel-Gaussian            | Regresses Gaussians and camera parameters from arbitrary numbers of unposed images                                                    |
+| Method | Venue | Representation / Paradigm | Architecture |
+| --- | --- | --- | --- |
+| VolSplat | ECCV 2026 | Voxel-aligned | Sparse 3D decoder refines voxel features and predicts one Gaussian per occupied voxel |
+| AnchorSplat *(Zhang et al.)* | CVPR 2026 | 3D anchors | Anchor-aligned Gaussian decoder guided by 3D geometric priors + Gaussian refiner *(distinct from Zhu et al., ECCV 2026)* |
+| SparseSplat | CVPR 2026 | Pixel-unaligned, entropy-adaptive | Shannon-entropy probabilistic sampling + KNN 3D-local attribute predictor; SOTA on DL3DV with 150k vs. DepthSplat's 688k Gaussians |
+| ATSplat | arXiv 2026 | Adaptive 3D tokens | Expands uncertain 3D anchor tokens across decoder blocks; >5.7x fewer Gaussians than dense baselines on RE10K/DL3DV |
+| TokenGS | CVPR 2026 | Learnable Gaussian tokens | Regresses unconstrained 3D Gaussian positions and attributes directly from learned tokens |
+| Z-Order Transformer | CVPR 2026 Oral | Morton-serialized Gaussian set | Orders Gaussians along a 3D Z-order curve for group + top-$k$ sparse attention and Z-order pooling in one pass |
+| VG²GT | arXiv 2026 | Voxel-Gaussian + VGGT | Regresses voxelized Gaussians and camera poses from arbitrary numbers of unposed views |
+| ZPressor | NeurIPS 2025 | Bottleneck token compression | Compresses multi-view inputs into a compact latent state, scaling feed-forward 3DGS past 100 views |
+| ReSplat | 2025–2026 | Recurrent rendering feedback | Iteratively refines Gaussians using render-error feedback; 77M-param `ReSplat-Small` beats single-pass `AnySplat` (886M) |
 
-Dense-view input scaling is a parallel thread: ZPressor compresses multi-view inputs into a compact latent state,
-letting feed-forward 3DGS models scale past 100 input views.
+In parallel, **streaming / online feed-forward models** (`CUT3R`, `TTT3R`, `StreamSplat`) process sequential video frames incrementally via persistent recurrent/test-time state rather than global batch attention, while budget-controllable designs (`EcoSplat` CVPR 2026, `ZipSplat` 2026) allow exact or continuous test-time primitive count selection.
 
-## 5. Generative architectures
+## 5. Generative Architectures
 
-| Paradigm                          | Architecture                                                                                   | Examples                                         |
-|-----------------------------------|------------------------------------------------------------------------------------------------|--------------------------------------------------|
-| Score distillation                | Per-asset optimization guided by 2D diffusion (no new network)                                 | DreamGaussian, GaussianDreamer                   |
-| Multi-view diffusion -> LRM       | MV diffusion generates views, feed-forward LRM lifts to Gaussians                              | LGM, GRM, InstantMesh-style                      |
-| Native 3D latent diffusion        | Gaussians organized into structured grid/latent, 3D U-Net or DiT denoiser                      | GaussianCube (optimal-transport voxel fit), L3DG |
-| Structured latents, multi-decoder | Sparse voxel latent + rectified-flow transformer, decoded to Gaussians / radiance field / mesh | TRELLIS (CVPR 2025)                              |
-| Repurposed image diffusion        | Splatter-image latents generated by fine-tuned 2D diffusion                                    | DiffSplat (ICLR 2025)                            |
-| Scene / world generation          | Video or 4D generators with Gaussian output                                                    | WorldSplat, WonderWorld                          |
-| Avatars                           | Parametric-model-rigged Gaussians; feed-forward human Gaussians                                | GaussianAvatars (FLAME), GPS-Gaussian, LHM       |
+| Paradigm | Architecture | Examples |
+| --- | --- | --- |
+| Score distillation | Per-asset optimization guided by 2D/MV diffusion (no Gaussian generator network) | DreamGaussian (ICLR 2024), GaussianDreamer (CVPR 2024) |
+| Multi-view diffusion → LRM | MV diffusion generates posed views; feed-forward LRM lifts to Gaussians | LGM, GRM (ECCV 2024) |
+| Native 3D latent diffusion | Gaussians packed via optimal transport into voxel grids; 3D U-Net / DiT denoiser | GaussianCube (NeurIPS 2024), L3DG |
+| Structured latents, multi-decoder | Sparse voxel structured latents + rectified-flow transformer; decoders to 3DGS, radiance fields, or meshes | TRELLIS (CVPR 2025) |
+| Repurposed 2D diffusion | Splatter-image Gaussian latents generated directly by fine-tuned 2D image diffusion | DiffSplat (ICLR 2025) |
+| Scene / 4D world generation | Video or 4D diffusion/feed-forward world generators with Gaussian output | WorldSplat (ICLR 2026), WonderWorld (CVPR 2025) |
+| Avatars | Parametric-mesh-rigged Gaussians (FLAME/SMPL); feed-forward human models | GaussianAvatars (CVPR 2024), GPS-Gaussian (CVPR 2024), LHM |
 
-## 6. Auxiliary / task-specific heads
+## 6. Auxiliary, Codec, and Rendering Heads
 
-| Task                                          | Mechanism                                                                   | Examples                                   |
-|-----------------------------------------------|-----------------------------------------------------------------------------|--------------------------------------------|
-| Open-vocabulary semantics                     | Per-Gaussian low-dim features; autoencoder to/from CLIP space               | LangSplat, Feature 3DGS, Gaussian Grouping |
-| Compression                                   | Context/entropy models (hash grid, triplane), feed-forward codecs           | HAC, CAT-3DGS, FCGS, D-FCGS, GenSplatCodec |
-| SLAM                                          | Mostly optimization; networks for depth/pose priors                         | SplaTAM, MonoGS, GS-SLAM                   |
-| Renderer variants (constrain network outputs) | 2D surfels, ray-traced/unscented-transform Gaussians, anti-aliasing filters | 2DGS, 3DGRT, 3DGUT, Mip-Splatting          |
+| Task | Mechanism | Examples |
+| --- | --- | --- |
+| Open-vocabulary semantics | Per-Gaussian low-dim embeddings; autoencoder to/from CLIP/SAM feature space | LangSplat (CVPR 2024), Feature 3DGS (CVPR 2024), Gaussian Grouping (ECCV 2024) |
+| Compression codecs | Anchor/triplane entropy models (`HAC` ECCV 2024, `CAT-3DGS` ICLR 2025); optimization-free feed-forward codecs (`FCGS` ICLR 2025, `D-FCGS` 2025); one-step generative decoding (`GenSplatCodec` 2026) | HAC/HAC++, CAT-3DGS, FCGS, D-FCGS, GenSplatCodec |
+| SLAM | Mostly per-scene/online optimization; networks supply depth, tracking, or loop-closure priors | SplaTAM, MonoGS, GS-SLAM (CVPR 2024) |
+| Renderer variants (target constraints for neural heads) | 2D flat surfels (`2DGS`), ray-traced / unscented-transform Gaussians (`3DGRT`, `3DGUT`), anti-aliased 3D smoothing (`Mip-Splatting`) | 2DGS (SIGGRAPH 2024), 3DGRT, 3DGUT (CVPR 2025), Mip-Splatting (CVPR 2024) |
 
-## 7. Cross-cutting design dimensions
+## 7. Cross-Cutting Design Dimensions
 
-| Dimension           | Options (oldest -> newest)                                                                                                                                            |
-|---------------------|-----------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| Primitive anchoring | Per-pixel -> voxel -> 3D anchor / adaptive token -> free set with serialization                                                                                       |
-| Backbone            | CNN U-Net -> epipolar transformer -> cost volume + U-Net -> plain ViT (LRM) -> alternating-attention geometry transformer (VGGT) -> sparse 3D conv / sparse attention |
-| Camera input        | Posed (Plucker rays) -> pose-free with predicted intrinsics/extrinsics                                                                                                |
-| Supervision         | Photometric render loss (L2 + LPIPS) -> + depth/pose distillation from foundation models -> self-supervised (no 3D GT)                                                |
-| View count          | 1-2 -> 4-32 -> 100s via token compression / linear-time sequence models                                                                                               |
-| Training data       | Objaverse (objects), RealEstate10K, ACID, DL3DV, ScanNet (scenes), Waymo/nuScenes (driving)                                                                           |
+| Dimension | Evolution / Design Spectrum |
+| --- | --- |
+| Primitive anchoring | Per-pixel → uniform voxel → 3D anchor / adaptive token → unordered set with space-filling serialization |
+| Backbone | CNN U-Net → epipolar transformer → cost volume + U-Net → plain ViT (LRM) → alternating-attention geometry transformer (VGGT) → sparse 3D conv / Z-order sparse attention / Mamba2 hybrid |
+| Inference loop | Per-scene gradient optimization → single-pass feed-forward → recurrent rendering-feedback (`ReSplat`) / streaming state (`StreamSplat`) |
+| Camera conditioning | Posed (Plücker rays / epipolar geometry) → pose-free with predicted intrinsics & extrinsics |
+| Supervision | Photometric loss ($L_2$ + LPIPS) → + foundation-model depth/pose distillation (`VGGT` / `Depth Anything`) → self-supervised |
+| View scaling | 1–2 views → 4–32 views → 100+ views via token merging, Mamba2/linear attention, `ZPressor`, or streaming |
+| Rendering primitive | Ellipsoidal alpha-blended 3DGS → 2D surfels (`2DGS`) → ray-traced / unscented (`3DGRT`/`3DGUT`) |
+| Training data | Objaverse (objects); RealEstate10K, ACID, DL3DV, ScanNet/ScanNet++, ARKitScenes, CO3D-v2, Hypersim, BlendedMVS (scenes); Ego-Exo4D/Aria (monocular 4D); Waymo/nuScenes/Argoverse2 (driving) |
 
-## 8. Open problems
+## 8. Open Problems
 
-1. **Primitive budget:** decoupling Gaussian count from pixel count while retaining detail in complex regions.
-2. **Dense-view scaling:** quadratic attention over N views x tokens; candidates are latent compression, Mamba/linear
-   attention, streaming state.
-3. **Geometry vs appearance:** feed-forward Gaussians render well but give poor surfaces; integration with 2DGS-style
-   surfels is immature.
-4. **Pose-free evaluation:** TokenSplat's authors observe that AnySplat's scenes show distortions that only become
-   obvious when test views are aligned with ground truth following the NoPoSplat protocol, so benchmark protocols
-   matter.
-5. **Dynamics in one pass:** feed-forward 4D from monocular, unposed, long video.
-6. **Unifying reconstruction and generation:** single models that reconstruct observed regions and hallucinate
-   unobserved ones consistently.
+1. **Adaptive primitive budgets:** Decoupling Gaussian count from input pixel count while preserving sharp local detail and supporting user-specified primitive budgets (`SparseSplat`, `ATSplat`, `EcoSplat`).
+2. **Dense-view & streaming scaling:** Avoiding $O((N \cdot P)^2)$ cross-view attention across hundreds of high-res frames via latent bottleneck compression (`ZPressor`), recurrent/streaming state, or sparse attention.
+3. **Surface geometry & physics vs. view synthesis:** Feed-forward 3DGS optimizes photometric rendering but often yields noisy surfaces and baked lighting; marrying feed-forward architectures with 2DGS surfels, inverse rendering (albedo/roughness), and simulation-ready physical properties remains nascent.
+4. **Pose-free evaluation rigor:** As `TokenSplat` (CVPR 2026) highlights via the `NoPoSplat` test-time pose-alignment protocol (optimizing target camera poses with Gaussians frozen), pose-free models like `AnySplat` can mask geometric distortions until camera alignment separates pose error from 3D structural fidelity.
+5. **Long-horizon monocular 4D in one pass:** Pose-free, feed-forward 4D reconstruction over long, uncalibrated, non-rigid videos (beyond 64-frame posed windows or narrow driving domains).
+6. **Unifying reconstruction and generation:** Single feed-forward architectures that faithfully reconstruct observed views while consistently hallucinating occluded or unseen regions without cross-view drift.
 
-## 9. Suggested reading order
+## 9. Suggested Reading Order
 
-1. 3DGS (Kerbl 2023), 2DGS, Mip-Splatting
-2. Scaffold-GS, HAC
-3. Deformable 3DGS, 4DGaussians, SC-GS
-4. pixelSplat, MVSplat, DepthSplat
-5. LGM, GS-LRM, Long-LRM
-6. DUSt3R, VGGT, NoPoSplat, AnySplat
-7. VolSplat, AnchorSplat, SparseSplat, ATSplat, Z-Order Transformer
-8. GaussianCube, TRELLIS, DiffSplat
-9. 4DGT, DGS-LRM, ReconDrive
+1. **Foundations & Rendering:** 3DGS (Kerbl et al., 2023) → Mip-Splatting (CVPR 2024) → 2DGS (SIGGRAPH 2024) → 3DGUT (CVPR 2025)
+2. **Hybrids & Compression:** Scaffold-GS (CVPR 2024) → HAC (ECCV 2024) → FCGS (ICLR 2025) → GenSplatCodec (2026)
+3. **Dynamic / 4D:** Deformable 3DGS (CVPR 2024) → 4DGaussians (CVPR 2024) → SC-GS (CVPR 2024) → 4DGT (NeurIPS 2025) → DGGT (CVPR 2026)
+4. **Feed-Forward Evolution:** pixelSplat (CVPR 2024) → MVSplat (ECCV 2024) → DepthSplat (CVPR 2025) → GS-LRM (ECCV 2024) → Long-LRM (ICCV 2025) → iLRM (CVPR 2026)
+5. **Pose-Free & Beyond Pixel Alignment:** DUSt3R / VGGT → NoPoSplat (ICLR 2025) → AnySplat (TOG 2025) → TokenSplat (CVPR 2026) → VolSplat / SparseSplat / Z-Order Transformer (2026) → ReSplat
+6. **Generative:** GaussianCube (NeurIPS 2024) → DiffSplat (ICLR 2025) → TRELLIS (CVPR 2025) → WorldSplat (ICLR 2026)
