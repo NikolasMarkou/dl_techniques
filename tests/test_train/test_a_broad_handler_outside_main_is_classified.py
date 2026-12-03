@@ -91,10 +91,18 @@ _OPTIONAL_OUTPUT = {
         ('soft_figure_callbacks', 'The figures of', 'return list(build(*arguments))',
          'the per-family figure builders of the classification and denoising tasks (the ET energy trace, the ConvUNext '
          'bottleneck monitor): not set up when the builder raises, the run goes on (plan 0cf2bb0d step 5, D-021)'),
+        ('_draw', 'figure of epoch', 'self.written.append(self._draw_one(',
+         'the per-epoch figure of the forecasting and detection tasks (EpochFigureCallback): a draw that raises is logged and kept in '
+         '`failed`, the run goes on (plan 0cf2bb0d step 6, D-023)'),
         ('_draw', 'Dashboard render failed at epoch', 'render_training_dashboard(self.history, self.',
          'dashboard figure'),
         ('on_epoch_end', 'Dashboard accumulation failed at epoch', 'self.epoch_times.append(time.perf_counter() -',
          'dashboard history'),
+    ],
+    'train/common/generation_probe.py': [
+        ('on_train_batch_end', 'Generation probe @ step', 'self._run_probes(logs)',
+         'the language task\'s generation probe, built with `fail_soft=True`: a round that raises is logged and the fit goes on; the legacy '
+         'trainers leave it False and keep the raising probe (plan 0cf2bb0d step 6, D-026)'),
     ],
     'train/common/denoising_run.py': [
         ('set_model', 'Bottleneck monitor off', 'self.full_model = bottleneck_probe(model)',
@@ -581,6 +589,11 @@ def test_the_census_counts_are_pinned():
     (``EnergyTraceCallback.on_epoch_end`` as a figure), the ConvUNext bottleneck monitor's probe
     (``BottleneckProbeMonitor.set_model``) and the last-epoch pass of the segmentation best-versus-final figure.
 
+    Optional 65 -> 67 at plan-2026-12-02T123554-0cf2bb0d step 6: the two handlers of the figures of part B, each a logged
+    warning around a try body that calls neither ``fit``, ``evaluate`` nor a save: ``EpochFigureCallback._draw`` (the
+    forecasting task's per-epoch figure and the detection overlay, one callback class) and the generation probe's
+    ``on_train_batch_end`` round with ``fail_soft=True``.
+
     Raises 8 -> 9 at plan-2026-10-31T180033-2faf890a step 25: ``train/common/segmentation_data.py``
     ``load_oxford_pet_arrays`` wraps ``tfds.load(..., download=False)`` in the legacy Pet loader's
     ``except Exception`` and re-raises a ``RuntimeError`` that names the cache directory (TFDS
@@ -590,8 +603,8 @@ def test_the_census_counts_are_pinned():
     counts = {kind: verdicts.count(kind)
               for kind in ("raises", "exits", "records", "optional", "exempt", None)}
     assert counts == {"raises": 9, "exits": 4, "records": 2,
-                      "optional": 65, "exempt": 48, None: 0}
-    assert sum(len(entries) for entries in _OPTIONAL_OUTPUT.values()) == 65
+                      "optional": 67, "exempt": 48, None: 0}
+    assert sum(len(entries) for entries in _OPTIONAL_OUTPUT.values()) == 67
     assert sum(len(entries) for entries in _EXEMPT.values()) == 48
 
 

@@ -17,10 +17,12 @@ Tests write only under ``tmp_path``; the model is the real ``yolo12/n`` at 64 px
 
 import dataclasses
 import hashlib
+from types import SimpleNamespace
 
 import keras
 import numpy as np
 import pytest
+import tensorflow as tf
 
 from dl_techniques.callbacks.coco_map_callback import NoGroundTruth
 from train.api.detection_models import create_yolo12_detector
@@ -303,3 +305,103 @@ def test_the_loss_and_the_decode_share_their_conventions_a_label_encoded_the_way
                 np.testing.assert_allclose(by_loss, box, atol=1e-3, err_msg="the loss's own box reading of those distances is not the box")
                 checked += 1
     assert boxes_seen >= 3 and checked >= boxes_seen, f"the control must meet real boxes: {boxes_seen} boxes, {checked} anchors checked"
+
+
+# ---------------------------------------------------------------------
+# The per-epoch box overlay (plan 0cf2bb0d step 6; moved from the legacy COCO trainer's ``COCOVisualizationCallback``)
+# ---------------------------------------------------------------------
+
+
+def overlay_over(data, detections, monkeypatch, tmp_path):
+    """A detection overlay callback whose model answers with ``detections`` through the stub forward, and the arguments each ``_draw_overlay`` call got."""
+    drawn = []
+    real = run._draw_overlay
+
+    def spy(path, images, truth, found, names, title):
+        drawn.append(SimpleNamespace(path=path, images=images, truth=truth, found=found, names=names, title=title))
+        return real(path, images, truth, found, names, title)
+
+    monkeypatch.setattr(run, "_draw_overlay", spy)
+    monkeypatch.setattr(run, "compiled_forward", lambda model: stub(data, detections))
+    callback = run.detection_epoch_figure(data, tmp_path / "figs", "yolo12/n")
+    (tmp_path / "figs").mkdir()
+    callback.set_params({"epochs": 3})
+    callback.set_model(object())
+    return callback, drawn
+
+
+def test_the_overlay_shows_the_images_with_boxes_first_their_ground_truth_and_the_detections_the_decode_gives(data, monkeypatch, tmp_path):
+    truth = W.truth_detections(data)
+    callback, drawn = overlay_over(data, truth, monkeypatch, tmp_path)
+    callback.on_epoch_end(0, {"val_map50": 0.5})
+    (call,) = drawn
+    assert call.path.name == "epoch_001_detections.png" and call.path.stat().st_size > 5000
+    assert "after epoch 1" in call.title and "val AP50 0.500" in call.title
+    boxed = [len(rows) > 0 for rows in call.truth]
+    assert boxed == sorted(boxed, reverse=True), "an image with a trained box is shown before one without"
+    assert len(call.images) == min(run.OVERLAY_IMAGES, len(data.select_ids)) and call.images.shape[1:] == (W.TASK_SIZE, W.TASK_SIZE, 3)
+    for rows, (found_boxes, found_scores, found_classes) in zip(call.truth, call.found):
+        assert (rows[:, 0] >= 0).all(), "the ground truth is the label rows that are not padding"
+        # every detection drawn is a ground-truth box the stub encoded (the decode and NMS give it back), at its class and the stub's score
+        assert np.allclose(found_scores, 0.9, atol=1e-3)
+        for box, cls in zip(found_boxes, found_classes):
+            same = [np.abs(np.asarray(row[1:5]) * W.TASK_SIZE - box).max() < 0.5 for row in rows if int(row[0]) == int(cls)]
+            assert any(same), (box, cls)
+    assert sum(len(found[0]) for found in call.found) >= 3, "the control must meet real detections"
+
+
+def shown_scores(data, scores, monkeypatch, tmp_path):
+    """The scores the overlay draws on each image when the model finds one box of each of ``scores`` (best first) on every image."""
+    one_image = [(4.0 + 8.0 * k, 4.0 + 6.0 * (k % 3), 12.0 + 8.0 * k, 12.0 + 6.0 * (k % 3), k % len(W.CLASS_NAMES), score) for k, score in enumerate(scores)]
+    callback, drawn = overlay_over(data, [one_image] * len(data.select_ids), monkeypatch, tmp_path)
+    callback.on_epoch_end(0, {})
+    return drawn[0].found
+
+
+def test_the_overlay_draws_at_most_the_top_five_best_first_clipped_to_the_image(data, monkeypatch, tmp_path):
+    scores = [0.95, 0.85, 0.75, 0.65, 0.55, 0.45, 0.35]
+    for boxes, shown, _ in shown_scores(data, scores, monkeypatch, tmp_path):
+        assert np.allclose(shown, scores[:run.OVERLAY_TOP], atol=1e-3), "the five best, best first; 0.45 and 0.35 are under the five"
+        assert (boxes >= 0).all() and (boxes <= W.TASK_SIZE).all(), "clipped to the image"
+
+
+def test_the_overlay_draws_only_scores_of_the_display_floor_or_more(data, monkeypatch, tmp_path):
+    for _, shown, _ in shown_scores(data, [0.9, 0.5, 0.2], monkeypatch, tmp_path):
+        assert np.allclose(shown, [0.9, 0.5], atol=1e-3), "0.2 is under the floor of 0.3 and fewer than five are over it"
+    assert run.OVERLAY_SCORE == 0.3
+
+
+def test_an_image_with_no_trained_box_is_shown_after_the_images_that_have_one(data, monkeypatch, tmp_path):
+    images, labels = (np.asarray(array) for array in next(iter(data.select_ds)))
+    labels = labels.copy()
+    labels[0, :, 0] = -1   # the first image of the stream loses its boxes
+    unboxed = dataclasses.replace(data, select_ds=tf.data.Dataset.from_tensors((images, labels)))
+    callback, drawn = overlay_over(unboxed, [[] for _ in data.select_ids], monkeypatch, tmp_path)
+    callback.on_epoch_end(0, {})
+    (call,) = drawn
+    counts = [len(rows) for rows in call.truth]
+    assert counts[-1] == 0 and all(c > 0 for c in counts[:-1]), counts
+    assert np.array_equal(call.images[-1], images[0]) and np.array_equal(call.images[0], images[1]), "the unboxed image moved to the end, the others kept their order"
+
+
+def test_a_box_that_reaches_past_the_image_is_clipped_to_it(data, monkeypatch, tmp_path):
+    reaching = [(-6.0, 10.0, 20.0, 40.0, 1, 0.9)]
+    callback, drawn = overlay_over(data, [reaching] * len(data.select_ids), monkeypatch, tmp_path)
+    monkeypatch.setattr(run, "decode_predictions", lambda output, *args, **keywords: [(np.asarray([[-6.0, 10.0, 20.0, 70.0]], np.float32), np.asarray([0.9], np.float32), np.asarray([1], np.int32))] * len(output))
+    callback.on_epoch_end(0, {})
+    boxes = drawn[0].found[0][0]
+    assert boxes.tolist() == [[0.0, 10.0, 20.0, float(W.TASK_SIZE)]]
+
+
+def test_the_overlay_of_a_real_model_moves_no_weight_no_statistic_and_no_global_random_state(data, model, tmp_path):
+    import random
+
+    callback = run.detection_epoch_figure(data, tmp_path, "yolo12/n")
+    callback.set_params({"epochs": 3})
+    callback.set_model(model)
+    before = (weights_digest(model), random.getstate(), np.random.get_state()[1].copy())
+    callback.on_epoch_end(0, {})
+    assert callback.failed == {} and callback.written == ["epoch_001_detections.png"]
+    assert (tmp_path / "epoch_001_detections.png").stat().st_size > 5000
+    assert weights_digest(model) == before[0], "an overlay is a read: the weights and the BatchNorm statistics are as they were"
+    assert random.getstate() == before[1] and np.array_equal(np.random.get_state()[1], before[2])

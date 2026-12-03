@@ -55,6 +55,11 @@ Interface contract
     next-token distribution over a vocabulary is not), the last epoch's weights scored, saved and reloaded through
     ``finalize_last_epoch``. ``Evaluation.extras`` carries ``baseline``, ``epoch_zero``, ``selection`` and ``perplexity``.
 
+    The figures (``analysis_args.figures``). ``figure_callbacks`` is the generation probe: sampled text after three fixed prompts at the
+    end of every ``max(1, epochs // 20)``-th epoch, appended to ``visualizations/generation_probes/probes.jsonl``
+    (:func:`train.common.text_run.generation_probe_callback`, plan 0cf2bb0d D-026). It reads the model with ``training=False`` and draws
+    on its own seeded generator, so the run's numbers do not move.
+
 ``train_language_model_pretraining(*, out, model, data, ...)``
     :param out: run directory (a ``str`` or a ``Path``), or ``"auto"``.
     :param model: ``"gpt2_lm/variant"``, e.g. ``"gpt2_lm/tiny"``; ``python -m train list_models task=language_model_pretraining``
@@ -218,6 +223,8 @@ class LanguageModelPretrainingTrainer(TaskTrainer):
         #: The epoch-zero ``val_loss`` (the untrained model's), read from the fit sidecar by ``evaluate_and_report`` and by
         #: nothing else.
         self._epoch_zero: Optional[float] = None
+        #: The model ``build_model`` made, which the generation probe samples from (set once: this task's resume does not build twice).
+        self._model: Optional[Any] = None
 
     # -- data and model -------------------------------------------------
 
@@ -250,7 +257,24 @@ class LanguageModelPretrainingTrainer(TaskTrainer):
         # The adapter returns a model BUILT at (None, seq_len), so the sequence's own `build` call is skipped. The vocabulary is
         # the tokenizer's, read off the data: it is a key the resolver refuses from `model_args`.
         kwargs = {**self._model_kwargs(config, context), "vocab_size": data.spec.vocab_size}
-        return recipes.build_model(registry.MODELS[context.family], context.variant, None, data.input_shape, kwargs)
+        self._model = recipes.build_model(registry.MODELS[context.family], context.variant, None, data.input_shape, kwargs)
+        return self._model
+
+    def figure_callbacks(self, config: LanguageModelPretrainingConfig, data: Any, vis_dir: Path) -> List[Any]:
+        """Return the generation probe: sample text after fixed prompts every ``max(1, epochs // 20)`` epochs; a builder that raises costs the figure."""
+        from train.common.classification_viz import soft_figure_callbacks
+
+        return soft_figure_callbacks(config.model, self._generation_probe, config, data, vis_dir)
+
+    def _generation_probe(self, config: LanguageModelPretrainingConfig, data: Any, vis_dir: Path) -> List[Any]:
+        from train.common import text_data, text_run
+
+        if self._model is None:
+            raise RuntimeError("the generation probe samples the model build_model made; it was asked for before it")
+        tokenizer = text_data.open_tokenizer(data.spec, config.data.tokenizer_dir)
+        return [text_run.generation_probe_callback(
+            self._model, tokenizer, seq_len=data.input_shape[0], steps_per_epoch=data.steps_per_epoch, epochs=config.epochs,
+            seed=config.seed, save_dir=vis_dir)]
 
     @staticmethod
     def _model_kwargs(config: LanguageModelPretrainingConfig, context: AutoContext) -> Dict[str, Any]:

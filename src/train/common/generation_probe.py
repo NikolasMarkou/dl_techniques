@@ -99,6 +99,7 @@ class GenerationProbeCallback(keras.callbacks.Callback):
         seed: Optional[int] = None,
         trigger_requires_positive_step: bool = False,
         gc_on_probe: bool = False,
+        fail_soft: bool = False,
     ):
         """Construct the unified generation-probe callback.
 
@@ -134,8 +135,12 @@ class GenerationProbeCallback(keras.callbacks.Callback):
             trigger_requires_positive_step: when True, suppress the probe at
                 step 0 (resume guard); trigger requires ``step > 0``.
             gc_on_probe: when True, run ``gc.collect()`` after each probe round.
+            fail_soft: when True, a probe round that raises is logged as a warning and
+                the fit goes on (the api's figure rule: a probe is a by-product);
+                False (default) lets it raise, as every legacy trainer's did.
         """
         super().__init__()
+        self.fail_soft = fail_soft
         self.logits_fn = logits_fn
         self.probe_every_steps = probe_every_steps
         self.prompts = prompts or [
@@ -205,7 +210,17 @@ class GenerationProbeCallback(keras.callbacks.Callback):
         step = self._current_step()
         triggers = (not self.trigger_requires_positive_step or step > 0)
         if triggers and step % self.probe_every_steps == 0:
-            self._run_probes(logs)
+            if not self.fail_soft:
+                self._run_probes(logs)
+                return
+            # DECISION plan-2026-12-02T123554-0cf2bb0d/D-026
+            # `fail_soft` is a default-off argument: the legacy trainers keep their raising probe. The api's probe must not end a run at
+            # step N for a sampling or decode error, so the round is caught here, broad on purpose (a model call and a tokenizer raise what
+            # the author cannot list). Do NOT make it the default: the pinned contract test and the legacy trainers read a raised error.
+            try:
+                self._run_probes(logs)
+            except Exception as exc:  # noqa: BLE001 - a probe must not fail the run
+                logger.warning(f"Generation probe @ step {step:,} failed: {type(exc).__name__}: {exc}")
 
     # ------------------------------------------------------------------
     # Core generation (testable, model-output-agnostic)

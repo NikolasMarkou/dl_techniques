@@ -486,3 +486,36 @@ def test_a_run_below_the_bar_is_kept_exits_one_and_names_the_part(missing):
     assert summary["success"] is False and summary["bar"]["met"] is False and summary["bar"]["part1"]["met"] is False
     assert "part 1 missed" in summary["bar"]["verdict"] and summary["margin"]["value"] == 0.9
     assert summary["bar"]["part2"]["floor"] == 2, "the floor of the patched row"
+
+
+# ---------------------------------------------------------------------
+# The per-epoch box overlay (plan 0cf2bb0d step 6)
+# ---------------------------------------------------------------------
+
+
+def test_the_hook_returns_the_overlay_callback_and_costs_only_the_figure_when_the_data_cannot_give_a_batch(world, registered, recipe, tmp_path):
+    from train.common.classification_viz import EpochFigureCallback
+
+    config = validate(ObjectDetectionConfig, request_of(world, tmp_path / "run"))
+    data = W.built_data(world.coco, world.cache)
+    trainer = ObjectDetectionTrainer(config)
+    (callback,) = trainer.figure_callbacks(config, data, tmp_path)
+    assert isinstance(callback, EpochFigureCallback) and callback.label == "detection overlay"
+    assert trainer.figure_callbacks(config, None, tmp_path) == [], "no data: logged, not raised"
+
+
+def test_a_run_writes_the_overlay_every_epoch_and_the_figure_does_not_move_the_run_it_draws(passing, world, registered):
+    """Instrument-equal: ``training_log.csv`` of the run with the figure equals the run of ``passing`` (the same request without it), and the control, a
+    second run without it, equals ``passing`` too; the figure's files are there only in the first."""
+    with pytest.MonkeyPatch.context() as patch:
+        W.patch_the_recipe(patch, margin=-1.0, floor=0)
+        _, _ = run_with(world, world.root / "overlay_on", patch, **{"analysis_args.figures": True})
+        _, _ = run_with(world, world.root / "overlay_control", patch)
+    on, control = world.root / "overlay_on", world.root / "overlay_control"
+    names = sorted(p.name for p in (on / "visualizations").glob("epoch_*_detections.png"))
+    assert names == [f"epoch_{n:03d}_detections.png" for n in range(1, W.TASK_EPOCHS + 1)]
+    assert all((on / "visualizations" / name).stat().st_size > 5000 for name in names)
+    assert not (control / "visualizations").exists() and not list(passing.out.glob("visualizations/epoch_*"))
+    log = lambda out: (out / "training_log.csv").read_bytes()  # noqa: E731
+    assert log(control) == log(passing.out), "the control pair differs: the instrument has no power"
+    assert log(on) == log(passing.out)

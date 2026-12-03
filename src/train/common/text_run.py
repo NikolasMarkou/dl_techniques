@@ -39,6 +39,18 @@ Interface contract
     :return: whether ``float32(reached)`` is strictly above ``float32(threshold)``. No band: Keras' accuracy of a model that answers
         the majority class is ``float32(k) / float32(n)``, the float32 of the share to the last bit (every count below 2**24).
 
+``generation_probe_callback(model, tokenizer, *, seq_len, steps_per_epoch, epochs, seed, save_dir)``
+    :param model: the language model being trained, ``(batch, seq_len)`` float32 ids to ``(batch, seq_len, vocab)`` logits. :param tokenizer: the
+        :class:`~train.common.text_data.Tokenizer` of the run (it is the probe's ``encoder`` as it is: ``encode``, ``decode``, ``n_vocab`` and
+        ``eot_token``; no adapter class). :param seq_len: the model's window; :param steps_per_epoch: the run's; :param epochs: the run's (the
+        cadence is the dashboard's, ``max(1, epochs // 20)`` epochs); :param seed: the run's seed for the probe's OWN ``np.random.default_rng`` (the
+        sampling never reads a global generator); :param save_dir: the figures' directory.
+    :return: a :class:`~train.common.generation_probe.GenerationProbeCallback` with ``fail_soft=True`` that, at the end of every
+        ``max(1, epochs // 20)``-th epoch, samples :data:`PROBE_MAX_TOKENS` tokens after each of its three prompts (the legacy trainers'
+        sampling: temperature 0.85, nucleus 0.92, repetition penalty 1.3 divided) and appends the texts, the speed and the step to
+        ``save_dir/generation_probes/probes.jsonl``. The step is the optimizer's own ``iterations`` (so a resumed run counts on). The model is read
+        with ``training=False`` on a right-padded window (the model is causal, so the pad cannot reach the position read).
+
 ``report_run(config, data, fit, run_analysis, start)``
     The reporting both text tasks share, the body of their ``evaluate_and_report`` up to the summary's task-specific keys: the best
     checkpoint reloaded and scored on the test split, the data-free analysis (``run_analysis``, the task's bound hook), the last
@@ -63,6 +75,10 @@ CHUNK_ELEMENTS = 1 << 20
 
 #: Binomial standard errors of the majority share that a classifier's bar sits above it (:func:`accuracy_margin`, D-076).
 BAR_STANDARD_ERRORS = 3.0
+
+#: Tokens each prompt of the generation probe is continued by: 40, not the legacy 100 (a probe is eager, one forward pass a token, three prompts a draw,
+#: about 20 draws a run).
+PROBE_MAX_TOKENS = 40
 
 
 def unigram_val_loss(label_array: np.ndarray, vocab_size: int) -> float:
@@ -136,6 +152,44 @@ def strictly_above(reached: float, threshold: float) -> bool:
     # counts, equal to the last bit for every count below 2**24 (a test sweeps them), so a model that answers the majority class
     # scores exactly the bar and `>` calls it a miss. Do NOT write `>=` (that calls it a success).
     return bool(np.float32(reached) > np.float32(threshold))
+
+
+def generation_probe_callback(
+    model: Any, tokenizer: Any, *, seq_len: int, steps_per_epoch: int, epochs: int, seed: int, save_dir: Any
+) -> Any:
+    """Return the generation probe of a language run; see the module contract."""
+    from train.common.classification_viz import DASHBOARD_TARGET_DRAWS
+    from train.common.generation_probe import GenerationProbeCallback
+
+    # DECISION plan-2026-12-02T123554-0cf2bb0d/D-026
+    # The probe takes the run's own opened tokenizer as its `encoder` (the two attributes it reads beyond `encode` and `decode`, `n_vocab` and
+    # `eot_token`, are properties of `text_data.Tokenizer`): no adapter class, as D-006 required. Its step counter is the optimizer's `iterations`,
+    # which a resume restores, so the cadence stays on epoch boundaries across a kill (the probe's own counter would restart at 0). Its generator is
+    # `np.random.default_rng(seed)`, never a global one, and a model call is `training=False` (no dropout draw), so the run's numbers do not move.
+    # Do NOT write an `Encoder` wrapper class and do NOT pass a fixed-length unpadded context: the model is built at `seq_len`, a shorter input is
+    # refused by its input spec, so the context is right-padded with the pad id and the logits are read at the last real position.
+    spec = tokenizer.spec
+
+    def logits_fn(context: np.ndarray) -> np.ndarray:
+        length = context.shape[1]
+        window = np.full((1, seq_len), spec.pad_id, dtype=np.float32)
+        window[0, :length] = context[0]
+        return np.asarray(model(window, training=False)[0, length - 1], dtype=np.float32)
+
+    return GenerationProbeCallback(
+        logits_fn=logits_fn,
+        probe_every_steps=steps_per_epoch * max(1, epochs // DASHBOARD_TARGET_DRAWS),
+        encoding_name=None,
+        encoder=tokenizer,
+        max_tokens=PROBE_MAX_TOKENS,
+        eot_token_id=spec.eot_id,
+        pad_token_id=spec.pad_id,
+        ctx_length=seq_len,
+        save_dir=str(save_dir),
+        step_counter=model.optimizer.iterations,
+        seed=seed,
+        fail_soft=True,
+    )
 
 
 def report_run(config: Any, data: Any, fit: Any, run_analysis: Callable[..., Any], start: int) -> Tuple[Dict[str, Any], Dict[str, Any], int]:

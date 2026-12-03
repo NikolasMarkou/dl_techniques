@@ -7,7 +7,7 @@ This first part pins, on the CPU at tiny sizes (a bank of four synthetic pattern
 
 * **The hook table.** Every hook of ``REQUIRED_HOOKS`` is overridden, and so is each optional one the task relies on;
   ``task_record`` answers the record of ``train.api.predictor.RECORD_KEYS`` (its content is held by
-  ``test_forecast_predictor_and_export.py``), no per-epoch figure is attached.
+  ``test_forecast_predictor_and_export.py``); the per-epoch forecast figure is attached through ``figure_callbacks`` (plan 0cf2bb0d step 6).
 * **The bar** (D-008, D-037). ``val_mae`` is an error, so the bar is STRICTLY below, in float32, and a model that scores
   within a few float32 steps of the threshold is a miss: the compiled metric accumulates in float32 and the baselines are
   float64 numpy, so a model that outputs the naive-last forecast scores one step BELOW its own baseline on some seeds and a
@@ -174,11 +174,10 @@ def test_the_tasks_without_classes_refuse_a_class_count_from_either_side_with_on
             check_holds_no_classes(trainer, facts, data)
 
 
-def test_the_task_attaches_no_per_epoch_figure_and_writes_the_record_of_its_table(world, tmp_path):
+def test_the_task_writes_the_record_of_its_table(world, tmp_path):
     from train.api.predictor import RECORD_KEYS
 
     trainer, resolved, context = prepared(tmp_path / "run")
-    assert trainer.figure_callbacks(resolved, None, tmp_path) == []
     data = trainer.build_data(resolved, context)
     assert list(trainer.task_record(resolved, context, data)) == list(RECORD_KEYS[TASK])
     assert trainer.config_stamps(resolved, registry.MODELS["nbeats"]) == {}
@@ -953,8 +952,10 @@ RUN_FILES = {
 }
 RUN_DIRS = {"checkpoints", "model_analysis", "tensorboard", "visualizations"}
 #: The figures of every run: the dashboard of the callbacks, the generic curves of the logged keys (the loss, and the
-#: ``mae`` and the learning rate under ``other``; plan 0cf2bb0d step 4) and the forecast figure of ``evaluate_and_report``.
-FIGURES = {"forecast_test.png", "training_dashboard.png", "curves_loss.png", "curves_other.png"}
+#: ``mae`` and the learning rate under ``other``; plan 0cf2bb0d step 4), the per-epoch forecast figure of the first fixed selection
+#: windows (epoch 1 and epoch 2, the last; plan 0cf2bb0d step 6) and the test-window forecast figure of ``evaluate_and_report``.
+FIGURES = {"forecast_test.png", "training_dashboard.png", "curves_loss.png", "curves_other.png",
+           "epoch_001_forecast.png", "epoch_002_forecast.png"}
 #: ``model_analysis/`` holds what the data-free analysis drew. The json and the weight figure are always there; the spectral
 #: figures need a layer with at least ``spectral_min_evals`` = 10 eigenvalues, which the tiny prism quantile head (a 3-level
 #: head on a horizon of 8) has not (status ``partial``, the failed analysis named in the summary), and the one-parameter ets
@@ -1567,3 +1568,92 @@ def test_the_bar_is_strict_at_the_edge_of_its_band_through_the_command_line_and_
         assert summary["success"] is bool(ended.offset)
     # the edge itself is a MISS (strictly below is required), one float32 step inside it is a hit: exit 1 against exit 0
     assert ended.code == (0 if ended.offset else 1) and ended.result.success is bool(ended.offset)
+
+
+# ---------------------------------------------------------------------
+# The per-epoch forecast figure (plan 0cf2bb0d step 6)
+# ---------------------------------------------------------------------
+
+FIGURE_EPOCHS = 3
+
+
+def figure_request(out: Path, **changes: Any) -> Dict[str, Any]:
+    """A 3-epoch nbeats/tiny request with the figures on and the analyzer off."""
+    asked: Dict[str, Any] = {"out": str(out), "model": MODEL, "data": dict(DATA), "epochs": FIGURE_EPOCHS, "batch_size": BATCH,
+                             "analysis_args": {"model_analysis": False, "figures": True}}
+    asked.update(changes)
+    return asked
+
+
+def forecast_files(run_dir: Any) -> List[str]:
+    return sorted(path.name for path in (Path(run_dir) / "visualizations").glob("epoch_*_forecast.png"))
+
+
+def test_the_hook_returns_the_per_epoch_forecast_callback_and_costs_only_the_figure_when_the_model_does_not_exist_yet(world, tmp_path):
+    from train.common.classification_viz import EpochFigureCallback
+
+    trainer, resolved, context = prepared(tmp_path / "run")
+    data = trainer.build_data(resolved, context)
+    assert trainer.figure_callbacks(resolved, data, tmp_path) == [], "no decode row yet: logged, not raised"
+    trainer.build_model(resolved, context, data)
+    (callback,) = trainer.figure_callbacks(resolved, data, tmp_path)
+    assert isinstance(callback, EpochFigureCallback) and callback.label == "forecast"
+
+
+def test_a_run_writes_the_forecast_figure_on_the_dashboards_cadence_and_it_is_a_png(world, tmp_path):
+    result = train_time_series_forecasting(**figure_request(tmp_path / "run"))
+    assert forecast_files(result.run_dir) == [f"epoch_{n:03d}_forecast.png" for n in (1, 2, 3)]
+    for name in forecast_files(result.run_dir):
+        path = Path(result.run_dir) / "visualizations" / name
+        assert path.read_bytes()[:8] == b"\x89PNG\r\n\x1a\n" and path.stat().st_size > 5000, name
+    assert "epoch_003_forecast.png" in read_json(Path(result.run_dir) / "results_summary.json")["visualizations"]["files"]
+
+
+def test_the_figure_draws_the_first_selection_batch_of_the_data_through_the_decode_row_of_the_model(world, tmp_path, monkeypatch):
+    """The oracle is the model and the decode row called here, not the figure's own code: what is drawn is the model's point forecast."""
+    trainer, resolved, context = prepared(tmp_path / "run")
+    data = trainer.build_data(resolved, context)
+    model = trainer.build_model(resolved, context, data)
+    drawn: List[Any] = []
+    monkeypatch.setattr(fr, "plot_forecasts", lambda path, *args, **keywords: drawn.append((Path(path).name, args, keywords)) or str(path))
+    (callback,) = trainer.figure_callbacks(resolved, data, tmp_path)
+    callback.set_params({"epochs": 3})
+    callback.set_model(model)
+    callback.on_epoch_end(0, {"val_mae": 0.25})
+    x, y = (array.numpy() for array in next(iter(data.select_ds)))
+    point, _ = trainer._decoder(model(x, training=False))
+    (name, args, keywords), = drawn
+    assert name == "epoch_001_forecast.png"
+    context_drawn, target_drawn, point_drawn = args[:3]
+    assert np.array_equal(context_drawn, x) and np.array_equal(target_drawn, y.reshape(np.asarray(point).shape))
+    assert np.array_equal(point_drawn, np.asarray(point))
+    assert "after epoch 1" in keywords["title"] and "val MAE 0.25" in keywords["title"] and "selection windows" in keywords["title"]
+
+
+def test_the_forecast_figure_does_not_move_the_run_it_draws(world, tmp_path, monkeypatch):
+    """Instrument-equal: ``training_log.csv`` is byte equal with the figure and without it; the control (the same request without it twice) is byte equal."""
+    logs = {}
+    for label in ("on", "off", "off_again"):
+        with monkeypatch.context() as patch:
+            if label != "on":
+                patch.setattr(TimeSeriesForecastingTrainer, "figure_callbacks", lambda self, config, data, vis_dir: [])
+            result = train_time_series_forecasting(**figure_request(tmp_path / label))
+        logs[label] = (Path(result.run_dir) / "training_log.csv").read_bytes()
+        assert bool(forecast_files(result.run_dir)) is (label == "on")
+    assert logs["off"] == logs["off_again"], "the control pair differs: the instrument has no power"
+    assert logs["on"] == logs["off"]
+
+
+def test_a_forecast_figure_that_fails_costs_the_figure_and_not_the_run(world, tmp_path, monkeypatch):
+    real = fr.plot_forecasts
+
+    def fail_per_epoch(path, *args, **keywords):
+        if Path(path).name.startswith("epoch_"):
+            raise ValueError("the plotting library refused")
+        return real(path, *args, **keywords)
+
+    monkeypatch.setattr(fr, "plot_forecasts", fail_per_epoch)
+    result = train_time_series_forecasting(**figure_request(tmp_path / "run"))
+    assert forecast_files(result.run_dir) == []
+    assert (Path(result.run_dir) / "visualizations" / "forecast_test.png").is_file(), "the end-of-run figure is not the per-epoch one"
+    assert read_json(Path(result.run_dir) / "results_summary.json")["status"] == "ok"

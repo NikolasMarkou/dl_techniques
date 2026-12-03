@@ -194,6 +194,111 @@ def test_the_figures_of_the_default_request_are_drawn_for_a_model_with_no_image(
 
 
 # ---------------------------------------------------------------------
+# The generation probe (plan 0cf2bb0d step 6)
+# ---------------------------------------------------------------------
+
+PROMPTS = ("The United States of America is a", "In mathematics, a prime number is", "Albert Einstein was born in")
+
+
+def probe_rows(run_dir):
+    path = Path(run_dir) / "visualizations" / "generation_probes" / "probes.jsonl"
+    return [json.loads(line) for line in path.read_text().splitlines()] if path.is_file() else []
+
+
+def test_a_run_samples_text_after_the_three_prompts_at_the_end_of_every_epoch_by_the_optimizers_own_step(tiny):
+    rows = probe_rows(tiny.out)
+    steps = tiny.summary["steps_per_epoch"]
+    assert [row["step"] for row in rows] == [steps * epoch for epoch in (1, 2, 3)], "the dashboard's cadence at 3 epochs: every epoch"
+    for row in rows:
+        assert [g["prompt"] for g in row["generations"]] == list(PROMPTS)
+        for generation in row["generations"]:
+            assert generation["output"].lower().startswith(generation["prompt"].lower()) and generation["tokens"] > 0
+
+
+def test_the_probe_takes_the_runs_own_tokenizer_as_its_encoder_with_no_adapter_class(world, tmp_path):  # noqa: F811
+    from train.common import text_data
+    from train.common.generation_probe import GenerationProbeCallback
+
+    trainer, resolved, context = prepared(tmp_path / "run", epochs=40)
+    data = trainer.build_data(resolved, context)
+    model = trainer.build_model(resolved, context, data)
+    model.compile(optimizer="adam", loss=language_loss_and_metrics()[0])
+    (probe,) = trainer.figure_callbacks(resolved, data, tmp_path)
+    assert type(probe) is GenerationProbeCallback and probe.fail_soft is True
+    assert isinstance(probe._enc, text_data.Tokenizer) and probe._enc.spec == data.spec, "the encoder is the opened tokenizer, not a wrapper of it"
+    assert (probe._enc.n_vocab, probe._enc.eot_token) == (data.spec.n_vocab, data.spec.eot_id)
+    assert probe._eot_id == data.spec.eot_id and probe._pad_id == data.spec.pad_id and probe.ctx_length == SEQ_LEN
+    assert probe.probe_every_steps == data.steps_per_epoch * 2, "40 epochs: every 2nd, the dashboard's cadence"
+    assert probe._counter is model.optimizer.iterations
+    assert trainer.figure_callbacks(resolved, None, tmp_path) == [], "no data: logged, not raised"
+
+
+@pytest.mark.parametrize("name", ["ascii95", "gpt2"])
+def test_an_opened_tokenizer_carries_the_two_attributes_the_probe_reads_of_an_encoder(name):
+    from train.common import text_data
+
+    spec = tt.tokenizer_spec(name)
+    tokenizer = text_data.Tokenizer(spec)
+    assert (tokenizer.n_vocab, tokenizer.eot_token) == (spec.n_vocab, spec.eot_id)
+
+
+def test_the_probe_reads_the_model_on_a_right_padded_window_at_the_last_real_position(world, tmp_path):  # noqa: F811
+    trainer, resolved, context = prepared(tmp_path / "run")
+    data = trainer.build_data(resolved, context)
+    model = trainer.build_model(resolved, context, data)
+    model.compile(optimizer="adam", loss=language_loss_and_metrics()[0])
+    (probe,) = trainer.figure_callbacks(resolved, data, tmp_path)
+    ids = np.asarray([[5, 9, 12, 7]], dtype="int32")
+    window = np.full((1, SEQ_LEN), data.spec.pad_id, dtype="float32")
+    window[0, :4] = ids[0]
+    expected = np.asarray(model(window, training=False))[0, 3]   # the oracle is the model called here on the padded window
+    assert np.array_equal(probe.logits_fn(ids), expected.astype("float32"))
+    assert probe.logits_fn(ids).shape == (data.spec.vocab_size,)
+
+
+def probe_request(out, **changes):
+    return request(out, **{"analysis_args.model_analysis": False, "analysis_args.figures": True, **changes})
+
+
+def test_the_probe_does_not_move_the_run_it_samples(world, tmp_path, monkeypatch):  # noqa: F811
+    """Instrument-equal: ``training_log.csv`` with the probe equals the run without it; the control (without it twice) is equal."""
+    logs = {}
+    for label in ("on", "off", "off_again"):
+        with monkeypatch.context() as patch:
+            if label != "on":
+                patch.setattr(LanguageModelPretrainingTrainer, "figure_callbacks", lambda self, config, data, vis_dir: [])
+            out = tmp_path / label
+            train_language_model_pretraining(**probe_request(out))
+        logs[label] = (out / "training_log.csv").read_bytes()
+        assert bool(probe_rows(out)) is (label == "on")
+    assert logs["off"] == logs["off_again"], "the control pair differs: the instrument has no power"
+    assert logs["on"] == logs["off"]
+
+
+def test_a_probe_that_fails_while_the_run_trains_costs_the_probe_and_not_the_run(world, tmp_path, monkeypatch):  # noqa: F811
+    from train.common.generation_probe import GenerationProbeCallback
+
+    def refuse(self, prompt_ids):
+        raise RuntimeError("the sampler broke")
+
+    monkeypatch.setattr(GenerationProbeCallback, "_generate_token_ids", refuse)
+    out = tmp_path / "run"
+    result = train_language_model_pretraining(**probe_request(out))
+    assert probe_rows(out) == []
+    assert json.loads((out / "results_summary.json").read_text())["status"] == "ok" and result.success is True
+
+
+def test_a_probe_that_cannot_be_built_costs_the_probe_and_not_the_run(world, tmp_path, monkeypatch):  # noqa: F811
+    def refuse(*args, **keywords):
+        raise ValueError("no tokenizer")
+
+    monkeypatch.setattr(text_run, "generation_probe_callback", refuse)
+    out = tmp_path / "run"
+    train_language_model_pretraining(**probe_request(out))
+    assert probe_rows(out) == [] and json.loads((out / "results_summary.json").read_text())["status"] == "ok"
+
+
+# ---------------------------------------------------------------------
 # The bar: a constant model and a tie miss it
 # ---------------------------------------------------------------------
 

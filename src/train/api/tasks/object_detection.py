@@ -49,6 +49,11 @@ Interface contract
     from ``best_model.keras``) and the last epoch's weights on val2017, runs the data-free analysis and saves ``final_model.keras``. ``Evaluation.extras``
     carries ``prior``, ``epoch_zero``, ``margin``, ``floor``, ``best``, ``selection`` and ``bar`` (both parts with their numbers).
 
+    The figures (``analysis_args.figures``). ``figure_callbacks`` is a per-epoch box overlay, ``epoch_NNN_detections.png``: four fixed
+    selection images with their ground-truth boxes and the instrument's own detections (epoch 1, every ``max(1, epochs // 20)``, the
+    last; :func:`train.common.detection_run.detection_epoch_figure`, plan 0cf2bb0d D-025). It runs one compiled ``training=False``
+    forward of the model, so the run's numbers do not move.
+
 ``train_object_detection(*, out, model, data, ...)``
     :param out: run directory (a ``str`` or a ``Path``), or ``"auto"``.
     :param model: ``"yolo12/n"`` or ``"yolo12/s"``; ``python -m train list_models task=object_detection`` lists them.
@@ -493,6 +498,18 @@ class ObjectDetectionTrainer(TaskTrainer):
 
     def epoch_line_metrics(self, config: ObjectDetectionConfig) -> Tuple[str, ...]:
         return ("loss", "val_loss", WATCH_METRIC)
+
+    def figure_callbacks(self, config: ObjectDetectionConfig, data: Any, vis_dir: Path) -> List[Any]:
+        """Return the per-epoch box overlay of the first fixed selection images; a builder that raises costs the figure and not the run."""
+        from train.common.classification_viz import soft_figure_callbacks
+
+        return soft_figure_callbacks(config.model, self._overlay_figure, config, data, vis_dir)
+
+    @staticmethod
+    def _overlay_figure(config: ObjectDetectionConfig, data: Any, vis_dir: Path) -> List[Any]:
+        from train.common import detection_run
+
+        return [detection_run.detection_epoch_figure(data, vis_dir, config.model)]
 
     def summary_fields(self, config: ObjectDetectionConfig, data: Any) -> Dict[str, Any]:
         return {
