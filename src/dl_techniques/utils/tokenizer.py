@@ -75,7 +75,7 @@ def get_special_token_ids(
     # is a behavioural change to a shared util, not a comment fix. Documented
     # rather than changed -- see decisions.md D-010.
     special_tokens = {
-        'pad': 100256,           # unassigned gap id -- the only non-colliding one
+        'pad': vocab_size - 21,  # == 100256 on cl100k: unassigned gap id, the only non-colliding one
         'cls': vocab_size - 20,  # High but valid; == 100257 == <|endoftext|>
         'sep': vocab_size - 19,  # High but valid; == 100258 == <|fim_prefix|>
         'mask': vocab_size - 18,  # High but valid; == 100259 == <|fim_middle|>
@@ -188,11 +188,13 @@ class TiktokenPreprocessor:
         :type truncation: bool
         :param padding: Padding strategy ('max_length' or 'do_not_pad').
         :type padding: Literal['max_length', 'do_not_pad']
-        :raises ValueError: If max_length <= 0 or invalid encoding_name.
+        :raises ValueError: If max_length < 2 (room for [CLS] and [SEP]) or
+            invalid encoding_name.
         """
-        if max_length <= 0:
+        if max_length < 2:
             raise ValueError(
-                f"max_length must be positive, got {max_length}"
+                f"max_length must be at least 2 (room for [CLS] and [SEP]), "
+                f"got {max_length}"
             )
 
         try:
@@ -219,10 +221,15 @@ class TiktokenPreprocessor:
         ):
             logger.info("Using automatic special token IDs from vocabulary")
             special_tokens = get_special_token_ids(encoding_name)
-            cls_token_id = cls_token_id or special_tokens['cls']
-            sep_token_id = sep_token_id or special_tokens['sep']
-            pad_token_id = pad_token_id or special_tokens['pad']
-            mask_token_id = mask_token_id or special_tokens['mask']
+            # `is None`, not `or`: 0 is a legitimate id and must not be replaced
+            if cls_token_id is None:
+                cls_token_id = special_tokens['cls']
+            if sep_token_id is None:
+                sep_token_id = special_tokens['sep']
+            if pad_token_id is None:
+                pad_token_id = special_tokens['pad']
+            if mask_token_id is None:
+                mask_token_id = special_tokens['mask']
 
         self.max_length: int = max_length
         self.cls_token_id: int = cls_token_id
@@ -264,9 +271,10 @@ class TiktokenPreprocessor:
                     f"max_length-2 ({max_token_length}) and "
                     f"truncation=False"
                 )
+            original_length = len(token_ids)
             token_ids = token_ids[:max_token_length]
             logger.debug(
-                f"Truncated sequence from {len(token_ids)} to "
+                f"Truncated sequence from {original_length} to "
                 f"{max_token_length} tokens"
             )
 
@@ -315,6 +323,12 @@ class TiktokenPreprocessor:
             - 'token_type_ids': Token type IDs with shape
                 (batch_size, max_length)
         :rtype: Dict[str, Union[np.ndarray, tf.Tensor]]
+
+        With ``padding='do_not_pad'`` a batch of texts of different lengths
+        cannot form an array: the values are then plain lists of lists (or
+        ``tf.RaggedTensor`` for ``return_tensors='tf'``). An empty list gives
+        arrays with zero rows.
+
         :raises TypeError: If texts is not a string or list of strings.
         :raises ValueError: If return_tensors is not 'np', 'tf', or None.
 
@@ -356,14 +370,26 @@ class TiktokenPreprocessor:
         ]
 
         # Collate list of dicts into dict of lists
-        collated = {
-            key: [d[key] for d in processed_list]
-            for key in processed_list[0]
-        }
+        keys = ("input_ids", "attention_mask", "token_type_ids")
+        collated = {key: [d[key] for d in processed_list] for key in keys}
 
-        # Convert to NumPy arrays
+        # Texts of different lengths cannot form an array (padding='do_not_pad')
+        ragged = len({len(row) for row in collated["input_ids"]}) > 1
+        if ragged:
+            if return_tensors == 'tf':
+                return {
+                    key: tf.ragged.constant(value, dtype=tf.int32)
+                    for key, value in collated.items()
+                }
+            return collated
+
+        # Convert to NumPy arrays; an empty batch keeps its column count
+        empty_width = self.max_length if self.padding == 'max_length' else 0
         result = {
-            key: np.array(value, dtype=np.int32)
+            key: (
+                np.array(value, dtype=np.int32)
+                if value else np.zeros((0, empty_width), dtype=np.int32)
+            )
             for key, value in collated.items()
         }
 
@@ -378,6 +404,14 @@ class TiktokenPreprocessor:
             logger.debug("Returning NumPy arrays")
 
         return result
+
+    def _is_decodable(self, token_id: int) -> bool:
+        """Whether Tiktoken can turn ``token_id`` back into bytes."""
+        try:
+            self.tokenizer.decode_single_token_bytes(token_id)
+            return True
+        except KeyError:
+            return False
 
     def batch_encode(
         self,
@@ -511,17 +545,12 @@ class TiktokenPreprocessor:
                 if tid not in special_tokens and 0 <= tid < self.vocab_size
             ]
         else:
-            # Even if not skipping special tokens, filter invalid IDs
-            # and replace special tokens with empty string equivalent
-            filtered_ids = []
-            for tid in token_ids:
-                if tid in special_tokens:
-                    # Skip special tokens during decoding as they're not
-                    # in Tiktoken vocab
-                    continue
-                elif 0 <= tid < self.vocab_size:
-                    filtered_ids.append(tid)
-            token_ids = filtered_ids
+            # Keep special tokens; drop only ids Tiktoken cannot decode
+            # (outside the vocabulary or unassigned, e.g. the cl100k pad gap)
+            token_ids = [
+                tid for tid in token_ids
+                if 0 <= tid < self.vocab_size and self._is_decodable(tid)
+            ]
 
         # Return empty string if no valid tokens remain
         if not token_ids:

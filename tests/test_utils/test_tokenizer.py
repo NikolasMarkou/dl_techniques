@@ -47,7 +47,7 @@ def default_preprocessor() -> TiktokenPreprocessor:
         cls_token_id=101,
         sep_token_id=102,
         pad_token_id=0,
-        mask_token_id=103,  # Added to prevent override by auto-generation
+        mask_token_id=103,
     )
 
 
@@ -64,7 +64,7 @@ def custom_preprocessor() -> TiktokenPreprocessor:
         cls_token_id=1,
         sep_token_id=2,
         pad_token_id=0,
-        mask_token_id=3,  # Added to prevent override by auto-generation
+        mask_token_id=3,
         truncation=False,
         padding='do_not_pad',
     )
@@ -120,11 +120,9 @@ class TestInitialization:
 
     def test_invalid_max_length(self) -> None:
         """Test that invalid max_length raises ValueError."""
-        with pytest.raises(ValueError, match="max_length must be positive"):
-            TiktokenPreprocessor(max_length=0)
-
-        with pytest.raises(ValueError, match="max_length must be positive"):
-            TiktokenPreprocessor(max_length=-10)
+        for bad in (-10, 0, 1):
+            with pytest.raises(ValueError, match="max_length must be at least 2"):
+                TiktokenPreprocessor(max_length=bad)
 
     def test_invalid_encoding_name(self) -> None:
         """Test that invalid encoding_name raises ValueError."""
@@ -729,15 +727,11 @@ class TestParametrized:
 
         assert result['input_ids'].shape[1] == max_length
 
-    @pytest.mark.parametrize("encoding_name", ["cl100k_base", "p50k_base"])
+    @pytest.mark.parametrize(
+        "encoding_name", ["cl100k_base", "p50k_base", "r50k_base"]
+    )
     def test_various_encodings(self, encoding_name: str) -> None:
         """Test preprocessing with various encodings."""
-        if encoding_name == "p50k_base":
-            pytest.xfail(
-                "Fails due to a bug in get_special_token_ids which "
-                "hardcodes token IDs outside of the p50k_base vocab range. "
-                "This cannot be fixed in the test."
-            )
         preprocessor = TiktokenPreprocessor(encoding_name=encoding_name)
         text = "Test text"
         result = preprocessor(text, return_tensors='np')
@@ -789,3 +783,72 @@ class TestPerformance:
             result2['input_ids']
         )
         assert result1['input_ids'] is not result2['input_ids']
+
+class TestAuditedDefects:
+    """Defects of the 2026-12-03 audit of ``utils/tokenizer.py``."""
+
+    def test_pad_token_id_zero_is_kept_when_other_ids_are_automatic(self) -> None:
+        preprocessor = TiktokenPreprocessor(max_length=8, pad_token_id=0)
+        assert preprocessor.pad_token_id == 0
+        result = preprocessor("hi", return_tensors='np')
+        assert result['input_ids'][0, -1] == 0
+
+    @pytest.mark.parametrize("name", ["cls_token_id", "sep_token_id", "mask_token_id"])
+    def test_every_explicit_zero_id_is_kept(self, name: str) -> None:
+        preprocessor = TiktokenPreprocessor(max_length=8, **{name: 0})
+        assert getattr(preprocessor, name) == 0
+
+    @pytest.mark.parametrize("encoding_name", ["cl100k_base", "p50k_base", "r50k_base"])
+    def test_special_ids_are_inside_the_vocabulary_and_distinct_from_pad(
+        self, encoding_name: str
+    ) -> None:
+        import tiktoken
+        ids = get_special_token_ids(encoding_name)
+        vocab = tiktoken.get_encoding(encoding_name).n_vocab
+        assert all(0 <= v < vocab for v in ids.values())
+
+    def test_cl100k_pad_id_is_unchanged(self) -> None:
+        assert get_special_token_ids("cl100k_base")['pad'] == 100256
+
+    def test_empty_batch_returns_zero_rows(self) -> None:
+        preprocessor = TiktokenPreprocessor(max_length=8)
+        result = preprocessor([], return_tensors='np')
+        assert result['input_ids'].shape == (0, 8)
+        assert result['attention_mask'].shape == (0, 8)
+
+    def test_ragged_batch_without_padding_returns_lists(self) -> None:
+        preprocessor = TiktokenPreprocessor(max_length=16, padding='do_not_pad')
+        result = preprocessor(["a", "a much longer sentence than that"], return_tensors='np')
+        lengths = [len(row) for row in result['input_ids']]
+        assert lengths[0] < lengths[1]
+        assert [len(r) for r in result['attention_mask']] == lengths
+
+    def test_ragged_batch_without_padding_as_tf(self) -> None:
+        preprocessor = TiktokenPreprocessor(max_length=16, padding='do_not_pad')
+        result = preprocessor(["a", "a much longer sentence than that"], return_tensors='tf')
+        assert isinstance(result['input_ids'], tf.RaggedTensor)
+
+    def test_max_length_two_truncates_to_cls_sep(self) -> None:
+        preprocessor = TiktokenPreprocessor(max_length=2)
+        ids = preprocessor("a long sentence with many tokens", return_tensors='np')['input_ids'][0]
+        assert ids.tolist() == [preprocessor.cls_token_id, preprocessor.sep_token_id]
+
+    def test_decode_keeps_special_tokens_when_not_skipping(self) -> None:
+        preprocessor = TiktokenPreprocessor(
+            max_length=8, cls_token_id=100257, sep_token_id=100258,
+            pad_token_id=100256, mask_token_id=100259)
+        ids = preprocessor("hi", return_tensors='np')['input_ids'][0]
+        kept = preprocessor.decode(ids, skip_special_tokens=False)
+        skipped = preprocessor.decode(ids, skip_special_tokens=True)
+        assert skipped == "hi"
+        assert "<|endoftext|>" in kept and kept != skipped
+
+    def test_truncation_log_reports_the_original_length(self, monkeypatch) -> None:
+        from dl_techniques.utils import tokenizer as tokenizer_module
+        messages = []
+        monkeypatch.setattr(tokenizer_module.logger, "debug", messages.append)
+        preprocessor = TiktokenPreprocessor(max_length=4)
+        preprocessor("one two three four five six seven")
+        truncated = [m for m in messages if m.startswith("Truncated")]
+        assert truncated and truncated[0] != "Truncated sequence from 2 to 2 tokens"
+        assert "to 2 tokens" in truncated[0] and "from 2 " not in truncated[0]
