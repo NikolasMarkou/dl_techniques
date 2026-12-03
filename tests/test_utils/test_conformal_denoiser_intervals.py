@@ -350,3 +350,22 @@ class TestConformalCoverage:
                 f"bin {name} coverage {cov:.4f} outside "
                 f"[{target - 0.05}, {target + 0.05}] (STOP-IF gate)"
             )
+
+
+class TestAuditedRefusals:
+    """Defects of the 2026-12-03 audit: NaN scores and an empty input used to pass silently or crash cryptically."""
+
+    @pytest.mark.parametrize("position", [0, 5, 9])
+    def test_conformal_quantile_refuses_nan_scores(self, position):
+        scores = np.linspace(0.1, 0.9, 10)
+        scores[position] = np.nan
+        with pytest.raises(ValueError, match="NaN"):
+            conformal_quantile(scores, 0.2)
+
+    def test_predict_intervals_and_evaluate_coverage_refuse_an_empty_set(self):
+        model = lambda x, training=False: x  # noqa: E731
+        empty = np.zeros((0, 4, 4, 1), "float32")
+        with pytest.raises(ValueError, match="empty"):
+            predict_intervals(model, empty, q=0.1)
+        with pytest.raises(ValueError, match="empty"):
+            evaluate_coverage(model, empty, empty, q=0.1)

@@ -162,3 +162,26 @@ class TestRefusals:
     def test_sets_shape_in_evaluate(self):
         with pytest.raises(ValueError, match="sets must be"):
             evaluate_sets(np.zeros((2, 3)), np.array([0, 1]), np.zeros((2, 2), bool))
+
+
+class TestAuditedRefusals:
+    """Defects of the 2026-12-03 audit: these inputs gave NaN, an IndexError or a cryptic reduction error."""
+
+    def test_non_finite_logits_are_refused(self):
+        logits = np.zeros((5, 3))
+        labels = np.zeros(5, dtype=int)
+        for bad in (np.nan, np.inf):
+            broken = logits.copy()
+            broken[1, 1] = bad
+            with pytest.raises(ValueError, match="finite"):
+                aps_scores(broken, labels)
+            with pytest.raises(ValueError, match="finite"):
+                label_scores(broken, np.zeros(5))
+
+    def test_float_labels_are_refused(self):
+        with pytest.raises(ValueError, match="integers"):
+            aps_scores(np.zeros((5, 3)), np.array([0.0, 1, 2, 0, 1]))
+
+    def test_evaluate_sets_refuses_an_empty_set(self):
+        with pytest.raises(ValueError, match="empty"):
+            evaluate_sets(np.zeros((0, 3)), np.zeros(0, dtype=int), np.zeros((0, 3), bool))

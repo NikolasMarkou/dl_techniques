@@ -16,6 +16,7 @@ whole suite well under 60s on CPU.
 """
 
 import numpy as np
+import pytest
 import tensorflow as tf
 
 from dl_techniques.utils.multiplicative_miyasawa import (
@@ -252,3 +253,49 @@ class TestCompositeNoisePrimitive:
         got = list(ds.as_numpy_iterator())
         assert len(got) == 8
         assert all(np.all(np.isfinite(g)) for g in got)
+
+
+class TestAuditedDeepSupervisedDenoisers:
+    """A deep-supervised denoiser returns a list/tuple whose index 0 is the estimate.
+
+    The scalar estimators used to subtract the raw outputs (``list - list``).
+    """
+
+    @staticmethod
+    def _y():
+        tf.random.set_seed(1)
+        return tf.random.uniform([2, 8, 8, 1], minval=0.1, maxval=1.0)
+
+    @pytest.mark.parametrize("wrap", [list, tuple])
+    @pytest.mark.parametrize("fn_name", ["hutchinson_divergence", "additive_sure_risk",
+                                         "sure_divergence_consistency"])
+    def test_a_list_or_tuple_output_gives_the_same_numbers_as_the_bare_tensor(self, wrap, fn_name):
+        import dl_techniques.utils.multiplicative_miyasawa as mm
+        fn = getattr(mm, fn_name)
+        y = self._y()
+
+        def plain(t):
+            return 0.7 * t
+
+        def wrapped(t):
+            return wrap([0.7 * t, 0.1 * t])
+
+        kwargs = {"sigma": 0.1} if fn_name != "hutchinson_divergence" else {}
+        a = fn(plain, y, n_hutchinson=2, **kwargs)
+        b = fn(wrapped, y, n_hutchinson=2, **kwargs)
+        if isinstance(a, dict):
+            for key in a:
+                assert a[key] == pytest.approx(b[key])
+        else:
+            assert a == pytest.approx(b)
+
+
+class TestAuditedMcPosteriorMeanGuards:
+    @pytest.mark.parametrize("n_bins", [-1, 0, 1])
+    def test_fewer_than_two_bins_is_refused(self, n_bins):
+        with pytest.raises(ValueError, match="n_bins"):
+            mc_posterior_mean(np.linspace(-1, 1, 100), 0.1, n_bins=n_bins, n_samples=1000)
+
+    def test_a_constant_prior_without_noise_is_refused(self):
+        with pytest.raises(ValueError, match="spread"):
+            mc_posterior_mean(np.full(100, 0.5), 0.0, n_bins=10, n_samples=1000)

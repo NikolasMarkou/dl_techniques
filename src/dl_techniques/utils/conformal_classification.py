@@ -58,8 +58,12 @@ from dl_techniques.utils.conformal_denoiser_intervals import conformal_quantile
 def _check_logits_labels(logits: np.ndarray, labels: Optional[np.ndarray]) -> None:
     if logits.ndim != 2:
         raise ValueError(f"logits must be (N, C), got shape {logits.shape}")
+    if not np.isfinite(logits).all():
+        raise ValueError("logits must be finite")
     if labels is None:
         return
+    if labels.dtype.kind not in "iu":
+        raise ValueError(f"labels must be integers, got dtype {labels.dtype}")
     if labels.shape != (logits.shape[0],):
         raise ValueError(
             f"labels must be ({logits.shape[0]},), got shape {labels.shape}"
@@ -91,6 +95,8 @@ def label_scores(logits: np.ndarray, u: np.ndarray) -> np.ndarray:
     :param logits: ``(N, C)`` logits.
     :param u: ``(N,)`` per-sample randomization in ``[0, 1]``.
     """
+    logits = np.asarray(logits)
+    _check_logits_labels(logits, None)
     probs = softmax(logits)
     order = np.argsort(-probs, axis=1, kind="stable")
     sorted_p = np.take_along_axis(probs, order, axis=1)
@@ -157,6 +163,8 @@ def evaluate_sets(
     if sets.shape != logits.shape:
         raise ValueError(f"sets must be {logits.shape}, got {sets.shape}")
     n = logits.shape[0]
+    if n == 0:
+        raise ValueError("evaluate_sets received an empty set")
     covered = sets[np.arange(n), labels]
     size = sets.sum(axis=1)
 

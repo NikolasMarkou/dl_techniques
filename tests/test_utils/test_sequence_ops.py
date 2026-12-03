@@ -198,3 +198,11 @@ class TestBatchedGather:
 
 
 # ---------------------------------------------------------------------
+
+@pytest.mark.parametrize("length", [0, 1, 3, 4, 5])
+def test_pad_permutation_to_width_always_returns_the_requested_width(length):
+    indices = keras.ops.convert_to_tensor(
+        np.tile(np.arange(length, dtype="int32"), (2, 1)).reshape(2, length))
+    out = keras.ops.convert_to_numpy(pad_permutation_to_width(indices, 4))
+    assert out.shape == (2, 4) and out.dtype == np.int32
+    np.testing.assert_array_equal(out[:, length:], 0)

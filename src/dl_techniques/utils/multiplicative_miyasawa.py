@@ -180,6 +180,8 @@ def mc_posterior_mean(
     prior_samples = np.asarray(prior_samples, dtype=np.float64).ravel()
     if prior_samples.size == 0:
         raise ValueError("prior_samples must be non-empty")
+    if n_bins < 2:
+        raise ValueError(f"n_bins must be at least 2, got {n_bins}")
 
     if n_samples is None:
         n_samples = max(prior_samples.size, _REFERENCE_N_SAMPLES)
@@ -199,6 +201,11 @@ def mc_posterior_mean(
         y = y + rng.normal(0.0, sigma_a, n_samples)
 
     lo, hi = np.percentile(y, [trim_percentile, 100.0 - trim_percentile])
+    if not hi > lo:
+        raise ValueError(
+            f"mc_posterior_mean needs a spread of noisy values to bin, got "
+            f"[{lo}, {hi}] (a constant prior with sigma == 0 has none)"
+        )
     edges = np.linspace(lo, hi, n_bins + 1)
     idx = np.clip(np.digitize(y, edges) - 1, 0, n_bins - 1)
 
@@ -353,7 +360,7 @@ def hutchinson_divergence(
         Scalar divergence estimate (python float).
     """
     y = tf.convert_to_tensor(y)
-    d0 = denoiser(y)
+    d0 = _denoiser_point_estimate(denoiser, y)
     acc = 0.0
     for i in range(n_hutchinson):
         if rademacher:
@@ -366,7 +373,7 @@ def hutchinson_divergence(
             )
         else:
             v = tf.random.stateless_normal(tf.shape(y), seed=[seed, i], dtype=y.dtype)
-        d1 = denoiser(y + eps * v)
+        d1 = _denoiser_point_estimate(denoiser, y + eps * v)
         jvp = (d1 - d0) / eps
         acc += float(tf.reduce_sum(v * jvp).numpy())
     return acc / float(n_hutchinson)
@@ -403,7 +410,7 @@ def additive_sure_risk(
     """
     y = tf.convert_to_tensor(y)
     n_elements = float(tf.size(y).numpy())
-    d = denoiser(y)
+    d = _denoiser_point_estimate(denoiser, y)
     residual_sq = float(tf.reduce_sum(tf.square(d - y)).numpy())
     div = hutchinson_divergence(
         denoiser, y, n_hutchinson=n_hutchinson, eps=eps, rademacher=True, seed=seed
@@ -686,7 +693,7 @@ def sure_divergence_consistency(
     """
     y = tf.convert_to_tensor(noisy_batch)
     n_elements = float(tf.size(y).numpy())
-    d0 = denoiser(y)
+    d0 = _denoiser_point_estimate(denoiser, y)
     residual_sq = float(tf.reduce_sum(tf.square(d0 - y)).numpy())
 
     # Plain divergence (reuses the validated estimator).
@@ -712,7 +719,7 @@ def sure_divergence_consistency(
             y.dtype,
         )
         v = scale * r
-        d1 = denoiser(y + eps * v)
+        d1 = _denoiser_point_estimate(denoiser, y + eps * v)
         jvp = (d1 - d0) / eps
         acc += float(tf.reduce_sum(v * jvp).numpy())
     weighted_div = acc / float(n_hutchinson)

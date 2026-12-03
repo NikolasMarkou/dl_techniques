@@ -131,6 +131,7 @@ def pad_permutation_to_width(
       ``DeChunkLayer``'s ``plug_back_idx`` is likewise bounded by
       ``num_tokens - 1``, so nothing ever reads them back.
     * ``L == width`` -- an exact copy.
+    * ``L == 0`` -- every column is filler.
 
     :param indices: ``(B, L)`` integer permutation.
     :type indices: keras.KerasTensor
@@ -140,9 +141,10 @@ def pad_permutation_to_width(
     :return: ``(B, width)`` integer indices.
     :rtype: keras.KerasTensor
     """
-    filler = keras.ops.repeat(
-        keras.ops.zeros_like(indices[:, :1]), width, axis=1
-    )  # (B, width)
+    # A (B, 1) column of zeros that exists for ANY L: `indices[:, :1]` is
+    # (B, 0) when L == 0, which made the whole result (B, 0) instead of (B, width).
+    zero_column = keras.ops.sum(keras.ops.zeros_like(indices), axis=1, keepdims=True)
+    filler = keras.ops.repeat(zero_column, width, axis=1)  # (B, width)
     return keras.ops.concatenate([indices, filler], axis=1)[:, :width]
 
 

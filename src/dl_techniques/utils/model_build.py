@@ -94,6 +94,7 @@ the key.
 """
 
 import json
+import numbers
 from typing import Any, Dict, Mapping, Optional
 
 import keras
@@ -380,12 +381,16 @@ def validate_rates(**rates: float) -> None:
     silently, because every ramped rate is then negative.
 
     :param rates: ``argument name -> value`` for each rate to check.
-    :raises ValueError: If a rate is outside ``[0, 1)`` (``nan`` included); the
-        message names the argument and the value.
+    :raises ValueError: If a rate is outside ``[0, 1)`` (``nan`` included) or is
+        not a real number (a ``bool`` or a string); the message names the
+        argument and the value.
     """
     for name, value in rates.items():
-        if not 0.0 <= value < 1.0:
-            raise ValueError(f"{name} must be in [0, 1), got {value}")
+        # A bool is not a rate (``False`` would pass as 0), nor is a string.
+        is_number = isinstance(value, numbers.Real) and not isinstance(value, bool)
+        if not is_number or not 0.0 <= value < 1.0:
+            shown = value if is_number else repr(value)
+            raise ValueError(f"{name} must be in [0, 1), got {shown}")
 
 
 def require_channel_count(input_shape: Any) -> None:
@@ -402,10 +407,13 @@ def require_channel_count(input_shape: Any) -> None:
     refused too. Raises nothing for a shape with a known channel count.
 
     :param input_shape: The shape without the batch axis.
-    :raises ValueError: If the shape is empty or its last axis is ``None``; the message
-        carries ``input_shape`` and the tuple.
+    :raises ValueError: If the shape is empty, is not iterable (``None``) or its last
+        axis is ``None``; the message carries ``input_shape`` and the tuple.
     """
-    shape = tuple(input_shape)
+    try:
+        shape = tuple(input_shape)
+    except TypeError:
+        shape = ()
     if not shape or shape[-1] is None:
         raise ValueError(
             f"input_shape must give the channel count, its last axis, to build the model; "

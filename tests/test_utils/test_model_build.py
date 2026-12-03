@@ -18,6 +18,7 @@ import re
 from pathlib import Path
 
 import keras
+import numpy as np
 import pytest
 
 from dl_techniques.utils.model_build import concretize_axes
@@ -166,6 +167,24 @@ class TestValidateRates:
         with pytest.raises(ValueError) as caught:
             validate_rates(dropout_rate=0.1, drop_path_rate=value)
         assert str(caught.value) == f"drop_path_rate must be in [0, 1), got {value}"
+
+    @pytest.mark.parametrize("value", [False, True, "0.1", None, [0.1]])
+    def test_a_bool_or_a_non_number_is_refused_as_a_rate(self, value):
+        from dl_techniques.utils.model_build import validate_rates
+
+        with pytest.raises(ValueError, match="dropout_rate must be in"):
+            validate_rates(dropout_rate=value)
+
+    def test_numpy_scalars_are_still_rates(self):
+        from dl_techniques.utils.model_build import validate_rates
+
+        validate_rates(dropout_rate=np.float32(0.3), drop_path_rate=np.float64(0.0))
+
+    def test_require_channel_count_refuses_none_with_value_error(self):
+        from dl_techniques.utils.model_build import require_channel_count
+
+        with pytest.raises(ValueError, match="input_shape"):
+            require_channel_count(None)
 
     def test_the_first_bad_rate_in_call_order_is_the_one_named(self):
         from dl_techniques.utils.model_build import validate_rates

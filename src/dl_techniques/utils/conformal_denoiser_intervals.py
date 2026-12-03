@@ -132,6 +132,9 @@ def conformal_quantile(scores_1d: np.ndarray, alpha: float) -> float:
     n = scores.size
     if n == 0:
         raise ValueError("conformal_quantile received an empty score array")
+    if np.isnan(scores).any():
+        # NaN sorts last, so it would silently shift or become the quantile.
+        raise ValueError("conformal_quantile received NaN scores")
 
     # 1-indexed order-statistic rank; exact split-conformal correction.
     k = int(np.ceil((n + 1) * (1.0 - alpha)))
@@ -167,6 +170,8 @@ def _predict_mu(
     """
     noisy_arr = np.asarray(noisy)
     n = noisy_arr.shape[0]
+    if n == 0:
+        raise ValueError("received an empty set of noisy inputs")
     chunks: List[np.ndarray] = []
     for start in range(0, n, batch_size):
         batch = noisy_arr[start:start + batch_size]
