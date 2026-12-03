@@ -369,18 +369,12 @@ class TestStabilityFloorLiftsOnlyWhereItMust:
 # I-6: utils/ stays cycle-free.
 # ---------------------------------------------------------------------
 
-#: The one file under ``utils/`` that imports ``dl_techniques.models`` at module
-#: level, with its reason. It is NOT a licence to add another: the two-sided
-#: assertion below fails both when a new file joins this set and when this file
-#: leaves it, so the allowlist cannot rot into a silent pass.
-MODULE_LEVEL_MODELS_IMPORT_ALLOWLIST = {
-    "inference.py": (
-        "Pre-existing at the base commit of this plan (a11fdb19c): "
-        "`from dl_techniques.models.vision.yolo12.multitask import ...` at "
-        "line 36, needed for the YOLO12 multitask inference entry point. Not "
-        "introduced, and not fixed, by this plan -- pinned so it cannot grow."
-    ),
-}
+#: Files under ``utils/`` that import ``dl_techniques.models`` at module level.
+#: Empty since ``inference.py`` (the only one, a YOLO12 multitask import) was
+#: deleted. It is NOT a licence to add one: the two-sided assertion below fails
+#: both when a new file joins this set and when a listed file leaves it, so the
+#: allowlist cannot rot into a silent pass.
+MODULE_LEVEL_MODELS_IMPORT_ALLOWLIST = {}
 
 #: Deferred (function-local) ``models`` imports are legal: they do not run at
 #: import time and so cannot form an import cycle. ``multiplicative_miyasawa.py``
