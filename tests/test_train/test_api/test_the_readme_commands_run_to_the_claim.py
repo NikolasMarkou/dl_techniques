@@ -65,6 +65,7 @@ from train.api.text_tokenizer import tokenizer_spec
 
 from . import _detection_world as W
 from ._forecast_fixtures import world, write_series_csv  # noqa: F401  (``world`` is a fixture)
+from .test_the_front_door_imports_no_legacy_trainer import MOVED_DIRS, moved_twin
 
 ROOT = Path(__file__).resolve().parents[3]
 DOCUMENTS = [ROOT / "README.md", ROOT / "AGENTS.md", ROOT / "src" / "train" / "README.md", ROOT / "src" / "train" / "AGENTS.md"]
@@ -72,12 +73,13 @@ DOCUMENTS = [ROOT / "README.md", ROOT / "AGENTS.md", ROOT / "src" / "train" / "R
 # The rewritten per-model READMEs of a batch join DOCUMENTS as their batch deletes the scripts they used to document: their config commands are then run up to the
 # claim like every other documented command. Do NOT leave a rewritten README out "because src/train/README.md cites the same config": a command that only the per-model
 # README prints is unrun, and the set test (every config cited, every cited config existing) holds either way.
-DOCUMENTS += [ROOT / "src" / "train" / name / "README.md" for name in ("convunext", "accunet", "convnext", "cliffordnet")]  # the last two: plan 0cf2bb0d step 9
-DOCUMENTS += [ROOT / "src" / "train" / "depth_anything" / "README.md"]  # plan 0cf2bb0d step 11: the one per-model README of the depth, forecasting and detection batch
+MODELS = ROOT / "src" / "train" / "models"  # plan 3567d959: the 18 per-model READMEs sit at src/train/models/<name>/README.md, flat (the seven forecasting ones too)
+DOCUMENTS += [MODELS / name / "README.md" for name in ("convunext", "accunet", "convnext", "cliffordnet")]  # the last two: plan 0cf2bb0d step 9
+DOCUMENTS += [MODELS / "depth_anything" / "README.md"]  # plan 0cf2bb0d step 11: the one per-model README of the depth, forecasting and detection batch
 # Every replaced trainer directory keeps a README that explains training through the run config, and each one is a DOCUMENT: its commands are run up to the claim
 # like every other documented command. Do NOT leave one out because ``src/train/README.md`` prints the same config: a command only the per-model README prints is unrun.
-DOCUMENTS += [ROOT / "src" / "train" / name / "README.md" for name in ("vit", "resnet", "beit", "energy_transformer", "dino", "yolo12")]
-DOCUMENTS += [ROOT / "src" / "train" / "time_series" / name / "README.md" for name in ("nbeats", "prism", "xlstm", "ets", "tirex", "timestral", "mdn")]
+DOCUMENTS += [MODELS / name / "README.md" for name in ("vit", "resnet", "beit", "energy_transformer", "dino", "yolo12")]
+DOCUMENTS += [MODELS / name / "README.md" for name in ("nbeats", "prism", "xlstm", "ets", "tirex", "timestral", "mdn")]
 #: The commands of the segmentation trainers plan 0cf2bb0d deleted: no document prints one.
 DELETED_SEGMENTATION_COMMANDS = ("python -m train.convunext.train_convunext_segmentation", "python -m train.accunet.train_accunet")  # plan 0cf2bb0d
 # DECISION plan-2026-12-02T123554-0cf2bb0d/D-038
@@ -102,8 +104,8 @@ DELETED_SELF_SUPERVISED_COMMANDS = (
 # DECISION plan-2026-12-02T123554-0cf2bb0d/D-050
 # The depth, forecasting and detection batch (plan 0cf2bb0d step 11) adds its commands to a FOURTH tuple and its own test, matched at a word boundary like D-038's and D-041's.
 # The RETAINED ``python -m train.time_series.adaptive_ema.export``, ``python -m train.time_series.deepar.export``, ``train_adaptive_ema``, ``train_deepar`` and
-# ``python -m train.yolo12.train_multitask`` are not matches of any entry (each entry names its own family), and the older whole-prefix assert on ``python -m train.yolo12``
-# in the detection vacuity test stays. Do NOT fold this tuple into the three above and do NOT match by plain substring.
+# ``python -m train.models.yolo12.train_multitask`` are not matches of any entry (each entry names its own family), and the older whole-prefix assert on the ``python -m`` prefix of the YOLOv12
+# directory (old and moved form, both built from ``MOVED_DIRS``) in the detection vacuity test stays. Do NOT fold this tuple into the three above and do NOT match by plain substring.
 #: The commands of the depth, forecasting and detection scripts plan 0cf2bb0d step 11 deleted (the trainers, and the six ``export.py`` that ``python -m train export`` replaces): no document prints one.
 DELETED_DEPTH_FORECAST_DETECTION_COMMANDS = (
     "python -m train.depth_anything.train_depth_anything", "python -m train.yolo12.train_coco",  # plan 0cf2bb0d
@@ -114,6 +116,13 @@ DELETED_DEPTH_FORECAST_DETECTION_COMMANDS = (
     "python -m train.time_series.nbeats.export", "python -m train.time_series.prism.export", "python -m train.time_series.xlstm.export",  # plan 0cf2bb0d
     "python -m train.time_series.ets.export", "python -m train.time_series.tirex.export", "python -m train.time_series.mdn.export",  # plan 0cf2bb0d
 )  # plan 0cf2bb0d
+
+
+def with_twins(commands: Tuple[str, ...]) -> List[str]:
+    """The deleted commands and the same commands at the moved directories (plan 3567d959), the latter built here: a literal twin string would itself be a citation."""
+    return [*commands, *(moved_twin(command) for command in commands)]
+
+
 FORECASTING, LANGUAGE, CLASSIFICATION = "time_series_forecasting", "language_model_pretraining", "text_classification"
 TOKENIZER, PRETRAIN = "beit_tokenizer", "pretrain"
 DINO, CLASSIFIER = "dino", "image_classification"
@@ -338,7 +347,7 @@ def test_the_documents_hold_the_tokenizer_commands_to_run():
     assert len(named) >= 2, f"the pretrain section's example and the init section's name a tokenizer run: {named}"
     wrong = [path for path in named if not path.endswith("/best_model.keras") or path[: -len("/best_model.keras")] not in outs]
     assert wrong == [], f"a tokenizer_checkpoint must be the best_model.keras of a documented beit_tokenizer out (those are {sorted(outs)}): {wrong}"
-    assert not any("python -m train.beit.train_tokenizer" in document.read_text() for document in DOCUMENTS if document.is_file()), (  # plan 0cf2bb0d
+    assert not any(command in document.read_text() for document in DOCUMENTS if document.is_file() for command in with_twins(("python -m train.beit.train_tokenizer",))), (  # plan 0cf2bb0d
         "a document prints a command line of the legacy tokenizer trainer: the command that makes a tokenizer is `python -m train beit_tokenizer`")
 
 
@@ -403,7 +412,7 @@ def test_the_documents_hold_the_dino_commands_to_run():
     assert any("data.dataset=imagenette" in tail and "model=dino_v1/tiny" in tail for tail in tails)
     assert DINO_OUTS and FOUND_VIT_PAIR, "the init section's pair: a vit classification command whose init is the out of a documented dino command"
     assert all("model=vit/" in tail for _, tail in FOUND_VIT_PAIR)
-    assert not any("python -m train.dino.train_dino" in document.read_text() for document in DOCUMENTS if document.is_file()), (  # plan 0cf2bb0d
+    assert not any(command in document.read_text() for document in DOCUMENTS if document.is_file() for command in with_twins(("python -m train.dino.train_dino",))), (  # plan 0cf2bb0d
         "a document prints a command line of the legacy DINO trainer: the command that trains DINO is `python -m train dino`")
 
 
@@ -496,7 +505,8 @@ def test_the_documents_hold_the_detection_commands_to_run():
     for tail, name in inits:
         source = [other for other in tails if (out := OUT.search(other)) and out.group(1) == name][0]
         assert re.search(r"model=(\S+)", tail).group(1) == re.search(r"model=(\S+)", source).group(1), "a detection `init` pair is of one variant (n into s is refused after the claim)"
-    assert not any("python -m train.yolo12" in document.read_text() for document in DOCUMENTS if document.is_file()), (
+    prefix = "python -m " + next(old for old in MOVED_DIRS if old.endswith("/yolo12"))[len("src/"):].replace("/", ".")  # from the map: a literal old path would be a citation
+    assert not any(form in document.read_text() for document in DOCUMENTS if document.is_file() for form in with_twins((prefix,))), (
         "a document prints a command line of a legacy YOLOv12 trainer: the command that trains a detector is `python -m train object_detection`")
 
 
@@ -623,7 +633,7 @@ def test_the_documents_cite_every_config_and_every_cited_config_exists():
 def test_no_document_prints_a_command_of_a_deleted_segmentation_trainer():
     """The two segmentation scripts were replaced by configs (plan 0cf2bb0d step 8): the command that trains them is `python -m train image_segmentation config=...`."""
     printed = [(source_name(document), command) for document in DOCUMENTS if document.is_file()
-               for command in DELETED_SEGMENTATION_COMMANDS if command in document.read_text()]
+               for command in with_twins(DELETED_SEGMENTATION_COMMANDS) if command in document.read_text()]
     assert printed == [], f"a document prints a command line of a deleted segmentation trainer: {printed}"
     assert {document.parent.name for document in DOCUMENTS if document.name == "README.md" and document.is_file()} >= {"convunext", "accunet"}, (
         "the rewritten READMEs of the segmentation batch are documents of this test")
@@ -635,7 +645,7 @@ def test_no_document_prints_a_command_of_a_deleted_classification_trainer():
     A word-boundary match (plan 0cf2bb0d): ``python -m train.convnext.train_convnext_v2`` is a prefix of the command of the retained MAE script (``train_convnext_v2_mae``), which a README may print.
     """
     printed = [(source_name(document), command) for document in DOCUMENTS if document.is_file()
-               for command in DELETED_CLASSIFICATION_COMMANDS if re.search(re.escape(command) + r"(?![\w])", document.read_text())]
+               for command in with_twins(DELETED_CLASSIFICATION_COMMANDS) if re.search(re.escape(command) + r"(?![\w])", document.read_text())]
     assert printed == [], f"a document prints a command line of a deleted classification trainer: {printed}"
     assert {document.parent.name for document in DOCUMENTS if document.name == "README.md" and document.is_file()} >= {"convnext", "cliffordnet"}, (
         "the rewritten READMEs of the classification batch are documents of this test")
@@ -645,7 +655,7 @@ def test_no_document_prints_a_command_of_a_deleted_self_supervised_or_energy_tra
     """The BEiT, Energy Transformer and DINO scripts were replaced by configs (plan 0cf2bb0d step 10): the commands that train them are `python -m train image_classification`,
     `beit_tokenizer`, `pretrain` and `dino` with `config=...`. A word-boundary match, as the classification tuple's; the retained graph_energy_transformer commands are not matches."""
     printed = [(source_name(document), command) for document in DOCUMENTS if document.is_file()
-               for command in DELETED_SELF_SUPERVISED_COMMANDS if re.search(re.escape(command) + r"(?![\w])", document.read_text())]
+               for command in with_twins(DELETED_SELF_SUPERVISED_COMMANDS) if re.search(re.escape(command) + r"(?![\w])", document.read_text())]
     assert printed == [], f"a document prints a command line of a deleted BEiT, Energy Transformer or DINO trainer: {printed}"
     assert re.search(re.escape(DELETED_SELF_SUPERVISED_COMMANDS[3]) + r"(?![\w])", "python -m train.graph_energy_transformer.train_classification") is None, (
         "the retained graph trainer's command is not a match of the deleted Energy Transformer one")
@@ -657,11 +667,13 @@ def test_no_document_prints_a_command_of_a_deleted_depth_forecasting_or_detectio
     that train them are `python -m train depth_estimation`, `time_series_forecasting` and `object_detection` with `config=...`. A word-boundary match; the retained adaptive_ema and
     deepar exporters and the retained multitask YOLO trainer are not matches of any entry."""
     printed = [(source_name(document), command) for document in DOCUMENTS if document.is_file()
-               for command in DELETED_DEPTH_FORECAST_DETECTION_COMMANDS if re.search(re.escape(command) + r"(?![\w])", document.read_text())]
+               for command in with_twins(DELETED_DEPTH_FORECAST_DETECTION_COMMANDS) if re.search(re.escape(command) + r"(?![\w])", document.read_text())]
     assert printed == [], f"a document prints a command line of a deleted depth, forecasting or detection script: {printed}"
-    for kept in ("python -m train.time_series.adaptive_ema.export", "python -m train.time_series.deepar.export", "python -m train.yolo12.train_multitask"):
-        assert not [c for c in DELETED_DEPTH_FORECAST_DETECTION_COMMANDS if re.search(re.escape(c) + r"(?![\w])", kept)], f"the retained command {kept} is a match"
+    for kept in ("python -m train.time_series.adaptive_ema.export", "python -m train.time_series.deepar.export", "python -m train.models.yolo12.train_multitask"):
+        assert not [c for c in with_twins(DELETED_DEPTH_FORECAST_DETECTION_COMMANDS) if re.search(re.escape(c) + r"(?![\w])", kept)], f"the retained command {kept} is a match"
     assert re.search(re.escape(DELETED_DEPTH_FORECAST_DETECTION_COMMANDS[2]) + r"(?![\w])", "x python -m train.time_series.nbeats.train_nbeats --help"), "the match fires on a printed command"  # plan 0cf2bb0d
+    twin = moved_twin(DELETED_DEPTH_FORECAST_DETECTION_COMMANDS[2])
+    assert twin != DELETED_DEPTH_FORECAST_DETECTION_COMMANDS[2] and re.search(re.escape(twin) + r"(?![\w])", f"x {twin} --help"), "the match fires on the moved form of a printed command"
     assert {document.parent.name for document in DOCUMENTS if document.name == "README.md" and document.is_file()} >= {"depth_anything"}, (
         "the rewritten README of the depth batch is a document of this test")
 
@@ -733,3 +745,23 @@ def test_the_json_twin_of_a_config_loads_to_the_identical_mapping(world):
     layered = [cli.layer_command_line(TimeSeriesForecastingConfig, str(path), {"epochs": "2"}) for path in (yaml_file, JSON_TWIN)]
     assert layered[0] == layered[1] and layered[0]["epochs"] == 2
     assert validate(TimeSeriesForecastingConfig, layered[0]) == validate(TimeSeriesForecastingConfig, layered[1])
+
+
+# DECISION plan-2026-12-03T123011-3567d959/D-010
+# DOCUMENTS names the 18 per-model READMEs at ``src/train/models/<name>/README.md`` and every reader above filters with ``is_file()``: a README moved or a name dropped from the lists would shrink
+# the collected cases silently (153 to 79 when the 18 directories moved and this list was not re-keyed) while only the name-set tests of five of them failed. So every document is a file
+# (22), none of the 18 old README paths exists, the 18 are exactly the moved directories, and the cases are held at their count at plan 3567d959 as a floor. Do NOT drop the ``is_file()``
+# filters in place of these tests, and do NOT lower the floor without naming the command that was removed on purpose.
+#: The documented command cases (the six parametrized lists above): 138, which with the 15 single tests made the 153 node ids this file collected before the move.
+DOCUMENTED_CASES_FLOOR = 138
+
+
+def test_every_document_is_a_file_at_its_new_path_and_none_is_left_at_the_old_one():
+    assert len(DOCUMENTS) == 22 and [str(path) for path in DOCUMENTS if not path.is_file()] == [], "a document is missing (the readers skip a missing one)"
+    assert {path.parent.relative_to(ROOT).as_posix() for path in DOCUMENTS[4:]} == set(MOVED_DIRS.values()), "the 18 per-model READMEs are the moved directories"
+    assert [old for old in MOVED_DIRS if (ROOT / old / "README.md").exists()] == [], "a README is still at an old trainer directory"
+
+
+def test_the_documented_command_cases_do_not_shrink():
+    cases = sum(len(found) for found in (FOUND, FOUND_TEXT, FOUND_TOKENIZER_COMMANDS, FOUND_DINO_COMMANDS, FOUND_DETECTION, CONFIG_COMMANDS))
+    assert cases >= DOCUMENTED_CASES_FLOOR, f"{cases} documented command cases, the floor is {DOCUMENTED_CASES_FLOOR}: a README lost commands (raise the floor when commands are added)"
