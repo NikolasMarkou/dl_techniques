@@ -84,8 +84,9 @@ In LightlyTrain (clone to a scratch dir OUTSIDE the repo:
 ## 3. Target UX (as shipped)
 
 The front door is `train.api` and `python -m train`. The package `train` itself exports nothing: `src/train/__init__.py`
-is empty by ruling (plan a865fa08 invariant 7, legacy behaviour does not change; kept by the user 2026-11-24), so Python
-callers import from `train.api`.
+is empty by ruling (plan a865fa08 invariant 7, kept by the user 2026-11-24; kept again as invariant 6 of plan 0cf2bb0d), so
+Python callers import from `train.api`. The other half of that invariant, "legacy behaviour does not change", is superseded
+for the covered legacy trainers by decision D-001 of plan 0cf2bb0d (2026-12-02): they are replaced by run configs.
 
 Python:
 
@@ -120,8 +121,15 @@ MPLBACKEND=Agg .venv/bin/python -m train predict model=results/convnext_c10_base
 MPLBACKEND=Agg .venv/bin/python -m train export model=results/convnext_c10_baseline out=convnext_c10.keras format=keras
 ```
 
-Legacy entry points (`python -m train.convnext.train_convnext_v1 --dataset cifar10 ...`) stay. The user guide is
-`src/train/README.md`.
+Legacy entry points no longer stay for the covered trainers. Decision D-001 of plan 0cf2bb0d (2026-12-02) supersedes the
+2026-11-24 ruling "the legacy entry points stay" for 15 directories: the 22 scripts the api covers are deleted and replaced by
+run configs, one per script, under `src/train/configs/<task>/` (plan 0cf2bb0d, Step 7), run as
+`MPLBACKEND=Agg .venv/bin/python -m train <task> config=src/train/configs/<task>/<file>.yaml [key=value ...]`.
+The old line `python -m train.convnext.train_convnext_v1 --dataset cifar10 ...` (plan 0cf2bb0d: deleted) is now
+`python -m train image_classification config=src/train/configs/image_classification/convnext_v1_cifar10.yaml`.
+The 7 partial scripts kept with their reasons (D-004: the three bfunet denoisers, gpt2 `pretrain.py` and `finetune.py`, bert
+`finetune.py` and `wikipedia/finetune.py`) and every directory the api has no task for still run as before. The user guide
+is `src/train/README.md`.
 
 ---
 
@@ -366,9 +374,12 @@ Run only the test files of what changed, one file or node id per command: never 
 What shipped, bullet by bullet:
 
 - `python -m train help` lists tasks; `python -m train <task> help` lists every field with type and live default. Shipped.
-- Every migrated trainer is reachable by API and CLI, its legacy entry point still passes its existing tests, and parity
-  tests pass. Shipped by task and family, not by trainer: the tasks `python -m train list_tasks` prints, each with the
-  families `list_models task=<task>` prints; the legacy entry points stay; parity is Section 7, item 8.
+- Every migrated trainer is reachable by API and CLI, and parity tests pass. Shipped by task and family, not by trainer: the
+  tasks `python -m train list_tasks` prints, each with the families `list_models task=<task>` prints. The legacy entry
+  points of the covered trainers were replaced by run configs under `src/train/configs/` (D-001 of plan 0cf2bb0d, superseding
+  the 2026-11-24 ruling "the legacy entry points stay"); the 7 retained partial scripts and the uncovered directories keep
+  their entry points and their existing tests. Parity is Section 7, item 8; for the deleted trainers it compares with the
+  values frozen from them (D-005 of plan 0cf2bb0d).
 - Unknown keys, unsupported fields and failed runs fail loudly. Shipped: Section 7, items 2, 5 and 9.
 - The request and the resolved config are recorded: `config_requested.json`, and `config.json` with `used` (Section 5),
   and the run log's `Args:`, `Resolved args:` and `Used args:` blocks.

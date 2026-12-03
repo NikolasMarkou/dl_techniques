@@ -24,7 +24,7 @@ Both of those plans' working directories live under `plans/`, and every training
 lives under `results/`. **Both directories are gitignored.** A fresh checkout of this repository
 therefore contains the code but none of the evidence for how the code's defaults were chosen. This
 file is that evidence. If a number in `src/dl_techniques/models/vision/dino/README.md`, in
-`src/train/dino/train_dino.py`'s docstring, or in `src/train/dino/knn_eval.py`'s docstring needs a
+`src/train/dino/train_dino.py`'s docstring (deleted by plan 0cf2bb0d, see git history), or in `src/train/common/knn_eval.py`'s docstring needs a
 provenance, it is here.
 
 Nothing in this file is reproducible from a checkout alone. Each figure below was measured once.

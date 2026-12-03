@@ -381,7 +381,7 @@ train, and the TEST split never selects.
   seed; `cifar10` is torchvision's `AutoAugmentPolicy.CIFAR10`: its 25 sub-policies, 10 magnitude bins
   per operation, fill 0, pinned by literals in the test) and `compose`. `build_augment(preset)` returns the loader hook (`as_hook`), `build_op` the
   bare op, `unseeded(op)` an `image -> image` map for a pipeline with no per-element seed (CLIP
-  image-text, DTD), `add_augmentation_arguments` declares `--augment`. Presets: `none`, `flip`,
+  image-text, DTD). Presets: `none`, `flip`,
   `flip_pad_crop`, `cifar_light` (vit), `cifar_autoaugment` (cliffordnet, the paper recipe, with
   `random_erasing_prob`), `photometric` (clip). A seeded hook is `(seed, image, label)`
   (`dl_techniques.datasets.vision.augment_hook.seeded`): the loader gives each element its seed from

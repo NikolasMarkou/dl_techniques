@@ -246,15 +246,11 @@ for bad in ({"global_context_period": 0}, {"normalization_type": "batch_norm"}):
 
 ### Training
 
-The pipeline was `src/train/cliffordnet/train_cliffordnet_nlp.py` (removed from the tree; see its
-git history). It trained on English Wikipedia or a TFDS text dataset with the tiktoken GPT-2
-tokenizer, compiles `AdamW` with a warmup plus cosine schedule, and keys the loss on the output
-dict: `loss={"logits": MaskedCausalLMLoss()}`.
-
-```bash
-MPLBACKEND=Agg .venv/bin/python -m train.cliffordnet.train_cliffordnet_nlp \
-    --variant nano --epochs 3   # at a commit before its removal
-```
+The pipeline was `src/train/cliffordnet/train_cliffordnet_nlp.py`, removed in commit `8b94188fd`
+(2026-10-29); no training script for this model is in the tree now, and `python -m train` has no
+task that builds it. It trained on English Wikipedia or a TFDS text dataset with the tiktoken GPT-2
+tokenizer, compiled `AdamW` with a warmup plus cosine schedule, and keyed the loss on the output
+dict: `loss={"logits": MaskedCausalLMLoss()}`. Its source is `git show 8b94188fd^:src/train/cliffordnet/train_cliffordnet_nlp.py`.
 
 The same keyed compile on a tiny model, one step on
 random ids, showing the input/target shift that is the caller's job:

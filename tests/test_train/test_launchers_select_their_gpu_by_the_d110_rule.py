@@ -633,8 +633,9 @@ def test_a_driver_main_hides_the_gpus_and_keeps_what_it_inherited(
 
 # --- step 11.1 (D-235): the time-series exports hide GPUs in main, not at import
 
-_EXPORTS = [f"train.time_series.{name}.export" for name in (
-    "ets", "nbeats", "tirex", "xlstm", "adaptive_ema", "mdn", "prism", "deepar")]
+# Six of the eight exporters (ets, nbeats, tirex, xlstm, mdn, prism) were deleted by plan 0cf2bb0d step 11 (``python -m train export``
+# covers every family, D-044); the two bespoke ones remain. Step 11's run list missed this file; repaired in step 12 (D-058).
+_EXPORTS = [f"train.time_series.{name}.export" for name in ("adaptive_ema", "deepar")]
 
 
 def _module_level_hide_gpus(source):

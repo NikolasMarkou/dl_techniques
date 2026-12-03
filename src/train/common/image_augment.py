@@ -13,12 +13,12 @@ image-text path). Every operation:
 
 :func:`as_hook` turns an operation into the loader's ``augment=`` hook
 (:mod:`dl_techniques.datasets.vision.augment_hook`), :func:`build_augment` builds a named preset
-(:data:`PRESETS`) and :func:`add_augmentation_arguments` declares ``--augment``. Outside a
+(:data:`PRESETS`). The ``--augment`` argparse flag that ``add_augmentation_arguments`` declared went with the legacy
+trainers (plan 0cf2bb0d, D-054): the front door names a preset through its own keys. Outside a
 seeded pipeline, :func:`unseeded` wraps an operation to draw its seed from the global TF
 generator (the CLIP image-text map).
 """
 
-import argparse
 import math
 from typing import Callable, Dict, Optional, Sequence, Tuple
 
@@ -503,20 +503,3 @@ def build_augment(name: str, **kwargs) -> Optional[Augment]:
     """The loader hook of a preset (see :func:`build_op`), or ``None`` for ``"none"``."""
     op = build_op(name, **kwargs)
     return None if op is None else as_hook(op)
-
-
-def add_augmentation_arguments(
-        parser: argparse.ArgumentParser, default: Optional[str] = None,
-) -> None:
-    """Declare ``--augment`` (a preset of :data:`PRESETS`).
-
-    :param parser: The parser to extend.
-    :param default: The preset when the flag is absent; ``None`` lets the trainer pick one per
-        dataset and refuse a combination that does not apply.
-    """
-    parser.add_argument(
-        "--augment", type=str, default=default, choices=PRESETS,
-        help="Train augmentation preset on the [0, 1] image before normalization "
-             "(train.common.image_augment). 'none' adds nothing to the loader's own crop. "
-             + ("" if default is None else f"Default: {default}."),
-    )

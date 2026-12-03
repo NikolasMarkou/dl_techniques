@@ -11,14 +11,13 @@ LSTMs trace cleanly to ONNX -- NO scan-unroll workaround is needed.
 
 Relation to the shared helper
 ------------------------------
-The STANDARD single-tensor export core lives in ``train.common.ts_export``
-(used by tirex / prism / mdn / nbeats / xlstm). DeepAR consumes a DICT input
-(``{'target','covariates'}``), so it CANNOT use
-``export_standard_ts_model`` / ``verify_standard_ts_model`` (single-tensor
-``(batch, input_length, num_features)`` signatures) without contortion. Per
-INV-8 the dict-``input_signature`` export and the dict-input verify bodies stay
-model-specific here. The genuinely shared piece -- recovering the window length
-from a loaded model -- is reused via :func:`detect_input_length`.
+``train.common.ts_export`` once held a STANDARD single-tensor export core (used by
+the tirex / prism / mdn / nbeats / xlstm exporters, deleted in plan 0cf2bb0d; it
+was never usable here). DeepAR consumes a DICT input (``{'target','covariates'}``),
+so the dict-``input_signature`` export and the dict-input verify bodies are
+model-specific and live in this file (INV-8). The one piece it shares --
+recovering the window length from a loaded model -- is :func:`detect_input_length`
+of ``train.common.ts_export``, which is all that module holds now.
 
 What is exported
 ----------------

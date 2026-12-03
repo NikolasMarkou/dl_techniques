@@ -20,8 +20,9 @@ passes it one learning rate for every variable. The schedule is therefore
 called twice per step (decay and update, both at the same ``iterations``)
 where stock AdamW calls it ``1 + n_decayed`` times.
 
-The measured effect on CliffordCLIP's first training step is in
-``src/train/cliffordnet/README.md`` (Gotcha 5), its one caller.
+The measured effect on CliffordCLIP's first training step (nano, 112 px, batch 128, RTX 4090:
+246 s to 204 s) is in the message of commit ``7b75a2d93``. Its one caller was the CliffordCLIP
+trainer ``src/train/cliffordnet/train_clip.py``, which is no longer in the tree.
 
 The decay is applied with a plain ``assign``, not through the TensorFlow
 backend's ``tf.distribute`` merge call: this optimizer is for single-device

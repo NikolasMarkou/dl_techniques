@@ -220,8 +220,9 @@ def test_the_census_sees_every_call():
         text_calls += len(re.findall(rf"\b{WRITER}\(", path.read_text()))
     assert len(SITES) == text_calls
     # 53 until plan 0cf2bb0d step 9 deleted four trainers (vit, resnet, convnext common, cliffordnet: one site each); 49 until step 10 deleted the
-    # six BEiT, Energy Transformer and DINO trainers (one site each, measured: 49 -> 43); 43 now.
-    assert len(SITES) >= 43
+    # six BEiT, Energy Transformer and DINO trainers (one site each, measured: 49 -> 43); 43 until step 11 deleted the depth trainer
+    # (``train_depth_anything.py``: one site, measured 43 -> 42; the seven forecasting trainers and ``train_coco`` held none); 42 now.
+    assert len(SITES) >= 42
 
 
 @pytest.mark.parametrize("site", SITES, ids=lambda s: f"{s.path}:{s.line}")
@@ -380,8 +381,9 @@ def test_the_writer_census_sees_every_call():
     token_calls = sum(_token_calls(path.read_text()) for path in SRC.rglob("*.py"))
     assert len(WRITER_SITES) == token_calls
     # 122 until plan 0cf2bb0d step 9 deleted four trainers (two writer sites each); 114 until step 10 deleted the six BEiT, Energy Transformer and
-    # DINO trainers (two writer sites each, measured: 114 -> 102); 102 now.
-    assert len(WRITER_SITES) >= 102
+    # DINO trainers (two writer sites each, measured: 114 -> 102); 102 until step 11 deleted the depth trainer (two writer sites, measured
+    # 102 -> 100; a step-11 pin that step 11's run list missed, found in step 12); 100 now.
+    assert len(WRITER_SITES) >= 100
 
 
 def test_no_except_encloses_a_run_io_write():

@@ -9,7 +9,6 @@ of Cubuk et al., arXiv:1805.09501), the erasing geometry, the photometric ranges
 seed, and the presets.
 """
 
-import argparse
 import os
 from pathlib import Path
 
@@ -503,18 +502,6 @@ def test_unseeded_draws_its_seed_from_the_global_generator() -> None:
     first = op(image)
     tf.random.set_seed(5)
     assert _same(first, op(image))
-
-
-def test_the_augment_flag_offers_the_presets_and_defaults_as_asked() -> None:
-    parser = argparse.ArgumentParser()
-    ia.add_augmentation_arguments(parser)
-    assert parser.parse_args([]).augment is None
-    assert parser.parse_args(["--augment", "cifar_light"]).augment == "cifar_light"
-    with pytest.raises(SystemExit):
-        parser.parse_args(["--augment", "mixup"])
-    pinned = argparse.ArgumentParser()
-    ia.add_augmentation_arguments(pinned, default="flip")
-    assert pinned.parse_args([]).augment == "flip"
 
 
 # ---------------------------------------------------------------------

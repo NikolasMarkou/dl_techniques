@@ -93,9 +93,9 @@ This library is a comprehensive suite of tools organized into five key pillars, 
 <summary><b>5. Enterprise-Grade Training & Deployment Infrastructure</b></summary>
 <p>
 
-- **Accelerated Development with Training Pipelines**: **97 ready-to-use `train_*.py` entry points across 75 trainer directories** (`src/train/`, plus the shared `src/train/common/` library and 2 family containers `train/language/`, `train/time_series/`), establishing standardized and reproducible workflows for training, validation, and testing across domains like NLP, Vision, and Time Series.
+- **Accelerated Development with Training Pipelines**: **75 `train_*.py` entry points across 59 trainer directories** (`src/train/`, plus the shared `src/train/common/` library and 2 family containers `train/language/`, `train/time_series/`) and **22 run configs** under `src/train/configs/` that `python -m train <task> config=<file>` runs in place of the per-model scripts retired in plan 0cf2bb0d, establishing standardized and reproducible workflows for training, validation, and testing across domains like NLP, Vision, and Time Series.
 - **Production-Ready Utilities**: A suite of tools including advanced data loaders, augmentation pipelines, a structured visualization and logging manager (`VisualizationManager`), and enhanced model serialization with custom object support.
-- **Assured Reliability**: An extensive **1,775-module test suite** (`tests/`, counted as `test_*.py` files) ensures the correctness and stability of every component, with dedicated fixtures for mixed-precision and TF32-sensitive regressions. It mirrors `src/dl_techniques/` directory-for-directory, with the deliberate exception of `tests/test_models/`, which stays flat rather than following the model family nesting.
+- **Assured Reliability**: An extensive **1,779-module test suite** (`tests/`, counted as `test_*.py` files) ensures the correctness and stability of every component, with dedicated fixtures for mixed-precision and TF32-sensitive regressions. It mirrors `src/dl_techniques/` directory-for-directory, with the deliberate exception of `tests/test_models/`, which stays flat rather than following the model family nesting.
 - **Verified Against the Source**: Where a reference implementation exists, ports are checked against it numerically — several packages commit the reference itself as an executable oracle (e.g. `src/dl_techniques/layers/matching/` against `tests/lightglue_reference_numpy.py`) rather than asserting parity in prose.
 </p>
 </details>
@@ -447,10 +447,10 @@ dl_techniques/
 │   ├── initializers/          # Structured initializers (Gabor, Haar, orthonormal, KAN)
 │   ├── constraints/           # Weight constraints
 │   └── utils/                 # Core utilities, loggers, masking, and data handlers
-├── src/train/                 # 97 train_*.py entry points across 75 trainer directories
+├── src/train/                 # 75 train_*.py entry points across 59 trainer directories, 22 run configs
 ├── src/applications/          # Deployable apps (today: bias_free_denoiser, Streamlit)
 ├── research/                  # 120+ in-depth articles, guides, and LaTeX papers
-├── tests/                     # 1,775 test modules mirroring src/dl_techniques/
+├── tests/                     # 1,779 test modules mirroring src/dl_techniques/
 └── REPO_MAP.md
 ```
 
