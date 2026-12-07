@@ -1,4 +1,4 @@
- v                          # Regularizers Module
+ # Regularizers Module
 
 The `dl_techniques.regularizers` module provides advanced Keras regularizers beyond standard L1/L2, targeting weight structure, sparsity, orthogonality, and information content. All regularizers are fully serializable for model saving/loading.
 
