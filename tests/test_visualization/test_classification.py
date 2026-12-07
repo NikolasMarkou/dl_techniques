@@ -129,7 +129,10 @@ class TestRocPr:
         fig = make(ROCPRCurves).create_visualization(
             MultiModelClassification({"bin": binary, "multi": multi}),
             plot_type="roc", show_thresholds=True)
-        assert len(fig.axes[0].texts) == 5, "only the binary curve has thresholds to annotate"
+        # ``roc_curve`` leads with ``np.inf`` (scikit-learn >= 1.3); non-finite
+        # thresholds are skipped, so only the binary model's finite thresholds
+        # are annotated (the micro-averaged multi model has none).
+        assert len(fig.axes[0].texts) == 4, "only the binary curve has thresholds to annotate"
 
     def test_probability_free_data_is_refused_loudly(self, make):
         with pytest.raises(ValueError, match="y_prob"):

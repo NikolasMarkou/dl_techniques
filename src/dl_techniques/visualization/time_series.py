@@ -102,8 +102,26 @@ class ForecastVisualization(VisualizationPlugin):
             ax.text(0.5, 0.5, "No data available for visualization.", ha='center')
             return fig
 
+        # Validate sample-count alignment across all arrays up front.
+        n_samples = data.all_inputs.shape[0]
+        if data.all_true_forecasts.shape[0] != n_samples:
+            raise ValueError(
+                "all_inputs and all_true_forecasts must have the same number of "
+                f"samples, got {n_samples} and {data.all_true_forecasts.shape[0]}")
+        if (data.all_predicted_forecasts is not None
+                and data.all_predicted_forecasts.shape[0] != n_samples):
+            raise ValueError(
+                "all_predicted_forecasts must have the same number of samples as "
+                f"all_inputs, got {n_samples} and {data.all_predicted_forecasts.shape[0]}")
+        if (data.all_predicted_quantiles is not None
+                and data.all_predicted_quantiles.shape[0] != n_samples):
+            raise ValueError(
+                "all_predicted_quantiles must have the same number of samples as "
+                f"all_inputs, got {n_samples} and {data.all_predicted_quantiles.shape[0]}")
+
         has_quantiles = (data.all_predicted_quantiles is not None
-                         and data.quantile_levels is not None)
+                         and data.quantile_levels is not None
+                         and len(data.quantile_levels) > 0)
         if plot_type == 'auto':
             plot_type_to_use = 'quantile' if has_quantiles else 'point'
         else:
@@ -201,6 +219,8 @@ class ForecastVisualization(VisualizationPlugin):
             )
 
         # Median: the level closest to 0.5
+        if levels.size == 0:
+            return
         median_idx = int(np.argmin(np.abs(levels - 0.5)))
         label = 'Median Forecast' if abs(levels[median_idx] - 0.5) <= 0.05 \
             else f'Quantile {levels[median_idx]:.2f}'

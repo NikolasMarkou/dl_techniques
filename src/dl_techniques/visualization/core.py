@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 import logging
 import contextlib
+import warnings
 import seaborn as sns
 import numpy as np
 from cycler import cycler
@@ -326,8 +327,15 @@ class VisualizationPlugin(ABC):
         save_path = self.context.get_save_path(filename, subdir)
 
         # A figure that already has a layout engine (constrained/compressed) must
-        # not be re-laid-out by tight_layout.
-        if self.config.tight_layout and fig.get_layout_engine() is None:
+        # not be re-laid-out by tight_layout. A figure the plugin already laid out
+        # itself (e.g. ``fig.tight_layout(rect=[...])`` to leave room for a
+        # suptitle) is marked with ``_tight_layout_applied`` and must not be
+        # re-laid-out without a rect, or the plugin's spacing is clobbered.
+        if (
+            self.config.tight_layout
+            and fig.get_layout_engine() is None
+            and not getattr(fig, "_tight_layout_applied", False)
+        ):
             fig.tight_layout()
 
         fig.savefig(
@@ -505,14 +513,19 @@ class VisualizationManager:
         # Find suitable plugin
         if plugin_name:
             if plugin_name not in self.plugins:
-                # Try to create from template
+                # Try to create from template. ``register_plugin`` keys the
+                # plugin by ``plugin.name``, so a template key that disagrees
+                # with the class's own ``name`` would otherwise miss the
+                # lookup with a bare ``KeyError``. Keep the created instance
+                # directly instead of re-indexing by ``plugin_name``.
                 try:
                     plugin = self.create_plugin_from_template(plugin_name)
                     self.register_plugin(plugin)
                 except ValueError:
                     logger.error(f"Plugin or template '{plugin_name}' not found")
                     return None
-            plugin = self.plugins[plugin_name]
+            else:
+                plugin = self.plugins[plugin_name]
         else:
             # Auto-detect suitable plugin
             try:
@@ -524,7 +537,11 @@ class VisualizationManager:
                 logger.warning("No suitable plugin found for data")
                 return None
 
-        # Create visualization with style context
+        # Create visualization with style context. Track figures opened during
+        # the call so a plugin that creates a figure and then raises does not
+        # leak it into matplotlib state.
+        fig = None
+        opened_before = set(plt.get_fignums())
         try:
             with self.style_context():
                 fig = plugin.create_visualization(data, **kwargs)
@@ -543,6 +560,11 @@ class VisualizationManager:
 
         except Exception as e:
             logger.error(f"Error creating visualization with {plugin.name}: {e}")
+            if fig is not None:
+                plt.close(fig)
+            # Close any figure the plugin opened internally but never returned.
+            for num in set(plt.get_fignums()) - opened_before:
+                plt.close(num)
             return None
 
     def create_dashboard(
@@ -579,24 +601,48 @@ class VisualizationManager:
             fig = plt.figure(figsize=(self.config.fig_size[0] * cols, self.config.fig_size[1] * rows))
             gs = fig.add_gridspec(rows, cols, hspace=0.3, wspace=0.3)
 
+            used_slots: set = set()
             for idx, (plugin_name, plugin_data) in enumerate(data.items()):
                 if layout and plugin_name in layout:
                     row, col = layout[plugin_name]
                 else:
-                    row = idx // cols
-                    col = idx % cols
+                    # Fall back to the next free grid slot so an explicit
+                    # layout entry can never be overwritten by auto-placement.
+                    row, col = None, None
+                    for r in range(rows):
+                        for c in range(cols):
+                            if (r, c) not in used_slots:
+                                row, col = r, c
+                                break
+                        if row is not None:
+                            break
+                    if row is None:
+                        # Grid is full; leave remaining entries unrendered.
+                        break
+                used_slots.add((row, col))
 
                 ax = fig.add_subplot(gs[row, col])
 
-                # Get or create plugin
+                # Get or create plugin (cache it so subsequent lookups hit).
                 if plugin_name in self.plugins:
                     plugin = self.plugins[plugin_name]
                 else:
                     try:
                         plugin = self.create_plugin_from_template(plugin_name)
+                        self.register_plugin(plugin)
                     except ValueError:
-                        logger.warning(f"Plugin '{plugin_name}' not found, skipping")
+                        logger.warning(f"Plugin '{plugin_name}' not found")
+                        self._placeholder(ax, f"{plugin_name}\n(not found)")
                         continue
+
+                # Validate the plugin can actually render this data.
+                if not plugin.can_handle(plugin_data):
+                    logger.warning(
+                        f"Plugin '{plugin_name}' cannot handle the data for "
+                        f"dashboard cell ({row}, {col})"
+                    )
+                    self._placeholder(ax, f"{plugin_name}\n(cannot handle data)")
+                    continue
 
                 if not plugin.supports_ax:
                     logger.warning(
@@ -619,12 +665,23 @@ class VisualizationManager:
                         plt.close(num)
 
             if save:
+                if self.config.tight_layout and fig.get_layout_engine() is None:
+                    # tight_layout warns on axes created via nested GridSpec
+                    # (dashboard cells embedding multi-panel plugins); those
+                    # cells are laid out by GridSpec, not tight_layout, so the
+                    # warning is benign but this repo promotes UserWarning to
+                    # an error under pytest.
+                    with warnings.catch_warnings():
+                        warnings.simplefilter("ignore", UserWarning)
+                        fig.tight_layout()
                 save_path = self.context.get_save_path(f"dashboard.{self.config.save_format}")
                 fig.savefig(
                     save_path,
                     dpi=self.config.save_dpi,
                     format=self.config.save_format,
-                    bbox_inches=self.config.bbox_inches
+                    transparent=self.config.transparent_background,
+                    bbox_inches=self.config.bbox_inches,
+                    pad_inches=0.1
                 )
 
             if show:
@@ -736,7 +793,10 @@ def adjust_lightness(color: str, amount: float = 0.5) -> str:
     import matplotlib.colors as mc
     import colorsys
 
-    c = mc.hex2color(color)
+    amount = min(1.0, max(0.0, amount))
+    # ``mc.to_rgb`` handles named colors ('red', 'C0'), hex strings and RGB
+    # tuples alike; ``mc.hex2color`` only accepts hex.
+    c = mc.to_rgb(color)
     c = colorsys.rgb_to_hls(*c)
     c = colorsys.hls_to_rgb(c[0], amount, c[2])
     return mc.to_hex(c)

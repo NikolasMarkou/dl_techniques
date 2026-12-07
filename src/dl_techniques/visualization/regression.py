@@ -81,9 +81,13 @@ def _lowess(x: np.ndarray, y: np.ndarray, frac: float = 2.0 / 3.0,
     x = np.asarray(x, dtype=float)
     y = np.asarray(y, dtype=float)
     n = len(x)
-    k = max(3, min(n, int(np.ceil(frac * n))))
     grid = np.linspace(x.min(), x.max(), n_grid)
     smooth = np.empty_like(grid)
+    if n < 3:
+        # Too few points for a local linear fit; fall back to linear
+        # interpolation instead of over-running ``np.argpartition``.
+        return grid, np.interp(grid, x, y)
+    k = max(3, min(n, int(np.ceil(frac * n))))
     for i, x0 in enumerate(grid):
         dist = np.abs(x - x0)
         idx = np.argpartition(dist, k - 1)[:k]
@@ -91,6 +95,11 @@ def _lowess(x: np.ndarray, y: np.ndarray, frac: float = 2.0 / 3.0,
         h = h if h > 0 else 1.0
         w = (1 - (dist[idx] / h) ** 3) ** 3
         sw = np.sqrt(np.clip(w, 0, None))
+        if sw.sum() <= 0:
+            # All neighbours sit at the bandwidth edge so every tricube weight
+            # vanishes; fall back to the local mean rather than returning 0.0.
+            smooth[i] = float(np.mean(y[idx]))
+            continue
         design = np.stack([np.ones(k), x[idx] - x0], axis=1) * sw[:, None]
         coef, *_ = np.linalg.lstsq(design, y[idx] * sw, rcond=None)
         smooth[i] = coef[0]
@@ -99,6 +108,13 @@ def _lowess(x: np.ndarray, y: np.ndarray, frac: float = 2.0 / 3.0,
 
 def _accepts_either(data: Any) -> bool:
     return isinstance(data, (RegressionResults, MultiModelRegression))
+
+
+def _safe_r2(y_true: np.ndarray, y_pred: np.ndarray) -> float:
+    """R² score that returns ``nan`` instead of warning on < 2 samples."""
+    if len(y_true) < 2:
+        return float('nan')
+    return r2_score(y_true, y_pred)
 
 
 # ---------------------------------------------------------------------
@@ -137,12 +153,17 @@ class PredictionErrorVisualization(VisualizationPlugin):
         fig, ax = self._resolve_axes(ax, figsize=self.config.fig_size)
         models = _iter_models(data)
         single = isinstance(data, RegressionResults)
+        if not models:
+            ax.text(0.5, 0.5, "No models to compare", ha='center', va='center')
+            ax.set_axis_off()
+            return fig
 
         for idx, (name, res) in enumerate(models):
-            r2 = r2_score(res.y_true, res.y_pred)
+            r2 = _safe_r2(res.y_true, res.y_pred)
+            r2_str = f'{r2:.3f}' if np.isfinite(r2) else 'N/A'
             color = (self.config.color_scheme.primary if single
                      else self.config.color_scheme.get_model_color(name, idx))
-            label = 'Predictions' if single else f'{name} ($R^2$={r2:.3f})'
+            label = 'Predictions' if single else f'{name} ($R^2$={r2_str})'
             ax.scatter(res.y_true, res.y_pred, alpha=0.6,
                        color=color, edgecolor='white', linewidth=0.5, label=label)
 
@@ -156,8 +177,9 @@ class PredictionErrorVisualization(VisualizationPlugin):
         ax.set_xlabel('True Values')
         ax.set_ylabel('Predicted Values')
         if single:
-            r2 = r2_score(data.y_true, data.y_pred)
-            ax.set_title(f'Prediction Error - {models[0][0]} ($R^2$={r2:.3f})')
+            r2 = _safe_r2(data.y_true, data.y_pred)
+            r2_str = f'{r2:.3f}' if np.isfinite(r2) else 'N/A'
+            ax.set_title(f'Prediction Error - {models[0][0]} ($R^2$={r2_str})')
         else:
             ax.set_title('Prediction Error')
 
@@ -382,16 +404,18 @@ class RegressionEvaluationDashboard(CompositeVisualization):
 
         rmse = np.sqrt(mean_squared_error(data.y_true, data.y_pred))
         mae = mean_absolute_error(data.y_true, data.y_pred)
-        r2 = r2_score(data.y_true, data.y_pred)
+        r2 = _safe_r2(data.y_true, data.y_pred)
+        r2_str = f'{r2:.4f}' if np.isfinite(r2) else 'N/A'
 
         metrics_text = (f"Model: {data.model_name or 'Unknown'} | "
-                        f"RMSE: {rmse:.4f} | MAE: {mae:.4f} | R²: {r2:.4f}")
+                        f"RMSE: {rmse:.4f} | MAE: {mae:.4f} | R²: {r2_str}")
 
         if ax is None:
             fig.suptitle(f"Regression Analysis Dashboard\n{metrics_text}",
                          fontsize=14, fontweight='bold')
             # Adjust layout to make room for the larger title
             fig.tight_layout(rect=[0, 0.03, 1, 0.92])
+            fig._tight_layout_applied = True
         else:
             ax.set_title(f"Regression Analysis Dashboard\n{metrics_text}", fontsize=11)
 
