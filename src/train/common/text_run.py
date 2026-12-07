@@ -168,13 +168,21 @@ def generation_probe_callback(
     # `np.random.default_rng(seed)`, never a global one, and a model call is `training=False` (no dropout draw), so the run's numbers do not move.
     # Do NOT write an `Encoder` wrapper class and do NOT pass a fixed-length unpadded context: the model is built at `seq_len`, a shorter input is
     # refused by its input spec, so the context is right-padded with the pad id and the logits are read at the last real position.
+    # Under mixed_float16, the optimizer is a LossScaleOptimizer; use the inner optimizer's iterations counter.
     spec = tokenizer.spec
 
     def logits_fn(context: np.ndarray) -> np.ndarray:
         length = context.shape[1]
+        if length == 0:
+            # Empty context: return logits for pad position
+            return np.asarray(model(np.full((1, seq_len), spec.pad_id, dtype=np.float32), training=False)[0, 0], dtype=np.float32)
         window = np.full((1, seq_len), spec.pad_id, dtype=np.float32)
         window[0, :length] = context[0]
         return np.asarray(model(window, training=False)[0, length - 1], dtype=np.float32)
+
+    optimizer = model.optimizer
+    inner_opt = getattr(optimizer, "inner_optimizer", optimizer)
+    step_counter = inner_opt.iterations
 
     return GenerationProbeCallback(
         logits_fn=logits_fn,
@@ -186,7 +194,7 @@ def generation_probe_callback(
         pad_token_id=spec.pad_id,
         ctx_length=seq_len,
         save_dir=str(save_dir),
-        step_counter=model.optimizer.iterations,
+        step_counter=step_counter,
         seed=seed,
         fail_soft=True,
     )

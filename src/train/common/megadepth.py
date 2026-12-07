@@ -394,14 +394,10 @@ def load_and_process_pair(
         ``[disparity, mask]``.  Returns ``None`` if no crop qualified.
     """
     from PIL import Image
-    import matplotlib.pyplot as plt
 
-    # Load RGB
-    rgb = plt.imread(rgb_path)
-    if rgb.dtype == np.uint8:
-        rgb = rgb.astype(np.float32) / 127.5 - 1.0
-    else:
-        rgb = rgb.astype(np.float32) * 2.0 - 1.0
+    # Load RGB using PIL (handles grayscale and 16-bit correctly)
+    rgb_pil = Image.open(rgb_path).convert("RGB")
+    rgb = np.asarray(rgb_pil, dtype=np.float32) / 127.5 - 1.0
 
     # Load depth from HDF5
     with h5py.File(depth_path, "r") as f:
@@ -493,13 +489,9 @@ def load_and_resize_pair(
     """
     from PIL import Image
 
-    # Load RGB
-    import matplotlib.pyplot as plt
-    rgb = plt.imread(rgb_path)
-    if rgb.dtype == np.uint8:
-        rgb = rgb.astype(np.float32) / 127.5 - 1.0
-    else:
-        rgb = rgb.astype(np.float32) * 2.0 - 1.0
+    # Load RGB using PIL (handles grayscale and 16-bit correctly)
+    rgb_pil = Image.open(rgb_path).convert("RGB")
+    rgb = np.asarray(rgb_pil, dtype=np.float32) / 127.5 - 1.0
 
     # Load depth from HDF5
     with h5py.File(depth_path, "r") as f:

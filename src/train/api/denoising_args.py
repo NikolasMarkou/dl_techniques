@@ -372,6 +372,11 @@ class DenoisingData(StrictConfig):
                 f"Invalid value for {join_path(prefix, 'noise_sigma_max_start')!r}: the exp schedule goes "
                 f"from the start to the end by a constant ratio and cannot leave 0; expected a value above 0 "
                 f"or another curriculum_schedule, got {self.noise_sigma_max_start!r}")
+        if self.noise_sigma_max_start > self.noise_sigma_max:
+            lines.append(
+                f"Invalid value for {join_path(prefix, 'noise_sigma_max_start')!r}: expected a value not above "
+                f"noise_sigma_max ({self.noise_sigma_max!r}) for an increasing curriculum, "
+                f"got {self.noise_sigma_max_start!r}; set curriculum_schedule=null if no curriculum is wanted")
         ratio = self.noise_composite_ratio
         if ratio is not None:
             if self.noise_kind != "composite":

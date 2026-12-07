@@ -259,7 +259,8 @@ def read_csv_series(
     # `skip_blank_lines=False`. Do NOT hand pandas the whole file with `skip_blank_lines=False`: the first blank line is then the header ("has no
     # value column") and a final newline pair is a NaN row. The sha256 is of the bytes as written.
     # A UTF-8 byte-order mark stays (pandas decodes it) and does not hide the blank lines (D-050).
-    body = re.sub(rb"\A(\xef\xbb\xbf)?(?:[ \t]*\r?\n)+", rb"\1", raw).rstrip()
+    body = re.sub(rb"\A(\xef\xbb\xbf)?(?:[ \t]*\r?\n)+", rb"\1", raw)
+    body = re.sub(rb"(?:[ \t]*\r?\n)+\Z", b"", body)
     try:
         frame = pd.read_csv(io.BytesIO(body), skip_blank_lines=False)
     except (pd.errors.ParserError, pd.errors.EmptyDataError, UnicodeDecodeError) as exc:

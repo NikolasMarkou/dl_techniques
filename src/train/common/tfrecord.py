@@ -279,9 +279,11 @@ def write_tfrecord_shards(
         path = os.path.join(output_dir, f"{prefix}-{idx:06d}.tfrecord")
         return tf.io.TFRecordWriter(path)
 
-    writer = _open(shard_idx)
+    writer = None  # Open lazily on first example
     try:
         for example in examples:
+            if writer is None:
+                writer = _open(shard_idx)
             payload = example.SerializeToString()
             writer.write(payload)
             shard_count += 1
@@ -308,9 +310,10 @@ def write_tfrecord_shards(
                 shard_idx += 1
                 shard_count = 0
                 shard_bytes = 0
-                writer = _open(shard_idx)
+                writer = None  # Next example will open a new writer lazily
     finally:
-        writer.close()
+        if writer is not None:
+            writer.close()
 
     if shard_count > 0 or shard_idx == 0:
         # Final shard always recorded, even if empty (handles 0-example

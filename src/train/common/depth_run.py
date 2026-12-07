@@ -236,7 +236,7 @@ def per_crop_pearson(y: np.ndarray, pred: np.ndarray) -> np.ndarray:
         valid = y[i, ..., 1] > 0
         a = np.asarray(pred[i, ..., 0], np.float64)[valid]
         b = np.asarray(y[i, ..., 0], np.float64)[valid]
-        if np.ptp(a) == 0 or np.ptp(b) == 0:
+        if a.size == 0 or np.ptp(a) == 0 or np.ptp(b) == 0:
             continue
         a, b = a - a.mean(), b - b.mean()
         out[i] = float(np.dot(a, b) / math.sqrt(np.dot(a, a) * np.dot(b, b)))

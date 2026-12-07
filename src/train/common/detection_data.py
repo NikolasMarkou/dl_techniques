@@ -213,9 +213,9 @@ def label_rows(record: ImageRecord, cat_index: Mapping[int, int], max_boxes: int
         class_index = cat_index.get(ann.category_id)
         if class_index is None:
             continue
-        # The loader's own conversion, called and not copied, so the two can never disagree about what a box is. The method reads nothing of
-        # `self` (a test builds the real loader and compares every label row).
-        box = COCO2017MultiTaskLoader._normalized_xyxy(None, {"bbox": ann.bbox}, float(record.height), float(record.width))  # type: ignore[arg-type]
+        # The loader's own conversion, called and not copied, so the two can never disagree about what a box is. The method is a staticmethod
+        # (a test builds the real loader and compares every label row).
+        box = COCO2017MultiTaskLoader._normalized_xyxy({"bbox": ann.bbox}, float(record.height), float(record.width))
         if box is None:
             continue
         labels[row, 0] = float(class_index)
@@ -382,7 +382,10 @@ def _expected_files() -> List[str]:
 
 def _read_json(path: str) -> Dict[str, Any]:
     with open(path, encoding="utf-8") as handle:
-        return json.load(handle)
+        try:
+            return json.load(handle)
+        except json.JSONDecodeError as exc:
+            raise DetectionDataError(f"cannot read {path}: corrupted JSON ({exc})") from exc
 
 
 #: Images per second of the slower of the two real cold builds of this task's cache from the rotating disk (719.47 s and 698.95 s for the 25,500 images of the default request: 35.4 and 36.5; the

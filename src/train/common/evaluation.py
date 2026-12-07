@@ -302,9 +302,14 @@ def check_model_loading(
         scale = max(scale, float(np.max(np.abs(expected))) if expected.size else 0.0)
     allowed = tolerance + relative_tolerance * scale
     if legacy_allclose:
+        # np.allclose default rtol=1e-5; for the warning we need to reflect the actual tolerance
+        legacy_rtol = 1e-5
+        legacy_allowed = tolerance + legacy_rtol * scale
         outputs_ok = all(bool(np.allclose(e, l, atol=tolerance)) for e, l in pairs)
+        allowed_for_warning = legacy_allowed
     else:
         outputs_ok = bool(max_diff <= allowed)
+        allowed_for_warning = allowed
     agreement = None
     first_expected, first_loaded = pairs[0]
     if first_expected.ndim >= 2 and first_expected.shape[-1] > 1:
@@ -314,8 +319,8 @@ def check_model_loading(
         logger.info("Model loading validation passed")
     elif not outputs_ok:
         logger.warning(
-            f"Model outputs differ after loading (max_diff={max_diff:.6f}, allowed {allowed:.6f}"
-            f"{' = atol + rtol * scale' if relative_tolerance else ''}; TF32 {'on' if tf32 else 'off'})"
+            f"Model outputs differ after loading (max_diff={max_diff:.6f}, allowed {allowed_for_warning:.6f}"
+            f"{' = atol + rtol * scale' if relative_tolerance else ' = atol + 1e-5 * scale (legacy np.allclose)'}; TF32 {'on' if tf32 else 'off'})"
         )
     else:
         logger.warning("Model weights differ after loading: the reloaded weights are not the in-memory ones")
@@ -711,7 +716,8 @@ def generate_comprehensive_visualizations(
         filename="confusion_matrix",
     )
 
-    if len(classification_results.class_names) <= max_roc_classes:
+    class_names = getattr(classification_results, "class_names", None)
+    if class_names is not None and len(class_names) <= max_roc_classes:
         logger.info("  - ROC and PR curves")
         viz_manager.visualize(
             data=classification_results,

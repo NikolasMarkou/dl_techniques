@@ -76,6 +76,7 @@ import tensorflow as tf
 
 from dl_techniques.datasets.time_series.generator import TimeSeriesGenerator, TimeSeriesGeneratorConfig
 from dl_techniques.utils.logger import logger
+from train.api.errors import ConfigError
 from train.api.forecast_args import BUILTIN, CSV, TimeSeriesData
 from train.api.forecast_series import (
     FLOAT32_TINY, SELECT_WINDOWS_PER_SERIES, check_csv_level, check_segments, check_select_moves, context_spread, csv_window_count, flat_windows,
@@ -88,6 +89,10 @@ from train.common.pretrain_data import SELECT_SALT, TEST_SALT, derive_stream_see
 UNIT_SCALE = 1.0
 #: The legacy epoch: the default ``steps_per_epoch`` never exceeds it.
 EPOCH_STEPS = 500
+
+#: Maximum bytes a constant tensor can embed in a TF graph (TensorFlow's 2 GB GraphDef protobuf limit).
+#: Kept below 2 GB to leave headroom for the graph structure.
+FORECAST_MAX_BYTES = 1_900_000_000
 
 
 # ---------------------------------------------------------------------
@@ -428,6 +433,11 @@ def load_forecast_batches(
     # by a stateless map. Do NOT use from_generator or a shared RandomState (a resume would replay it and a
     # parallel map would reorder it), and do NOT draw starts over the whole series (a train window would
     # contain select or test rows).
+    bank_bytes = bank.nbytes
+    if bank_bytes > FORECAST_MAX_BYTES:
+        raise ConfigError(
+            f"the forecasting bank is {bank_bytes / 1e9:.2f} GB, above the {FORECAST_MAX_BYTES / 1e9:.1f} GB "
+            "a TensorFlow graph can embed as a constant; use a smaller lookback, fewer series, or a shorter series length")
     bank_t = tf.constant(bank)
 
     def fetch(series: "tf.Tensor", start: "tf.Tensor") -> Tuple["tf.Tensor", "tf.Tensor"]:

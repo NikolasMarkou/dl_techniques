@@ -64,7 +64,7 @@ def mean_std(values: ArrayLike, ddof: int = 1) -> Tuple[float, float]:
     Parameters
     ----------
     values : array_like
-        1-D collection of floats. NaNs are skipped.
+        1-D collection of floats. NaNs and infinities are skipped.
     ddof : int, default 1
         Delta degrees of freedom for the standard deviation. ``ddof=1`` is the
         unbiased sample estimator (Bessel correction); use ``ddof=0`` for the
@@ -73,7 +73,7 @@ def mean_std(values: ArrayLike, ddof: int = 1) -> Tuple[float, float]:
     Returns
     -------
     (mean, std) : tuple of float
-        If all values are NaN or the array is empty, returns ``(nan, nan)``.
+        If all values are NaN/infinite or the array is empty, returns ``(nan, nan)``.
         If only one finite value remains, ``std`` is ``0.0`` (not NaN) so
         downstream formatting does not break.
     """
@@ -83,8 +83,10 @@ def mean_std(values: ArrayLike, ddof: int = 1) -> Tuple[float, float]:
         return float("nan"), float("nan")
     if finite.size == 1:
         return float(finite[0]), 0.0
-    mean = float(np.nanmean(arr))
-    std = float(np.nanstd(arr, ddof=ddof))
+    if ddof >= finite.size:
+        ddof = finite.size - 1
+    mean = float(np.mean(finite))
+    std = float(np.std(finite, ddof=ddof))
     return mean, std
 
 

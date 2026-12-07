@@ -85,13 +85,15 @@ def finalize(model, run_dir, data, **kwargs):
 
 def test_a_tuple_element_select_stream_without_a_sample_fails_as_measured(sample, tmp_path):
     data = SimpleNamespace(test_ds=None, select_ds=tuple_stream(sample), x_fig=None)
-    with pytest.raises(AttributeError, match="'tuple' object has no attribute 'numpy'"):
+    from train.api.errors import ConfigError
+    with pytest.raises(ConfigError, match="takes multiple inputs.*but no.*sample.*was provided"):
         finalize(two_input_model(), tmp_path, data)
 
 
 def test_a_test_split_without_x_fig_and_without_a_sample_fails_as_measured(sample, tmp_path):
     data = SimpleNamespace(test_ds=tuple_stream(sample), select_ds=tuple_stream(sample), x_fig=None)
-    with pytest.raises(TypeError, match="'NoneType' object is not subscriptable"):
+    from train.api.errors import ConfigError
+    with pytest.raises(ConfigError, match="takes multiple inputs.*but no.*sample.*was provided"):
         finalize(two_input_model(), tmp_path, data)
 
 

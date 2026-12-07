@@ -270,8 +270,9 @@ class COCO2017MultiTaskLoader(keras.utils.PyDataset):
             self.instance_drop_counts["images_without_instances"] += 1
         return instances
 
+    @staticmethod
     def _normalized_xyxy(
-        self, ann: Dict[str, Any], img_h: float, img_w: float
+        ann: Dict[str, Any], img_h: float, img_w: float
     ) -> Optional[Tuple[float, float, float, float]]:
         """Convert one COCO ``bbox`` (pixel xywh) to normalized xyxy.
 

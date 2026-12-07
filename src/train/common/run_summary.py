@@ -130,7 +130,7 @@ def load_best_metrics(
     """
     path = best_checkpoint_path(str(run_dir))
     try:
-        return evaluate(keras.models.load_model(path)), None
+        return evaluate(keras.models.load_model(path, compile=False)), None
     except Exception as e:  # noqa: BLE001 - reported, not fatal
         logger.warning(f"Could not evaluate best checkpoint {path}: {e}")
         return None, f"{type(e).__name__}: {e}"

@@ -352,6 +352,10 @@ class NoiseSpec:
         if not self.sigma_min <= self.sigma_max_start:
             raise ValueError(
                 f"expected sigma_min <= sigma_max_start, got {self.sigma_min!r} and {self.sigma_max_start!r}")
+        if not self.sigma_max_start <= self.sigma_max:
+            raise ValueError(
+                f"expected sigma_max_start <= sigma_max for an increasing curriculum, "
+                f"got {self.sigma_max_start!r} and {self.sigma_max!r}")
         if self.composite_ratio < 0:
             raise ValueError(f"composite_ratio must be at least 0, got {self.composite_ratio!r}")
 

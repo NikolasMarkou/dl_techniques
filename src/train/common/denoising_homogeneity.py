@@ -337,6 +337,8 @@ def probe_numeric(
     import tensorflow as tf
 
     x = np.asarray(inputs, dtype=np.float32)
+    if x.size == 0:
+        raise ValueError("probe_numeric: inputs array is empty (len == 0)")
     per_alpha: List[float] = []
     with tf32_off():
         in_force = bool(tf.config.experimental.tensor_float_32_execution_enabled())

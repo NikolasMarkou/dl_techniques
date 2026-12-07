@@ -82,10 +82,9 @@ def collect_image_paths(
     if extensions is None:
         extensions = DEFAULT_IMAGE_EXTENSIONS
 
-    # Build a case-insensitive match set (both lower- and upper-case suffixes),
-    # mirroring the original ``{ext.lower()} | {ext.upper()}`` construction.
-    extensions_set = {ext.lower() for ext in extensions}
-    extensions_set.update({ext.upper() for ext in extensions})
+    # Build a case-insensitive match set using lowercased extensions only.
+    # This handles all case variations (e.g., .jpg, .JPG, .Jpg, .jPg).
+    lower_exts = {ext.lower() for ext in extensions}
 
     all_file_paths: List[str] = []
     for directory in directories:
@@ -96,7 +95,7 @@ def collect_image_paths(
         # A scan that fails raises (D-183): a warning here trained on whatever
         # part of the directory was listed before the error.
         for file_path in dir_path.rglob("*"):
-            if file_path.is_file() and file_path.suffix in extensions_set:
+            if file_path.is_file() and file_path.suffix.lower() in lower_exts:
                 all_file_paths.append(str(file_path))
 
     logger.info(f"Found a total of {len(all_file_paths)} files.")

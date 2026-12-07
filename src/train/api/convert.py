@@ -147,7 +147,11 @@ def _write_text(path: str, text: str) -> None:
 
 
 def _read_manifest(path: str) -> Tuple[Optional[Dict[str, Any]], Dict[Tuple[str, str], Dict[str, Any]]]:
-    """Return ``(header, {(split, stem): record})``; a line that is not JSON (a write a kill cut short) counts for nothing."""
+    """Return ``(header, {(split, stem): record})``; a line that is not JSON (a write a kill cut short) counts for nothing.
+    
+    Raises:
+        ConfigError: If the manifest file exists and line 0 (the header) is not valid JSON.
+    """
     if not os.path.isfile(path):
         return None, {}
     with open(path, encoding="utf-8") as handle:
@@ -158,6 +162,10 @@ def _read_manifest(path: str) -> Tuple[Optional[Dict[str, Any]], Dict[Tuple[str,
         try:
             item = json.loads(line)
         except json.JSONDecodeError:
+            if number == 0:
+                raise ConfigError(f"Manifest file {path!r} exists but line 0 (header) is not valid JSON. "
+                                  "Cannot resume: the conversion's parameters are unknown. "
+                                  "Delete or rename the manifest and start a new conversion.")
             logger.warning("convert: line %d of %s is not JSON (a write cut short); its image is converted again", number + 1, path)
             continue
         if number == 0:

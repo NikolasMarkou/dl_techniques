@@ -440,7 +440,7 @@ def make_clm_steps_per_epoch(
     if config.dataset_source == "tfds" and config.max_samples and config.steps_per_epoch is None:
         return max(1, config.max_samples // config.batch_size)
     return estimate_clm_steps_per_epoch(
-        num_articles=n_train_articles or config.max_train_samples,
+        num_articles=config.max_train_samples if n_train_articles is None else n_train_articles,
         max_seq_length=config.max_seq_length,
         batch_size=config.batch_size,
         override=config.steps_per_epoch,

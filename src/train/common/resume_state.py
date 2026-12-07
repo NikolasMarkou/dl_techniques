@@ -708,7 +708,8 @@ class RestoreFitState(keras.callbacks.Callback):
         # `best_weights`, so a resumed run that never improves would restore the
         # first resumed epoch's weights, not the best ones.
         stopper = self.early_stopping
-        stopper.best = self.best
+        if self.best is not None:
+            stopper.best = self.best
         stopper.wait = self.wait
         stopper.best_epoch = self.best_epoch
         stopper.best_weights = self.best_weights

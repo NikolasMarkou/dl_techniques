@@ -376,6 +376,8 @@ class ServedForecaster(keras.layers.Layer):
 
     def call(self, batch: Any) -> Any:
         ops = keras.ops
+        # Contract: context_stats_ops expects float32; under float16, FLOAT32_TINY underflows to 0.0.
+        batch = ops.cast(batch, "float32")
         anchor, offset, scale = forecast_data.context_stats_ops(batch, self.scale_floor)
         # DECISION plan-2026-11-13T105600-3a8319ef/D-040
         # The anchor is subtracted FIRST (an exact difference of nearby float32 numbers) and added back LAST. Do NOT fold anchor and
@@ -549,6 +551,17 @@ def plot_forecasts(
     the band from the lowest to the highest level. Returns ``str(path)``."""
     plt = import_pyplot()
     shown = min(count, len(context))
+    if shown == 0:
+        # Empty context: create a minimal figure and return early
+        fig, ax = plt.subplots(figsize=(5, 3))
+        ax.text(0.5, 0.5, "No data to plot", ha="center", va="center")
+        ax.axis("off")
+        if title:
+            fig.suptitle(title)
+        fig.tight_layout()
+        fig.savefig(str(path), dpi=100)
+        plt.close(fig)
+        return str(path)
     cols = min(3, shown)
     rows = math.ceil(shown / cols)
     fig, axes = plt.subplots(rows, cols, figsize=(5 * cols, 3 * rows), squeeze=False)

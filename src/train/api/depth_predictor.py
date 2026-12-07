@@ -95,7 +95,13 @@ def check_built_size(model: Any, record: Mapping[str, Any], model_file: Path, ta
     # zeros: a size that is not a multiple of the patch (30 for a 28 px model) gives the same 2 x 2 patch grid and an
     # answer, so the record would load and lie; and do NOT rebuild the model at the record's size (another size is a new
     # model, the init_from phase of D-020, never what predict serves).
-    built = [int(side) for side in model.get_config()["image_shape"]]
+    try:
+        built = [int(side) for side in model.get_config()["image_shape"]]
+    except KeyError:
+        raise ConfigError(
+            f"Invalid {TASK_FILE} {task_file}: {model_file} is not a Depth Anything model "
+            f"(its config lacks 'image_shape'); the file and the model are not from one run"
+        )
     named = [*record["input_size"], record["channels"]]
     if built != named:
         raise ConfigError(

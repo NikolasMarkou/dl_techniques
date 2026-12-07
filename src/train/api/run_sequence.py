@@ -406,7 +406,7 @@ def _checked_fit_options(run: Run) -> Dict[str, Any]:
     # Keras keeps ONE validation iterator across the epochs, so a count shorter than the selection stream scores another
     # part of it each epoch (a `val_loss` that drifts with no change in the weights) and a longer one runs out of data.
     selection = getattr(getattr(run.data, "select_ds", None), "cardinality", None)
-    selection_length = int(selection()) if callable(selection) else -1
+    selection_length = int(selection()) if callable(selection) else None
     val_steps = options.get("validation_steps")
     # DECISION plan-2026-11-12T015747-46e5318f/D-026
     # A `val_loss` that selects the best epoch needs a FIXED stream: an endless `select_ds` (cardinality -1) has no "the
@@ -414,14 +414,15 @@ def _checked_fit_options(run: Run) -> Dict[str, Any]:
     # `fit` never finishes validating. Do NOT "trust the task" to state a period (no shipped task repeats its selection
     # split, and a `validation_steps` that is a multiple of a period is a count nothing here can check), and do NOT accept
     # it when only `validation_steps` is absent. `validation_steps=None` is Keras' default, so it is read as absent.
-    if selection_length == -1:
+    # A data object with no `cardinality` attribute (e.g., a `PyDataset`) is skipped, like the training stream.
+    if selection_length is not None and selection_length == -1:
         raise ConfigError(
             f"The selection stream of {name} is endless (cardinality -1), so there is no fixed set of batches for "
             "val_loss: with a validation_steps Keras keeps one validation iterator and scores another part of the "
             "stream each epoch, without one the validation never finishes. A val_loss that picks the best epoch needs a "
             f"fixed stream: data.select_ds must be one finite pass of the selection split. {note}"
         )
-    if val_steps is not None and selection_length >= 0 and (
+    if val_steps is not None and selection_length is not None and selection_length >= 0 and (
         not isinstance(val_steps, numbers.Integral) or isinstance(val_steps, bool)
         or int(val_steps) != selection_length
     ):

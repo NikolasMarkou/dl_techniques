@@ -29,6 +29,7 @@ import tensorflow as tf
 from dl_techniques.metrics.half_precision_top_k import HalfPrecisionTopKAccuracy
 from dl_techniques.utils.logger import logger
 
+from train.api.errors import ConfigError
 from train.common import run_summary
 from train.common.callbacks import partial_path, promote_partial
 from train.common.classification_data import EVAL_BATCH_SIZE, ClassificationData
@@ -188,9 +189,11 @@ def unset_batch_statistics(model: keras.Model) -> List[str]:
         if variance is None or not layer.trainable:
             continue
         mean = getattr(layer, "moving_mean", None)
-        at_init = bool(np.all(variance.numpy() == 1.0))
+        var_np = keras.ops.convert_to_numpy(variance)
+        at_init = bool(np.all(var_np == 1.0))
         if mean is not None:
-            at_init = at_init and bool(np.all(mean.numpy() == 0.0))
+            mean_np = keras.ops.convert_to_numpy(mean)
+            at_init = at_init and bool(np.all(mean_np == 0.0))
         if at_init:
             names.append(layer.name)
     return names
@@ -396,12 +399,16 @@ def report_best_weights(
         the analyzer status read back from disk, or the skipped status.
     """
     if figures:
-        logits = model.predict(data.x_fig, batch_size=eval_batch_size, verbose=0)
-        probs = keras.ops.convert_to_numpy(keras.ops.softmax(logits, axis=-1))
-        visualizations = run_summary.write_classification_figures(
-            vis_dir, data.x_fig, data.y_fig, probs, data.class_names,
-            mean=data.mean, std=data.std,
-        )
+        if data.x_fig.size == 0:
+            logger.warning("No test/fig samples available (eval_samples=0); skipping figures")
+            visualizations = {"files": [], "ece": None, "failed": [], "skipped": True}
+        else:
+            logits = model.predict(data.x_fig, batch_size=eval_batch_size, verbose=0)
+            probs = keras.ops.convert_to_numpy(keras.ops.softmax(logits, axis=-1))
+            visualizations = run_summary.write_classification_figures(
+                vis_dir, data.x_fig, data.y_fig, probs, data.class_names,
+                mean=data.mean, std=data.std,
+            )
     else:
         visualizations = {"files": [], "ece": None, "failed": [], "skipped": True}
     if model_analysis:
@@ -485,7 +492,10 @@ def finalize_last_epoch(
     # ``model`` as "final" without the ``set_weights`` below: it would silently be
     # the best model and ``test_metrics_final`` would equal ``test_metrics_best`` by
     # construction, hiding any best-versus-final difference.
-    model.set_weights(last_weights.weights)
+    if last_weights.weights is None:
+        logger.warning("LastEpochWeights.weights is None (fit ended before epoch 0 completed); skipping final weights restore")
+    else:
+        model.set_weights(last_weights.weights)
     test_metrics_final = None
     if data.test_ds is not None:
         test_metrics_final = evaluate(model, data.test_ds)
@@ -514,8 +524,31 @@ def finalize_last_epoch(
         # that never named the keyword.
         if sample is None:
             if data.test_ds is None:
-                sample = next(iter(data.select_ds.take(1)))[0].numpy()[:LOAD_CHECK_SAMPLES]
+                first_element = next(iter(data.select_ds.take(1)))[0]
+                # Handle tuple case: first element is (image, mask) for pretraining models.
+                # We cannot auto-extract the image because the model expects both inputs.
+                # The caller MUST provide a `sample` argument for multi-input models.
+                if isinstance(first_element, tuple):
+                    raise ConfigError(
+                        "The model takes multiple inputs (the first batch element is a tuple), "
+                        "but no `sample` was provided to `finalize_last_epoch`. "
+                        "Pass a sample tuple `(image_batch, mask_batch)` to perform the load check."
+                    )
+                sample = keras.ops.convert_to_numpy(first_element)[:LOAD_CHECK_SAMPLES]
             else:
+                # When test_ds exists but x_fig is None, check if the first element is a tuple
+                if data.x_fig is None or data.x_fig.size == 0:
+                    # Check if select_ds has tuple elements
+                    first_element = next(iter(data.select_ds.take(1)))[0]
+                    if isinstance(first_element, tuple):
+                        raise ConfigError(
+                            "The model takes multiple inputs (the first batch element is a tuple), "
+                            "but no `sample` was provided to `finalize_last_epoch`. "
+                            "Pass a sample tuple `(image_batch, mask_batch)` to perform the load check."
+                        )
+                    logger.warning("No fig samples available (eval_samples=0); skipping load check")
+                    load_check = None
+                    return test_metrics_final, load_check
                 sample = data.x_fig[:LOAD_CHECK_SAMPLES]
         cap = predict_batch_cap(eval_batch_size) if predict_batch_size is None else predict_batch_size
         # The keyword is passed only when there is one: tests of the legacy trainers patch

@@ -127,7 +127,7 @@ def load_text_dataset(
             dataset = dataset.take(max_samples)
             logger.info(f"Limited training data to {max_samples} samples")
         else:
-            limit = max_samples // 5 if max_samples else 2000
+            limit = max(1, max_samples // 5) if max_samples else 2000
             dataset = dataset.take(limit)
 
     return dataset

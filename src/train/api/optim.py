@@ -182,7 +182,7 @@ def _problems(
         )
 
     if (
-        args.schedule == "cosine_decay"
+        args.schedule in ("cosine_decay", "exponential_decay")
         and args.decay_over == "post_warmup"
         and isinstance(epochs, int)
         and _is_number(args.warmup_epochs)

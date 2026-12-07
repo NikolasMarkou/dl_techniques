@@ -99,6 +99,9 @@ class EpochCSVLogger(keras.callbacks.CSVLogger):
 
     def on_train_begin(self, logs=None):
         self._rows = []
+        # Reset keys and writer in case this callback instance is reused
+        self.keys = None
+        self.writer = None
         super().on_train_begin(logs)
         # DECISION plan-2026-10-30T132432-a865fa08/D-057
         # The earlier segment's rows go back AFTER the stock rewrite, one
@@ -270,19 +273,21 @@ class AtomicModelCheckpoint(keras.callbacks.ModelCheckpoint):
     """``ModelCheckpoint`` whose file is never seen half written.
 
     Interface contract: the same arguments as ``keras.callbacks.ModelCheckpoint``
-    (``filepath`` must end in ``.keras``). An improvement is saved to
-    ``<stem>.partial.keras`` in the SAME directory, flushed to disk, and moved over
-    ``filepath`` with ``os.replace``, which is atomic on one filesystem. A process
-    killed at any instant therefore leaves the earlier best intact or the new one
-    whole. The stock callback writes ``filepath`` in place, so a kill mid-write
-    destroys the earlier best as well (review-iter-3 concern 3). An epoch that does
-    not improve writes nothing and replaces nothing, so a ``.partial.keras`` left by
-    an earlier killed process is never promoted.
+    (``filepath`` must end in ``.keras``; ``save_weights_only=True`` is rejected
+    because the ``.partial`` suffix produces a filename Keras 3 refuses). An
+    improvement is saved to ``<stem>.partial.keras`` in the SAME directory,
+    flushed to disk, and moved over ``filepath`` with ``os.replace``, which is
+    atomic on one filesystem. A process killed at any instant therefore leaves
+    the earlier best intact or the new one whole. The stock callback writes
+    ``filepath`` in place, so a kill mid-write destroys the earlier best as well
+    (review-iter-3 concern 3). An epoch that does not improve writes nothing and
+    replaces nothing, so a ``.partial.keras`` left by an earlier killed process
+    is never promoted.
 
-    ``start_from_epoch`` (default 0, the stock behaviour): an epoch index below it saves nothing and
-    does not move ``best``, so the file at ``filepath`` can only hold an epoch from it on; a negative
-    value raises ``ValueError``. The index is the 0-based absolute epoch Keras passes, also after a
-    resume.
+    ``start_from_epoch`` (default 0, the stock behaviour): an epoch index below
+    it saves nothing and does not move ``best``, so the file at ``filepath`` can
+    only hold an epoch from it on; a negative value raises ``ValueError``. The
+    index is the 0-based absolute epoch Keras passes, also after a resume.
 
     Failure mode: an ``OSError`` from the save, the flush or the rename propagates
     out of ``fit``, as the stock callback's does. The log line Keras prints for an
@@ -290,6 +295,13 @@ class AtomicModelCheckpoint(keras.callbacks.ModelCheckpoint):
     """
 
     def __init__(self, *args, start_from_epoch: int = 0, **kwargs):
+        if kwargs.get("save_weights_only"):
+            raise ValueError(
+                "AtomicModelCheckpoint does not support save_weights_only=True: "
+                "the .partial suffix produces a filename (e.g. model.weights.partial.h5) "
+                "that Keras 3 refuses. Use save_weights_only=False (the default) "
+                "or a plain ModelCheckpoint instead."
+            )
         super().__init__(*args, **kwargs)
         if start_from_epoch < 0:
             raise ValueError(f"start_from_epoch must be >= 0, got {start_from_epoch!r}")

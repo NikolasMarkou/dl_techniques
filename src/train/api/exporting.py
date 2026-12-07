@@ -375,7 +375,12 @@ def _check_tflite_against_keras(
     import numpy as np
     import tensorflow as tf
 
-    shape = (spec.shape[0] or 2, *tuple(spec.shape[1:]))
+    # Replace None on any axis with a default size (2 for batch, 4 for spatial)
+    def _default_dim(d, axis):
+        if d is not None:
+            return d
+        return 2 if axis == 0 else 4
+    shape = tuple(_default_dim(d, i) for i, d in enumerate(spec.shape))
     # DECISION plan-2026-11-24T092348-7806a290/D-008
     # A task whose input is not a continuous signal names its own check batch (``ExportRule.sample``): a language model's ids are
     # whole numbers, and random floats in [0, 1) cast to id 0, so the check ran the file on ONE token and could not see a gather or an

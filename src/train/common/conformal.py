@@ -153,10 +153,14 @@ def run_conformal(
         stopping or the checkpoint choice (the guarantee is weakened and the record's
         caveat says so); ``False`` when the model was selected on other data.
     :return: The record that was written.
+    :raises ValueError: if the calibration set has fewer than 2 samples (50/50 split would be empty).
     """
     out_dir = Path(out_dir)
     logits, labels = collect_logits(model, dataset)
     n = int(labels.shape[0])
+    if n < 2:
+        raise ValueError(f"Conformal calibration requires at least 2 samples, got {n}. "
+                         "The 50/50 split for coverage checking needs at least one sample per half.")
     logger.info(f"Conformal: {n} calibration samples, alpha={alpha}")
 
     splits = repeated_split_coverage(

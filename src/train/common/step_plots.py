@@ -16,10 +16,6 @@ import csv
 import os
 
 import keras
-import matplotlib
-
-matplotlib.use("Agg")
-import matplotlib.pyplot as plt
 import pandas as pd
 
 from dl_techniques.utils.logger import logger
@@ -72,6 +68,10 @@ def _plot_group(
     smooth_window: int,
     log_y: bool,
 ) -> None:
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
     if not cols:
         return
     fig, ax = plt.subplots(figsize=(10, 6))
@@ -173,10 +173,24 @@ class StepPlotCallback(keras.callbacks.Callback):
         row = {"step": self._global_step, **logs}
         if self._csv_writer is None:
             self._csv_file = open(self._csv_path, "a", newline="")
-            self._csv_writer = csv.DictWriter(
-                self._csv_file, fieldnames=list(row.keys()),
-            )
-            if self._csv_file.tell() == 0:
+            # If resuming into an existing CSV, read the header from row 0
+            if self._csv_file.tell() > 0:
+                self._csv_file.seek(0)
+                reader = csv.reader(self._csv_file)
+                fieldnames = next(reader, None)
+                self._csv_file.seek(0, os.SEEK_END)
+                if fieldnames:
+                    self._csv_writer = csv.DictWriter(
+                        self._csv_file, fieldnames=fieldnames, extrasaction="ignore"
+                    )
+                else:
+                    self._csv_writer = csv.DictWriter(
+                        self._csv_file, fieldnames=list(row.keys()), extrasaction="ignore"
+                    )
+            else:
+                self._csv_writer = csv.DictWriter(
+                    self._csv_file, fieldnames=list(row.keys()), extrasaction="ignore"
+                )
                 self._csv_writer.writeheader()
         self._csv_writer.writerow(row)
         self._csv_file.flush()

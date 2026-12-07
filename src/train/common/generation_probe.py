@@ -238,7 +238,6 @@ class GenerationProbeCallback(keras.callbacks.Callback):
         # the reserved special-token ids live outside the BPE table. Suppress
         # them at logits time so generation is restricted to decodable tokens.
         vocab_base = self._enc.n_vocab
-        special_ids = list(range(vocab_base, max(vocab_base + 1, 50261)))
 
         for _ in range(self.max_tokens):
             ctx = ids[-self.ctx_length:]
@@ -256,9 +255,9 @@ class GenerationProbeCallback(keras.callbacks.Callback):
             # EOT/special suppression -> rep penalty -> temperature -> nucleus.
             if not self.stop_on_eot:
                 logits[self._eot_id] = -1e9
-            for sid in special_ids:
-                if sid < logits.shape[0]:
-                    logits[sid] = -1e9
+            # Suppress all special/reserved tokens (ids >= vocab_base)
+            if vocab_base < logits.shape[0]:
+                logits[vocab_base:] = -1e9
 
             # DECISION plan_2026-06-02_cc4d4e14/D-003: rep-penalty MODE is
             # parameterised (divide/sign_aware/multiply); the prob->log adapter

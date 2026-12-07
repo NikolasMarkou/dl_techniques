@@ -533,6 +533,16 @@ class TSTCausalLMLoss(keras.losses.Loss):
         real_per_j = ops.cast(y_true != self.ignore_index, "float32")
         mask = ops.cast(ops.sum(real_per_j, axis=-1) > 0, "float32")  # (B, N_lat)
 
+        # Renormalize within-bag weights for partially-masked bags:
+        # if a bag at (b, n) has both valid and ignore_index tokens,
+        # the valid-token weights should sum to 1 over that bag,
+        # not to the original sum (which would be < 1).
+        # This avoids attenuating the loss for partially-masked positions.
+        valid_counts = ops.sum(real_per_j, axis=-1)  # (B, N_lat), number of valid tokens per bag
+        # For fully-valid bags, valid_counts == bag_size; for partially-masked, < bag_size
+        # Renormalization factor: bag_size / valid_counts (broadcast to (B, N_lat))
+        renorm = ops.cast(self.bag_size, "float32") / (ops.cast(valid_counts, "float32") + 1e-8)  # (B, N_lat)
+
         # Accumulate weighted per-position CE.
         loss = ops.zeros_like(mask)
         for j in range(self.bag_size):
@@ -546,7 +556,9 @@ class TSTCausalLMLoss(keras.losses.Loss):
                     (1.0 - self.label_smoothing) * ce_j
                     + self.label_smoothing * smooth
                 )
-            loss = loss + float(self._w_j[j]) * ce_j * mask_j
+            # Apply renormalization so partially-masked bags don't attenuate the loss
+            w_j = float(self._w_j[j]) * renorm  # (B, N_lat)
+            loss = loss + w_j * ce_j * mask_j
 
         numerator = ops.sum(loss)
         denominator = ops.sum(mask) + 1e-8
