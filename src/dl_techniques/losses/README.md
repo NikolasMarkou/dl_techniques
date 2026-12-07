@@ -14,19 +14,19 @@ All losses inherit from `keras.losses.Loss` and implement `call(self, y_true, y_
                  Model Output
                       │
                       ▼
-         ┌─────────────────────────┐
+         ┌──────────────────────────┐
          │ Loss.call(y_true, y_pred)│  Returns (batch,) per-sample
-         └─────────────────────────┘
+         └──────────────────────────┘
                       │
                       ▼
-         ┌─────────────────────────┐
+         ┌────────────────────────────┐
          │ Keras applies sample_weight│  values * weight per row
-         └─────────────────────────┘
+         └────────────────────────────┘
                       │
                       ▼
-         ┌─────────────────────────┐
+         ┌───────────────────────────┐
          │ Reduction (sum/mean/none) │  Final scalar for optimizer
-         └─────────────────────────┘
+         └───────────────────────────┘
 ```
 
 **Key constraints:**
