@@ -52,11 +52,17 @@ class SsimMetric(keras.metrics.Metric):
     def __init__(
         self,
         max_val: float = 1.0,
+        filter_size: int = 11,
         name: str = "ssim",
         **kwargs: Any,
     ) -> None:
         super().__init__(name=name, **kwargs)
+        if max_val <= 0:
+            raise ValueError(f"max_val must be > 0, got {max_val}.")
+        if filter_size < 1:
+            raise ValueError(f"filter_size must be >= 1, got {filter_size}.")
         self.max_val = max_val
+        self.filter_size = filter_size
         self.ssim_sum = self.add_weight(name="ssim_sum", initializer="zeros")
         self.count = self.add_weight(name="count", initializer="zeros")
 
@@ -76,7 +82,18 @@ class SsimMetric(keras.metrics.Metric):
         y_true = ops.cast(y_true, "float32")
         y_pred = ops.cast(y_pred, "float32")
 
-        ssim_values = tf.image.ssim(y_true, y_pred, max_val=self.max_val)
+        # tf.image.ssim requires images at least filter_size x filter_size.
+        h = ops.shape(y_true)[1]
+        w = ops.shape(y_true)[2]
+        if h < self.filter_size or w < self.filter_size:
+            raise ValueError(
+                f"images must be at least {self.filter_size}x{self.filter_size}, "
+                f"got {h}x{w}"
+            )
+
+        ssim_values = tf.image.ssim(
+            y_true, y_pred, max_val=self.max_val, filter_size=self.filter_size
+        )
 
         self.ssim_sum.assign_add(ops.sum(ssim_values))
         self.count.assign_add(ops.cast(ops.shape(y_true)[0], "float32"))
@@ -94,6 +111,7 @@ class SsimMetric(keras.metrics.Metric):
         config = super().get_config()
         config.update({
             "max_val": self.max_val,
+            "filter_size": self.filter_size,
         })
         return config
 

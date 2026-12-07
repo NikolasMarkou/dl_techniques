@@ -79,7 +79,7 @@ def _true_class_indices(primary_true: keras.KerasTensor) -> keras.KerasTensor:
 class PrimaryOutputAccuracy(keras.metrics.Metric):
     """Classification accuracy for the primary output of multi-output models.
 
-    Extracts the first element when ``y_pred`` is a list, then computes
+    Extracts the first element when ``y_pred`` is a list or tuple, then computes
     standard top-1 accuracy. Supports both one-hot encoded and integer
     class label formats for ``y_true``.
 
@@ -99,22 +99,25 @@ class PrimaryOutputAccuracy(keras.metrics.Metric):
 
     def update_state(
         self,
-        y_true: Union[keras.KerasTensor, List[keras.KerasTensor]],
-        y_pred: Union[keras.KerasTensor, List[keras.KerasTensor]],
+        y_true: Union[keras.KerasTensor, List[keras.KerasTensor], tuple],
+        y_pred: Union[keras.KerasTensor, List[keras.KerasTensor], tuple],
         sample_weight: Optional[keras.KerasTensor] = None,
     ) -> None:
         """Update accuracy state.
 
         Args:
-            y_true: Ground truth — single tensor or list (first used).
-            y_pred: Predictions — single tensor or list (first used).
-            sample_weight: Optional per-sample weighting (unused).
+            y_true: Ground truth — single tensor or list/tuple (first used).
+            y_pred: Predictions — single tensor or list/tuple (first used).
+            sample_weight: Optional per-sample weighting, broadcastable to the
+                number of samples.
         """
-        if isinstance(y_pred, list):
+        if isinstance(y_pred, (list, tuple)):
             primary_pred = y_pred[0]
-            primary_true = y_true[0] if isinstance(y_true, list) else y_true
         else:
             primary_pred = y_pred
+        if isinstance(y_true, (list, tuple)):
+            primary_true = y_true[0]
+        else:
             primary_true = y_true
 
         primary_pred = ops.cast(primary_pred, "float32")
@@ -130,7 +133,13 @@ class PrimaryOutputAccuracy(keras.metrics.Metric):
 
         matches = ops.cast(ops.equal(predicted_classes, true_classes), "float32")
         self.total.assign_add(ops.sum(matches))
-        self.count.assign_add(ops.cast(ops.shape(matches)[0], "float32"))
+        if sample_weight is not None:
+            sample_weight = ops.cast(sample_weight, "float32")
+            # Broadcast per-sample weights across the remaining axes of matches.
+            matches = matches * ops.expand_dims(
+                sample_weight, axis=tuple(range(1, len(ops.shape(matches))))
+            )
+        self.count.assign_add(ops.cast(ops.size(matches), "float32"))
 
     def result(self) -> keras.KerasTensor:
         """Compute the mean accuracy."""
@@ -164,28 +173,33 @@ class PrimaryOutputTopKAccuracy(keras.metrics.Metric):
         **kwargs: Any,
     ) -> None:
         super().__init__(name=name, **kwargs)
+        if not isinstance(k, int) or isinstance(k, bool) or k < 1:
+            raise ValueError(f"k must be a positive integer, got {k!r}.")
         self.k = k
         self.total = self.add_weight(name="total", initializer="zeros")
         self.count = self.add_weight(name="count", initializer="zeros")
 
     def update_state(
         self,
-        y_true: Union[keras.KerasTensor, List[keras.KerasTensor]],
-        y_pred: Union[keras.KerasTensor, List[keras.KerasTensor]],
+        y_true: Union[keras.KerasTensor, List[keras.KerasTensor], tuple],
+        y_pred: Union[keras.KerasTensor, List[keras.KerasTensor], tuple],
         sample_weight: Optional[keras.KerasTensor] = None,
     ) -> None:
         """Update top-K accuracy state.
 
         Args:
-            y_true: Ground truth — single tensor or list (first used).
-            y_pred: Predictions — single tensor or list (first used).
-            sample_weight: Optional per-sample weighting (unused).
+            y_true: Ground truth — single tensor or list/tuple (first used).
+            y_pred: Predictions — single tensor or list/tuple (first used).
+            sample_weight: Optional per-sample weighting, broadcastable to the
+                number of samples.
         """
-        if isinstance(y_pred, list):
+        if isinstance(y_pred, (list, tuple)):
             primary_pred = y_pred[0]
-            primary_true = y_true[0] if isinstance(y_true, list) else y_true
         else:
             primary_pred = y_pred
+        if isinstance(y_true, (list, tuple)):
+            primary_true = y_true[0]
+        else:
             primary_true = y_true
 
         primary_pred = ops.cast(primary_pred, "float32")
@@ -207,7 +221,12 @@ class PrimaryOutputTopKAccuracy(keras.metrics.Metric):
         matches = ops.cast(matches, "float32")
 
         self.total.assign_add(ops.sum(matches))
-        self.count.assign_add(ops.cast(ops.shape(matches)[0], "float32"))
+        if sample_weight is not None:
+            sample_weight = ops.cast(sample_weight, "float32")
+            matches = matches * ops.expand_dims(
+                sample_weight, axis=tuple(range(1, len(ops.shape(matches))))
+            )
+        self.count.assign_add(ops.cast(ops.size(matches), "float32"))
 
     def result(self) -> keras.KerasTensor:
         """Compute the mean top-K accuracy."""

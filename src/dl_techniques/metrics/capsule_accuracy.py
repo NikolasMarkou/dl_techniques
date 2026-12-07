@@ -68,22 +68,36 @@ class CapsuleAccuracy(keras.metrics.Metric):
                 or a tensor of capsule lengths directly.
             sample_weight: Optional sample weights.
         """
-        if isinstance(y_pred, dict) and "length" in y_pred:
+        if isinstance(y_pred, dict):
+            if "length" not in y_pred:
+                raise ValueError(
+                    "y_pred is a dict but has no 'length' key; expected a "
+                    "dictionary containing capsule lengths under 'length', or "
+                    "a tensor of capsule lengths directly."
+                )
             lengths = y_pred["length"]
         else:
             lengths = y_pred
 
-        y_true_classes = ops.argmax(y_true, axis=1)
-        y_pred_classes = ops.argmax(lengths, axis=1)
+        y_true_classes = ops.argmax(y_true, axis=-1)
+        y_pred_classes = ops.argmax(lengths, axis=-1)
 
         matches = ops.cast(ops.equal(y_true_classes, y_pred_classes), self.dtype)
 
         if sample_weight is not None:
             sample_weight = ops.cast(sample_weight, self.dtype)
-            matches = ops.multiply(matches, sample_weight)
-
-        self.total.assign_add(ops.sum(matches))
-        self.count.assign_add(ops.cast(ops.size(matches), self.dtype))
+            # Broadcast per-sample weights across all non-batch axes so that
+            # (B,) * (B, 1) does not expand into a (B, B) matrix.
+            matches = matches * ops.expand_dims(
+                sample_weight, axis=tuple(range(1, len(ops.shape(matches))))
+            )
+            self.total.assign_add(ops.sum(matches))
+            self.count.assign_add(ops.sum(ops.cast(ops.broadcast_to(
+                sample_weight, ops.shape(matches)
+            ), self.dtype)))
+        else:
+            self.total.assign_add(ops.sum(matches))
+            self.count.assign_add(ops.cast(ops.size(matches), self.dtype))
 
     def result(self):
         return ops.divide_no_nan(self.total, self.count)

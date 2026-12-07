@@ -54,8 +54,9 @@ class VoidAwareAccuracy(keras.metrics.Metric):
     def __init__(self, ignore_index: int, name: str = "accuracy", dtype: Optional[str] = None, **kwargs: Any) -> None:
         super().__init__(name=name, dtype=dtype, **kwargs)
         self.ignore_index = int(ignore_index)
-        self.correct = self.add_weight(name="correct", shape=(), initializer="zeros")
-        self.valid = self.add_weight(name="valid", shape=(), initializer="zeros")
+        # Always fp32 accumulators to avoid float16 overflow on pixel counts.
+        self.correct = self.add_weight(name="correct", shape=(), initializer="zeros", dtype="float32")
+        self.valid = self.add_weight(name="valid", shape=(), initializer="zeros", dtype="float32")
 
     def update_state(self, y_true: Any, y_pred: Any, sample_weight: Optional[Any] = None) -> None:
         """Add one batch: its right pixels and its non-void pixels (weighted)."""

@@ -208,9 +208,9 @@ class Perplexity(keras.metrics.Metric):
         self.from_logits = from_logits
         self.ignore_class = ignore_class
 
-        # State variables
-        self.total_loss = self.add_weight(name='total_loss', initializer='zeros')
-        self.count = self.add_weight(name='count', initializer='zeros')
+        # State variables -- always fp32 for AMP safety.
+        self.total_loss = self.add_weight(name='total_loss', initializer='zeros', dtype='float32')
+        self.count = self.add_weight(name='count', initializer='zeros', dtype='float32')
 
     def update_state(
             self,
@@ -226,6 +226,10 @@ class Perplexity(keras.metrics.Metric):
             y_pred: Predicted values, shape (batch_size, ..., num_classes).
             sample_weight: Optional sample weights.
         """
+        # Cast to fp32 first for AMP safety before any softmax/clip/log.
+        y_pred = keras.ops.cast(y_pred, "float32")
+        y_true = keras.ops.cast(y_true, "float32")
+
         # Convert predictions to probabilities if they are logits
         if self.from_logits:
             y_pred = keras.ops.softmax(y_pred, axis=-1)
@@ -316,6 +320,9 @@ def perplexity(
     Returns:
         Perplexity value.
     """
+    # Cast to fp32 first for AMP safety before any softmax/clip/log.
+    y_pred = keras.ops.cast(y_pred, "float32")
+
     # Convert predictions to probabilities if they are logits
     if from_logits:
         y_pred = keras.ops.softmax(y_pred, axis=-1)
@@ -339,7 +346,9 @@ def perplexity(
         mask = keras.ops.not_equal(y_true, ignore_class)
         mask = keras.ops.cast(mask, cross_entropy.dtype)
         cross_entropy = cross_entropy * mask
-        avg_cross_entropy = keras.ops.sum(cross_entropy) / keras.ops.sum(mask)
+        avg_cross_entropy = keras.ops.divide_no_nan(
+            keras.ops.sum(cross_entropy), keras.ops.sum(mask)
+        )
     else:
         avg_cross_entropy = keras.ops.mean(cross_entropy)
 

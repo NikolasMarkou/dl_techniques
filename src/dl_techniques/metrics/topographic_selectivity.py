@@ -332,6 +332,15 @@ def grow_clusters(
         )
     if max_size is not None and max_size < 1:
         raise ValueError(f"max_size must be >= 1 or None, got {max_size}")
+    if min_size < 1:
+        raise ValueError(f"min_size must be >= 1, got {min_size}")
+    if cell_to_unit is not None:
+        cell_to_unit = np.asarray(cell_to_unit, dtype="int64")
+        if cell_to_unit.shape != t_grid.shape:
+            raise ValueError(
+                f"cell_to_unit shape {cell_to_unit.shape} must match "
+                f"t_grid shape {t_grid.shape}"
+            )
 
     shape = t_grid.shape
     score = sign * t_grid
@@ -500,7 +509,9 @@ def profile_consistency(
         first profile.
     :type conditions: Optional[Sequence[str]]
     :return: ``{"conditions", "mean_pairwise_spearman", "num_clusters",
-        "num_conditions", "interaction"}``.
+        "num_conditions", "one_way_anova"}``. The ``one_way_anova`` entry holds
+        the result of a one-way ANOVA of condition means across clusters (a
+        condition main effect, not a cluster x condition interaction).
     :rtype: Dict[str, object]
     :raises ValueError: If ``profiles`` is empty, or the profiles disagree about
         which conditions they cover.
@@ -551,7 +562,7 @@ def profile_consistency(
         "mean_pairwise_spearman": float(np.mean(finite)) if finite else float("nan"),
         "num_clusters": int(table.shape[0]),
         "num_conditions": int(table.shape[1]),
-        "interaction": interaction,
+        "one_way_anova": interaction,
     }
 
 

@@ -100,6 +100,15 @@ class SMAPE(keras.metrics.Metric):
             # behaviour (the common case) is unchanged: the broadcast weight
             # sums to exactly `size(y_true)`.
             sample_weight = ops.cast(sample_weight, "float32")
+            # Expand sample_weight to be broadcastable against values shape:
+            # (B,) -> (B, 1, 1, ...) so broadcast_to works for (B, H, F).
+            sw_ndim = len(ops.shape(sample_weight))
+            val_ndim = len(ops.shape(values))
+            if sw_ndim < val_ndim:
+                sample_weight = ops.reshape(
+                    sample_weight,
+                    ops.shape(sample_weight) + (1,) * (val_ndim - sw_ndim),
+                )
             sample_weight = ops.broadcast_to(sample_weight, ops.shape(values))
             values = values * sample_weight
             self.count.assign_add(ops.sum(sample_weight))
@@ -196,12 +205,27 @@ class PerHorizonError(keras.metrics.Metric):
                 f"PerHorizonError needs a horizon axis; got shape {y_pred.shape}."
             )
 
+        horizon = y_pred.shape[1]
+        if self.step > horizon:
+            raise ValueError(
+                f"PerHorizonError step={self.step} exceeds horizon={horizon}."
+            )
+
         difference = y_true[:, self.step - 1] - y_pred[:, self.step - 1]
         values = ops.abs(difference) if self.error == "mae" else ops.square(difference)
 
         if sample_weight is not None:
             weight = ops.cast(sample_weight, "float32")
-            weight = ops.broadcast_to(ops.reshape(weight, (-1,) + (1,) * (len(values.shape) - 1)), ops.shape(values))
+            # Expand weight to be broadcastable against values shape:
+            # (B,) -> (B, 1), (B, H) -> (B, H), etc.
+            weight_ndim = len(ops.shape(weight))
+            val_ndim = len(ops.shape(values))
+            if weight_ndim < val_ndim:
+                weight = ops.reshape(
+                    weight,
+                    ops.shape(weight) + (1,) * (val_ndim - weight_ndim),
+                )
+            weight = ops.broadcast_to(weight, ops.shape(values))
             values = values * weight
             self.count.assign_add(ops.sum(weight))
         else:
@@ -272,6 +296,8 @@ def horizon_profile(
     """
     if error not in ("mae", "mse"):
         raise ValueError(f"error must be 'mae' or 'mse', got {error!r}.")
+    y_true = np.asarray(y_true)
+    y_pred = np.asarray(y_pred)
     if y_true.ndim < 2:
         raise ValueError(f"horizon_profile needs a horizon axis; got {y_true.shape}.")
 
@@ -313,29 +339,47 @@ def calculate_comprehensive_metrics(
     """
     epsilon: float = 1e-7
 
+    y_true = np.asarray(y_true)
+    y_pred = np.asarray(y_pred)
+    backcast = np.asarray(backcast)
+
+    if y_true.ndim < 2 or y_pred.ndim < 2 or backcast.ndim < 2:
+        raise ValueError(
+            "y_true, y_pred, and backcast must all be at least 2-D "
+            "(batch, horizon, features); got shapes "
+            f"{y_true.shape}, {y_pred.shape}, {backcast.shape}"
+        )
+    if y_true.shape != y_pred.shape:
+        raise ValueError(
+            f"y_true shape {y_true.shape} must match y_pred shape {y_pred.shape}"
+        )
+
     # MAE: Mean Absolute Error
-    mae: float = np.mean(np.abs(y_true - y_pred))
+    mae: float = float(np.mean(np.abs(y_true - y_pred)))
 
     # RMSE: Root Mean Squared Error
-    rmse: float = np.sqrt(np.mean((y_true - y_pred) ** 2))
+    rmse: float = float(np.sqrt(np.mean((y_true - y_pred) ** 2)))
 
     # sMAPE: Symmetric Mean Absolute Percentage Error
     denominator: np.ndarray = np.abs(y_true) + np.abs(y_pred) + epsilon
-    smape: float = 200.0 * np.mean(np.abs(y_true - y_pred) / denominator)
+    smape: float = 200.0 * float(np.mean(np.abs(y_true - y_pred) / denominator))
 
     # Naive baseline: repeat last backcast value for all forecast steps
     last_val: np.ndarray = backcast[:, -1:, :]  # Shape: (batch, 1, features)
     naive_forecast: np.ndarray = np.tile(last_val, (1, y_true.shape[1], 1))
-    mae_naive: float = np.mean(np.abs(y_true - naive_forecast))
+    mae_naive: float = float(np.mean(np.abs(y_true - naive_forecast)))
 
     # rMAE: Relative MAE (normalized by naive forecast)
     rmae: float = mae / (mae_naive + epsilon)
 
     # MASE: Mean Absolute Scaled Error
     # Scale is the MAE of first-order differences in the backcast (random walk baseline)
-    backcast_diff: np.ndarray = np.abs(backcast[:, 1:, :] - backcast[:, :-1, :])
-    scale: float = np.mean(backcast_diff) + epsilon
-    mase: float = mae / scale
+    if backcast.shape[1] < 2:
+        mase: float = float("nan")
+    else:
+        backcast_diff: np.ndarray = np.abs(backcast[:, 1:, :] - backcast[:, :-1, :])
+        scale: float = float(np.mean(backcast_diff)) + epsilon
+        mase: float = mae / scale
 
     return {
         "MAE": mae,

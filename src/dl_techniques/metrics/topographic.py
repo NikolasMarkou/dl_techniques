@@ -231,7 +231,12 @@ def equivariance_error(
 
     if terms == 0:
         return float("nan")
-    return total / terms
+    # Per-term element count = batch * num_capsules * capsule_dim (4D) or
+    # batch * capsule_dim (3D single-capsule). Dividing by this makes the result
+    # a per-element mean L1 error that does not scale with batch size or latent
+    # width.
+    per_term_elements = activations.size // sequence_length
+    return total / (terms * per_term_elements)
 
 
 def capcorr_correlation(
@@ -344,12 +349,23 @@ def capcorr_per_capsule(
         factors.numpy() if hasattr(factors, "numpy") else factors,
         dtype=np.float64,
     )
+    if factor_values.shape != activations.shape[:2]:
+        raise ValueError(
+            f"factors shape {factor_values.shape} must match the (batch, "
+            f"sequence) prefix of latent_sequence {activations.shape[:2]}"
+        )
+
     if canonical_factor is None:
         canonical_index = np.argmin(factor_values, axis=-1)
     else:
-        canonical_index = np.argmax(
-            np.isclose(factor_values, canonical_factor), axis=-1
-        )
+        matches = np.isclose(factor_values, canonical_factor)
+        if not np.all(matches.any(axis=-1)):
+            missing = int((~matches.any(axis=-1)).sum())
+            raise ValueError(
+                f"{missing} example(s) never reach canonical_factor="
+                f"{canonical_factor}, so Omega is undefined for them"
+            )
+        canonical_index = np.argmax(matches, axis=-1)
 
     rows = np.arange(activations.shape[0])
     per_capsule = observed_roll(

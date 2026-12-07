@@ -103,8 +103,13 @@ class SequenceAccuracy(keras.metrics.Metric):
         )
 
         if sample_weight is not None:
-            matches_float = ops.cast(matches, "float32")
-            sample_weight = ops.cast(sample_weight, "float32")
+            matches_float = ops.cast(matches, self.dtype or "float32")
+            sample_weight = ops.cast(sample_weight, self.dtype or "float32")
+            # Broadcast per-sample weights across all non-batch axes so
+            # (B,) * (B, 1) does not expand into a (B, B) matrix.
+            sample_weight = ops.expand_dims(
+                sample_weight, axis=tuple(range(1, len(ops.shape(matches_float))))
+            )
             self.correct.assign_add(ops.sum(matches_float * sample_weight))
             self.total.assign_add(ops.sum(sample_weight))
         else:
@@ -117,7 +122,7 @@ class SequenceAccuracy(keras.metrics.Metric):
 
     def result(self) -> keras.KerasTensor:
         """Compute final sequence accuracy."""
-        return self.correct / (self.total + keras.config.epsilon())
+        return ops.divide_no_nan(self.correct, self.total)
 
     def reset_state(self) -> None:
         self.correct.assign(0.0)
@@ -164,17 +169,26 @@ class BitErrorRate(keras.metrics.Metric):
         Args:
             y_true: Ground truth binary values.
             y_pred: Predicted values (continuous).
-            sample_weight: Optional per-sample weights (unused).
+            sample_weight: Optional per-sample weights.
         """
         y_pred_binary = ops.cast(y_pred > self.threshold, y_true.dtype)
         bit_errors = ops.cast(ops.not_equal(y_true, y_pred_binary), "float32")
 
-        self.errors.assign_add(ops.sum(bit_errors))
-        self.total.assign_add(ops.cast(ops.size(y_true), self.total.dtype))
+        if sample_weight is not None:
+            sample_weight = ops.cast(sample_weight, "float32")
+            sample_weight = ops.expand_dims(
+                sample_weight, axis=tuple(range(1, len(ops.shape(bit_errors))))
+            )
+            bit_errors = bit_errors * sample_weight
+            self.errors.assign_add(ops.sum(bit_errors))
+            self.total.assign_add(ops.sum(sample_weight))
+        else:
+            self.errors.assign_add(ops.sum(bit_errors))
+            self.total.assign_add(ops.cast(ops.size(y_true), self.total.dtype))
 
     def result(self) -> keras.KerasTensor:
         """Compute bit error rate."""
-        return self.errors / (self.total + keras.config.epsilon())
+        return ops.divide_no_nan(self.errors, self.total)
 
     def reset_state(self) -> None:
         self.errors.assign(0.0)

@@ -102,12 +102,19 @@ class MultiLabelMetrics(keras.metrics.Metric):
         # Apply sample weights to the confusion matrix counts, not to labels
         if sample_weight is not None:
             sample_weight = keras.ops.cast(sample_weight, "float32")
-            sample_weight = keras.ops.reshape(sample_weight, (-1,))
-            sample_weight = keras.ops.expand_dims(sample_weight, axis=-1)
-            tp = tp * sample_weight
-            fp = fp * sample_weight
-            fn = fn * sample_weight
-            tn = tn * sample_weight
+            # Expand sample_weight to match y_true's leading dims with a trailing
+            # singleton class axis, so (B,) weights broadcast correctly against
+            # 4D (B, H, W, C) inputs flattened to (B*H*W, C).
+            sw = sample_weight
+            while len(keras.ops.shape(sw)) < len(keras.ops.shape(y_true)):
+                sw = keras.ops.expand_dims(sw, axis=-1)
+            broadcast_shape = keras.ops.shape(y_true)[:-1] + (1,)
+            sw = keras.ops.broadcast_to(sw, broadcast_shape)
+            sw = keras.ops.reshape(sw, (-1, 1))
+            tp = tp * sw
+            fp = fp * sw
+            fn = fn * sw
+            tn = tn * sw
 
         self.true_positives.assign_add(keras.ops.sum(tp, axis=0))
         self.false_positives.assign_add(keras.ops.sum(fp, axis=0))
@@ -139,7 +146,7 @@ class MultiLabelMetrics(keras.metrics.Metric):
         """
         tp = self._get_class_slice(self.true_positives)
         fp = self._get_class_slice(self.false_positives)
-        return tp / (tp + fp + self.epsilon)
+        return keras.ops.divide_no_nan(tp, tp + fp)
 
     def compute_recall(self) -> Union[keras.KerasTensor, np.ndarray]:
         """
@@ -150,7 +157,7 @@ class MultiLabelMetrics(keras.metrics.Metric):
         """
         tp = self._get_class_slice(self.true_positives)
         fn = self._get_class_slice(self.false_negatives)
-        return tp / (tp + fn + self.epsilon)
+        return keras.ops.divide_no_nan(tp, tp + fn)
 
     def compute_f1(self) -> Union[keras.KerasTensor, np.ndarray]:
         """
@@ -161,20 +168,24 @@ class MultiLabelMetrics(keras.metrics.Metric):
         """
         precision = self.compute_precision()
         recall = self.compute_recall()
-        return 2.0 * precision * recall / (precision + recall + self.epsilon)
+        return keras.ops.divide_no_nan(2.0 * precision * recall, precision + recall)
 
     def result(self) -> Union[keras.KerasTensor, np.ndarray]:
         """
         Compute macro-averaged F1 score.
 
-        :return: Mean F1 score across classes.
+        :return: Mean F1 score across classes, or NaN when no classes remain
+            after background exclusion.
         :rtype: Union[keras.KerasTensor, np.ndarray]
         """
-        return keras.ops.mean(self.compute_f1())
+        f1 = self.compute_f1()
+        if keras.ops.size(f1) == 0:
+            return float("nan")
+        return keras.ops.mean(f1)
 
     def reset_state(self) -> None:
         """Reset all accumulated statistics to zero."""
-        zeros = keras.ops.zeros((self.num_classes,), dtype="float32")
+        zeros = keras.ops.zeros((self.num_classes,), dtype=self.dtype or "float32")
         self.true_positives.assign(zeros)
         self.false_positives.assign(zeros)
         self.false_negatives.assign(zeros)

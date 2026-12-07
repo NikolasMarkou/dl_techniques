@@ -33,6 +33,8 @@ class PsnrMetric(keras.metrics.Metric):
         name: str = "primary_psnr",
         **kwargs,
     ) -> None:
+        if max_val <= 0:
+            raise ValueError(f"max_val must be > 0, got {max_val}.")
         super().__init__(name=name, **kwargs)
         self.max_val = max_val
         self.psnr_sum = self.add_weight(name="psnr_sum", initializer="zeros")
@@ -54,7 +56,7 @@ class PsnrMetric(keras.metrics.Metric):
         # Extract primary output from potentially multi-output structure
         if isinstance(y_pred, list):
             primary_pred = y_pred[0]
-            primary_true = y_true[0]
+            primary_true = y_true[0] if isinstance(y_true, (list, tuple)) else y_true
         else:
             primary_pred = y_pred
             primary_true = y_true

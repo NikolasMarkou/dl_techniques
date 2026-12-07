@@ -92,6 +92,8 @@ def l2_normalize(embeddings: np.ndarray, *, eps: float = 1e-12) -> np.ndarray:
         Array of shape `(n, d)`, float64, with unit-norm rows.
     """
     x = np.asarray(embeddings, dtype=np.float64)
+    if x.ndim != 2:
+        raise ValueError(f"embeddings must be 2-D; got shape {x.shape}")
     norms = np.linalg.norm(x, axis=1, keepdims=True)
     return x / np.maximum(norms, eps)
 
@@ -147,6 +149,8 @@ def zca_whiten(
         raise ValueError(
             f"fit must be (n, d) with n >= 2, got {reference.shape}"
         )
+    if eps <= 0:
+        raise ValueError(f"eps must be > 0, got {eps}.")
     width = reference.shape[1]
     others = [np.asarray(a, dtype=np.float64) for a in apply_to]
     for i, other in enumerate(others):
@@ -210,6 +214,8 @@ def rank_of_ground_truth(
 
     if sims.ndim != 2:
         raise ValueError(f"similarity must be 2-D; got shape {sims.shape}")
+    if not np.all(np.isfinite(sims)):
+        raise ValueError("similarity contains non-finite (NaN or Inf) values")
     if truth.shape[0] != sims.shape[0]:
         raise ValueError(
             f"ground_truth has {truth.shape[0]} entries but similarity has "
@@ -504,6 +510,10 @@ def alignment(
     """
     a = np.asarray(anchors, dtype=np.float64)
     b = np.asarray(positives, dtype=np.float64)
+    if a.ndim != 2 or b.ndim != 2:
+        raise ValueError(
+            f"anchors and positives must be 2-D; got {a.shape} and {b.shape}"
+        )
     if a.shape != b.shape:
         raise ValueError(f"shape mismatch: {a.shape} vs {b.shape}")
     if a.size == 0:
@@ -557,6 +567,10 @@ def uniformity(
     n = x.shape[0]
     if n < 2:
         raise ValueError(f"uniformity needs at least 2 embeddings; got {n}")
+    if t <= 0:
+        raise ValueError(f"t must be > 0, got {t}.")
+    if max_samples < 2:
+        raise ValueError(f"max_samples must be >= 2, got {max_samples}.")
 
     if n > max_samples:
         if rng is None:

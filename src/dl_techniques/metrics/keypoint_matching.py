@@ -138,7 +138,7 @@ class KeypointMatchMetric(keras.metrics.Metric):
             num, den = tp, gt
         else:
             num, den = 2.0 * tp, pred + gt
-        return keras.ops.where(den > 0, num / keras.ops.maximum(den, 1.0), 0.0)
+        return keras.ops.divide_no_nan(num, den)
 
     def reset_state(self) -> None:
         """Zero the three counters."""

@@ -61,8 +61,8 @@ class TestCapsuleAccuracy:
 
         metric.update_state(y_true, y_pred, sample_weight=weights)
         result = float(metric.result())
-        # total = 2*1 + 1*0 = 2, count = 2
-        assert abs(result - 1.0) < 1e-6
+        # total = 1*2 + 0*1 = 2, count = 2 + 1 = 3 (weighted)
+        assert abs(result - 2.0 / 3.0) < 1e-6
 
     def test_reset_state(self):
         metric = CapsuleAccuracy()

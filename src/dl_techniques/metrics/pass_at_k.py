@@ -209,6 +209,8 @@ def solved_counts(outcomes) -> np.ndarray:
         ValueError: If ``outcomes`` is not a non-empty 2-D array.
     """
     matrix = _as_outcome_matrix(outcomes)
+    if not np.all(np.isfinite(matrix)):
+        raise ValueError("outcomes must contain only finite values; NaN found.")
     return np.count_nonzero(matrix > 0.0, axis=1).astype(np.int64)
 
 
@@ -367,7 +369,13 @@ def pass_at_k_curve(
         powers = [2**e for e in range(0, int(np.floor(np.log2(n_samples))) + 1)]
         ks = sorted({int(k) for k in powers + [n_samples] if 1 <= k <= n_samples})
     else:
-        ks = sorted({int(k) for k in ks})
+        # Validate each k before converting to int, so bool/float values
+        # are rejected rather than silently truncated.
+        validated_ks = []
+        for k in ks:
+            _validate_k(k, n_samples)  # raises on bool, float, out-of-range
+            validated_ks.append(int(k))
+        ks = sorted(set(validated_ks))
         if not ks:
             raise ValueError("ks must not be empty")
 

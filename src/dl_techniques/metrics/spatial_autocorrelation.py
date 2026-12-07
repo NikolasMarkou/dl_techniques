@@ -362,6 +362,12 @@ def mesh_weights(
     if edges.size and np.any(edges[:, 0] == edges[:, 1]):
         raise ValueError("an edge cannot join a vertex to itself")
 
+    # Deduplicate symmetric pairs (u, v) / (v, u) so forward + forward.T
+    # does not double-count bidirectional edges.
+    if edges.size:
+        sorted_edges = np.sort(edges, axis=1)
+        edges = np.unique(sorted_edges, axis=0)
+
     shape = (num_vertices, num_vertices)
     forward = scipy.sparse.coo_matrix(
         (np.ones(edges.shape[0]), (edges[:, 0], edges[:, 1])), shape=shape
@@ -495,7 +501,7 @@ def label_islands(
     :raises ValueError: If ``mask`` is not 2-D or 3-D, ``connectivity`` is
         unknown, or ``min_island_size`` is below ``1``.
     """
-    mask = np.asarray(mask)
+    mask = np.asarray(mask, dtype=bool)
     require_grid_rank(mask.shape, "mask")
     if min_island_size < 1:
         raise ValueError(

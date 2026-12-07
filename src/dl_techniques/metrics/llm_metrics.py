@@ -115,7 +115,10 @@ def _accumulate_cross_entropy(
     activations are ``mixed_float16``.
     """
     if from_logits:
+        y_pred = keras.ops.cast(y_pred, "float32")
         y_pred = keras.ops.softmax(y_pred, axis=-1)
+    else:
+        y_pred = keras.ops.cast(y_pred, "float32")
 
     epsilon = keras.config.epsilon()
     y_pred = keras.ops.clip(y_pred, epsilon, 1.0 - epsilon)
@@ -260,6 +263,10 @@ class BitsPerCharacter(keras.metrics.Metric):
             **kwargs,
     ):
         super().__init__(name=name, dtype=dtype, **kwargs)
+        if isinstance(chars_per_token, bool) or not math.isfinite(chars_per_token):
+            raise ValueError(
+                f"chars_per_token must be a finite positive float, got {chars_per_token!r}",
+            )
         if chars_per_token <= 0.0:
             raise ValueError(
                 f"chars_per_token must be > 0, got {chars_per_token}",
@@ -406,7 +413,7 @@ def aggregate_probe_metrics(results: dict) -> None:
     in a single line per trainer::
 
         probe_cb = GenerationProbeCallback(...)
-        probe_cb._post_generate_hook = augment_probe_results
+        probe_cb._post_generate_hook = aggregate_probe_metrics
 
     Reads:
       - ``results["generations"]`` -- expected list of dicts each with
@@ -439,7 +446,7 @@ def aggregate_probe_metrics(results: dict) -> None:
             if isinstance(out, str):
                 outputs.append(out)
             tps = entry.get("tok_per_s")
-            if isinstance(tps, (int, float)):
+            if isinstance(tps, (int, float)) and not isinstance(tps, bool):
                 tok_per_s_vals.append(float(tps))
 
         sb = self_bleu(outputs, n=4)

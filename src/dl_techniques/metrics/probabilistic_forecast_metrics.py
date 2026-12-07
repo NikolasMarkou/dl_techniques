@@ -104,7 +104,8 @@ class CoverageMetric(keras.metrics.Metric):
             sample_weight = ops.cast(sample_weight, "float32")
             values = values * sample_weight
             self.total.assign_add(ops.sum(values))
-            self.count.assign_add(ops.sum(sample_weight))
+            broadcast_w = ops.broadcast_to(sample_weight, ops.shape(values))
+            self.count.assign_add(ops.sum(broadcast_w))
         else:
             self.total.assign_add(ops.sum(values))
             self.count.assign_add(ops.cast(ops.size(values), "float32"))
@@ -196,7 +197,8 @@ class SharpnessMetric(keras.metrics.Metric):
             sample_weight = ops.cast(sample_weight, "float32")
             values = values * sample_weight
             self.total.assign_add(ops.sum(values))
-            self.count.assign_add(ops.sum(sample_weight))
+            broadcast_w = ops.broadcast_to(sample_weight, ops.shape(values))
+            self.count.assign_add(ops.sum(broadcast_w))
         else:
             self.total.assign_add(ops.sum(values))
             self.count.assign_add(ops.cast(ops.size(values), "float32"))

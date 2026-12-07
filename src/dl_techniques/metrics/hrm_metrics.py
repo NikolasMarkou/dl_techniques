@@ -23,9 +23,6 @@ class HRMMetrics:
         self.exact_accuracy = keras.metrics.Mean(name="exact_accuracy")
         self.q_halt_accuracy = keras.metrics.Mean(name="q_halt_accuracy")
         self.avg_steps = keras.metrics.Mean(name="avg_steps")
-        self.lm_loss = keras.metrics.Mean(name="lm_loss")
-        self.q_halt_loss = keras.metrics.Mean(name="q_halt_loss")
-        self.q_continue_loss = keras.metrics.Mean(name="q_continue_loss")
 
     def update_state(self, y_true: Dict[str, Any], y_pred: Dict[str, Any]):
         """Update metric states.
@@ -51,13 +48,12 @@ class HRMMetrics:
         valid_counts = keras.ops.sum(
             keras.ops.cast(valid_mask, "float32"), axis=-1
         )
-        valid_counts = keras.ops.maximum(valid_counts, 1.0)
 
         token_accuracy = (
             keras.ops.sum(
                 keras.ops.cast(correct_tokens, "float32"), axis=-1
             )
-            / valid_counts
+            / keras.ops.maximum(valid_counts, 1.0)
         )
 
         # Exact sequence accuracy
@@ -67,13 +63,19 @@ class HRMMetrics:
         )
 
         # Q-halt accuracy (predicting sequence correctness)
-        q_halt_pred = keras.ops.greater_equal(q_halt_logits, 0.0)
-        q_halt_correct = keras.ops.equal(q_halt_pred, seq_correct)
+        # q_halt_logits may be (B,) or (B, 1); flatten to (B,) for comparison.
+        q_halt_flat = keras.ops.reshape(q_halt_logits, (-1,))
+        q_halt_pred = keras.ops.cast(
+            keras.ops.greater_equal(q_halt_flat, 0.0), "float32"
+        )
+        seq_correct_f = keras.ops.cast(seq_correct, "float32")
+        q_halt_correct = keras.ops.equal(q_halt_pred, keras.ops.greater(seq_correct_f, 0.5))
 
-        # Build sequence-level validity mask
+        # Build sequence-level validity mask from the UNCLAMPED valid_counts so
+        # that all-padding sequences (0 valid tokens) are masked out.
         valid_mask_seq = keras.ops.greater(valid_counts, 0)
         if halted is not None:
-            valid_mask_seq = halted & valid_mask_seq
+            valid_mask_seq = keras.ops.logical_and(halted, valid_mask_seq)
 
         # Apply weights — use the mask as sample_weight so we don't branch
         # on a tensor value (which breaks graph mode)
@@ -81,10 +83,10 @@ class HRMMetrics:
 
         self.accuracy.update_state(token_accuracy, sample_weight=weight)
         self.exact_accuracy.update_state(
-            keras.ops.cast(seq_correct, "float32"), sample_weight=weight
+            seq_correct_f, sample_weight=weight
         )
         self.q_halt_accuracy.update_state(
-            keras.ops.cast(q_halt_correct, "float32"), sample_weight=weight
+            q_halt_correct, sample_weight=weight
         )
 
         if halted is not None and steps is not None:
@@ -114,9 +116,6 @@ class HRMMetrics:
         self.exact_accuracy.reset_state()
         self.q_halt_accuracy.reset_state()
         self.avg_steps.reset_state()
-        self.lm_loss.reset_state()
-        self.q_halt_loss.reset_state()
-        self.q_continue_loss.reset_state()
 
     def get_config(self) -> Dict[str, Any]:
         """Return configuration dictionary."""

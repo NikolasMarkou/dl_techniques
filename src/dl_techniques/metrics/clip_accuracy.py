@@ -378,17 +378,26 @@ class CLIPAccuracy(keras.metrics.Metric):
         # Predictions: argmax along the last axis gives predicted match index
         # For each query (row), find which candidate (column) has highest similarity
         predictions = ops.argmax(logits, axis=-1)  # Shape: (batch_size,)
+        predictions = ops.cast(predictions, "int32")
 
         # Ground truth labels: diagonal indices [0, 1, 2, ..., batch_size-1]
         # This means query_i should match with candidate_i
         labels = ops.arange(batch_size, dtype='int32')
 
         # Count correct predictions (where prediction matches ground truth)
-        correct = ops.sum(ops.cast(ops.equal(predictions, labels), 'float32'))
+        correct_per_sample = ops.cast(ops.equal(predictions, labels), 'float32')
+        if sample_weight is not None:
+            sample_weight = ops.cast(sample_weight, 'float32')
+            correct = ops.sum(correct_per_sample * sample_weight)
+        else:
+            correct = ops.sum(correct_per_sample)
 
         # Update cumulative state
         self.correct.assign_add(correct)
-        self.total.assign_add(ops.cast(batch_size, 'float32'))
+        if sample_weight is not None:
+            self.total.assign_add(ops.sum(ops.cast(sample_weight, 'float32')))
+        else:
+            self.total.assign_add(ops.cast(batch_size, 'float32'))
 
     def result(self) -> keras.KerasTensor:
         """
@@ -662,6 +671,7 @@ class CLIPRecallAtK(keras.metrics.Metric):
         # Get indices of top-k predictions (k highest similarities)
         # Shape: (batch_size, k_effective)
         top_k_indices = ops.top_k(logits, k=k_effective)[1]
+        top_k_indices = ops.cast(top_k_indices, "int32")
 
         # Ground truth labels: diagonal indices [0, 1, 2, ..., batch_size-1]
         # Shape: (batch_size,)
@@ -678,11 +688,19 @@ class CLIPRecallAtK(keras.metrics.Metric):
 
         # Any match in top-k counts as correct
         # Shape: (batch_size,) -> scalar after sum
-        correct = ops.sum(ops.cast(ops.any(matches, axis=-1), 'float32'))
+        correct_per_sample = ops.cast(ops.any(matches, axis=-1), 'float32')
+        if sample_weight is not None:
+            sample_weight = ops.cast(sample_weight, 'float32')
+            correct = ops.sum(correct_per_sample * sample_weight)
+        else:
+            correct = ops.sum(correct_per_sample)
 
         # Update cumulative state
         self.correct.assign_add(correct)
-        self.total.assign_add(ops.cast(batch_size, 'float32'))
+        if sample_weight is not None:
+            self.total.assign_add(ops.sum(ops.cast(sample_weight, 'float32')))
+        else:
+            self.total.assign_add(ops.cast(batch_size, 'float32'))
 
     def result(self) -> keras.KerasTensor:
         """

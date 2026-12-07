@@ -495,7 +495,7 @@ class TestProfileConsistency:
         assert summary["conditions"] == ["a", "b"]
         assert summary["num_clusters"] == 3
         assert summary["num_conditions"] == 2
-        assert summary["interaction"]["available"] is True
+        assert summary["one_way_anova"]["available"] is True
 
     def test_a_single_cluster_cannot_be_compared_with_itself(self):
         """One profile has no pair to correlate, and says so rather than
