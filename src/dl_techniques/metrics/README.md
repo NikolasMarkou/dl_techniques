@@ -1,175 +1,139 @@
 # Metrics Module
 
-The `dl_techniques.metrics` module provides a comprehensive collection of specialized metrics for evaluating advanced deep learning architectures. It covers language modeling, vision-language contrastive alignment, generative text evaluation, time-series forecasting, depth estimation, and probabilistic calibration.
+The `dl_techniques.metrics` module provides specialized evaluation metrics for deep learning models. It contains both streaming Keras metrics (for batch-by-batch accumulation during training) and pool-level NumPy functions (for whole-dataset evaluation).
 
-## Architectural Design
+## What it is for
 
-The module is divided into two strict paradigms:
-1. **Streaming Keras Metrics:** Subclasses of `keras.metrics.Metric`. These implement `update_state` and `result`, use backend-agnostic `keras.ops`, and are designed directly for `model.compile()`. They are fully serializable via `@register_dl_technique`.
-2. **Pool-Level / Batch-Agnostic Evaluators:** Pure Python/NumPy functions. These are used when a metric is a functional of the entire dataset (e.g., SVD for embedding geometry, corpus-level IDF for CIDEr, or subset counting for `pass@k`) and cannot be expressed as a streaming accumulation.
+Standard Keras metrics cover basic classification and regression. This module adds metrics for specialized tasks: language model perplexity and bits-per-token, contrastive vision-language alignment (CLIP), probabilistic calibration (Brier scores), depth estimation, keypoint matching, text generation quality (BLEU, ROUGE, CIDEr), embedding space diagnostics, spatial autocorrelation, and coverage estimation for verifier-scored sampling. It solves the problem of evaluating architectures where the metric cannot be computed incrementally or requires domain-specific logic.
 
-## Available Metrics
+## How it works
 
-| Name | Type | Description | Primary Use Case |
-|------|------|-------------|------------------|
-| `Perplexity` | Streaming | `exp(cross_entropy)`. Measures prediction uncertainty. | Language modeling, NMT, speech recognition. |
-| `BitsPerToken` | Streaming | `log2(perplexity)`. AMP-safe float32 cross-entropy accumulator. | LLM evaluation. |
-| `BrierScore` | Streaming | Proper scoring rule for probabilistic calibration. | Binary/Multi-label classification confidence. |
-| `CategoricalBrierScore`| Streaming | Multi-class Brier score with a sparse algebraic fast path. | Segmentation mask calibration. |
-| `CLIPAccuracy` | Streaming | Top-k retrieval accuracy via similarity matrix diagonal. | Vision-language contrastive models (CLIP). |
-| `CLIPRecallAtK` | Streaming | Measures if correct match appears in top-K predictions. | Multimodal retrieval tasks. |
-| `CoverageMetric` | Streaming | Empirical interval coverage for quantile forecasts. | Probabilistic time-series forecasting. |
-| `PsnrMetric` | Streaming | Peak Signal-to-Noise Ratio evaluated only on primary output. | Image restoration with deep supervision. |
-| `SsimMetric` | Streaming | Structural Similarity Index. (TensorFlow backend required). | Image quality assessment. |
-| `VoidAwareAccuracy` | Streaming | Pixel accuracy safely ignoring a specific void class index. | Semantic segmentation with ignore masks. |
-| `HalfPrecisionTopKAccuracy` | Streaming | Top-k accuracy safely casting `float16` logits to `float32`. | Mixed-precision classifiers. |
-| `KeypointMatchMetric` | Streaming | Precision/Recall/F1 of mutual-nearest matches vs homography. | LightGlue-style local feature matching. |
-| `AbsRelMetric` (etc) | Streaming | Depth estimation metrics masking invalid ground truth pixels. | Monocular depth estimation. |
-| `generation_report` | Pool-level | Unified BLEU, ROUGE, chrF, METEOR, and CIDEr metrics. | Corpus-level text generation evaluation. |
-| `ranking_metrics` | Pool-level | MRR, nDCG, and Recall@K with pessimistic tie-breaking. | Text embedding retrieval evaluation. |
-| `anisotropy` (etc) | Pool-level | Embedding geometry diagnostics (uniformity, alignment, rank). | Diagnosing embedding space collapse. |
-| `pass_at_k` | Pool-level | Unbiased coverage estimator (probability of success in k draws). | Code generation, best-of-k verifiers. |
-| `morans_i_grid` | Pool-level | Spatial autocorrelation (Queen contiguity) without dense matrices. | Topographic map evaluation. |
+The module splits into two paradigms:
 
-## Pool-Level Coverage: `pass@k`
+**Streaming Keras Metrics** - Subclasses of `keras.metrics.Metric` that implement `update_state`, `result`, `reset_state`, and `get_config`. They use `keras.ops` for backend-agnostic tensor operations and are decorated with `@register_dl_technique` for serialization. These plug directly into `model.compile(metrics=[...])`.
 
-`pass_at_k` measures **coverage**—whether a correct solution exists in a candidate pool. This is distinct from mean success rate and requires the entire outcome matrix to evaluate correctly without bias. It is not a `keras.metrics.Metric`.
+**Pool-Level Functions** - Pure Python/NumPy functions for metrics that require the entire dataset: corpus-level n-gram statistics (CIDEr, corpus-BLEU), embedding geometry (SVD for anisotropy/uniformity), ranking against a candidate pool (MRR, nDCG), permutation tests for spatial autocorrelation, and unbiased coverage estimators (pass@k). These are called explicitly after collecting predictions.
 
-```python
-import numpy as np
-from dl_techniques.metrics.pass_at_k import pass_at_k, pass_at_k_curve
-
-# (n_problems, n_samples); > 0 marks a sample as solved.
-outcomes = np.array([[1, 0, 1, 0],
-                     [0, 0, 0, 0]], dtype=float)
-
-# Mean single-sample success rate
-pass_at_k(outcomes, k=1)   # 0.25
-
-# Unbiased coverage estimate (Chen et al. 2021)
-pass_at_k(outcomes, k=2)   # 0.4167 (The plug-in estimator would overreport as 0.5)
-
-# Vectorized computation across a ladder of k values
-pass_at_k_curve(outcomes)  # {1: 0.25, 2: 0.4167, 4: 1.0}
+```text
+         Training / Evaluation
+                    │
+                    ▼
+    ┌─────────────────────────────────┐
+    │ Model produces predictions      │
+    └─────────────────────────────────┘
+                    │
+        ┌───────────┴───────────┐
+        ▼                       ▼
+┌───────────────┐       ┌─────────────────┐
+│ Streaming     │       │ Pool-Level      │
+│ Keras Metric  │       │ NumPy Function  │
+│ update_state  │       │ called on full  │
+│ result()      │       │ prediction set  │
+└───────────────┘       └─────────────────┘
+        │                       │
+        ▼                       ▼
+   Logged per batch        Single scalar /
+                           dict of results
 ```
 
-By default, it uses the `unbiased` estimator. Always threshold partial credit upstream (e.g., `outcomes > 0.5`) before passing to this function.
+## Files
 
-## Basic Keras Integration
+- `brier_score.py` - `BrierScore` (binary/multi-label) and `CategoricalBrierScore` (multi-class) with sparse fast path for segmentation.
+- `capsule_accuracy.py` - `CapsuleAccuracy` based on capsule vector L2 lengths.
+- `clip_accuracy.py` - `CLIPAccuracy` and `CLIPRecallAtK` for contrastive vision-language models; expect dict output with `logits_per_image` and `logits_per_text`.
+- `depth_metrics.py` - Monocular depth metrics (`AbsRelMetric`, `DeltaThresholdMetric`, `SqRelMetric`, `RMSEMetric`, `RMSELogMetric`); expect concatenated `[depth, mask]` ground truth.
+- `embedding_quality.py` - Pool-level ranking (`ndcg_at_k`, `mrr_at_k`, `recall_at_k`) and geometry diagnostics (`anisotropy`, `uniformity`, `effective_rank`).
+- `generation_metrics.py` - Corpus-level text metrics: `bleu`, `rouge`, `chrf`, `meteor`, `cider`, and unified `generation_report`. No external NLTK/SacreBLEU dependencies.
+- `half_precision_top_k.py` - `HalfPrecisionTopKAccuracy` casting logits to float32 before top-k to avoid Keras `InTopKV2` crash on float16/bfloat16.
+- `hrm_metrics.py` - `HRMMetrics` aggregator for Hierarchical Reasoning Models; not a Keras metric, used in custom `train_step`.
+- `keypoint_matching.py` - `KeypointMatchMetric` for LightGlue-style matchers; computes precision/recall/F1 from log assignments, excludes label `-2`.
+- `llm_metrics.py` - `BitsPerToken`, `BitsPerCharacter` (float32 accumulators for AMP safety); probe helpers `self_bleu`, `distinct_n`.
+- `multi_label_metrics.py` - `MultiLabelMetrics` for precision/recall/F1 across independent binary classes with background exclusion.
+- `pass_at_k.py` - Unbiased `pass_at_k` and `pass_at_k_curve` using `scipy.special.gammaln`; avoids float64 overflow from binomial coefficients.
+- `perplexity_metric.py` - `Perplexity` (exp of cross-entropy) streaming metric and functional `perplexity`; supports `ignore_class` for padding.
+- `primary_output_metrics.py` - `PrimaryOutputAccuracy`, `PrimaryOutputTopKAccuracy` routing only index-0 output of multi-output models.
+- `probabilistic_forecast_metrics.py` - `CoverageMetric`, `SharpnessMetric` for quantile forecasts via `low_index`/`high_index` slices.
+- `psnr_metric.py` - `PsnrMetric` for deep supervision; auto-slices `y_pred[0]` if model returns a list.
+- `sequence_metrics.py` - `SequenceAccuracy` (all-or-nothing per sequence) and `BitErrorRate` (fraction of wrong bits).
+- `spatial_autocorrelation.py` - Moran's I (`morans_i_grid`, `morans_i`, permutation test) for 2-D/3-D maps; Queen contiguity, no dense matrices.
+- `ssim_metric.py` - `SsimMetric` wrapping `tf.image.ssim`; TensorFlow backend only.
+- `time_series_metrics.py` - `SMAPE`, `PerHorizonError`, and helpers for per-horizon forecasting evaluation.
+- `topographic.py` - Equivariance metrics for Topographic-VAEs: `equivariance_error`, `capcorr_correlation` via periodic cross-correlation.
+- `topographic_selectivity.py` - Post-hoc measurement chain: `contrast_tmap`, `grow_clusters`, `fdr_across_layers` (Benjamini-Hochberg across all layers jointly).
+- `void_aware_accuracy.py` - `VoidAwareAccuracy` excluding `ignore_index` from denominator; fixes `SparseCategoricalAccuracy` scoring void as incorrect.
 
-Streaming metrics are natively compatible with `model.compile()`. Because they are registered via `@register_dl_technique`, models saved in the `.keras` format will automatically restore these metrics upon loading, provided the library is importable.
+## How to use it
+
+Streaming metrics in `model.compile`:
 
 ```python
 import keras
-from dl_techniques.metrics import Perplexity, BitsPerToken
+from dl_techniques.metrics import (
+    Perplexity, BitsPerToken, CLIPAccuracy, CLIPRecallAtK,
+    CategoricalBrierScore, VoidAwareAccuracy, PsnrMetric
+)
 
+# Language modeling
 model.compile(
     optimizer='adamw',
     loss=keras.losses.SparseCategoricalCrossentropy(from_logits=True),
     metrics=[
-        'accuracy',
-        Perplexity(from_logits=True, ignore_class=-100, name='perplexity'),
-        BitsPerToken(from_logits=True, ignore_class=-100, name='bpt')
+        Perplexity(from_logits=True, ignore_class=-100, name='ppl'),
+        BitsPerToken(from_logits=True, ignore_class=-100, name='bpt'),
     ]
 )
-```
 
-## Metric-Specific Parameters & Usage
-
-### Contrastive Vision-Language Alignment (CLIP)
-
-The CLIP metrics evaluate dual-encoder similarity matrices. They expect a dictionary output containing `logits_per_image` and `logits_per_text`. Ground truth is implicit (the matrix diagonal).
-
-```python
-from dl_techniques.metrics import CLIPAccuracy, CLIPRecallAtK
-
-# I2T = Image-to-Text retrieval, T2I = Text-to-Image retrieval
+# Contrastive vision-language
 metrics = [
     CLIPAccuracy(direction='i2t', name='i2t_acc'),
     CLIPAccuracy(direction='t2i', name='t2i_acc'),
-    CLIPRecallAtK(k=5, direction='i2t', name='i2t_r@5'),
-    CLIPRecallAtK(k=10, direction='t2i', name='t2i_r@10')
+    CLIPRecallAtK(k=5, direction='i2t', name='i2t_r5'),
 ]
+clip_model.compile(optimizer='adamw', loss=CLIPContrastiveLoss(), metrics=metrics)
 
-# The model must output the similarity matrices as a dictionary
-clip_model.compile(
+# Segmentation with void class
+seg_model.compile(
     optimizer='adamw',
-    loss=CLIPContrastiveLoss(), 
-    metrics=metrics
+    loss=keras.losses.SparseCategoricalCrossentropy(from_logits=True),
+    metrics=[VoidAwareAccuracy(ignore_index=255, name='acc_no_void')]
 )
 ```
 
-### Probabilistic Calibration (Brier Score)
-
-The Brier Score complements Cross-Entropy by explicitly measuring calibration (mean squared error between probabilities and targets). Lower is better.
+Pool-level evaluation after collecting predictions:
 
 ```python
-from dl_techniques.metrics import CategoricalBrierScore, BrierScore
-
-# For multi-label classification (e.g., 80 classes, Sigmoid output)
-multi_label_metric = BrierScore(from_logits=True, name="brier")
-
-# For dense semantic segmentation masks, use the sparse fast-path
-# to avoid OOM errors from one-hot tensor expansion.
-segmentation_metric = CategoricalBrierScore(
-    from_logits=True, 
-    sparse_labels=True, 
-    name="seg_brier"
-)
-```
-
-### Text Generation Reporting (Pool-Level)
-
-Metrics like CIDEr, METEOR, and corpus-BLEU cannot be computed sequentially per-batch. CIDEr requires a global document-frequency index, and BLEU requires corpus-wide length ratios for the brevity penalty.
-
-```python
-from dl_techniques.metrics.generation_metrics import generation_report
-
-candidates = ["the cat is on the mat", "there is a cat"]
-references = [
-    ["the cat sits on the mat", "a feline rests"],
-    ["a cat is right here"]
-]
-
-# Computes all metrics in a single pass
-report = generation_report(
-    candidates=candidates,
-    references=references,
-    max_order=4,
-    cider_variant="d"
+import numpy as np
+from dl_techniques.metrics import (
+    generation_report, ranking_metrics, pass_at_k,
+    morans_i_grid, anisotropy, uniformity
 )
 
-print(f"Corpus BLEU: {report['scaled']['bleu']:.2f}")
-print(f"CIDEr-D: {report['scaled']['cider']:.2f}")
-print(f"ROUGE-Lsum: {report['scaled']['rougeLsum']:.2f}")
+# Text generation
+report = generation_report(candidates, references, max_order=4, cider_variant='d')
+print(report['scaled']['bleu'], report['scaled']['cider'], report['scaled']['rougeLsum'])
+
+# Embedding quality
+embeds = np.load('embeddings.npy')  # (N, D)
+ranks = ranking_metrics(embeds, ground_truth_indices, k=10)
+print(ranks['mrr_at_k'], ranks['ndcg_at_k'])
+
+# Coverage (pass@k)
+outcomes = np.array([[1, 0, 1], [0, 0, 0]], dtype=float)  # (problems, samples)
+print(pass_at_k(outcomes, k=2))  # unbiased estimator
+
+# Spatial autocorrelation
+maps = np.random.randn(10, 32, 32)  # (samples, H, W)
+mi = morans_i_grid(maps)  # returns per-sample Moran's I
 ```
 
-### Custom Training Loops & Nested Metrics
+## Things to know
 
-The `HRMMetrics` class acts as a container for managing multiple related metrics in custom training steps (e.g., Hierarchical Reasoning Models).
-
-```python
-from dl_techniques.metrics import HRMMetrics
-import tensorflow as tf
-
-hrm_metrics = HRMMetrics(ignore_index=-100)
-
-class HRMModel(keras.Model):
-    def train_step(self, data):
-        x, y_true = data
-        with tf.GradientTape() as tape:
-            y_pred = self(x, training=True)
-            loss = self.compute_loss(y=y_true, y_pred=y_pred)
-        
-        # Apply gradients (omitted for brevity)
-        
-        # Update state directly
-        hrm_metrics.update_state(y_true, y_pred)
-        
-        results = {"loss": loss}
-        results.update(hrm_metrics.result())
-        return results
-
-    def on_epoch_begin(self, epoch, logs=None):
-        hrm_metrics.reset_state()
-```
+- All streaming metrics use `keras.ops` for backend portability (TF, JAX, PyTorch). `SsimMetric` is the exception and requires TensorFlow backend.
+- Constructor arguments must be saved as instance attributes before `super().__init__()` and exposed in `get_config()` for serialization.
+- Pool-level functions are not Keras metrics and cannot be used in `model.compile`. Call them explicitly on full prediction arrays.
+- `pass_at_k` uses `scipy.special.gammaln` for the unbiased estimator; do not replace with `math.comb` (overflows float64).
+- `generation_metrics` has no NLTK or SacreBLEU dependencies; ROUGE-Lsum uses a global per-token hit budget to prevent F1 > 1.0.
+- `CategoricalBrierScore` has a sparse algebraic fast path (`sparse_labels=True`) for segmentation to avoid OOM from one-hot expansion.
+- `spatial_autocorrelation` uses Queen contiguity (l-infinity neighbourhood) exclusively and takes unthresholded maps only.
+- `topographic_selectivity` applies Benjamini-Hochberg FDR correction jointly across all layers, never per-layer.
+- Tests live in `tests/test_metrics/`. When modifying pool-level metrics, test edge cases: all-zero matrices, fully collapsed vectors, NaN/Inf outputs.
