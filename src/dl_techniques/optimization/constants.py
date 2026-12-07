@@ -48,6 +48,7 @@ DEFAULT_ADAMW_BETA_1 = 0.9  # Exponential decay rate for first moment estimates
 DEFAULT_ADAMW_BETA_2 = 0.999  # Exponential decay rate for second moment estimates
 DEFAULT_ADAMW_EPSILON = 1e-07  # Small constant for numerical stability
 DEFAULT_ADAMW_AMSGRAD = False  # Whether to use AMSGrad variant
+DEFAULT_ADAMW_WEIGHT_DECAY = 0.004  # Default decoupled weight decay coefficient
 
 # ---------------------------------------------------------------------
 # Adadelta Optimizer Defaults

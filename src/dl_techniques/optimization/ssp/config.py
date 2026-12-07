@@ -184,7 +184,7 @@ class SSPStrategyConfig:
             fusion_weight_scheme, FUSION_WEIGHT_SCHEMES, "fusion_weight_scheme"
         )
         self.fusion_temperature = _positive(fusion_temperature, "fusion_temperature")
-        self.fusion_coefficient = float(fusion_coefficient)
+        self.fusion_coefficient = _positive(fusion_coefficient, "fusion_coefficient")
         self.sampling_mode = _one_of(sampling_mode, SAMPLING_MODES, "sampling_mode")
         self.mgpo_lambda = _non_negative(mgpo_lambda, "mgpo_lambda")
         self.mgpo_p0 = _open_unit_interval(mgpo_p0, "mgpo_p0")

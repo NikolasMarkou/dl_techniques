@@ -237,10 +237,14 @@ class WarmupSchedule(keras.optimizers.schedules.LearningRateSchedule):
             )
 
         # Extract and deserialize primary schedule
-        primary_schedule_config = config.pop('primary_schedule')
-        config['primary_schedule'] = keras.optimizers.schedules.deserialize(primary_schedule_config)
+        primary_schedule_config = config['primary_schedule']
+        primary_schedule = keras.optimizers.schedules.deserialize(primary_schedule_config)
 
-        return cls(**config)
+        return cls(
+            warmup_steps=config['warmup_steps'],
+            warmup_start_lr=config['warmup_start_lr'],
+            primary_schedule=primary_schedule,
+        )
 
     def __repr__(self) -> str:
         """Return string representation of the schedule for debugging.

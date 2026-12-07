@@ -75,8 +75,12 @@ class Muon(keras.optimizers.Optimizer):
     :type nesterov: bool
     :param ns_steps: Number of Newton-Schulz iterations.
     :type ns_steps: int
-    :param adam_learning_rate: Learning rate for AdamW auxiliary optimizer.
-    :type adam_learning_rate: float
+    :param adam_learning_rate: Absolute learning rate for the AdamW auxiliary
+        path (biases, normalization parameters, embeddings), overriding the
+        scheduled ``learning_rate`` for those variables only. ``None`` (default)
+        means the Adam path follows the same learning rate -- and therefore the
+        same schedule -- as the Muon path.
+    :type adam_learning_rate: Optional[float]
     :param adam_beta_1: Exponential decay rate for 1st moment estimates (Adam).
     :type adam_beta_1: float
     :param adam_beta_2: Exponential decay rate for 2nd moment estimates (Adam).
@@ -97,7 +101,7 @@ class Muon(keras.optimizers.Optimizer):
             momentum: float = 0.95,
             nesterov: bool = True,
             ns_steps: int = 5,
-            adam_learning_rate: float = 1e-3,
+            adam_learning_rate: Optional[float] = None,
             adam_beta_1: float = 0.9,
             adam_beta_2: float = 0.999,
             adam_epsilon: float = 1e-7,
@@ -106,11 +110,13 @@ class Muon(keras.optimizers.Optimizer):
             name: str = "Muon",
             **kwargs
     ) -> None:
-        # Note: We pass weight_decay=0.0 to base class and handle it ourselves
-        # to allow different decay rates for Muon vs Adam parameters
+        # Decoupled decay is the base class's `_apply_weight_decay`, which runs
+        # immediately before `update_step` for every variable. Delegating it lets
+        # `exclude_from_weight_decay()` reach this optimizer and keeps the public
+        # `weight_decay` attribute truthful.
         super().__init__(
             learning_rate=learning_rate,
-            weight_decay=0.0,  # Handle manually
+            weight_decay=weight_decay,
             name=name,
             **kwargs
         )
@@ -121,18 +127,23 @@ class Muon(keras.optimizers.Optimizer):
         self.ns_steps = ns_steps
 
         # AdamW hyperparameters
-        self.adam_learning_rate = adam_learning_rate
+        self.adam_learning_rate = (
+            None if adam_learning_rate is None else float(adam_learning_rate)
+        )
         self.adam_beta_1 = adam_beta_1
         self.adam_beta_2 = adam_beta_2
         self.adam_epsilon = adam_epsilon
 
-        # Weight decay (applied manually)
-        self._weight_decay = weight_decay
+        # Alias of the base class attribute, kept for backwards compatibility.
+        self._weight_decay = self.weight_decay
 
-        # Embedding exclusion patterns (serializable)
-        self.exclude_embedding_names = exclude_embedding_names or [
-            "embedding", "token_emb", "embed"
-        ]
+        # Embedding exclusion patterns (serializable). `None` means the default
+        # list; an explicit empty list means "exclude nothing" and is honoured.
+        self.exclude_embedding_names = (
+            ["embedding", "token_emb", "embed"]
+            if exclude_embedding_names is None
+            else list(exclude_embedding_names)
+        )
 
     def build(self, var_list: List[keras.Variable]) -> None:
         """
@@ -270,20 +281,18 @@ class Muon(keras.optimizers.Optimizer):
         v = self._adam_v[idx]
 
         lr = ops.cast(learning_rate, variable.dtype)
-        wd = ops.cast(self._weight_decay, variable.dtype)
 
         if self._should_use_muon(variable):
-            self._apply_muon(gradient, variable, velocity, lr, wd)
+            self._apply_muon(gradient, variable, velocity, lr)
         else:
-            self._apply_adam(gradient, variable, m, v, wd)
+            self._apply_adam(gradient, variable, m, v, lr)
 
     def _apply_muon(
             self,
             grad: keras.KerasTensor,
             var: keras.Variable,
             velocity: keras.Variable,
-            lr: keras.KerasTensor,
-            wd: keras.KerasTensor
+            lr: keras.KerasTensor
     ) -> None:
         """
         Apply Muon update: momentum + Newton-Schulz orthogonalization.
@@ -296,37 +305,31 @@ class Muon(keras.optimizers.Optimizer):
         :type velocity: keras.Variable
         :param lr: Learning rate.
         :type lr: keras.KerasTensor
-        :param wd: Weight decay coefficient.
-        :type wd: keras.KerasTensor
         """
         dtype = var.dtype
         beta = ops.cast(self.momentum, dtype)
         one_minus_beta = ops.cast(1.0 - self.momentum, dtype)
 
-        # 1. Decoupled weight decay
-        if self._weight_decay > 0:
-            var.assign(var * (1.0 - lr * wd))
-
-        # 2. Momentum update: v = beta * v + (1 - beta) * g
+        # 1. Momentum update: v = beta * v + (1 - beta) * g
         new_velocity = beta * velocity + one_minus_beta * grad
         velocity.assign(new_velocity)
 
-        # 3. Compute update (with optional Nesterov)
+        # 2. Compute update (with optional Nesterov)
         if self.nesterov:
             # Nesterov: update = (1 - beta) * g + beta * v_new
             update = one_minus_beta * grad + beta * new_velocity
         else:
             update = new_velocity
 
-        # 4. Reshape for Newton-Schulz (flatten to 2D: [*, out_features])
+        # 3. Reshape for Newton-Schulz (flatten to 2D: [*, out_features])
         var_shape = ops.shape(var)
         out_dim = var_shape[-1]
         update_flat = ops.reshape(update, (-1, out_dim))
 
-        # 5. Orthogonalize
+        # 4. Orthogonalize
         update_ortho = self._newton_schulz5(update_flat, self.ns_steps)
 
-        # 6. Scale correction: sqrt(max(1, rows/cols))
+        # 5. Scale correction: sqrt(max(1, rows/cols))
         flat_shape = ops.shape(update_flat)
         rows = ops.cast(flat_shape[0], "float32")
         cols = ops.cast(flat_shape[1], "float32")
@@ -334,7 +337,7 @@ class Muon(keras.optimizers.Optimizer):
         scale = ops.cast(scale, dtype)
         update_ortho = update_ortho * scale
 
-        # 7. Reshape back and apply
+        # 6. Reshape back and apply
         update_final = ops.reshape(update_ortho, var_shape)
         var.assign_sub(lr * update_final)
 
@@ -344,7 +347,7 @@ class Muon(keras.optimizers.Optimizer):
             var: keras.Variable,
             m: keras.Variable,
             v: keras.Variable,
-            wd: keras.KerasTensor
+            lr: keras.KerasTensor
     ) -> None:
         """
         Apply AdamW update for non-Muon parameters.
@@ -357,33 +360,31 @@ class Muon(keras.optimizers.Optimizer):
         :type m: keras.Variable
         :param v: Second moment estimate.
         :type v: keras.Variable
-        :param wd: Weight decay coefficient.
-        :type wd: keras.KerasTensor
+        :param lr: Learning rate for this variable. It is the scheduled value from
+            ``update_step`` unless ``adam_learning_rate`` overrides it.
+        :type lr: keras.KerasTensor
         """
         dtype = var.dtype
-        lr = ops.cast(self.adam_learning_rate, dtype)
+        if self.adam_learning_rate is not None:
+            lr = ops.cast(self.adam_learning_rate, dtype)
         beta_1 = ops.cast(self.adam_beta_1, dtype)
         beta_2 = ops.cast(self.adam_beta_2, dtype)
         epsilon = ops.cast(self.adam_epsilon, dtype)
 
-        # 1. Decoupled weight decay
-        if self._weight_decay > 0:
-            var.assign(var * (1.0 - lr * wd))
-
-        # 2. Update biased first moment: m = beta1 * m + (1 - beta1) * g
+        # 1. Update biased first moment: m = beta1 * m + (1 - beta1) * g
         new_m = beta_1 * m + (1.0 - beta_1) * grad
         m.assign(new_m)
 
-        # 3. Update biased second moment: v = beta2 * v + (1 - beta2) * g^2
+        # 2. Update biased second moment: v = beta2 * v + (1 - beta2) * g^2
         new_v = beta_2 * v + (1.0 - beta_2) * ops.square(grad)
         v.assign(new_v)
 
-        # 4. Bias correction
+        # 3. Bias correction
         local_step = ops.cast(self.iterations + 1, dtype)
         m_hat = new_m / (1.0 - ops.power(beta_1, local_step))
         v_hat = new_v / (1.0 - ops.power(beta_2, local_step))
 
-        # 5. Apply update
+        # 4. Apply update
         update = m_hat / (ops.sqrt(v_hat) + epsilon)
         var.assign_sub(lr * update)
 

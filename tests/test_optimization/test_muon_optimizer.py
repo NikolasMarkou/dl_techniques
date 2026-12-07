@@ -21,7 +21,7 @@ class TestMuonInstantiation:
         assert optimizer.momentum == 0.95
         assert optimizer.nesterov is True
         assert optimizer.ns_steps == 5
-        assert optimizer.adam_learning_rate == 1e-3
+        assert optimizer.adam_learning_rate is None
         assert optimizer.adam_beta_1 == 0.9
         assert optimizer.adam_beta_2 == 0.999
         assert optimizer.adam_epsilon == 1e-7
@@ -303,7 +303,7 @@ class TestMuonUpdate:
 
     def test_weight_decay_applied(self):
         """Test weight decay reduces variable magnitude."""
-        optimizer = Muon(learning_rate=0.0, weight_decay=0.5)
+        optimizer = Muon(learning_rate=0.1, weight_decay=0.5)
 
         var = keras.Variable(
             np.ones((64, 128), dtype=np.float32),
@@ -314,7 +314,7 @@ class TestMuonUpdate:
         grad = ops.zeros((64, 128), dtype="float32")
 
         optimizer.build([var])
-        optimizer.update_step(grad, var, ops.convert_to_tensor(1.0))
+        optimizer.apply([grad], [var])
 
         final_norm = float(ops.norm(var))
 

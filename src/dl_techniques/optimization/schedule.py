@@ -247,14 +247,22 @@ def create_learning_rate_schedule(
             alpha=0.01
         )
     elif schedule_type == 'exponential':
-        decay_steps = (total_epochs // 4) if steps_per_epoch is None else (total_epochs // 4) * steps_per_epoch
+        # warmup_steps is not supported for exponential decay; it is accepted but
+        # ignored to keep the signature uniform across schedule types.
+        decay_epochs = max(1, total_epochs // 4)
+        decay_steps = decay_epochs if steps_per_epoch is None else decay_epochs * steps_per_epoch
         return keras.optimizers.schedules.ExponentialDecay(
             initial_learning_rate=initial_lr,
             decay_steps=decay_steps,
             decay_rate=0.9
         )
-    else:  # constant
+    elif schedule_type == 'constant':
         return initial_lr
+    else:
+        raise ValueError(
+            f"Unknown schedule_type: [{schedule_type!r}]. "
+            f"Supported types: 'cosine', 'exponential', 'constant'"
+        )
 
 
 def create_warmup_lr_schedule(

@@ -424,7 +424,13 @@ def fuse_specialists(
     # comparing a fused model against the original with `atol=0` then fails on a
     # difference the implementation introduced. The test is exact equality of the
     # ARRAY BYTES, so it costs nothing when it does not fire.
-    if len(weight_sets) == 1 or _all_identical(weight_sets):
+    # The short circuit is only valid for `linear` mode, or for `task_arithmetic`
+    # when the base equals the identical specialist AND coefficient == 1.0.
+    identical = len(weight_sets) == 1 or _all_identical(weight_sets)
+    if identical and not (
+        mode == "task_arithmetic"
+        and (base_weights is None or coefficient_value != 1.0)
+    ):
         logger.info(
             f"fuse_specialists: all {len(weight_sets)} specialists are identical; "
             f"returning a copy of specialist 0 unchanged."
@@ -442,9 +448,10 @@ def fuse_specialists(
                 )
             accumulator += mix[index] * array
         if base_weights is not None:
-            accumulator += coefficient_value * np.asarray(
+            # base + c * sum_i w_i (M_i - base)
+            accumulator = np.asarray(
                 base_weights[position], dtype=_ACCUMULATION_DTYPE
-            )
+            ) + coefficient_value * accumulator
         fused.append(accumulator.astype(reference[position].dtype))
 
     logger.info(

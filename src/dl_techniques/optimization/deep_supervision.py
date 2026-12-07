@@ -267,6 +267,8 @@ def constant_equal_schedule(progress: float, no_outputs: int) -> np.ndarray:
         >>> weights_end = constant_equal_schedule(1.0, 5)
         >>> print(weights_end)  # [0.2, 0.2, 0.2, 0.2, 0.2]
     """
+    if no_outputs <= 0:
+        raise ValueError(f"no_outputs must be positive, got {no_outputs}")
     return np.ones(no_outputs, dtype=np.float64) / no_outputs
 
 
@@ -306,6 +308,8 @@ def constant_low_to_high_schedule(progress: float, no_outputs: int) -> np.ndarra
         >>> weights_end = constant_low_to_high_schedule(1.0, 5)
         >>> print(weights_end)  # [0.333, 0.267, 0.200, 0.133, 0.067]
     """
+    if no_outputs <= 0:
+        raise ValueError(f"no_outputs must be positive, got {no_outputs}")
     weights = np.arange(no_outputs, 0, -1, dtype=np.float64)
     return _normalize_weights(weights)
 
@@ -346,6 +350,8 @@ def constant_high_to_low_schedule(progress: float, no_outputs: int) -> np.ndarra
         >>> weights_start = constant_high_to_low_schedule(0.0, 5)
         >>> print(weights_start)  # [0.067, 0.133, 0.200, 0.267, 0.333]
     """
+    if no_outputs <= 0:
+        raise ValueError(f"no_outputs must be positive, got {no_outputs}")
     weights = np.arange(1, no_outputs + 1, dtype=np.float64)
     return _normalize_weights(weights)
 
@@ -389,6 +395,8 @@ def linear_low_to_high_schedule(progress: float, no_outputs: int) -> np.ndarray:
         >>> weights_end = linear_low_to_high_schedule(1.0, 5)
         >>> print(weights_end)  # [0.333, 0.267, 0.200, 0.133, 0.067]
     """
+    if no_outputs <= 0:
+        raise ValueError(f"no_outputs must be positive, got {no_outputs}")
     initial_weights = np.arange(1, no_outputs + 1, dtype=np.float64)
     final_weights = np.arange(no_outputs, 0, -1, dtype=np.float64)
     weights = (1 - progress) * initial_weights + progress * final_weights
@@ -439,6 +447,8 @@ def non_linear_low_to_high_schedule(progress: float, no_outputs: int) -> np.ndar
         >>> weights_end = non_linear_low_to_high_schedule(1.0, 5)
         >>> print(weights_end)  # [0.333, 0.267, 0.200, 0.133, 0.067]
     """
+    if no_outputs <= 0:
+        raise ValueError(f"no_outputs must be positive, got {no_outputs}")
     initial_weights = np.arange(1, no_outputs + 1, dtype=np.float64)
     final_weights = np.arange(no_outputs, 0, -1, dtype=np.float64)
     quadratic_factor = progress ** 2
@@ -506,6 +516,14 @@ def custom_sigmoid_low_to_high_schedule(
         >>> weights_sharp = custom_sigmoid_low_to_high_schedule(0.7, 5, k=20.0)
         >>> # Produces more extreme weights during transition
     """
+    if no_outputs <= 0:
+        raise ValueError(f"no_outputs must be positive, got {no_outputs}")
+    if k <= 0:
+        raise ValueError(f"k must be > 0, got {k}")
+    if not (0.0 <= x0 <= 1.0):
+        raise ValueError(f"x0 must be in [0, 1], got {x0}")
+    if not (0.0 <= transition_point <= 1.0):
+        raise ValueError(f"transition_point must be in [0, 1], got {transition_point}")
     if progress < transition_point or transition_point >= 1.0:
         sigmoid_factor = 0.0
     else:
@@ -567,6 +585,10 @@ def scale_by_scale_low_to_high_schedule(progress: float, no_outputs: int) -> np.
         >>> weights_end = scale_by_scale_low_to_high_schedule(1.0, 5)
         >>> print(weights_end)  # [1.0, 0.0, 0.0, 0.0, 0.0] (scale 0, shallowest)
     """
+    if no_outputs <= 0:
+        raise ValueError(f"no_outputs must be positive, got {no_outputs}")
+    if not (0.0 <= progress <= 1.0):
+        raise ValueError(f"progress must be in [0, 1], got {progress}")
     active_idx_forward = min(int(np.floor(progress * no_outputs)), no_outputs - 1)
     active_scale_index = no_outputs - 1 - active_idx_forward
 
@@ -634,6 +656,14 @@ def cosine_annealing_schedule(
         >>> weights_freq = cosine_annealing_schedule(0.5, 5, frequency=10.0)
         >>> # Creates more rapid oscillations throughout training
     """
+    if no_outputs <= 0:
+        raise ValueError(f"no_outputs must be positive, got {no_outputs}")
+    if not (0.0 <= progress <= 1.0):
+        raise ValueError(f"progress must be in [0, 1], got {progress}")
+    if frequency <= 0:
+        raise ValueError(f"frequency must be > 0, got {frequency}")
+    if not (0.0 <= final_ratio <= 1.0):
+        raise ValueError(f"final_ratio must be in [0, 1], got {final_ratio}")
     base_weights = np.ones(no_outputs, dtype=np.float64)
 
     # Deeper layers (higher indices) get more modulation.
@@ -715,6 +745,14 @@ def curriculum_schedule(
         >>> # At 50%, only 25% through activation (0.5² = 0.25)
         >>> print(weights_exp_50)  # [0.0, 0.0, 0.0, 0.0, 1.0] or [0.0, 0.0, 0.0, 0.5, 0.5]
     """
+    if no_outputs <= 0:
+        raise ValueError(f"no_outputs must be positive, got {no_outputs}")
+    if not (0.0 <= progress <= 1.0):
+        raise ValueError(f"progress must be in [0, 1], got {progress}")
+    if max_active_outputs is not None and not isinstance(max_active_outputs, int):
+        raise TypeError(f"max_active_outputs must be an integer, got {type(max_active_outputs).__name__}")
+    if activation_strategy.lower() not in ('linear', 'exp'):
+        raise ValueError(f"activation_strategy must be 'linear' or 'exp', got {activation_strategy!r}")
     if max_active_outputs is None or max_active_outputs <= 0:
         max_active_outputs = no_outputs
     else:
@@ -797,6 +835,12 @@ def step_wise_schedule(
         >>> # Still in linear phase (0.5/0.7 ≈ 71% through transition)
         >>> print(weights_early)  # [0.257, 0.229, 0.200, 0.171, 0.143]
     """
+    if no_outputs <= 0:
+        raise ValueError(f"no_outputs must be positive, got {no_outputs}")
+    if not (0.0 <= progress <= 1.0):
+        raise ValueError(f"progress must be in [0, 1], got {progress}")
+    if not (0.0 <= threshold <= 1.0):
+        raise ValueError(f"threshold must be in [0, 1], got {threshold}")
     if progress >= threshold:
         weights = np.zeros(no_outputs, dtype=np.float64)
         weights[0] = 1.0

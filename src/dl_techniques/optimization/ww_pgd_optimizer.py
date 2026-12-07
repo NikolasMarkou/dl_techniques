@@ -331,7 +331,10 @@ def _shape_single_layer(
     twod_shape = W2.shape
 
     # SVD (numpy, eager). full_matrices=False -> S descending.
-    U, S, Vh = np.linalg.svd(W2, full_matrices=False)
+    # Cast to float64 for SVD since numpy doesn't support float16.
+    W2_dtype = W2.dtype
+    W2_f64 = W2.astype(np.float64)
+    U, S, Vh = np.linalg.svd(W2_f64, full_matrices=False)
     S = np.maximum(S, _SV_FLOOR)
     lam = S ** 2
     n = lam.size
@@ -422,7 +425,7 @@ def _shape_single_layer(
 
     # alpha_after: ONE extra re-fit on the post-blend reshaped matrix's
     # eigenvalues (lam = S**2 of the blended W_new2d). 2D shape for SVD.
-    S_after = np.linalg.svd(W_new2d, full_matrices=False, compute_uv=False)
+    S_after = np.linalg.svd(W_new2d.astype(np.float64), full_matrices=False, compute_uv=False)
     lam_after = np.maximum(S_after, _SV_FLOOR) ** 2
     alpha_after, _xmin_a, _ks_a, _s_a, _n_a, _status_a, _w_a = fit_powerlaw(lam_after)
     stats = {

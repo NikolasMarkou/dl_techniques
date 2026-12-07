@@ -153,7 +153,7 @@ class TestVSGDUpdate:
         grad = ops.zeros((4,), dtype="float32")
 
         optimizer.build([var])
-        optimizer.update_step(grad, var, ops.convert_to_tensor(0.1, dtype="float32"))
+        optimizer.apply([grad], [var])
 
         final_norm = float(ops.norm(var))
         assert final_norm < initial_norm

@@ -124,8 +124,8 @@ class Gefen(keras.optimizers.Optimizer):
     ``jit_compile``-safe.
 
     Weight decay is applied in the decoupled (AdamW) style — multiplying the
-    parameter by ``(1 - lr * weight_decay)`` before the gradient step — and is
-    managed manually rather than delegated to the Keras base class.
+    parameter by ``(1 - lr * weight_decay)`` before the gradient step — by the
+    Keras base class, so ``exclude_from_weight_decay()`` is honoured.
 
     This is **Gefen-lite**: it diverges from the full Gefen algorithm
     (arxiv 2606.13894) by omitting uint8 momentum quantization, the learned
@@ -194,12 +194,14 @@ class Gefen(keras.optimizers.Optimizer):
                 f"min_block_size must be >= 1, got {min_block_size}."
             )
 
-        # Pass weight_decay=0.0 to base class; we manage it manually so that the
-        # decoupled decay step happens at exactly the right point in the update
-        # rule (before the gradient step).
+        # Decoupled decay is the base class's `_apply_weight_decay`, which runs
+        # immediately before `update_step` -- the same point in the rule this class
+        # used to implement by hand. Delegating it lets
+        # `exclude_from_weight_decay()` reach this optimizer and keeps the public
+        # `weight_decay` attribute truthful.
         super().__init__(
             learning_rate=learning_rate,
-            weight_decay=0.0,
+            weight_decay=weight_decay,
             name=name,
             **kwargs,
         )
@@ -207,7 +209,8 @@ class Gefen(keras.optimizers.Optimizer):
         self._beta_1 = float(beta_1)
         self._beta_2 = float(beta_2)
         self._epsilon = float(epsilon)
-        self._gefen_weight_decay = float(weight_decay)
+        # Alias of the base class attribute, kept for backwards compatibility.
+        self._gefen_weight_decay = self.weight_decay
         self._max_block_size = int(max_block_size)
         self._min_block_size = int(min_block_size)
 
@@ -311,7 +314,6 @@ class Gefen(keras.optimizers.Optimizer):
         beta_1 = ops.cast(self._beta_1, dtype)
         beta_2 = ops.cast(self._beta_2, dtype)
         eps = ops.cast(self._epsilon, dtype)
-        wd = ops.cast(self._gefen_weight_decay, dtype)
 
         idx = self._get_variable_index(variable)
         m = self._momentum[idx]
@@ -319,8 +321,8 @@ class Gefen(keras.optimizers.Optimizer):
         p = self._period[idx]
         k = self._blocks[idx]
 
-        # self.iterations has already been incremented by the base class before
-        # update_step is called, so it equals 1 on the very first step.
+        # Keras increments `iterations` AFTER `update_step`, so the first step sees
+        # 0 and the bias correction for step 1 must use `iterations + 1`.
         local_step = ops.cast(self.iterations + 1, dtype)
         one = ops.cast(1.0, dtype)
         bc1 = one - ops.power(beta_1, local_step)
@@ -351,11 +353,6 @@ class Gefen(keras.optimizers.Optimizer):
 
         m_hat = m_new / bc1
 
-        # --- Decoupled (AdamW) weight decay BEFORE the gradient step ----------
-        # Applied unconditionally (no-op at weight_decay == 0) for graph
-        # simplicity, matching the VSGD pattern.
-        variable.assign(variable * (one - lr * wd))
-
         # --- Parameter update -------------------------------------------------
         variable.assign_sub(lr * m_hat / denom)
 
@@ -376,7 +373,6 @@ class Gefen(keras.optimizers.Optimizer):
             "beta_1": self._beta_1,
             "beta_2": self._beta_2,
             "epsilon": self._epsilon,
-            # Use our stored value, not the Keras base (we passed 0.0 to super).
             "weight_decay": self._gefen_weight_decay,
             "max_block_size": self._max_block_size,
             "min_block_size": self._min_block_size,

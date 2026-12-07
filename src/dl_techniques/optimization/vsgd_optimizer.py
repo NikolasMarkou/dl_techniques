@@ -64,8 +64,8 @@ class VSGD(keras.optimizers.Optimizer):
     maintained across steps to compute a principled adaptive step size.
 
     Weight decay is applied in the decoupled (AdamW) style — multiplying the
-    parameter by ``(1 - lr * weight_decay)`` before the gradient step — and is
-    managed manually rather than delegated to the Keras base class.
+    parameter by ``(1 - lr * weight_decay)`` before the gradient step — by the
+    Keras base class, so ``exclude_from_weight_decay()`` is honoured.
 
     :param ghattg: Gradient hat target (prior mean for ghat).  Controls the
         scale of the prior on the ghat variance. Defaults to 30.0.
@@ -108,12 +108,14 @@ class VSGD(keras.optimizers.Optimizer):
             name: str = "VSGD",
             **kwargs: Any,
     ) -> None:
-        # Pass weight_decay=0.0 to base class; we manage it manually so that
-        # the decay step happens at exactly the right point in the update rule
-        # (before the statistics assignment and gradient step).
+        # Decoupled decay is the base class's `_apply_weight_decay`, which runs
+        # immediately before `update_step` and therefore at the same point in the
+        # rule this class used to implement by hand. Delegating it is not only
+        # shorter: it is the only way `exclude_from_weight_decay()` reaches this
+        # optimizer, and it keeps the public `weight_decay` attribute truthful.
         super().__init__(
             learning_rate=learning_rate,
-            weight_decay=0.0,
+            weight_decay=weight_decay,
             name=name,
             **kwargs,
         )
@@ -122,7 +124,9 @@ class VSGD(keras.optimizers.Optimizer):
         self._ps = float(ps)
         self._tau1 = float(tau1)
         self._tau2 = float(tau2)
-        self._weight_decay = float(weight_decay)
+        # Kept as an alias of the base class attribute for backwards compatibility
+        # with callers that read `optimizer._weight_decay`.
+        self._weight_decay = self.weight_decay
         self._eps = float(eps)
 
         # Derived scalar constants (Python floats; cast to variable.dtype
@@ -185,7 +189,6 @@ class VSGD(keras.optimizers.Optimizer):
         dtype = variable.dtype
 
         lr = ops.cast(learning_rate, dtype)
-        wd = ops.cast(self._weight_decay, dtype)
         eps = ops.cast(self._eps, dtype)
         pa2 = ops.cast(self._pa2, dtype)
         pbg2 = ops.cast(self._pbg2, dtype)
@@ -198,9 +201,13 @@ class VSGD(keras.optimizers.Optimizer):
         bg = self._bg[idx]
         bhg = self._bhg[idx]
 
-        # self.iterations has already been incremented by the base class
-        # before update_step is called, so it equals 1 on the very first step.
-        step = ops.cast(self.iterations, dtype)
+        # Keras increments `iterations` AFTER `update_step` (base_optimizer.py,
+        # `_iterations.assign_add(1)`), so it is 0 on the very first step. The
+        # local step is therefore `iterations + 1`, which also keeps the
+        # `step ** -tau` ratios finite: `0 ** -tau1` is `inf`, and `inf * 0` in the
+        # EMA below turns `bg` into NaN on the first step and the variable itself
+        # into NaN on the third.
+        step = ops.cast(self.iterations + 1, dtype)
         ghat = gradient
         is_first = step <= ops.cast(1.0, dtype)
 
@@ -222,9 +229,6 @@ class VSGD(keras.optimizers.Optimizer):
         bg_new = bg * (ops.cast(1.0, dtype) - rho1) + bg2 * rho1
         bhg_new = bhg * (ops.cast(1.0, dtype) - rho2) + bhg2 * rho2
 
-        # AdamW-style decoupled weight decay applied BEFORE the gradient step.
-        variable.assign(variable * (ops.cast(1.0, dtype) - lr * wd))
-
         mug.assign(mug_new)
         bg.assign(bg_new)
         bhg.assign(bhg_new)
@@ -243,7 +247,6 @@ class VSGD(keras.optimizers.Optimizer):
             "ps": self._ps,
             "tau1": self._tau1,
             "tau2": self._tau2,
-            # Use our stored value, not the Keras base (we passed 0.0 to super)
             "weight_decay": self._weight_decay,
             "eps": self._eps,
         })

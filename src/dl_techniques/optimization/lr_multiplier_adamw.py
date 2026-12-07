@@ -40,6 +40,7 @@ import keras
 # ---------------------------------------------------------------------
 
 from dl_techniques.utils.keras_registration import register_dl_technique
+from dl_techniques.utils.logger import logger
 
 # ---------------------------------------------------------------------
 
@@ -132,6 +133,13 @@ class LRMultiplierAdamW(keras.optimizers.AdamW):
             return
         super().build(var_list)
         self._variable_multipliers = [self.multiplier_for(v.path) for v in var_list]
+        if self.lr_multipliers:
+            unmatched = [k for k in self.lr_multipliers if not any(v.path == k or v.path.startswith(k + "/") for v in var_list)]
+            if unmatched:
+                logger.warning(
+                    f"LRMultiplierAdamW: {len(unmatched)} multiplier key(s) matched no variable: {unmatched}. "
+                    f"Paths start with the model name; did you forget to rebuild the table?"
+                )
 
     def _multiplier(self, variable: Any) -> float:
         # The TensorFlow backend hands update_step the raw tf.Variable, which
@@ -147,15 +155,32 @@ class LRMultiplierAdamW(keras.optimizers.AdamW):
         super().update_step(gradient, variable, learning_rate)
 
     def _apply_weight_decay(self, variables: List[keras.Variable]) -> None:
-        """Decoupled weight decay at each variable's own rate, ``k * lr * wd``."""
+        """Decoupled weight decay at each variable's own rate, ``k * lr * wd``.
+
+        The learning rate is read ONCE for the whole decay, not once per variable.
+        ``self.learning_rate`` is a property that evaluates the schedule
+        (``base_optimizer.py``, ``_get_current_learning_rate``), so reading it
+        inside the loop -- which is what stock ``AdamW`` does -- traces one copy of
+        the schedule per decayed variable. ``HoistedAdamW`` exists for the same
+        reason, and the two must not drift apart: this is the same expression, in
+        the same order, with the per-variable multiplier folded in.
+        """
         if self.weight_decay is None:
             return
+        learning_rate = self.learning_rate
+        by_dtype: Dict[str, Any] = {}
         for variable in variables:
-            if self._use_weight_decay(variable):
-                lr = keras.ops.cast(self.learning_rate, variable.dtype)
-                wd = keras.ops.cast(self.weight_decay, variable.dtype)
-                k = self._multiplier(variable)
-                variable.assign(variable - variable * wd * (lr * k))
+            if not self._use_weight_decay(variable):
+                continue
+            dtype = variable.dtype
+            if dtype not in by_dtype:
+                by_dtype[dtype] = (
+                    keras.ops.cast(learning_rate, dtype),
+                    keras.ops.cast(self.weight_decay, dtype),
+                )
+            lr, wd = by_dtype[dtype]
+            k = self._multiplier(variable)
+            variable.assign(variable - variable * wd * (lr * k))
 
     def get_config(self) -> Dict[str, Any]:
         """The AdamW config plus the multiplier table."""

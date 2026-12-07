@@ -661,11 +661,12 @@ class TestEpochFacingAdapters:
         assert isinstance(result, float)
         assert result == 5e-4
 
-    def test_unknown_type_falls_through_to_constant(self):
-        """Any unrecognised schedule_type behaves as 'constant' (documented)."""
-        assert create_learning_rate_schedule(
-            initial_lr=5e-4, schedule_type='not_a_schedule'
-        ) == 5e-4
+    def test_unknown_type_raises(self):
+        """Any unrecognised schedule_type raises ValueError."""
+        with pytest.raises(ValueError, match="Unknown schedule_type"):
+            create_learning_rate_schedule(
+                initial_lr=5e-4, schedule_type='not_a_schedule'
+            )
 
     def test_exponential_uses_quarter_horizon(self):
         """The exponential branch hard-codes decay_rate=0.9 over epochs//4."""
