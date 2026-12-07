@@ -1,72 +1,270 @@
 # Utils Package
 
-Shared utilities used across the library — tensor operations, geometry, masking, alignment, and more.
+Path: `src/dl_techniques/utils`
+Purpose: Shared utilities across the library - tensor ops, geometry, masking, alignment, weight transfer, sequence guards, calibration, and more.
 
-## Structure
+## Scope
 
-### Top-level Modules
-- `tensors.py` — Core tensor ops: `gram_matrix()`, `power_iteration()`, `window_partition()`/`window_reverse()`, `l2_normalize()`, Gaussian kernels, orthonormality validation. Also the shared home for pure dimension-contract helpers that used to be private copies in `layers/` and `models/`:
-  - `is_power_of_two(n)` — `True` only for `n >= 1` with one set bit, so `0` and negatives are rejected. Used by `layers/orthogonal_butterfly.py` and `layers/norms/polar_weight_norm.py` to refuse a last dimension they cannot pair. `polar_weight_norm._next_power_of_two` is a different function and stays where it is
-  - `make_divisible(value, divisor=8)` — the MobileNet channel-width rounding rule (torchvision `_make_divisible`, Keras Applications `_depth`): nearest multiple of `divisor`, at least `divisor`, one step up when rounding fell more than 10% below. One home for what were private copies in `models/vision/mobilenet/mobilenet_v2.py` and `mobilenet_v3.py`; also `SqueezeExcitation(divisor > 1)`'s bottleneck width
-  - `canonical_binary_input_shape(input_shape)` — collapses one-shape-or-list-of-shapes into the single shape a binary elementwise layer builds from, raising on more than two shapes or on a mismatched pair. Used by `layers/logic/{logic,arithmetic}_operators.py` from three sites each (`build`, `compute_output_shape`, `_assert_call_shape_contract`). Import it by its bare name: `tests/test_layers/test_logic/test_the_nine_source_fixes_stay_fixed.py` asserts the call sites resolve as `ast.Name`, so a qualified `tensors.canonical_binary_input_shape(...)` call would go unseen. It is NOT the `is_list_of_shapes` idiom inlined three times under `layers/attention/`, which is deliberately kept separate
-  - `l2_normalize(x, axis, eps)` — divides by `max|x|` **before** squaring, so the result is a unit vector at every input scale. **Prefer it over inlining `x / sqrt(sum(x**2) + eps)`**: that spelling fails silently at both ends of the scale — above `sqrt(float32_max) ~ 1.84e19` the squared sum is `inf` and the output is exactly `0.0` (finite, so no warning, and no directional signal), and around `1e-8` the `eps` dominates the norm so the output is not a unit vector at all. Measured error against a float64 oracle, float32: naive `9.5e-01` at `1e-8` and at `1e+20`, against `8.5e-08`–`1.1e-07` for this helper across `1e-33` to `1e+38`. It does **not** rescue input already below ~`1e-33` (a dtype limit — the naive form is equally bad there) and it does **not** repair an `inf`/`NaN` input. Zero rows return zeros through the DIVISOR substitution alone (`1` for a zero `peak`), not through a trailing `ops.where` and not through a floored divisor: `peak == 0` implies the pre-scaled vector is already `0`, the norm is `sqrt(eps)`, and `0 / sqrt(eps)` is the correct `0` with nothing further. A trailing `ops.where` was present and has been REMOVED -- mutation testing found deleting it changed nothing at all (bit-identical on zero, ordinary, `1e-30`, `1e30` and mixed zero/huge rows), which makes it dead code that only LOOKS like a safety net; see `tensors.py`'s docstring and `layers/structured_linear/MIGRATION.md` §"`l2_normalize` — a redundant guard removed". A floored divisor does not work either: any floor above min-normal clamps real data, and any floor below it is subnormal, where `0/subnormal` rounds to `nan`. **~60 files under `src/` still inline the naive idiom**; migrating them is deliberately NOT done in one sweep, so this entry is the discoverability record rather than a claim of universal adoption
-- `constants.py` — Shared constants for config keys
-- `random.py` — `rayleigh()` distribution generator with statistical validation
-- `logger.py` — Centralized library logger
-- `bounding_box.py` — IoU (GIoU/DIoU/CIoU), format conversion, NMS
-- `corruption.py` — 10 image corruption types (noise, blur, distortion, color) with severity levels, backend-agnostic
-- `tokenizer.py` — `TiktokenPreprocessor`: BERT-compatible tokenization with special tokens, attention masks
-- `deep_supervision.py` — Deep-supervision output helpers (auxiliary heads, weight scheduling glue)
-- `drop_path.py` — `linear_drop_path_rates(num_blocks, max_rate)`: computes per-block stochastic-depth (drop-path) rates for transformer/ConvNeXt block stacks. The actual drop-path layer is `StochasticDepth` in `dl_techniques/layers/stochastic_depth.py`
-- `weight_transfer.py` — three loaders, deliberately not interchangeable:
-  - `load_weights_from_checkpoint(target, ckpt_path, skip_prefixes, strict, allow_unloaded=None, vocab_change=None)`: layer-by-layer *partial* transfer between different architectures (a pretrain trunk into a fine-tune model). Use this instead of `model.load_weights(by_name=True)` (broken in Keras 3.8 for `.keras` files). Layers are matched BY NAME and a dict keeps one layer per name, so two weight-holding layers of one name in the target or in the checkpoint raise `ValueError` naming them before anything is copied (a `DepthAnything` whose student and frozen teacher shared a name used to fill the teacher and leave the student random while reporting one loaded layer; weightless layers may repeat a name). A zero-layer result **reports rather than raises** — the legacy BEiT and Energy Transformer trainers (deleted, plan 0cf2bb0d) built their own warm-start guards on that report, and the api's `init` does. Passing `allow_unloaded=<prefixes>` makes it complete-or-raise instead, in both directions: every weight-bearing target layer not skipped by prefix must load, and every weight-bearing checkpoint layer not skipped by prefix must have a target layer (a deeper checkpoint raises), except those prefixes; a raise copies nothing. `vocab_change` (a `VocabChange`) transfers the named vocabulary layers variable by variable: equal shapes copy, a variable keeps its init (`report.vocab_fresh`, logged at WARNING) only when its path ends with one of `VocabChange.tables` (what it IS) AND its shape differs only by the vocabulary size, anything else is a mismatch (a resized position table raises)
-  - `read_checkpoint_config(path)` / `vocab_change(path, vocab_size, layers, tables)`: read a `.keras` archive's own `config.json`, so a loader can decide from the checkpoint (e.g. its `vocab_size`, or H-Net's `arch_config.vocab_size`) rather than from a class default
-  - `load_backbone_from_checkpoint(target, ckpt_path, head_prefixes, vocab_layers, tables, tops=(), allow_vocab_change=True)` (`tables` = variable-path suffixes of the token table and untied output, required, no shape-only default): the language models' `pretrained=<path>` load rule in one place (see `models/language/AGENTS.md`), built on the two above; every class with that route calls it
-  - `pretrained_path_or_raise(pretrained, model_label)` / `refuse_pretrained(pretrained, model_label)`: the two readings of a `from_variant(pretrained=...)` argument. The first returns `None` for falsy, the existing path for a `str`, and raises `NotImplementedError` for `True` (language models, which load a backbone from a path). The second raises `NotImplementedError` for every truthy value, a path included, for a model with no backbone/head split whose whole-archive load is `keras.models.load_model(path)` (CLIP, MobileCLIP v1/v2, NanoVLM, CliffordCLIP, SAM 1 to 3, the ideogram4 and SD3 factories, `create_shared_token_decoder`). A model for which that advice is wrong passes its own sentence as the third argument, `how_to_load` (the RBF pair does: its pre-change archives are refused by `load_model`, and `model.load_weights(path)` restores them); the docstring lists every caller, and `tests/test_utils/test_model_build.py::test_the_documented_callers_are_the_real_callers` compares that list with the AST
-  - `load_pretrained_checkpoint(model, weights_path, build_shape, skip_mismatch=True, head_pattern=DEFAULT_HEAD_PATTERN, ignore_config_keys=DEFAULT_NON_STRUCTURAL_CONFIG_KEYS)`: a model's own `pretrained=<path>` load, the shared body for a model's `load_pretrained_weights`. Raises `FileNotFoundError` for a missing file; builds the model at `(1, *build_shape)` only when it is unbuilt (a built model keeps its variables), and for an unbuilt model refuses a `build_shape` whose last axis is `None` with a `ValueError` naming `input_shape` and the tuple (`require_channel_count`, below) instead of the first convolution's "unsupported operand type(s) for %". Three checks run before any weight is copied, so a refused load copies nothing into the model (it does not always leave an unbuilt model as it was: the configuration check runs before the build and leaves it unbuilt, but the layer and head checks need the built layers, so an unbuilt model they refuse is left built, at its own initialization). **Layers:** it transfers through `load_weights_from_checkpoint` with no skipped prefix and `allow_unloaded_pattern=head_pattern`, so **every layer outside the head must load**: only layers whose WHOLE name matches `head_pattern` (default `classification_head` or `supervision_head_{i}`, the names the house-shape naming guard enforces; a trunk layer called `classification_head_proj` is not a head) may have another shape (another `num_classes`), be missing from the checkpoint (a headless checkpoint) or be absent from the model (a headed checkpoint into `include_top=False`), and a head left at its initialization is logged as a warning. A trunk layer of another shape or missing, or a checkpoint layer with no home (a wrong variant, block type, width, stem, a deeper or shallower one) raises `ValueError` naming the first 8 offending layers with the report counts. **Configuration (D-041, D-044):** when the archive records a config of the model's own class (`read_checkpoint_config`), or is a functional wrapper holding exactly one layer of that class (what `train_resnet.py` (deleted, plan 0cf2bb0d) saved as `inference_model.keras`: `keras.Model(inputs, model(inputs))`), every constructor-config key present on BOTH sides and outside `ignore_config_keys` must be equal (values as plain JSON data, tuples read as lists, an integer `n` and the pair `[n, n]` read as one value: `kernel_size=7` is `(7, 7)`, while `[7, 5]` is another kernel), else `ValueError` names each key with both values. Equal shapes do not make equal architectures (ReLU against GELU, another `shifts`, `ctx_mode` or `strides` all fit). A key only one side holds is unknown, not a difference (an argument added since the archive was written still loads; one the class has removed or renamed fails earlier, when Keras rebuilds the archive's model from its config, with a `ValueError` naming it, as MobileNet's `weight_decay` does for archives written before it became `kernel_regularizer`); an archive in which no single model of that class can be found (a checkpoint of other code, a wrapper around two such models) is checked by layers only and the load logs a warning saying the configuration was not compared; a Sequential or functional TARGET (its config lists generated layer names) is checked by layers only without one. **Head (D-044):** `head_config_overrides` is NOT among the default ignored keys, because it can change what the head computes and no weight shape (`pooling_type` max against avg, equal shapes: ConvNeXt V1 outputs 0.15 apart and RAD 0.30 on the contract's tiny configurations before the check, `scratch_iter2/step13_2/loader_probe_before.txt`). It is compared exactly (leaving out `NON_STRUCTURAL_HEAD_CONFIG_KEYS`: dropout, initializers, regularizers) only when the head layer would be copied, that is when every one of its weight shapes fits; a head the shapes exclude (another `num_classes`, another `block_dims`), a headless target and a headless checkpoint are not compared, so fine-tuning with a new head still works. Spell the head the way it was saved: a default written out on one side only is a difference. A caller that wants the weights in a head that computes another function names `head_config_overrides` in `ignore_config_keys`. Each model declares the keys that leave the weight layout and the function alone as a module constant `_NON_STRUCTURAL_CONFIG_KEYS` built on `DEFAULT_NON_STRUCTURAL_CONFIG_KEYS` (`name`, `trainable`, `dtype`, `num_classes`, `include_top`): initializers, regularizers, dropout and stochastic-depth rates, `input_shape`, `layer_scale_init`, ResNet's `enable_deep_supervision`. `skip_mismatch=False` allows no layer difference at all, head included. Also raises `ValueError` chained to the original error when the build or the transfer fails, and `ValueError` when it restores no layer (a model whose every weighted layer is a head). It is a third function, not a change to the transfer function, for the same reason as `load_weights_or_raise` (the D-070 anchor); the layer rule is anchored `D-040`, the config rule `D-041`, the wrapper and head rules `D-044`. It returns the `TransferReport`; the models' `load_pretrained_weights` return `None`. `load_weights_from_checkpoint` gained `allow_unloaded_pattern` (a regular expression a layer name must match in full, in addition to the `allow_unloaded` prefixes) and `before_copy` (a callable given the finished report before the first weight is copied; raising from it copies nothing) for it
-  - `plain_head_config_overrides(head_config_overrides, class_name)` (`model_build.py`): the vision classifiers' constructor copy of `head_config_overrides`. `None` or empty returns `None`; a value that is not JSON data (a live regularizer or initializer) raises `ValueError` naming the key, because `json.dumps(model.get_config())` would otherwise fail long after the mistake; pass the name or `keras.regularizers.serialize(...)`
-  - `coerce_include_top(include_top)` and `validate_rates(**rates)` (`model_build.py`): the argument checks the vision classifiers share, called in the `__init__` of each classifier (`coerce_include_top` in `ResNet`, `MobileNetV1` to `V4`, `_ConvNeXtBase`, `RADConvNet`, `CliffordNet`, `HierarchicalCliffordNet`, `SqueezeNetV1`, `SqueezeNoduleNetV2`, `DeepSortAppearanceNet` and `DepthAnything`; not always as the first statement, since a constructor that refuses a shape keyword does that first). The first returns a `bool` and refuses anything but a `bool` or `numpy.bool_` with `TypeError` naming the value and its module-qualified type (`bool("no")` is `True`, which built a headed model for `include_top="no"`; `numpy.bool_` is coerced so `get_config` stays JSON-safe). The second takes each rate under its constructor-argument name, `validate_rates(dropout_rate=..., drop_path_rate=...)`, and raises `ValueError` "<name> must be in [0, 1), got <value>" for a value outside `[0, 1)` (`nan` included), so the message names the caller's argument and not the ramped value a sub-layer would report. Its callers are `CliffordNet`, `HierarchicalCliffordNet`, `RADConvNet`, `RBFProtoNet`, `CliffordRBFProtoNet`, `SqueezeNetV1`, `SqueezeNoduleNetV2`, `_ConvNeXtBase`, `DeepSortAppearanceNet` and `DeepSortResidualBlock`; the count rule of the same models is `utils/validation.positive_int` (`positive_int(num_classes, "num_classes", type(self).__name__)`), which refuses a bool, a float, a string and `None`
-  - `refuse_input_shape(kwargs, class_name, reason)` (`model_build.py`): raises `ValueError` naming the keyword, the class and `reason` when `kwargs` holds `input_shape` or `input_dim`. Called in the constructor of each Keras layer or subclassed model of a finished family that has no `input_shape` parameter, before the base class constructor runs (the list is the docstring's, and `tests/test_utils/test_model_build.py` compares it with the callers it finds in the source), because `keras.layers.Layer.__init__` pops both keywords and only warns, so a caller written against an older signature kept building a model that ignored the shape. A functional `keras.Model` subclass calls `refuse_unknown_model_kwargs` instead, which refuses every key but `name`, `trainable` and `dtype`. Every other unknown keyword is refused by Keras itself. Pinned by the `no_shape_keyword_swallowed` rows of `tests/test_models/test_the_vision_classifiers_share_one_runtime_contract.py`, and the class list is DERIVED there by parsing every module of the packages of the roster's models plus `ConvStem` (`test_every_keras_constructor_of_a_finished_package_that_takes_no_shape_refuses_the_keyword`), so a new layer or model in a finished package without the call fails that test
-  - `require_channel_count(input_shape)` (`model_build.py`): refuses an unbatched `input_shape` that is empty or whose last axis is `None`, with a `ValueError` carrying `input_shape=<tuple>`; the spatial axes may be `None`. Called by `load_pretrained_checkpoint` before it builds an unbuilt model and by the `from_variant` of `CliffordNet` and `HierarchicalCliffordNet` and the constructors of `SqueezeNetV1` and `SqueezeNoduleNetV2`, which build whenever they are given a shape (the other classifiers only store it)
-  - `load_weights_or_raise(model, weights_path, skip_mismatch)`: whole-file `.keras` restore into the **same** architecture, returning the number of variables whose value changed and raising when that is zero. `model.load_weights(path, skip_mismatch=True)` restores nothing and returns normally when names or shapes do not match, so never call it bare
-- `sequence_length_guard.py` — refuses a sequence longer than a model's position limit on every path, for models with a real limit (a learned position table, a precomputed RoPE table). Three guard functions plus an error type, a helper and a load mixin (BERT, DistilBERT, FNet, ModernBERT, TreeTransformer, GPT2, TopoLM, WaveFieldLLM, Qwen3, Qwen3Next, Gemma3, Zamba2, HNet and BLT call the guard functions; Mamba and Mamba2 have no position limit and are not guarded):
-  - `SequenceLengthError(ValueError)`: what the refusal raises. A subclass only so a wrapper whose `build` builds a guarded backbone (`CausalLanguageModel`, `MaskedLanguageModel`) can catch exactly a length refusal, call `drop_cached_step_functions(self)` and re-raise; every caller catching `ValueError` is unchanged
-  - `RecordedBuildShapeMixin`: listed FIRST among the bases of every guarded model except BLT (`class BERT(RecordedBuildShapeMixin, keras.Model)`). Its `build_from_config` sets `_loading_recorded_build_shape` on the model and on every `_flatten_layers()` layer that declares it (`TextDecoder`, `PositionalEmbedding`), delegates to Keras, and clears it in `finally`. Keras 3.8 runs that rebuild from the archive's recorded shape inside a bare `try/except` and marks the model built anyway, so a refusal there loaded an archive recorded past the limit with NO weights; with the mixin it logs a warning and loads every weight. No config key, no registration; BLT keeps its own `build_from_config` with the same effect. Pinned by the archive arm of `tests/test_models/test_a_position_limit_is_refused_cleanly.py`
-  - `drop_cached_step_functions(model)`: sets `model.predict_function`/`train_function`/`test_function` to `None`; each model, a wrapper included, caches its own
-  - `refuse_static_sequence_length(model, seq_len, limit, message)`: no-op for `None` or `seq_len <= limit`; otherwise raises `SequenceLengthError(message)`, first nulling `model.predict_function`/`train_function`/`test_function` only when the model is not yet built (a built model keeps them: `fit` makes `train_function` once before its epoch loop, so a refusal caught by a callback mid-fit must not drop it). Call it from `build` BEFORE any variable exists: a refusal raised inside the first trace of Keras's cached step function leaves that function, and so the model, unusable for every later call. While `model._loading_recorded_build_shape` is set (only by `RecordedBuildShapeMixin.build_from_config`) it logs `message` as a warning and returns
-  - `gate_dynamic_sequence_length(input_ids, limit, message, limit_name)`: for a sequence axis that is `None` (a relaxed `predict`/`fit` retrace). Returns the input unchanged off TensorFlow or for a `KerasTensor`; in a TF graph it adds a zero term sized `limit - seq_len` behind a run-time assertion. XLA (Keras's `jit_compile="auto"` default whenever a GPU is visible) drops the assertion, and a gather-based position table then returns FINITE GARBAGE; the zero term fails the XLA compile naming `seq_len_exceeds_<limit_name>_<limit>`, so do not delete it. Pinned by `tests/test_models/test_a_position_limit_is_refused_cleanly.py` (one `Subject` row per model; forces the XLA resolver)
-  - `check_sequence_length(model, input_ids, limit, limit_name, message)`: the one line a model's `call` carries, right after it resolves `input_ids`. Routes a static length to the refusal and a `None` axis to the gate; `message` is a `str.format` template with `{seq_len}` and `{limit}`. A model whose `build` traces `call` via `materialize_sublayers` needs nothing else (the trace refuses before any sub-layer is built); a model that builds sub-layers by hand (BERT, TopoLM, Zamba2, HNet, BLT) also calls `refuse_static_sequence_length` first in `build`; WaveFieldLLM builds everything in `__init__` and needs only the `call` line. A model whose limit exists only for some configurations guards only those: Zamba2 only with a `g` position in `layer_mapping`, HNet only when stage 0 (the encoder/decoder, or the single stack of a one-stage layout) has an attention block (inner stages see at most `max_chunks` positions). Every guarded model warns and builds when an old archive recorded an over-long shape (`RecordedBuildShapeMixin`; BLT through its own `build_from_config`)
-- `conformal_classification.py` — split-conformal prediction sets for a classifier (Adaptive Prediction Sets), numpy only: `calibrate_aps`, `predict_sets`, `evaluate_sets` (coverage, set size, empty rate, class-conditional coverage) and `repeated_split_coverage` (the empirical check over random 50/50 splits). Takes logits. Reuses `conformal_quantile` from `conformal_denoiser_intervals.py`. `randomized=False` (`u = 1`) is the rule `layers/statistics/conformal/prediction_set.py` runs in-graph, and the two are pinned equal by `tests/test_layers/test_statistics/test_conformal/test_prediction_set.py`. Coverage is marginal and needs a model that was not chosen on the calibration data. Tested by `tests/test_utils/test_conformal_classification.py`
-- `temperature_scaling.py` — post-hoc temperature scaling, numpy only: `fit_temperature(logits, labels, iters=100) -> float` fits the one `T > 0` that minimises the NLL of `softmax(logits / T)` (golden-section on `log(1/T)` over `[-5, 5]`, NLL in max-shifted float64; matches `scipy.optimize.minimize_scalar` to 5 digits). Fit on VALIDATION data, never training data, then divide logits by `T` at inference: accuracy is unchanged, confidence moves. Refuses with `ValueError` what used to be silent or cryptic: one-hot or soft labels (not flattened), float or bool labels, a length mismatch, out-of-range labels, non-finite logits, fewer than 2 classes, an empty set, a non-positive `iters`; reuses `_check_logits_labels` from `conformal_classification.py`. A perfectly separable or always-wrong set has its optimum outside the range: the edge is returned and a `logger.warning` says it is a bound, not an estimate (`D-043`). Check calibration with `analyzer/calibration_metrics.compute_ece` on a third split; `losses/confidence_penalty_loss.py` is the loss it pairs with. Tested by `tests/test_utils/test_temperature_scaling.py`
-- `yolo_decode.py` — YOLOv12 output decoder (anchors-free decoding to boxes + scores)
-- `activation_serialization.py` — the canonical `activation`-argument (de)serialization pair, used directly by ~60 pre-existing files plus `layers/activations/common.py`'s wrapper trio (see `layers/AGENTS.md`):
-  - `serialize_activation(activation)` — makes a stored `activation` value JSON-safe for `get_config()`. A `keras.layers.Layer` goes through `keras.saving.serialize_keras_object`; any other callable goes through `keras.activations.serialize`; **everything else — including a bare `str`, `None`, and a dl_techniques factory key like `'mish'`/`'sparsemax'` — passes through unchanged.** That passthrough is mandatory, not incidental: `keras.activations.serialize` raises on a bare string, and a factory key is not a Keras activation at all
-  - `deserialize_activation(activation, custom_objects=None, allow_layer=True)` — inverts `serialize_activation`. A `dict` goes through `keras.saving.deserialize_keras_object` (dispatches both the function form and the Layer form); everything else — `str`, `None`, an already-live callable — is returned **unchanged** (this function does not resolve a bare string to a callable; that is `resolve_activation`'s job, see below)
-    - `allow_layer` (default `True`): preserves the original, Layer-permissive contract all ~60 pre-existing callers rely on. Pass `allow_layer=False` only when the caller's contract must reject a `keras.layers.Layer` activation (weights created in `call()` rather than `build()` break `.keras` weight loading) — `layers/activations/common.py::resolve_activation` is the one caller that does this
-  - **Call-site placement rule**: `serialize_activation` belongs in `get_config()`; `deserialize_activation` belongs in `__init__`, on the value's way into the stored attribute — **never in `from_config`**. MEASURED: `keras.models.load_model(..., custom_objects=...)` builds sub-objects inside a `custom_object_scope`, so the `custom_objects=None` default already resolves an unregistered function correctly from `__init__`; that call site additionally covers hand-rolled `Cls(**cfg)` reconstruction and nested layers whose parent never calls their `from_config`
-  - Consumed directly by ~60 pre-existing files and, as of this plan (`plan-2026-09-15T034909-a7edc8da`), migrated onto by 37 further files via `layers/activations/common.py`'s wrapper — see `layers/AGENTS.md` for why those 37 go through the wrapper rather than this pair directly
-- `matplotlib_backend.py` — `import_pyplot()`: the one place library code acquires `matplotlib.pyplot`. **Setdefault semantics, not an override**: a non-empty `MPLBACKEND` is respected as-is; only when it is unset does the helper select `Agg` (via `matplotlib.use` *and* the env var, so subprocesses inherit it). Returns `plt` (colormaps via `plt.colormaps`). All **five** matplotlib-using callbacks in `dl_techniques/callbacks/` go through it.
-  - What it fixes is **divergence, not a crash**: three callbacks imported `pyplot` bare and two forced `Agg`, so the process-global backend depended on which plotted first. MEASURED on matplotlib 3.10.0: with `MPLBACKEND` unset a bare `import matplotlib.pyplot` resolves to `agg` on its own, with `DISPLAY` unset *and* with a bogus `DISPLAY=:99` (savefig OK) — matplotlib's own headless fallback. An earlier revision of this bullet claimed the bare importers "crashed on a headless host"; that claim was false and is retracted.
-  - Scoped rule: **inside `dl_techniques/callbacks/`, never import `matplotlib.pyplot` directly** — use the helper. This is *not* yet a tree-wide invariant: `grep -rln "import matplotlib" src/dl_techniques --include=*.py` returns **25** files, of which **21** are outside `callbacks/` and outside the helper (11 in `analyzer/`, 6 in `visualization/`, 2 in `datasets/`, `losses/clustering_loss.py` and `models/memory/som/model.py`; none are left under `utils/`: `inference.py` was deleted and `alignment/` and `masking/factory.py` go through the helper or `matplotlib.figure.Figure`). One of the 21 does define a Keras callback: `losses/clustering_loss.py` holds `ClusteringMetricsCallback`, which imports `matplotlib.pyplot` lazily inside its `_create_visualizations` method (the loss class `ClusteringLoss` in the same module never plots). The other 20 define no Keras callback. All 21 are outside `callbacks/`, so all are out of scope for the guard — but note that `callbacks/analyzer_callback.py` reaches matplotlib **transitively** through `dl_techniques.analyzer`, so an epoch hook does hit a bare import. Widening the guard to `analyzer/` is a separate, untaken decision.
-  - The guard is `tests/test_callbacks/test_the_matplotlib_backend_is_headless.py`. Its subject list is a **derived AST census** of `callbacks/*.py` (not a hardcoded literal) with an anti-vacuity floor, and its behavioural arms run in fresh subprocesses whose `MPLBACKEND` the harness sets explicitly — the suite itself runs under `MPLBACKEND=Agg`, so an in-process assertion would read the environment rather than the code
+This package contains 25 top-level modules plus 3 subpackages (`alignment/`, `masking/`, `geometry/`). It covers:
+
+- **Tensor operations**: `gram_matrix`, `power_iteration`, `window_partition/reverse`, `l2_normalize` (overflow-safe), Gaussian kernels, `validate_orthonormality`, `log_gamma` (Lanczos), `pairwise_squared_distance`, `resolve_training_factor`
+- **Dimension helpers**: `is_power_of_two`, `make_divisible`, `canonical_binary_input_shape`, `is_single_shape`
+- **Serialization**: `keras_registration.register_dl_technique` (package-qualified + legacy alias), `activation_serialization`
+- **Weight transfer**: 4 loaders (`load_weights_from_checkpoint`, `read_checkpoint_config`, `load_backbone_from_checkpoint`, `load_pretrained_checkpoint`)
+- **Sequence length guards**: `SequenceLengthError`, `RecordedBuildShapeMixin`, `refuse_static_sequence_length`, `gate_dynamic_sequence_length`, `check_sequence_length` (13 guarded models)
+- **Calibration**: `temperature_scaling.fit_temperature`, `conformal_classification` (split-conformal APS)
+- **Bounding boxes**: `bbox_iou` (IoU/GIoU/DIoU/CIoU), `bbox_nms`
+- **Corruptions**: 10 image corruption types with 5 severity levels
+- **Tokenization**: `TiktokenPreprocessor` (BERT-compatible)
+- **Deep supervision**: auxiliary head helpers
+- **Drop path**: `linear_drop_path_rates`
+- **Logging**: centralized `logger`
+- **Constants**: shared config keys
+- **Activation serialization**: `serialize_activation`/`deserialize_activation`
+- **Matplotlib backend**: `import_pyplot` (single import point for callbacks)
+- **Subpackages**: alignment (Platonic metrics), masking (config-driven), geometry (Poincare hyperbolic)
+
+What is NOT here: model architectures (`models/`), losses (`losses/`), metrics (`metrics/`), layers (`layers/`), datasets (`datasets/`), training scripts (`train/`).
+
+## Architecture
+
+```mermaid
+flowchart TD
+    subgraph Core[Core Utilities]
+        direction TB
+        TEN[tensors.py]
+        KER[keras_registration.py]
+        LOG[logger.py]
+        CON[constants.py]
+        RAN[random.py]
+        BB[bbox.py]
+        COR[corruption.py]
+        TOK[tokenizer.py]
+        DS[deep_supervision.py]
+        DP[drop_path.py]
+        WT[weight_transfer.py]
+        SLG[sequence_length_guard.py]
+        CC[conformal_classification.py]
+        TS[temperature_scaling.py]
+        YD[yolo_decode.py]
+        AS[activation_serialization.py]
+        MB[matplotlib_backend.py]
+        OTH[other modules]
+    end
+
+    subgraph Align[alignment/]
+        direction TB
+        AL[alignment.py: Alignment, AlignmentLogger]
+        AM[metrics.py: AlignmentMetrics]
+        AU[utils.py: feature helpers]
+    end
+
+    subgraph Mask[masking/]
+        direction TB
+        MS[strategies.py]
+        MF[factory.py: MaskFactory, MaskConfig]
+    end
+
+    subgraph Geom[geometry/]
+        direction TB
+        PM[poincare_math.py]
+    end
+
+    Models[models/] --> Core
+    Layers[layers/] --> Core
+    Losses[losses/] --> Core
+    Metrics[metrics/] --> Core
+    Datasets[datasets/] --> Core
+    Train[train/] --> Core
+```
+
+**Serialization contract**: Every custom Keras object uses `@register_dl_technique("dl_techniques.<module.path>")` from `keras_registration.py`. The `package` string is the defining module's dotted path with `models/` family directories (`vision`, `language`, etc.) and subfamily containers (`image_restoration`, `keypoints`, `super_resolution`, `sam`) stripped - they are filing decisions, not namespaces. Legacy `Custom>ClassName` alias bound automatically for backward compatibility. `AliasCollisionError` raised if two classes share bare name (fix: rename narrower class with package prefix).
+
+**Backend compliance**: Use `keras.ops` (never raw `tf.*`) except where explicitly documented (`tensors.py` uses `tf` for `reshape_to_2d`/`gram_matrix`/`power_iteration` - legacy; `bounding_box.py` uses `keras.ops`). New files use `import keras` and qualify at call site.
+
+**Sequence length guard contract**: 13 models guarded (BERT, DistilBERT, FNet, ModernBERT, TreeTransformer, GPT2, TopoLM, WaveFieldLLM, Qwen3, Qwen3Next, Gemma3, Zamba2, HNet, BLT). `RecordedBuildShapeMixin` must be FIRST base class. `check_sequence_length` in `call` after resolving `input_ids`; `refuse_static_sequence_length` in `build` BEFORE any variable exists. `gate_dynamic_sequence_length` zero term is load-bearing for XLA compile failure.
+
+## Key files
+
+### Top-level
+| File | Role | Notes |
+| --- | --- | --- |
+| `tensors.py` | Core tensor ops + dimension helpers | `is_power_of_two`, `make_divisible`, `canonical_binary_input_shape`, `is_single_shape`, `gram_matrix`, `power_iteration`, `window_partition/reverse`, `l2_normalize`, `log_gamma`, `pairwise_squared_distance`, `resolve_training_factor` |
+| `keras_registration.py` | `register_dl_technique` decorator | Package-qualified key + legacy `Custom>` alias; `AliasCollisionError` on bare-name collision |
+| `logger.py` | Centralized logger | `logger = logging.getLogger("dl")`; format includes file:func:line |
+| `constants.py` | Shared config key constants | `CONFIG_KEY_NUM_CLASSES`, `CONFIG_KEY_INCLUDE_TOP`, etc. |
+| `bounding_box.py` | IoU variants + NMS | `bbox_iou` (IoU/GIoU/DIoU/CIoU), `bbox_nms` |
+| `corruption.py` | 10 image corruption types | 5 severity levels; backend-agnostic via `keras.ops` |
+| `tokenizer.py` | `TiktokenPreprocessor` | BERT-compatible: special tokens, attention masks, truncation/padding |
+| `deep_supervision.py` | Auxiliary head helpers | `deep_supervision_outputs`, `deep_supervision_loss_weights`, `deep_supervision_weight_schedule` |
+| `drop_path.py` | Stochastic depth rates | `linear_drop_path_rates(num_blocks, max_rate)` |
+| `weight_transfer.py` | 4 weight loading functions | See detailed table below |
+| `sequence_length_guard.py` | Position limit enforcement | 13 guarded models; `RecordedBuildShapeMixin` FIRST base |
+| `conformal_classification.py` | Split-conformal APS | `calibrate_aps`, `predict_sets`, `evaluate_sets`, `repeated_split_coverage` |
+| `temperature_scaling.py` | Post-hoc temperature scaling | `fit_temperature(logits, labels, iters=100)`; golden-section on `log(1/T)` |
+| `yolo_decode.py` | YOLOv12 decoder | Anchors-free decoding to boxes + scores |
+| `activation_serialization.py` | Activation (de)serialization | `serialize_activation`/`deserialize_activation`; bare strings pass through |
+| `matplotlib_backend.py` | Single matplotlib import | `import_pyplot()`: setdefault `Agg`, respects `MPLBACKEND`; callbacks/ only |
 
 ### Subpackages
-- `alignment/` — Feature alignment framework:
-  - `alignment.py` — Core alignment logic
-  - `metrics.py` — Alignment quality metrics
-  - `utils.py` — Alignment helpers
-- `masking/` — Masking strategy framework:
-  - `strategies.py` — Masking strategies (random, block, etc.)
-  - `factory.py` — Config-driven masking construction
-- `geometry/` — Geometric math:
-  - `poincare_math.py` — Poincare ball model operations for hyperbolic geometry
+| Subpackage | Files | Purpose |
+| --- | --- | --- |
+| `alignment/` | `alignment.py`, `metrics.py`, `utils.py` | Platonic Representation Hypothesis metrics: mutual_knn, CKA, SVCCA, etc.; `AlignmentLogger` callback |
+| `masking/` | `strategies.py`, `factory.py` | Config-driven masking: `MaskType`, `MaskConfig`, `MaskFactory`, `apply_mlm_masking` |
+| `geometry/` | `poincare_math.py` | Poincare ball: distance, exp/log map, parallel transport, Möbius addition, gyration |
 
-## Conventions
+## Weight transfer loaders (from `weight_transfer.py`)
 
-- `__init__.py` is empty — import from submodules directly
-- Subpackages with `factory.py` support config-driven construction
-- Geometry utilities support hyperbolic space operations used by graph models
+| Function | Purpose | Key behavior |
+| --- | --- | --- |
+| `load_weights_from_checkpoint(target, ckpt_path, skip_prefixes, strict, allow_unloaded, vocab_change)` | Cross-architecture partial transfer | Matches by NAME; dict keeps one layer per name; duplicate names raise; zero layers reports (not raises); `allow_unloaded` makes complete-or-raise; `vocab_change` transfers vocab layers var-by-var |
+| `read_checkpoint_config(path)` | Read `.keras` config.json | For checkpoint-driven decisions (vocab_size, arch_config) |
+| `vocab_change(path, vocab_size, layers, tables)` | Build `VocabChange` from config | `tables` = variable-path suffixes of token table + untied output |
+| `load_backbone_from_checkpoint(target, ckpt_path, head_prefixes, vocab_layers, tables, tops=(), allow_vocab_change=True)` | Language models' `pretrained=<path>` rule | Single place for all LM classes; built on two above |
+| `load_pretrained_checkpoint(model, weights_path, build_shape, skip_mismatch, head_pattern, ignore_config_keys)` | Same-architecture load | 3 checks: config equality (outside ignore_keys), layer shapes (all trunk must load), head config equality (when head weights fit); returns `TransferReport` |
 
-## Testing
+## Public interface
 
-Tests in `tests/test_utils/`.
+**Top-level** (import from `dl_techniques.utils`):
+- `is_power_of_two`, `make_divisible`, `canonical_binary_input_shape`, `is_single_shape` from `tensors`
+- `gram_matrix`, `power_iteration`, `window_partition`, `window_reverse`, `l2_normalize`, `validate_orthonormality`, `log_gamma`, `safe_divide`, `pairwise_squared_distance`, `resolve_training_factor` from `tensors`
+- `register_dl_technique`, `AliasCollisionError`, `LEGACY_ALIAS_PREFIX` from `keras_registration`
+- `logger` from `logger`
+- `CONFIG_KEY_*` from `constants`
+- `rayleigh` from `random`
+- `bbox_iou`, `bbox_nms` from `bounding_box`
+- `corrupt_image` (and 10 specific corruptions) from `corruption`
+- `TiktokenPreprocessor` from `tokenizer`
+- `deep_supervision_outputs`, `deep_supervision_loss_weights`, `deep_supervision_weight_schedule` from `deep_supervision`
+- `linear_drop_path_rates` from `drop_path`
+- `load_weights_from_checkpoint`, `read_checkpoint_config`, `vocab_change`, `load_backbone_from_checkpoint`, `load_pretrained_checkpoint`, `pretrained_path_or_raise`, `refuse_pretrained`, `load_weights_or_raise`, `plain_head_config_overrides`, `coerce_include_top`, `validate_rates`, `refuse_input_shape`, `require_channel_count` from `weight_transfer` / `model_build`
+- `SequenceLengthError`, `RecordedBuildShapeMixin`, `drop_cached_step_functions`, `refuse_static_sequence_length`, `gate_dynamic_sequence_length`, `check_sequence_length` from `sequence_length_guard`
+- `calibrate_aps`, `predict_sets`, `evaluate_sets`, `repeated_split_coverage` from `conformal_classification`
+- `fit_temperature` from `temperature_scaling`
+- `yolo_decode` from `yolo_decode`
+- `serialize_activation`, `deserialize_activation` from `activation_serialization`
+- `import_pyplot` from `matplotlib_backend`
+
+**Subpackages** (import from module):
+- `alignment`: `Alignment`, `AlignmentLogger`, `AlignmentMetrics`, `remove_outliers`, `prepare_features`, `compute_score`, `compute_alignment_matrix`, `normalize_features`, `extract_layer_features`, `save_features`, `load_features`, `pool_features`, `create_feature_filename`, `create_alignment_filename`, `compute_statistics`, `batch_generator`
+- `masking`: `MaskType`, `MaskConfig`, `MaskFactory`, `create_mask`, `create_causal_attend_mask`, `create_banded_attend_mask`, `combine_masks`, `visualize_mask`, `get_mask_info`, `apply_mlm_masking`
+- `geometry`: `poincare_distance`, `poincare_exp_map`, `poincare_log_map`, `poincare_parallel_transport`, `poincare_mobius_add`, `poincare_gyration`, `poincare_matrix_multiplication`
+
+## Data shapes
+
+| Function | Input | Output | Notes |
+| --- | --- | --- | --- |
+| `l2_normalize(x, axis=-1)` | any | same shape | Unit norm along axis; zeros where input norm=0 |
+| `power_iteration(matrix, iterations=10)` | 2D tensor | scalar | Spectral norm (largest singular value) |
+| `window_partition(x, window_size)` | (B, H, W, C) | (B*num_windows, ws, ws, C) | Non-overlapping windows |
+| `window_reverse(windows, window_size, H, W)` | (B*num_windows, ws, ws, C) | (B, H, W, C) | Inverse of partition |
+| `bbox_iou(box1, box2)` | (..., 4) each | (...) | xywh or xyxy; GIoU/DIoU/CIoU flags |
+| `bbox_nms(boxes, scores)` | (N, 4), (N,) | (M, 4), (M,), (M,) | M ≤ max_outputs |
+| `fit_temperature(logits, labels)` | (N, C), (N,) int | float | T > 0; validation data only |
+| `calibrate_aps(logits, labels, alpha)` | (N, C), (N,) int | dict | Returns calibration object for `predict_sets` |
+| `predict_sets(logits, calibration)` | (N, C), dict | list[set] | Prediction sets per sample |
+| `check_sequence_length(model, input_ids, limit, ...)` | model, (..., L), int | input_ids | Raises `SequenceLengthError` if L > limit |
+| `poincare_distance(x, y, c)` | (..., D), (..., D), float | (...) | Hyperbolic distance in Poincare ball |
+
+## Invariants and constraints
+
+1. **`__init__.py` is empty** - import from submodules directly. Do not add re-exports.
+
+2. **`register_dl_technique` is the ONLY registration path** - every custom Layer, Model, Loss, Metric, Regularizer, Initializer, Constraint uses it. `package` = defining module dotted path with `models/` family dirs and subfamily containers stripped. Legacy `Custom>ClassName` alias bound automatically. Bare-name collision raises `AliasCollisionError` (fix: rename narrower class with package prefix).
+
+3. **`l2_normalize` is the overflow-safe L2 normalization** - prefer over inline `x / sqrt(sum(x**2) + eps)`. Measured error: naive 0.95 at 1e-8 and 1e20 vs this function 1e-7 across 1e-33 to 1e38. Does not rescue subnormal (<1e-33) or inf/NaN input. Zero rows return zeros via divisor substitution (peak=0 → divisor=1). No trailing `ops.where` (mutation testing proved it dead code).
+
+4. **`canonical_binary_input_shape` must be imported by bare name** - `ast.Name` test assertions in `layers/logic/{logic,arithmetic}_operators.py` require bare import. Do not change to qualified call.
+
+5. **Weight transfer: 4 loaders are NOT interchangeable**:
+   - `load_pretrained_checkpoint` = same-architecture (3 checks: config, layer shapes, head config)
+   - `load_weights_from_checkpoint` = cross-architecture (by name, reports zero layers)
+   - `load_backbone_from_checkpoint` = language models' `pretrained=<path>` rule
+   - `load_weights_or_raise` = whole-file restore into same architecture, raises on zero variables changed
+
+6. **Sequence length guard: `RecordedBuildShapeMixin` must be FIRST base class** - `build_from_config` sets `_loading_recorded_build_shape` on model and `TextDecoder`/`PositionalEmbedding` layers. Without it, old over-long archives load with zero weights. BLT has its own `build_from_config` with same effect.
+
+7. **`gate_dynamic_sequence_length` zero term is load-bearing** - XLA drops runtime assertion; gather-based position table returns finite garbage; zero term fails XLA compile naming `seq_len_exceeds_<limit_name>_<limit>`. Do not delete.
+
+8. **Temperature scaling: fit on VALIDATION data only** - divide logits by T at inference. Perfectly separable/always-wrong sets hit boundary; warning logged "bound, not estimate". Check calibration with `analyzer.calibration_metrics.compute_ece` on third split.
+
+9. **Conformal prediction: coverage is marginal** - needs model not chosen on calibration data. `randomized=False` (`u=1`) matches in-graph `layers/statistics/conformal/prediction_set.py`.
+
+10. **Activation serialization call-site rule**: `serialize_activation` in `get_config()`; `deserialize_activation` in `__init__` on value's way to stored attr; NEVER in `from_config`. `keras.models.load_model` builds sub-objects inside `custom_object_scope`, so `__init__` resolves unregistered functions correctly.
+
+11. **`matplotlib_backend` rule applies only to `callbacks/`** - 21 other files outside scope import matplotlib directly (11 in `analyzer/`, 6 in `visualization/`, 2 in `datasets/`, `clustering_loss.py`, `som/model.py`). `callbacks/analyzer_callback.py` reaches matplotlib transitively through `analyzer/`.
+
+12. **`tensors.py` uses raw `tf` for `reshape_to_2d`/`gram_matrix`/`power_iteration`** - legacy; new files should use `keras.ops`.
+
+13. **No kwargs passthrough to `keras.regularizers.Regularizer`/`keras.layers.Layer` `__init__`** - any `**kwargs` reaches `object.__init__` and raises `TypeError`. Constructors accept only documented params.
+
+## Dependencies
+
+**Internal**:
+- `dl_techniques.utils.logger` - centralized logging (no print statements)
+- `dl_techniques.utils.keras_registration.register_dl_technique` - serialization registry
+
+**External (runtime)**:
+- `tensorflow` >= 2.18, `keras` >= 3.8 - base framework
+- `numpy`, `scipy` - math, special functions
+- `matplotlib` - callbacks only (via `matplotlib_backend.py`)
+- `tiktoken` - `tokenizer.py` (optional, graceful fallback)
+
+**External (test only)**:
+- `pytest`, `pytest-cov` - test runner
+
+## Failure modes
+
+| Symptom | Cause | Resolution |
+| --- | --- | --- |
+| `AliasCollisionError` on import | Two registered classes share bare name | Rename narrower class with package prefix (e.g., `PWFNetDownsample`) |
+| `TypeError: ... could not be deserialized` on load | `legacy_alias=False` on class with old archive | Use `legacy_alias=True` (default) or rename class |
+| Zero weights loaded from old archive | `RecordedBuildShapeMixin` not first base | Add `RecordedBuildShapeMixin` as FIRST base class |
+| XLA compile fails on sequence guard | Zero term deleted from `gate_dynamic_sequence_length` | Keep zero term; it fails compile naming `seq_len_exceeds_<limit>` |
+| `SequenceLengthError` on valid length | `limit_name` mismatch in `check_sequence_length` | Ensure `limit_name` matches model's position limit attribute |
+| Temperature scaling returns boundary | Perfectly separable/always-wrong validation set | Warning logged; use `analyzer.calibration_metrics.compute_ece` on third split |
+| Conformal prediction coverage < target | Model selected on calibration data | Use held-out calibration set; coverage is marginal |
+| `bbox_iou` returns NaN | Boxes with zero area (w=0 or h=0) | Ensure valid boxes; `eps` only prevents div/0 in union |
+| `l2_normalize` returns zeros at large scale | Using naive `x / sqrt(sum(x**2) + eps)` | Use `l2_normalize` (rescales before squaring) |
+| `canonical_binary_input_shape` raises on 2 shapes | Shapes differ | Binary elementwise layers require matching shapes |
+| `matplotlib` backend divergence in callbacks | Direct `import matplotlib.pyplot` in callback | Use `from dl_techniques.utils import import_pyplot; plt = import_pyplot()` |
+
+## Working here
+
+**Adding a new top-level utility**:
+1. Create file in `utils/` (e.g., `my_util.py`)
+2. Implement functions with clear signatures, type hints, and docstrings
+3. Use `keras.ops` for tensor operations; `import keras` and qualify at call site
+4. Add to `__init__.py` if it's a widely-used helper (but `__init__.py` stays empty per convention)
+5. Add tests in `tests/test_utils/test_my_util.py`
+
+**Adding a new subpackage**:
+1. Create directory in `utils/` (e.g., `my_subpackage/`)
+2. Add `__init__.py` with public exports
+3. Implement modules following existing patterns
+4. Add tests in `tests/test_utils/test_my_subpackage/`
+
+**Modifying existing utilities**:
+- Run scoped tests: `pytest tests/test_utils/test_<name>.py -vvv`
+- For `tensors.py`: verify `is_power_of_two`, `make_divisible`, `l2_normalize` against measured error bounds
+- For `weight_transfer.py`: test all 4 loaders with checkpoint fixtures
+- For `sequence_length_guard.py`: test `RecordedBuildShapeMixin` archive loading, XLA compile failure
+- For `activation_serialization.py`: test round-trip with Layer, callable, bare string, factory key
+- For `keras_registration.py`: run `tests/test_the_legacy_alias_namespace_has_no_collisions.py`
+
+**Commands**:
+```bash
+# Run utils tests only
+pytest tests/test_utils/ -vvv
+
+# Single file
+pytest tests/test_utils/test_tensors.py -vvv
+pytest tests/test_utils/test_weight_transfer.py -vvv
+pytest tests/test_utils/test_sequence_length_guard.py -vvv
+pytest tests/test_utils/test_temperature_scaling.py -vvv
+
+# Serialization registry guard
+pytest tests/test_the_legacy_alias_namespace_has_no_collisions.py -vvv
+```
+
+**Style**: Docstrings are predominantly Sphinx/reST (`:param:`, `:type:`, `:raises:`, `.. code-block:: text`). Match existing style; do not convert wholesale.
