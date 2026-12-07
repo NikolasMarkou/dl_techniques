@@ -50,11 +50,9 @@ TABLE_SCALE_X = 1
 TABLE_SCALE_Y = 1.8
 TABLE_CELL_HEIGHT = 0.08
 TABLE_HEADER_COLOR = '#E8E8E8'
-TABLE_DEFAULT_COLOR = '#F5F5F5'
 COLOR_LIGHTEN_FACTOR = 0.8
 
 # Plot Styling Constants
-SCATTER_SIZE_LARGE = 200
 SCATTER_SIZE_MEDIUM = 150
 SCATTER_SIZE_SMALL = 50
 ALPHA_HIGH = 0.8
@@ -63,21 +61,18 @@ ALPHA_LOW = 0.3
 ALPHA_REFERENCE = 0.7
 LINE_WIDTH_THICK = 2
 LINE_WIDTH_MEDIUM = 1.5
-LINE_WIDTH_THIN = 1
 GRID_LINE_WIDTH = 0.5
 
 # Calibration Performance Constants
 GOOD_ECE_THRESHOLD = 0.05
 GOOD_BRIER_THRESHOLD = 0.15
 CALIBRATION_AXIS_MIN = 0.0
-CALIBRATION_AXIS_MAX = 1.0
+# Multiclass Brier score is in [0, 2]; ECE is in [0, 1].
+# Use adaptive limits based on data instead of hardcoded max.
 
 # Annotation Position Constants
 ANNOTATION_X_CENTER = 0.5
 ANNOTATION_Y_CENTER = 0.5
-ANNOTATION_X_LEFT = 0.02
-ANNOTATION_Y_BOTTOM = 0.02
-ANNOTATION_Y_TOP = 0.98
 
 # Violin Plot Constants
 VIOLIN_ALPHA = 0.6
@@ -278,7 +273,7 @@ class SummaryVisualizer(BaseVisualizer):
         peak_performance = self.results.training_metrics.peak_performance.get(
             model_name, {}
         )
-        best_acc = peak_performance.get('val_accuracy', final_acc)
+        best_acc = peak_performance.get('val_accuracy')  # None if not available
         row_data.append(format_metric(best_acc))
 
         # Loss value
@@ -400,7 +395,7 @@ class SummaryVisualizer(BaseVisualizer):
         for i in range(len(headers)):
             header_cell = table[(0, i)]
             header_cell.set_facecolor(TABLE_HEADER_COLOR)
-            header_cell.set_text_props(weight='bold')
+            header_cell.set_text_props(weight='bold', fontsize=TABLE_HEADER_FONT_SIZE)
             header_cell.set_height(TABLE_CELL_HEIGHT)
 
         # Style data rows with model-specific colors using consistent ordering
@@ -502,10 +497,13 @@ class SummaryVisualizer(BaseVisualizer):
         # REMOVED: Individual legend - using figure-level legend
         ax.grid(True, which='both', linestyle='--', linewidth=GRID_LINE_WIDTH)
 
-        # Set adaptive axis limits with margin for visibility
+        # Set adaptive axis limits with margin for visibility.
+        # ECE is in [0, 1]; multiclass Brier is in [0, 2].
         if ece_values and brier_values:
-            ax.set_xlim(left=CALIBRATION_AXIS_MIN, right=CALIBRATION_AXIS_MAX)
-            ax.set_ylim(bottom=CALIBRATION_AXIS_MIN, top=CALIBRATION_AXIS_MAX)
+            ece_max = max(ece_values)
+            brier_max = max(brier_values)
+            ax.set_xlim(left=CALIBRATION_AXIS_MIN, right=max(1.0, ece_max * 1.1))
+            ax.set_ylim(bottom=CALIBRATION_AXIS_MIN, top=max(1.0, brier_max * 1.1))
         else:
             ax.set_xlim(left=0)
             ax.set_ylim(bottom=0)
@@ -702,12 +700,23 @@ class SummaryVisualizer(BaseVisualizer):
         model_order = self._sort_models_consistently(list(df['Model'].unique()))
 
         # Create violin plot with distribution statistics
-        parts = ax.violinplot(
-            [df[df['Model'] == m]['Confidence'].values for m in model_order],
-            positions=range(len(model_order)),
-            showmeans=True,
-            showmedians=True
-        )
+        confidence_arrays = [df[df['Model'] == m]['Confidence'].values for m in model_order]
+        try:
+            parts = ax.violinplot(
+                confidence_arrays,
+                positions=range(len(model_order)),
+                showmeans=True,
+                showmedians=True
+            )
+        except (np.linalg.LinAlgError, ValueError) as e:
+            logger.warning(f"Violin plot failed (likely zero-variance data): {e}. Falling back to box plot.")
+            ax.boxplot(confidence_arrays, positions=range(len(model_order)), showmeans=True)
+            ax.set_ylabel('Confidence (Max Probability)')
+            ax.set_title('Confidence Distribution Profiles (Box Plot Fallback)')
+            ax.grid(True, alpha=ALPHA_LOW, axis='y')
+            ax.set_xticks([])
+            ax.set_xlabel('')
+            return
 
         # Style violin plots with model-specific colors
         for i, model in enumerate(model_order):

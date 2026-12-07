@@ -91,12 +91,28 @@ def pca_project(embeddings: np.ndarray, n_components: int = 2) -> np.ndarray:
     """Project centred embeddings on their first ``n_components`` principal axes.
 
     Axis signs are arbitrary; every metric here is sign invariant.
+
+    The result has exactly ``min(n_components, min(num_points, dim))`` columns, which is
+    what the rank of the centred matrix permits: an ``(n_points, dim)`` matrix with
+    ``n_points < n_components`` cannot have more than ``n_points - 1`` non-zero principal
+    axes (the centring consumes one degree of freedom), and ``np.linalg.svd(..., full_matrices=False)``
+    returns only ``min(n_points, dim)`` right-singular vectors. Asking for more therefore
+    silently returns fewer columns; this docstring says so rather than leaving a caller to
+    discover it through a shape mismatch downstream.
+
+    :param embeddings: ``(num_points, dim)`` matrix.
+    :param n_components: Requested number of principal axes.
+    :return: ``(num_points, min(n_components, min(num_points, dim)))`` projection.
+    :raises ValueError: If ``n_components`` is below 1.
     """
     x = _as_matrix(embeddings)
     if n_components < 1:
         raise ValueError(f"n_components must be >= 1, got {n_components}")
-    _, _, vt = np.linalg.svd(x - x.mean(axis=0), full_matrices=False)
-    return (x - x.mean(axis=0)) @ vt[:n_components].T
+    # Centre ONCE: the mean was previously subtracted twice, building a second
+    # full-size temporary per call for no reason.
+    centered = x - x.mean(axis=0)
+    _, _, vt = np.linalg.svd(centered, full_matrices=False)
+    return centered @ vt[:n_components].T
 
 
 def parallelogram_loss(
@@ -216,13 +232,20 @@ def epochs_to_threshold(
 
     This is the paper's "epochs to accuracy > 0.9 for 20 consecutive epochs".
 
-    :param accuracy: Per-epoch accuracy.
+    :param accuracy: Per-epoch accuracy, 1-D.
     :return: 0-based index of the first epoch of the earliest such run, or
         ``None`` if there is none (the paper omits such runs).
+    :raises ValueError: If ``consecutive`` is below 1, or if ``accuracy`` is not 1-D.
+        A 2-D input used to flatten silently, so a ``(epochs, classes)`` matrix was
+        scanned as one long run and reported a meaningless epoch index.
     """
     if consecutive < 1:
         raise ValueError(f"consecutive must be >= 1, got {consecutive}")
-    above = np.asarray(accuracy, dtype=np.float64) > threshold
+    series = np.asarray(accuracy, dtype=np.float64)
+    if series.ndim != 1:
+        raise ValueError(
+            f"accuracy must be 1-D (one value per epoch), got shape {series.shape}")
+    above = series > threshold
     run = 0
     for t, ok in enumerate(above):
         run = run + 1 if ok else 0

@@ -259,12 +259,24 @@ class CalibrationVisualizer(BaseVisualizer):
         model_order = self._sort_models_consistently(list(df['Model'].unique()))
 
         # Create vertical violin plot to better show distributions
-        parts = ax.violinplot(
-            [df[df['Model'] == m]['Confidence'].values for m in model_order],
-            positions=range(len(model_order)),
-            showmeans=True,
-            showmedians=True
-        )
+        # Guard against zero-variance data which causes scipy.stats.gaussian_kde to fail
+        confidence_arrays = [df[df['Model'] == m]['Confidence'].values for m in model_order]
+        try:
+            parts = ax.violinplot(
+                confidence_arrays,
+                positions=range(len(model_order)),
+                showmeans=True,
+                showmedians=True
+            )
+        except (np.linalg.LinAlgError, ValueError) as e:
+            logger.warning(f"Violin plot failed (likely zero-variance data): {e}. Falling back to box plot.")
+            ax.boxplot(confidence_arrays, positions=range(len(model_order)), showmeans=True)
+            ax.set_ylabel('Confidence (Max Probability)')
+            ax.set_title('Confidence Score Distributions (Box Plot Fallback)')
+            ax.grid(True, alpha=ALPHA_GRID_STANDARD, axis='y')
+            ax.set_xticks([])
+            ax.set_xlabel('')
+            return
 
         # Style the violin plots with model-specific colors
         for i, model in enumerate(model_order):

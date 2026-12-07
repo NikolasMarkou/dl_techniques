@@ -133,6 +133,12 @@ class AnalysisConfig:
     fisher_assert_no_weight_drift: bool = True
     # Ordered model names: the first is the initial policy, the rest are later checkpoints
     # of the SAME architecture. None skips the persistence arm.
+    #
+    # The name is a MISNOMER kept for artifact compatibility: this holds model NAMES, not
+    # indices, and `FisherAnalyzer._persistence_names` validates every entry against
+    # `self.models` by name. Do NOT "fix" a caller by passing integers — it would be
+    # rejected as naming an unknown model. Renaming the field would break every stored
+    # `config` block in an existing results artifact.
     fisher_persistence_indices: Optional[Sequence[str]] = None
     # When True, `save_results` also emits the per-parameter Fisher table and the
     # parameter-sized token-level arrays. Kept False: one row per parameter.
@@ -204,8 +210,14 @@ class AnalysisConfig:
         # `restore_plotting_style` for why the ordering is load-bearing.
         matplotlib.use('Agg')
 
-        # Save current rcParams to restore later if needed
-        self._original_rcParams = plt.rcParams.copy()
+        # Save current rcParams to restore later if needed.
+        # Guard against a SECOND call overwriting the snapshot with the already-modified
+        # rcParams: `setup_plotting_style()` twice without `restore_plotting_style()`
+        # between them would then "restore" to this method's own output, so the user's
+        # real defaults were lost permanently. The first snapshot is the only one that
+        # describes the state to return to.
+        if self._original_rcParams is None:
+            self._original_rcParams = plt.rcParams.copy()
 
         plt.style.use('default')
 
@@ -276,10 +288,13 @@ class AnalysisConfig:
         })
 
     def restore_plotting_style(self) -> None:
-        """Restore the rcParams captured by the last ``setup_plotting_style`` call.
+        """Restore the rcParams captured by the FIRST ``setup_plotting_style`` call.
 
         ``setup_plotting_style`` mutates process-global matplotlib state, which
         outlives the ``ModelAnalyzer`` that triggered it. This puts it back.
+
+        The snapshot is cleared on restore, so a later ``setup_plotting_style`` snapshots
+        the genuine current state again rather than replaying a stale one.
 
         The BACKEND is deliberately not restored: ``Agg`` is a repo-wide headless
         requirement (pinned by
@@ -297,5 +312,6 @@ class AnalysisConfig:
         if self._original_rcParams is None:
             return
         plt.rcParams.update(self._original_rcParams)
+        self._original_rcParams = None
 
 # ---------------------------------------------------------------------

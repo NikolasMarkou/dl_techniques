@@ -38,7 +38,7 @@ References:
 """
 
 import numpy as np
-from typing import Dict, List
+from typing import Any, Dict, List
 
 # ------------------------------------------------------------------------------
 # Internal Helper Function for Binning
@@ -86,15 +86,44 @@ def _get_binary_bin_info(
     outcomes = np.asarray(outcomes, dtype=float)
     scores = np.asarray(scores, dtype=float)
 
+    # Filter out non-finite scores (NaN/Inf) - they cannot be binned meaningfully.
+    finite_mask = np.isfinite(scores)
+    if not np.any(finite_mask):
+        # All scores are non-finite: return empty bins (prop_in_bin = 0).
+        # This will cause compute_ece/compute_mce to return NaN instead of 0.0.
+        bin_boundaries = np.linspace(0, 1, n_bins + 1)
+        bin_lowers = bin_boundaries[:-1]
+        bin_uppers = bin_boundaries[1:]
+        empty_bin_info = []
+        for bin_lower, bin_upper in zip(bin_lowers, bin_uppers):
+            empty_bin_info.append({
+                "prop_in_bin": 0.0,
+                "accuracy": 0.0,
+                "confidence": 0.0,
+                "count": 0,
+                "center": (bin_lower + bin_upper) / 2
+            })
+        return empty_bin_info
+    
+    if not np.all(finite_mask):
+        outcomes = outcomes[finite_mask]
+        scores = scores[finite_mask]
+
     bin_boundaries = np.linspace(0, 1, n_bins + 1)
     bin_lowers = bin_boundaries[:-1]
     bin_uppers = bin_boundaries[1:]
 
     bin_info = []
-    for bin_lower, bin_upper in zip(bin_lowers, bin_uppers):
+    for i, (bin_lower, bin_upper) in enumerate(zip(bin_lowers, bin_uppers)):
         # Handle the first bin to be inclusive of 0.0
-        if bin_lower == 0.0:
+        # For the LAST bin, be inclusive of 1.0 to catch scores slightly > 1.0
+        # due to float32 rounding (e.g., 1.0 + 1e-6), as tolerated by
+        # is_multilabel_output and OutputStatistics.
+        if i == 0:
             in_bin = (scores >= bin_lower) & (scores <= bin_upper)
+        elif i == n_bins - 1:
+            # Last bin: include upper bound to catch 1.0 + epsilon
+            in_bin = (scores > bin_lower) & (scores <= bin_upper + 1e-5)
         else:
             in_bin = (scores > bin_lower) & (scores <= bin_upper)
 
@@ -182,7 +211,7 @@ def compute_ece(y_true: np.ndarray, y_prob: np.ndarray, n_bins: int = 15) -> flo
         n_bins (int, optional): Number of equal-width bins. Defaults to 15.
 
     Returns:
-        float: Expected Calibration Error.
+        float: Expected Calibration Error. Returns NaN if all scores are non-finite.
 
     Example:
         >>> y_true = np.array([0, 1, 1, 0, 1])
@@ -192,6 +221,11 @@ def compute_ece(y_true: np.ndarray, y_prob: np.ndarray, n_bins: int = 15) -> flo
         0.24
     """
     bin_info = _get_bin_info(y_true, y_prob, n_bins)
+
+    # Check if any samples were binned (i.e., not all scores were NaN/Inf)
+    total_prop = sum(b["prop_in_bin"] for b in bin_info)
+    if total_prop == 0.0:
+        return float('nan')
 
     ece = 0.0
     for bin_data in bin_info:
@@ -231,6 +265,11 @@ def compute_ece_binary(
         0.0
     """
     bin_info = _get_binary_bin_info(outcomes, scores, n_bins)
+
+    # Check if any samples were binned (i.e., not all scores were NaN/Inf)
+    total_prop = sum(b["prop_in_bin"] for b in bin_info)
+    if total_prop == 0.0:
+        return float('nan')
 
     ece = 0.0
     for bin_data in bin_info:
@@ -309,7 +348,7 @@ def compute_mce(y_true: np.ndarray, y_prob: np.ndarray, n_bins: int = 15) -> flo
         n_bins (int, optional): Number of bins. Defaults to 15.
 
     Returns:
-        float: Maximum Calibration Error.
+        float: Maximum Calibration Error. Returns NaN if all scores are non-finite.
 
     Example:
         >>> y_true = np.array([0, 1, 1, 0, 1])
@@ -319,6 +358,11 @@ def compute_mce(y_true: np.ndarray, y_prob: np.ndarray, n_bins: int = 15) -> flo
         0.4
     """
     bin_info = _get_bin_info(y_true, y_prob, n_bins)
+
+    # Check if any samples were binned (i.e., not all scores were NaN/Inf)
+    total_prop = sum(b["prop_in_bin"] for b in bin_info)
+    if total_prop == 0.0:
+        return float('nan')
 
     errors = [
         np.abs(b["confidence"] - b["accuracy"])
@@ -448,6 +492,19 @@ def compute_brier_score(
         >>> compute_brier_score(y_true_oh, y_prob)
         0.075
     """
+    y_true_onehot = np.asarray(y_true_onehot)
+    y_prob = np.asarray(y_prob)
+    
+    # Validate shapes match
+    if y_true_onehot.shape != y_prob.shape:
+        raise ValueError(
+            f"Shape mismatch: y_true_onehot {y_true_onehot.shape} vs y_prob {y_prob.shape}. "
+            f"Both must be (n_samples, n_classes).")
+    if y_true_onehot.ndim != 2:
+        raise ValueError(
+            f"Expected 2D arrays, got y_true_onehot.ndim={y_true_onehot.ndim}, "
+            f"y_prob.ndim={y_prob.ndim}")
+    
     squared_diffs = (y_prob - y_true_onehot) ** 2
     if multilabel:
         # Average over BOTH axes (F-080).
@@ -687,7 +744,7 @@ def compute_brier_score_decomposition(
 
 # ------------------------------------------------------------------------------
 
-def compute_prediction_entropy_stats(y_prob: np.ndarray) -> Dict[str, float]:
+def compute_prediction_entropy_stats(y_prob: np.ndarray) -> Dict[str, Any]:
     """
     Compute prediction entropy statistics to measure model uncertainty.
 
@@ -698,7 +755,11 @@ def compute_prediction_entropy_stats(y_prob: np.ndarray) -> Dict[str, float]:
         y_prob (np.ndarray): Predicted probabilities. Shape: (n_samples, n_classes)
 
     Returns:
-        Dict[str, float]: Dictionary with mean, std, median, max, and min entropy.
+        Dict[str, Any]: Dictionary with mean, std, median, max, and min entropy
+        (each a scalar float), plus ``'entropy'``, the per-sample ``(n_samples,)``
+        array they summarise. The annotation is deliberately ``Any`` rather than
+        ``float``: the summary values are scalars but ``'entropy'`` is an ndarray, so
+        ``Dict[str, float]`` was a lie a reader could act on.
 
     Example:
         >>> y_prob = np.array([[0.9, 0.1], [0.5, 0.5], [0.1, 0.9], [0.8, 0.2]])

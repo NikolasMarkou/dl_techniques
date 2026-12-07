@@ -97,6 +97,10 @@ class OutputStatistics:
         self._rank_ok = True
         #: ``True`` once any batch folded in was ``float16``/``bfloat16``.
         self.reduced_precision = False
+        #: ``True`` once any data has been folded in.
+        self._has_data = False
+        #: ``True`` if all values seen so far are finite (no NaN/Inf).
+        self._all_finite = True
 
     def update(self, predictions: np.ndarray) -> None:
         """Fold one batch of raw model output into the statistics.
@@ -105,17 +109,36 @@ class OutputStatistics:
             predictions: Raw output of a batch, class axis last. Must not be empty.
         """
         values = np.asarray(predictions)
+        if values.size == 0:
+            return
+        # Widen a 16-bit input to float32 BEFORE any reduction. This is load-bearing and
+        # not just a convenience: `values.sum(axis=-1)` on a `bfloat16` array accumulates
+        # in 7-bit mantissa precision, so a softmax's row sum drifts far enough to fail
+        # even the widened tolerance and the head is misread as a multi-label SIGMOID. It
+        # must therefore happen ahead of the row-sum test, not inside it.
         epsilon = reduced_precision_epsilon(values.dtype)
-        tolerance = PROBABILITY_SUM_TOLERANCE
         if epsilon is not None:
             self.reduced_precision = True
             values = values.astype(np.float32)
-            tolerance = max(tolerance, REDUCED_PRECISION_SUM_EPSILONS * epsilon)
-        self._low = min(self._low, float(np.min(values)))
-        self._high = max(self._high, float(np.max(values)))
+        self._has_data = True
+        finite_mask = np.isfinite(values)
+        if not np.all(finite_mask):
+            self._all_finite = False
+            # Fold the finite values so the reason string still reports a real range, but
+            # `classify` will refuse to name an activation either way.
+            if np.any(finite_mask):
+                finite_values = values[finite_mask]
+                self._low = min(self._low, float(np.min(finite_values)))
+                self._high = max(self._high, float(np.max(finite_values)))
+        else:
+            self._low = min(self._low, float(np.min(values)))
+            self._high = max(self._high, float(np.max(values)))
         if values.ndim < 2:
             self._rank_ok = False
         elif self._rows_sum_to_one:
+            tolerance = PROBABILITY_SUM_TOLERANCE
+            if epsilon is not None:
+                tolerance = max(tolerance, REDUCED_PRECISION_SUM_EPSILONS * epsilon)
             self._rows_sum_to_one = bool(np.allclose(values.sum(axis=-1), 1.0, atol=tolerance))
 
     def classify(self) -> Tuple[str, str]:
@@ -124,6 +147,10 @@ class OutputStatistics:
         Returns:
             ``(activation, reason)`` as :func:`classify_output_activation` returns.
         """
+        if not self._has_data:
+            return (OUTPUT_ACTIVATION_LOGITS, "no data folded in")
+        if not self._all_finite:
+            return (OUTPUT_ACTIVATION_LOGITS, "non-finite values (NaN/Inf) detected in output")
         low, high = self._low, self._high
         in_unit_range = low >= 0.0 and high <= 1.0 + PROBABILITY_RANGE_TOLERANCE
         if self._rank_ok and in_unit_range and self._rows_sum_to_one:
@@ -198,6 +225,7 @@ class DataSampler:
             data: DataInput,
             n_samples: int,
             rng: Optional[np.random.Generator] = None,
+            batched: Optional[bool] = None,
     ) -> DataInput:
         """
         Sample a subset of data from the input, handling various formats.
@@ -209,6 +237,9 @@ class DataSampler:
                 unseeded one, so the draw is not reproducible - pass
                 ``make_rng(config.random_state)`` to make the whole analysis
                 reproducible.
+            batched: Only meaningful for a ``tf.data.Dataset``; see
+                :meth:`_sample_tf_dataset`. ``None`` infers it from the element spec and
+                raises when that is ambiguous.
 
         Returns:
             A new DataInput object containing the sampled data as NumPy arrays.
@@ -233,7 +264,7 @@ class DataSampler:
         try:
             import tensorflow as tf
             if isinstance(x_data, (tf.data.Dataset, tf.distribute.DistributedDataset)):
-                return DataSampler._sample_tf_dataset(x_data, n_samples)
+                return DataSampler._sample_tf_dataset(x_data, n_samples, batched=batched)
         except ImportError:
             pass
 
@@ -350,7 +381,8 @@ class DataSampler:
         return np.array(items)
 
     @staticmethod
-    def _sample_tf_dataset(dataset: Any, n_samples: int) -> DataInput:
+    def _sample_tf_dataset(dataset: Any, n_samples: int,
+                           batched: Optional[bool] = None) -> DataInput:
         """
         Sample from a TensorFlow Dataset.
 
@@ -360,9 +392,20 @@ class DataSampler:
         Args:
             dataset: The tf.data.Dataset.
             n_samples: Number of samples to take.
+            batched: Whether ``dataset`` carries a batch axis that must be removed before
+                the rows are stacked. ``None`` (the default) infers it, which is decisive
+                only when the element spec holds a rank-0 component (proof of *unbatched*)
+                or an unknown leading dimension (proof of *batched*). When neither holds
+                the extent is ambiguous — a leading 4 may be four samples or an image of
+                height 4 — and this raises rather than calling ``unbatch()`` on the wrong
+                axis. Pass ``True``/``False`` to state it explicitly.
 
         Returns:
             DataInput with numpy arrays extracted from the dataset.
+
+        Raises:
+            ValueError: If the dataset yields no labels, or if ``batched`` is ``None`` and
+                the element spec cannot settle whether the dataset is batched.
         """
         logger.info(f"Sampling {n_samples} from TensorFlow Dataset...")
 
@@ -371,13 +414,43 @@ class DataSampler:
         # at random: a uniform draw from a stream needs the whole stream, which for a
         # dataset that does not fit in memory is the cost this branch exists to avoid. The
         # contract is therefore "batched, and already in the order you want sampled";
-        # shuffle upstream for a random subset. `unbatch` needs a batch axis, so a
-        # dataset whose every component is already scalar (rank 0) is taken as it is
-        # instead of failing in `unbatch`.
+        # shuffle upstream for a random subset.
+        #
+        # Whether to call `unbatch()` is decided from the ELEMENT SPEC, and only two
+        # signals in it are actually decisive:
+        #
+        #   * a RANK-0 component proves the dataset is unbatched — batching prepends an
+        #     axis, so a batched dataset can never hold a scalar. This is the case the old
+        #     `all(len(spec.shape) == 0 ...)` test missed: it required EVERY component to be
+        #     scalar, so an ordinary `(image, scalar_label)` dataset took the `unbatch()`
+        #     path and TF raised "Cannot unbatch an input with scalar components".
+        #   * a `None` leading dimension proves it IS batched, since a per-sample tensor
+        #     never has an unknown extent.
+        #
+        # Anything else is AMBIGUOUS and cannot be resolved by inspection: a leading extent
+        # of 4 may be four samples or an image of height 4. `unbatch()` in that state
+        # slices the WRONG axis silently (one-hot labels of shape `(K,)` were unbatch-ed
+        # along the class axis), so this raises and asks for `batched=` instead of guessing.
         import tensorflow as tf
-        already_unbatched = all(
-            len(spec.shape) == 0 for spec in tf.nest.flatten(dataset.element_spec))
-        source = dataset if already_unbatched else dataset.unbatch()
+        element_specs = tf.nest.flatten(dataset.element_spec)
+        if batched is None:
+            ranks = [getattr(spec.shape, 'rank', None) for spec in element_specs]
+            if any(rank == 0 for rank in ranks):
+                batched = False
+            elif any(rank is not None and rank > 0 and spec.shape[0] is None
+                     for rank, spec in zip(ranks, element_specs)):
+                batched = True
+            else:
+                shapes = [tuple(spec.shape) for spec in element_specs]
+                raise ValueError(
+                    f"Cannot tell whether this tf.data.Dataset is batched: its element "
+                    f"spec {shapes} has no rank-0 component (which would prove it is "
+                    f"unbatched) and no unknown leading dimension (which would prove it "
+                    f"is batched). Guessing would make `unbatch()` slice the wrong axis. "
+                    f"Pass `batched=True` or `batched=False` to `DataSampler.sample`, or "
+                    f"call `.batch(...)` on the dataset first so the batch axis is "
+                    f"explicit.")
+        source = dataset.unbatch() if batched else dataset
         ds_iter = source.take(n_samples).as_numpy_iterator()
 
         x_list = []
@@ -417,7 +490,7 @@ class DataSampler:
             DataInput with numpy arrays.
         """
         x_list = list(itertools.islice(x_iter, n_samples))
-        x_out = np.array(x_list)
+        x_out = DataSampler._stack(x_list)
 
         # `if y_iter:` raised "truth value of an array is ambiguous" for an ndarray of
         # labels passed beside an iterator of inputs.
@@ -427,9 +500,9 @@ class DataSampler:
         elif y_iter is not None and hasattr(y_iter, '__len__') and len(y_iter) >= len(x_list):
             y_out = np.asarray(y_iter)[:len(x_list)]
         else:
-            # Fallback if y provided as array but x as iterator?
-            # Complex edge case, assume y matches length or isn't provided via iterator
-            y_out = np.zeros(len(x_list))
+            # No labels provided via iterator; return None for y_data (consistent with
+            # _sample_array_inputs / _sample_dict_inputs which return y_data=None).
+            y_out = None
 
         return DataInput(x_data=x_out, y_data=y_out)
 
@@ -533,22 +606,22 @@ def find_metric_in_history(history: Dict[str, List[float]], patterns: List[str],
                 return history[pattern]
 
     # Pass 2: Try word-boundary pattern matching
-    for key in history:
-        if _is_excluded(key, exclude_prefixes):
-            continue
-
-        key_components = _split_metric_name(key)
-        for pattern in patterns:
-            pattern_components = _split_metric_name(pattern)
+    # Iterate patterns first to respect priority order.
+    for pattern in patterns:
+        pattern_components = _split_metric_name(pattern)
+        for key in history:
+            if _is_excluded(key, exclude_prefixes):
+                continue
+            key_components = _split_metric_name(key)
             if all(p_comp in key_components for p_comp in pattern_components):
                 return history[key]
 
     # Pass 3: Try fuzzy matching
-    for key in history:
-        if _is_excluded(key, exclude_prefixes):
-            continue
-
-        for pattern in patterns:
+    # Iterate patterns first to respect priority order.
+    for pattern in patterns:
+        for key in history:
+            if _is_excluded(key, exclude_prefixes):
+                continue
             if _fuzzy_metric_match(key, pattern):
                 return history[key]
 
@@ -618,8 +691,8 @@ def _fuzzy_metric_match(key: str, pattern: str) -> bool:
         'validation': ['validation', 'val'],
         'cat': ['categorical', 'cat'],
         'categorical': ['categorical', 'cat'],
-        'sparse': ['sparse_categorical', 'sparse'],
-        'binary': ['binary_accuracy', 'binary'],
+        'sparse': ['sparse'],  # 'sparse_categorical' is split by _split_metric_name
+        'binary': ['binary'],  # 'binary_accuracy' is split by _split_metric_name
         'loss': ['loss', 'cost', 'error'],
         'lr': ['learning_rate', 'lr'],
         'learning_rate': ['learning_rate', 'lr'],
@@ -937,24 +1010,28 @@ def recursively_get_layers(layer_or_model: Any) -> List[keras.layers.Layer]:
     """
     all_layers = []
     queue = [layer_or_model]
-    visited_layers = set()
+    visited_ids = set()
 
     while queue:
         current_layer = queue.pop(0)
 
+        # Unwrap _layer wrapper if present (e.g., from Keras wrappers)
         if hasattr(current_layer, "_layer"):
             current_layer = getattr(current_layer, "_layer")
 
-        if current_layer in visited_layers:
+        # Use id() for visited check to handle layers with custom __eq__ but no __hash__
+        layer_id = id(current_layer)
+        if layer_id in visited_ids:
             continue
-        visited_layers.add(current_layer)
+        visited_ids.add(layer_id)
 
         if isinstance(current_layer, keras.layers.Layer):
             all_layers.append(current_layer)
 
         # 1. Standard Keras containers
         if hasattr(current_layer, 'layers') and current_layer.layers:
-            queue = current_layer.layers + queue
+            # Convert to list to handle tuple .layers
+            queue = list(current_layer.layers) + queue
             continue
 
         # 2. Subclassed layers: check the INSTANCE ATTRIBUTES.

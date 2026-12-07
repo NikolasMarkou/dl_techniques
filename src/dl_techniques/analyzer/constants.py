@@ -188,6 +188,15 @@ class MetricNames:
     ERG_SATISFIED = 'erg_satisfied'
     # Correlation Trap Detection
     HAS_TRAP = 'has_trap'
+    #: Whether the correlation-trap test was APPLICABLE to this layer. ``False`` when the
+    #: spectrum is pooled from several matrices (an LSTM/GRU kernel + recurrent kernel), so
+    #: no single ``(N, M)`` aspect ratio defines a Marchenko-Pastur bulk and the verdict
+    #: was never reached. ``HAS_TRAP`` is then ``False`` because no trap was found, NOT
+    #: because the layer was tested and is clean - so every consumer that renders a verdict
+    #: must gate on this column instead of reading ``HAS_TRAP`` alone. Kept as a separate
+    #: bool so ``has_trap`` stays a pure bool column (a NaN there makes pandas widen the
+    #: column to float64 and warn on the next bool assignment).
+    TRAP_TESTED = 'trap_tested'
     NUM_RAND_SPIKES = 'num_rand_spikes'
     TRAP_SEVERITY = 'trap_severity'
     TRAP_SEVERITY_LABEL = 'trap_severity_label'

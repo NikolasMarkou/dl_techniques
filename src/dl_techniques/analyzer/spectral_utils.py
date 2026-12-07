@@ -264,6 +264,13 @@ def get_weight_matrices(
     if layer_type in [LayerType.DENSE, LayerType.EMBEDDING]:
         if weights is None or not isinstance(weights, np.ndarray):
             return [], 0, 0, 1.0
+        # Guard: spectral analysis requires 2D weight matrices.
+        # EinsumDense and other non-standard layers may have 3D+ kernels.
+        if weights.ndim != 2:
+            logger.debug(
+                f"Skipping spectral analysis for {layer_type.name}: "
+                f"expected 2D weights, got {weights.ndim}D shape {weights.shape}")
+            return [], 0, 0, 1.0
 
         Wmats = [weights]
         N, M = max(weights.shape), min(weights.shape)
@@ -279,6 +286,12 @@ def get_weight_matrices(
 
     elif layer_type in [LayerType.LSTM, LayerType.GRU]:
         if weights is None or not isinstance(weights, np.ndarray):
+            return [], 0, 0, 1.0
+        # LSTM/GRU primary kernel should be 2D; guard anyway.
+        if weights.ndim != 2:
+            logger.debug(
+                f"Skipping spectral analysis for {layer_type.name}: "
+                f"expected 2D weights, got {weights.ndim}D shape {weights.shape}")
             return [], 0, 0, 1.0
         N, M = max(weights.shape), min(weights.shape)
         Wmats = [weights]

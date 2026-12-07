@@ -167,6 +167,11 @@ class CalibrationAnalyzer(BaseAnalyzer):
             try:
                 y_true = np.asarray(model_cache['y_data'])
 
+                # Guard: handle 1-D y_pred_proba (e.g., from hand-built cache)
+                if y_pred_proba.ndim == 1:
+                    # Treat as binary probabilities, reshape to (N, 1)
+                    y_pred_proba = y_pred_proba.reshape(-1, 1)
+
                 # DECISION plan-2026-10-05-analyzer-audit/F-081
                 # Route the metrics to the convention the HEAD actually implies.
                 #
@@ -302,6 +307,10 @@ class CalibrationAnalyzer(BaseAnalyzer):
                     y_pred_proba, multilabel=multilabel)
                 if multilabel:
                     entropy_stats = {}
+                    # Compute label_mae for multilabel: MAE between predicted probabilities
+                    # and true 0/1 indicator. y_true_idx is the indicator matrix here.
+                    label_mae = np.mean(np.abs(y_pred_proba - y_true_idx))
+                    confidence_metrics['label_mae'] = np.full(len(y_pred_proba), label_mae)
                 else:
                     entropy_stats = compute_prediction_entropy_stats(y_pred_proba)
 
@@ -372,7 +381,12 @@ class CalibrationAnalyzer(BaseAnalyzer):
             y_pred_proba: The model's probabilities, used only for its class count.
 
         Returns:
-            Integer array of shape ``(N,)``.
+            For a single-label head: an INTEGER array of shape ``(N,)``. For a
+            multi-label head (``multilabel=True``) the 0/1 INDICATOR matrix of shape
+            ``(N, K)`` is returned UNCHANGED, as ``float`` — not an index array at
+            all, because `per_class_ece` needs ``indicator[:, c]`` and the Brier score
+            needs the matrix itself (F-081). The return is therefore ``np.ndarray`` of
+            either dtype, and a caller must branch on ``multilabel`` before indexing.
 
         Raises:
             ValueError: If ``y_true`` is not a recognised encoding, or if a one-hot /
@@ -380,6 +394,16 @@ class CalibrationAnalyzer(BaseAnalyzer):
                 caller isolates the model on any exception (F-046).
         """
         num_classes = int(y_pred_proba.shape[1]) if y_pred_proba.ndim > 1 else 0
+
+        # Check sample count matches
+        if y_true.shape[0] != y_pred_proba.shape[0]:
+            raise ValueError(
+                f"Sample count mismatch: y_true has {y_true.shape[0]} samples, "
+                f"y_pred_proba has {y_pred_proba.shape[0]} samples.")
+
+        # Handle empty inputs gracefully
+        if y_true.size == 0 or y_pred_proba.size == 0:
+            raise ValueError("Empty input arrays: no samples to calibrate.")
 
         # DECISION plan-2026-10-05-analyzer-audit/F-081
         # For a multi-label head the 0/1 INDICATOR is the right reduction, not an index:
@@ -417,16 +441,21 @@ class CalibrationAnalyzer(BaseAnalyzer):
             # reported as unsupported rather than silently mis-scored. The analyzer
             # cannot produce honest top-1 calibration numbers for a multi-label target,
             # so it says so instead of inventing them.
+            #
+            # Also check for negative values which would pass max/sum test but are invalid.
             row_max = y_true.max(axis=-1)
             row_sum = y_true.sum(axis=-1)
-            is_one_hot = np.allclose(row_max, 1.0, atol=1e-6) and np.allclose(
-                row_sum, 1.0, atol=1e-6)
+            row_min = y_true.min(axis=-1)
+            is_one_hot = (np.allclose(row_max, 1.0, atol=1e-6) and 
+                          np.allclose(row_sum, 1.0, atol=1e-6) and
+                          np.allclose(row_min, 0.0, atol=1e-6))
 
             if not is_one_hot:
                 raise ValueError(
                     f"y_true looks like a MULTI-HOT block (rows do not each sum to 1; "
                     f"max per row in [{row_max.min():.3g}, {row_max.max():.3g}], "
-                    f"sum per row in [{row_sum.min():.3g}, {row_sum.max():.3g}]). "
+                    f"sum per row in [{row_sum.min():.3g}, {row_sum.max():.3g}], "
+                    f"min per row in [{row_min.min():.3g}, {row_min.max():.3g}]). "
                     f"Top-1 calibration metrics (ECE, reliability diagram, per-class "
                     f"ECE) are defined only for a single-label target: a multi-hot row "
                     f"has no single correct class, so the honest answer is to skip this "
@@ -458,6 +487,8 @@ class CalibrationAnalyzer(BaseAnalyzer):
         indices = np.rint(as_float).astype(np.int64)
 
         if num_classes:
+            if indices.size == 0:
+                raise ValueError("No class indices to validate.")
             if indices.min() < 0 or indices.max() >= num_classes:
                 raise ValueError(
                     f"y_true holds class indices outside [0, {num_classes}): "

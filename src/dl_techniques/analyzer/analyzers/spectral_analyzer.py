@@ -415,8 +415,30 @@ class SpectralAnalyzer(BaseAnalyzer):
 
             concentration_metrics = {}
             if self.config.spectral_concentration_analysis and Wmats:
-                concentration_metrics = spectral_metrics.calculate_concentration_metrics(
-                    Wmats[0], evals=evals)
+                # DECISION plan-2026-12-03-analyzer-audit/multi-matrix-concentration
+                # An LSTM/GRU contributes TWO matrices (kernel + recurrent kernel) whose
+                # spectra `compute_eigenvalues` POOLS, so `evals` describes both while
+                # `calculate_concentration_metrics` reads the eigenvectors of the ONE
+                # matrix it is handed. Pairing `Wmats[0]` with the pooled `evals` mixed a
+                # one-matrix eigenvector geometry with a two-matrix spectrum: the Gini and
+                # dominance ratios are computed over a distribution that no single matrix
+                # produced, and `critical_weight_count` counted coordinates of the input
+                # kernel only.
+                #
+                # The quantity is therefore computed ONLY for a single-matrix layer, and
+                # reported as absent for a multi-matrix one rather than as a number
+                # describing a pairing that does not exist. The per-matrix alternative is
+                # deliberately NOT taken here: it would emit a LIST per layer where every
+                # other column is a scalar, and the summary averages would then need a
+                # weighting rule across matrices that no reference (WeightWatcher) defines.
+                if len(Wmats) > 1:
+                    logger.debug(
+                        f"Layer {layer_id} ({layer.name}): {len(Wmats)} matrices are pooled "
+                        f"into one spectrum, so concentration metrics (which pair one "
+                        f"matrix's eigenvectors with that spectrum) are not computed.")
+                else:
+                    concentration_metrics = spectral_metrics.calculate_concentration_metrics(
+                        Wmats[0], evals=evals)
                 # DECISION plan-2026-10-05-analyzer-audit/F-078
                 # `gini_coefficient`, `dominance_ratio`, `participation_ratio` and
                 # `min_participation_ratio` are functions of the eigenvalue DISTRIBUTION
@@ -471,6 +493,27 @@ class SpectralAnalyzer(BaseAnalyzer):
                 n_draws = max(1, int(self.config.spectral_n_randomizations))
                 draws = []
 
+                # DECISION plan-2026-12-03-analyzer-audit/multi-matrix-trap
+                # `detect_correlation_trap` derives the Marchenko-Pastur bulk edges from a
+                # SINGLE `(N, M)` aspect ratio. For a multi-matrix layer `evals` is the
+                # POOLED spectrum of matrices with different shapes and therefore
+                # different Q = N/M, so one pair of edges describes a bulk that neither
+                # matrix has: the trap verdict and its severity were being decided against
+                # a threshold belonging to no actual matrix. `N`/`M` here are already the
+                # `max` over matrices (`get_layer_weight_matrices`), which widens the bulk
+                # further.
+                #
+                # The trap test is therefore SKIPPED for a multi-matrix layer. The
+                # randomization draws still run and still publish the raw diagnostics
+                # (`rand_sv_max`, `rand_distance`, `rand_sv_ratio`, the randomized ESD),
+                # which describe no threshold; only the verdict columns are withheld.
+                trap_applicable = len(Wmats) == 1
+                if not trap_applicable:
+                    logger.debug(
+                        f"Layer {layer_id} ({layer.name}): {len(Wmats)} matrices are pooled, "
+                        f"so no single (N, M) defines a Marchenko-Pastur bulk; the "
+                        f"correlation-trap verdict is not computed for this layer.")
+
                 for _ in range(n_draws):
                     rand_Wmats = [
                         rng.permutation(W.flatten()).reshape(W.shape)
@@ -480,7 +523,17 @@ class SpectralAnalyzer(BaseAnalyzer):
                         rand_Wmats, N, M, n_comp,
                         max_evals=self.config.spectral_max_evals)
 
-                    trap_result = spectral_metrics.detect_correlation_trap(rand_evals, N, M)
+                    trap_result = (
+                        spectral_metrics.detect_correlation_trap(rand_evals, N, M)
+                        if trap_applicable else
+                        # NaN, not 0.0: the verdict was NOT COMPUTED, and a 0.0 severity
+                        # with `has_trap=False` reads as a layer that was tested and found
+                        # clean (the visualizer titles it "Clean").
+                        {'has_trap': False, 'trap_severity': float('nan'),
+                         'num_rand_spikes': 0, 'mp_lambda_plus': float('nan'),
+                         'mp_lambda_minus': float('nan'),
+                         'trap_threshold': float('nan')}
+                    )
                     draws.append({
                         'rand_evals': rand_evals,
                         'rand_sv_max': rand_sv_max,
@@ -512,7 +565,10 @@ class SpectralAnalyzer(BaseAnalyzer):
 
                 has_trap = any(bool(d['trap']['has_trap']) for d in draws)
                 severity = float(trap['trap_severity'])
-                severity_label = spectral_metrics.label_trap_severity(severity)
+                severity_label = (
+                    spectral_metrics.label_trap_severity(severity)
+                    if trap_applicable else None
+                )
 
                 # DECISION plan-2026-10-05-analyzer-audit/F-034
                 # Floor the LABEL at 'mild' when a trap was detected, without touching
@@ -539,7 +595,15 @@ class SpectralAnalyzer(BaseAnalyzer):
                     # elements; requiring a majority silently discarded a real
                     # single-draw detection. The reported severity is the WORST draw's,
                     # so `has_trap` is consistent with what the row shows.
-                    MetricNames.HAS_TRAP: has_trap,
+                    #
+                    # DECISION plan-2026-12-03-analyzer-audit/multi-matrix-trap
+                    # `has_trap` stays a pure bool (False when the test did not apply), and
+                    # `TRAP_TESTED` carries the distinction. A NaN in `has_trap` would
+                    # widen the column to float64 and make every later bool assignment
+                    # warn; a bare False would render as "Clean" and assert a verdict that
+                    # was never reached. Consumers gate the verdict on `TRAP_TESTED`.
+                    MetricNames.HAS_TRAP: bool(has_trap),
+                    MetricNames.TRAP_TESTED: bool(trap_applicable),
                     # F-033: an int again, from ONE draw, rather than a fractional mean
                     # over draws that the overlay printed as "2.4 spike(s)".
                     MetricNames.NUM_RAND_SPIKES: int(trap['num_rand_spikes']),
@@ -583,8 +647,16 @@ class SpectralAnalyzer(BaseAnalyzer):
                 # `spectral_norm` / `log_spectral_norm` / `lambda_max` are NOT NaN-ed:
                 # the largest singular value is exactly what a truncated SVD still
                 # returns (see `compute_eigenvalues`), so those remain valid.
+                #
+                # DECISION plan-2026-12-03-analyzer-audit/multi-matrix-mp-softrank
+                # The same argument applies to a MULTI-matrix layer, for a different
+                # reason: `calc_mp_soft_rank` builds its theoretical edge from one
+                # (N, M) pair, but `evals` here is the POOLED spectrum of matrices whose
+                # aspect ratios differ, and `N`/`M` are the `max` over them. The ratio
+                # therefore compared a pooled empirical bulk against an edge belonging to
+                # no matrix. NaN, with the same rationale as the truncated case.
                 MetricNames.MP_SOFTRANK: (
-                    float('nan') if spectrum_truncated
+                    float('nan') if (spectrum_truncated or len(Wmats) > 1)
                     else spectral_metrics.calc_mp_soft_rank(evals, N, M)),
                 'learning_phase': learning_phase,
                 'pl_pvalue': pl_pvalue,
@@ -635,7 +707,13 @@ class SpectralAnalyzer(BaseAnalyzer):
             rows.append({
                 'layer_id': layer_id, 'name': layer.name, 'layer_type': layer_type.value,
                 'N': N, 'M': M, 'rf': rf, 'Q': N / M if M > 0 else -1,
-                'num_params': int(np.prod(weights.shape)),
+                # DECISION plan-2026-12-03-analyzer-audit/multi-matrix-num-params
+                # `weights` is `get_layer_weights_and_bias`'s FIRST tensor only, so an
+                # LSTM/GRU published the input kernel's parameter count and silently
+                # dropped the recurrent kernel — a 4-unit LSTM under-reported by 25%
+                # (16 of 64). The column is read as "this layer's parameter count", so it
+                # sums over the matrices the spectral analysis actually reads.
+                'num_params': int(sum(int(np.prod(W.shape)) for W in Wmats)),
                 # M, not M*rf — see the D-002 anchor above. This value is overwritten
                 # by len(evals) in _analyze_layers; it is a placeholder label only.
                 MetricNames.NUM_EVALS: M

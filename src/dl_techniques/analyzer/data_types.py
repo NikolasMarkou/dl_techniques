@@ -107,7 +107,14 @@ class AnalysisResults:
     # Calibration analysis
     calibration_metrics: Dict[str, Dict[str, Any]] = field(default_factory=dict)
     reliability_data: Dict[str, Dict[str, np.ndarray]] = field(default_factory=dict)
-    confidence_metrics: Dict[str, Dict[str, np.ndarray]] = field(default_factory=dict)
+    # Mixed by construction, hence `Any`: `compute_confidence_statistics` returns
+    # per-sample ARRAYS (`max_probability`, `margin`, `simpson_index`, `gini_coefficient`,
+    # and under multilabel `label_mae` / `mean_predicted_probability` /
+    # `predicted_positive_rate`), while `compute_prediction_entropy_stats` adds the
+    # SCALAR summaries (`mean_entropy`, `std_entropy`, `median_entropy`, `max_entropy`,
+    # `min_entropy`) beside its own per-sample `entropy` array. `Dict[str, np.ndarray]`
+    # was wrong for the scalars and would mislead a reader into calling `.shape` on them.
+    confidence_metrics: Dict[str, Dict[str, Any]] = field(default_factory=dict)
 
     # Information flow
     information_flow: Dict[str, Any] = field(default_factory=dict)

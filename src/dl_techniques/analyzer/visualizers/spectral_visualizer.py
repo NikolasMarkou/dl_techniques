@@ -19,7 +19,7 @@ from matplotlib.ticker import LogFormatterSciNotation
 
 from .base import BaseVisualizer
 from ..constants import (
-    SPECTRAL_DEFAULT_BINS, SPECTRAL_DEFAULT_FIG_SIZE, SPECTRAL_DEFAULT_DPI,
+    SPECTRAL_DEFAULT_BINS, SPECTRAL_DEFAULT_FIG_SIZE,
     MetricNames, SPECTRAL_OVER_TRAINED_THRESH, SPECTRAL_UNDER_TRAINED_THRESH,
     SPECTRAL_EPSILON, SPECTRAL_EVALS_THRESH
 )
@@ -221,21 +221,31 @@ class SpectralVisualizer(BaseVisualizer):
 
         model_order = self._sort_models_consistently(df['model_name'].unique().tolist())
 
-        # Determine bin range
-        valid_vals = df[metric].dropna().values
+        # Filter to only successful fits for the histogram
+        status_col = MetricNames.STATUS
+        if status_col in df.columns:
+            plot_df = df[df[status_col] == 'success']
+        else:
+            plot_df = df
+
+        # Determine bin range from successful fits only
+        valid_vals = plot_df[metric].dropna().values
         if len(valid_vals) == 0:
             self._plot_no_data(ax, title, metric)
             return
 
         min_val, max_val = np.min(valid_vals), np.max(valid_vals)
-        # Ensure we cover the critical regions 2.0 and 6.0
-        plot_min = min(min_val, 1.0)
-        plot_max = max(max_val, 8.0)
+        # Clamp plot range to [1, 8] to avoid extreme outliers collapsing the bins.
+        # The phase boundaries of interest are 2.0 and 6.0; values outside [1, 8]
+        # are either failed fits (already filtered) or runaway estimates that
+        # would make the histogram unreadable.
+        plot_min = max(min(min_val, 1.0), 1.0)
+        plot_max = min(max(max_val, 8.0), 8.0)
         bins = np.linspace(plot_min, plot_max, 50)
 
         # Plot histograms for each model
         for model_name in model_order:
-            model_data = df[df['model_name'] == model_name][metric].dropna().values
+            model_data = plot_df[plot_df['model_name'] == model_name][metric].dropna().values
             if len(model_data) > 0:
                 color = self._get_model_color(model_name)
                 mean_val = np.mean(model_data)
@@ -301,13 +311,20 @@ class SpectralVisualizer(BaseVisualizer):
 
         model_order = self._get_models_with_data()
 
+        # Filter to only successful fits
+        status_col = MetricNames.STATUS
+        if status_col in df.columns:
+            plot_df = df[df[status_col] == 'success']
+        else:
+            plot_df = df
+
         # DECISION plan-2026-12-03-analyzer-audit/layer-axis
         # ONE tick per `layer_id`. Models of different architectures name the layer at
         # the same depth differently, so `drop_duplicates()` on `(layer_id, name)` left
         # several rows per id: the id -> x dict kept only the LAST row's index, every
         # later point shifted right of its tick, and the tick list was longer than the
         # axis. The label lists every distinct name at that depth.
-        names_by_id = (df[['layer_id', 'name']].drop_duplicates()
+        names_by_id = (plot_df[['layer_id', 'name']].drop_duplicates()
                        .groupby('layer_id', sort=True)['name']
                        .agg(lambda names: '/'.join(dict.fromkeys(names))))
         unique_labels = []
@@ -330,7 +347,7 @@ class SpectralVisualizer(BaseVisualizer):
             ax.set_xticklabels(unique_labels, rotation=45, ha='right', fontsize='small')
 
         for model_name in model_order:
-            model_df = df[df['model_name'] == model_name].sort_values('layer_id')
+            model_df = plot_df[plot_df['model_name'] == model_name].sort_values('layer_id')
             if not model_df.empty:
                 color = self._get_model_color(model_name)
                 x_pos = [layer_id_to_x.get(lid) for lid in model_df['layer_id']]
@@ -597,11 +614,20 @@ class SpectralVisualizer(BaseVisualizer):
                 continue
 
             # Extract trap metrics from the DataFrame row
-            # A NaN `has_trap` (a row whose randomization did not run) is truthy:
-            # `bool(np.nan)` is True, which drew "TRAP (nan)". It means "unknown", so it
-            # is not a trap.
+            # `trap_tested` says whether a verdict was ever REACHED. A row whose
+            # randomization did not run, or whose spectrum is pooled from several matrices
+            # so no single Marchenko-Pastur bulk applies, carries `has_trap=False`; that
+            # is "no trap found", which is NOT "tested and clean", so the title must say
+            # the test did not apply rather than asserting a clean layer.
+            #
+            # A pre-`trap_tested` artifact has no such column: fall back to the old
+            # NaN test so an unknown verdict is still not drawn as a trap.
             raw_has_trap = row.get(MetricNames.HAS_TRAP, False)
-            has_trap = False if pd.isna(raw_has_trap) else bool(raw_has_trap)
+            if MetricNames.TRAP_TESTED in row.index or MetricNames.TRAP_TESTED in row:
+                trap_tested = bool(row.get(MetricNames.TRAP_TESTED, True))
+            else:
+                trap_tested = not pd.isna(raw_has_trap)
+            has_trap = bool(raw_has_trap) if trap_tested else False
             mp_lambda_plus = row.get(MetricNames.MP_LAMBDA_PLUS, 0)
             trap_threshold = row.get(MetricNames.TRAP_THRESHOLD, 0)
             severity_label = row.get(MetricNames.TRAP_SEVERITY_LABEL, 'none')
@@ -612,7 +638,8 @@ class SpectralVisualizer(BaseVisualizer):
                 self._plot_trap_overlay(
                     evals, rand_evals, layer_name, model_name, layer_id,
                     has_trap, mp_lambda_plus, trap_threshold,
-                    severity_label, num_spikes, plot_dir
+                    severity_label, num_spikes, plot_dir,
+                    trap_tested=trap_tested
                 )
             except Exception as e:
                 logger.warning(f"Error creating trap overlay for {model_name} layer {layer_id}: {e}")
@@ -621,13 +648,21 @@ class SpectralVisualizer(BaseVisualizer):
         self, evals: np.ndarray, rand_evals: np.ndarray,
         layer_name: str, model_name: str, layer_id: int,
         has_trap: bool, mp_lambda_plus: float, trap_threshold: float,
-        severity_label: str, num_spikes: int, savedir
+        severity_label: str, num_spikes: int, savedir,
+        trap_tested: bool = True
     ) -> None:
         """
         Create a 2-panel plot: Linear ESD overlay (left) and Log-Log ESD overlay (right).
 
         Shows original vs randomized weight spectra with MP edge and TW threshold markers.
         Trap spikes are prominently annotated when detected.
+
+        Args:
+            trap_tested: ``False`` when the trap verdict was NOT COMPUTED for this layer
+                (its spectrum is pooled from several matrices, so no single
+                ``(N, M)`` defines a Marchenko-Pastur bulk). The title then says the test
+                did not apply rather than "Clean", which would assert a verdict that was
+                never reached.
         """
         evals_clean = evals[evals > SPECTRAL_EPSILON]
         rand_clean = rand_evals[rand_evals > SPECTRAL_EPSILON]
@@ -642,17 +677,28 @@ class SpectralVisualizer(BaseVisualizer):
         # could be titled "Clean" while carrying a `moderate` label; F-033 made
         # `has_trap = any()` so the two agree, but the title is now derived from BOTH so
         # a hand-edited or older artifact cannot show the contradiction either.
-        contradictory = has_trap != (severity_label != 'none')
-        if contradictory:
-            trap_status = (f"TRAP ({severity_label})" if has_trap
-                           else f"inconsistent: has_trap={has_trap}, "
-                                f"label={severity_label}")
+        #
+        # Handle NaN severity_label: treat as 'none' (no trap info available).
+        if pd.isna(severity_label):
+            severity_label = 'none'
+        if not trap_tested:
+            # The verdict was never reached, so neither "Clean" nor "TRAP" is truthful.
+            # Neutral colour: this is not a pass, and it is not a failure.
+            trap_status = "trap test not applicable (pooled spectrum: no single MP bulk)"
+            title_color = '#616161'
         else:
-            trap_status = f"TRAP ({severity_label})" if has_trap else "Clean"
+            contradictory = has_trap != (severity_label != 'none')
+            if contradictory:
+                trap_status = (f"TRAP ({severity_label})" if has_trap
+                               else f"inconsistent: has_trap={has_trap}, "
+                                    f"label={severity_label}")
+            else:
+                trap_status = f"TRAP ({severity_label})" if has_trap else "Clean"
+            title_color = '#c62828' if has_trap or contradictory else '#2e7d32'
         fig.suptitle(
             f'Correlation Trap Analysis: {model_name} / {layer_name} — [{trap_status}]',
             fontsize=14, fontweight='bold',
-            color='#c62828' if has_trap or contradictory else '#2e7d32'
+            color=title_color
         )
 
         # Shared bin range for both histograms

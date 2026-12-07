@@ -94,7 +94,8 @@ class FisherVisualizer(BaseVisualizer):
                 logger.error(f"Could not create {name}: {e}", exc_info=True)
                 continue
             if fig is not None:
-                self._save_figure(fig, name)
+                if self.config.save_plots:
+                    self._save_figure(fig, name)
                 plt.close(fig)
 
     # ------------------------------------------------------------------
@@ -116,8 +117,10 @@ class FisherVisualizer(BaseVisualizer):
                 ax.hist(np.log10(alive), bins=HISTOGRAM_BINS, histtype='step', density=True,
                         color=self._get_model_color(name), linewidth=2,
                         label=f"{name} (dead {100 * dead_fraction:.1f}%)")
-        ax.axvline(np.log10(threshold), color='gray', linestyle='--',
-                   label=f"dead threshold {threshold:g}")
+        # Guard: threshold must be > 0 for log10
+        if threshold > 0:
+            ax.axvline(np.log10(threshold), color='gray', linestyle='--',
+                       label=f"dead threshold {threshold:g}")
         ax.set_xlabel("log10 F-hat")
         ax.set_ylabel("density over Fisher-alive coordinates")
         ax.set_title(self._header(LABEL_SEQUENCE), fontsize=TITLE_FONT_SIZE)
@@ -170,7 +173,7 @@ class FisherVisualizer(BaseVisualizer):
         rng = np.random.default_rng(0)
         for ax, name in zip(axes[0], models):
             out = self.results.fisher_outputs[name]
-            alive = out.fisher_flat > self.config.fisher_zero_threshold
+            alive = (out.fisher_flat > self.config.fisher_zero_threshold) & np.isfinite(out.fisher_flat)
             x = np.sqrt(out.fisher_flat[alive])
             y = np.abs(out.gradient_flat[alive])
             if len(x) > MAX_SCATTER_POINTS:

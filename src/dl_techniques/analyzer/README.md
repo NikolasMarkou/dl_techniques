@@ -445,7 +445,7 @@ Contextual / expensive columns: `participation_ratio`, `min_participation_ratio`
 - `gini_coefficient`, `dominance_ratio`, `participation_ratio`, `min_participation_ratio`,
   `concentration_score` and `critical_weight_count` require `spectral_concentration_analysis=True`
   (the default), and are absent from the frame when it is off.
-- `spectral_randomize=True` adds `has_trap`, `num_rand_spikes`, `trap_severity`,
+- `spectral_randomize=True` adds `has_trap`, `trap_tested`, `num_rand_spikes`, `trap_severity`,
   `trap_severity_label`, `trap_threshold`, `mp_lambda_minus`, `mp_lambda_plus`, `rand_sv_max`,
   `rand_sv_ratio` and `rand_distance`. **`has_trap` is `any()` over the
   `spectral_n_randomizations` permutations**, and every other trap column — including
@@ -456,6 +456,19 @@ Contextual / expensive columns: `participation_ratio`, `min_participation_ratio`
   permutations and contradict each other. The severity **label** is floored at `mild` whenever
   `has_trap` is `True` (the severity **number** is never altered), because a genuine detection
   just over the 0.1 threshold would otherwise publish `has_trap=True` beside `label='none'`.
+- **`trap_tested` says whether a verdict was ever REACHED; read it before `has_trap`.** It is
+  `False` for a layer whose spectrum is pooled from several matrices — an `LSTM`/`GRU` kernel
+  *plus* its recurrent kernel — because `detect_correlation_trap` builds its Marchenko-Pastur
+  edges from a single `(N, M)` aspect ratio, and a pooled spectrum of matrices with different
+  aspect ratios has no single bulk. Such a layer carries `has_trap=False`, which means *no trap
+  was found*, **not** *tested and clean*: `trap_severity` is `NaN`, `mp_lambda_plus` /
+  `mp_lambda_minus` / `trap_threshold` are `NaN`, and the overlay titles it
+  *"trap test not applicable (pooled spectrum: no single MP bulk)"* in neutral grey rather than
+  the green "Clean". The raw randomization diagnostics (`rand_sv_max`, `rand_distance`,
+  `rand_sv_ratio`, the randomized ESD) are still published for those layers — they describe no
+  threshold, so pooling does not invalidate them. `mp_softrank` is likewise `NaN` for the same
+  reason. `has_trap` is kept a pure `bool` rather than `NaN` on purpose: a `NaN` would widen the
+  column to `float64` and make every later `bool` assignment warn.
 - **The trap threshold changed on 2026-09-02, and `schema_version` went 2 -> 3 with it.**
   `trap_threshold` is now `λ₊ + c_TW·λ₊·M^(-2/3)·f(Q)` with `f(Q) = Q^(-1/6)·(1+√Q)^(-2/3)`,
   Johnstone's (2001) Tracy-Widom scale, and `SPECTRAL_TW_SAFETY_FACTOR` is `3.0` rather than `1.0`.

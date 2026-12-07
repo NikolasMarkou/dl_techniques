@@ -1425,6 +1425,14 @@ class ModelAnalyzer:
             """
             if isinstance(obj, np.integer):
                 return int(obj)
+            elif isinstance(obj, np.bool_):
+                # `np.bool_` is neither `np.integer` nor `np.floating`, so it fell through
+                # every branch here to `return obj`, and `json.dump` then raised
+                # "Object of type bool is not JSON serializable" MID-WRITE — leaving a
+                # TRUNCATED, unparseable artifact that looks like a real file. It reaches
+                # this function from any numpy bool a metric dict happens to hold, and from
+                # a pandas column that pandas has typed `bool` rather than `object`.
+                return bool(obj)
             elif isinstance(obj, (np.floating, float)):
                 # Strict JSON has no NaN/Infinity literals. A failed spectral fit
                 # leaves NaN in the erg columns, so a bare `NaN` token used to be

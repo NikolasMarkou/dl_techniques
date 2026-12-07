@@ -253,6 +253,8 @@ class FisherAnalyzer(BaseAnalyzer):
         for name, message in failures.items():
             # A failed row says so; it never publishes 0.0 (D-036 / D-003).
             per_model[name] = {FM.STATUS: StatusCode.FAILED.value, FM.ERROR: message}
+            # Record failure in results for consistency with other analyzers.
+            results.record_failure('fisher', name, message)
         results.fisher_summary_per_model = per_model
 
         results.fisher_gradient_recall = {

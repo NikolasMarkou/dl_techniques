@@ -202,8 +202,8 @@ class TrainingDynamicsAnalyzer(BaseAnalyzer):
 
             if min_length < 3:  # Need at least 3 epochs for meaningful analysis
                 logger.warning(f"Insufficient epochs ({min_length}) for overfitting analysis of {model_name}")
-                metrics.overfitting_index[model_name] = 0.0
-                metrics.final_gap[model_name] = 0.0
+                # Do NOT set overfitting_index/final_gap to 0.0 - omit them so they render as 'n/a'
+                # rather than a misleading "zero overfitting" score.
             else:
                 # Truncate both to same length
                 train_loss_aligned = train_loss[:min_length]
@@ -251,15 +251,21 @@ class TrainingDynamicsAnalyzer(BaseAnalyzer):
         # `val_loss = None` branch below was unreachable). The loss at the best epoch is
         # reported when the loss series reaches that epoch, and None otherwise.
         if val_acc is not None:
-            best_epoch = int(np.argmax(val_acc))
-            peak_val_loss = (float(val_loss[best_epoch])
-                             if val_loss is not None and best_epoch < len(val_loss)
-                             else None)
-            metrics.peak_performance[model_name] = {
-                'epoch': best_epoch,
-                'val_accuracy': float(val_acc[best_epoch]),
-                'val_loss': peak_val_loss,
-            }
+            # NaN-safe argmax: ignore NaN values
+            val_acc_arr = np.asarray(val_acc)
+            finite_mask = np.isfinite(val_acc_arr)
+            if np.any(finite_mask):
+                best_epoch = int(np.nanargmax(val_acc_arr))
+                peak_val_loss = (float(val_loss[best_epoch])
+                                 if val_loss is not None and best_epoch < len(val_loss)
+                                 else None)
+                metrics.peak_performance[model_name] = {
+                    'epoch': best_epoch,
+                    'val_accuracy': float(val_acc[best_epoch]),
+                    'val_loss': peak_val_loss,
+                }
+            else:
+                logger.debug(f"{model_name}: all validation accuracy values are NaN, skipping peak performance")
 
         # Log warning if no metrics found
         if all(series is None for series in (train_loss, val_loss, train_acc, val_acc)):
@@ -292,7 +298,7 @@ class TrainingDynamicsAnalyzer(BaseAnalyzer):
 
         for metric_name, values in history.items():
             series = np.asarray(values)
-            if series.ndim == 1 and len(series) > self.config.smoothing_window:
+            if series.ndim == 1 and len(series) >= self.config.smoothing_window:
                 smoothed[metric_name] = smooth_curve(series, self.config.smoothing_window)
             else:
                 # A copy, never the caller's own object (smooth_curve's no-aliasing

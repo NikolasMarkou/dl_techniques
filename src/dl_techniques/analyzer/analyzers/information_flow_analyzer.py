@@ -63,7 +63,7 @@ from typing import Dict, Any, Optional, List
 
 from .base import BaseAnalyzer
 from ..config import AnalysisConfig
-from ..utils import recursively_get_layers
+from ..utils import recursively_get_layers, to_full_precision
 from ..data_types import AnalysisResults, DataInput
 from dl_techniques.utils.logger import logger
 
@@ -171,8 +171,11 @@ class InformationFlowAnalyzer(BaseAnalyzer):
         for model_name, model in self.models.items():
             if not model.built:
                 try:
+                    # Build on a single sample to avoid OOM on large-input models
+                    # before the memory budget probe runs.
+                    build_sample = _take_samples(x_sample, 1)
                     model.predict(
-                        x_sample, batch_size=self.config.prediction_batch_size, verbose=0)
+                        build_sample, batch_size=self.config.prediction_batch_size, verbose=0)
                     logger.info(f"Built model '{model_name}' for analysis.")
                 except Exception as e:
                     logger.error(
@@ -212,6 +215,13 @@ class InformationFlowAnalyzer(BaseAnalyzer):
                 # See decisions.md D-022. The sizing itself now happens ONCE for all
                 # models, above the loop (D-037).
                 batch = min(shared_batch, _num_samples(x_sample))
+                if batch <= 0:
+                    logger.warning(
+                        f"No samples available for information flow in '{model_name}'; "
+                        f"skipping this model.")
+                    results.record_failure(
+                        'information_flow', model_name, "no samples available to capture")
+                    continue
                 self._batch_size = batch
 
                 # The pass MUST be eager. Under `model.predict(...)` Keras traces the
@@ -334,6 +344,15 @@ class InformationFlowAnalyzer(BaseAnalyzer):
             when `config.memory_limit_mb` is None or no model could be probed.
         """
         available = _num_samples(x_sample)
+        if available == 0:
+            # No samples means no capture pass at all. `max(1, 0)` used to publish
+            # `information_flow_batch_size = 1` for a 0-sample run, which reads as "one
+            # sample was captured" and is consumed by the visualizer as the effective-rank
+            # normaliser. Report the truth.
+            logger.warning(
+                "Information-flow analysis has 0 samples to capture; no layer "
+                "activations will be recorded.")
+            return 0
         if self.config.memory_limit_mb is None:
             return available
 
@@ -341,8 +360,10 @@ class InformationFlowAnalyzer(BaseAnalyzer):
         for model_name, model in self.models.items():
             if not model.built:
                 try:
+                    # Build on a single sample to avoid OOM before budget probe.
+                    build_sample = _take_samples(x_sample, 1)
                     model.predict(
-                        x_sample, batch_size=self.config.prediction_batch_size, verbose=0)
+                        build_sample, batch_size=self.config.prediction_batch_size, verbose=0)
                 except Exception as e:
                     # The per-model loop reports and skips this model; the budget
                     # pre-pass simply does not get a vote for it.
@@ -471,7 +492,9 @@ class InformationFlowAnalyzer(BaseAnalyzer):
             # primary activation in every Keras multi-output layer; it is what is
             # recorded, and the tuple is passed through to the caller untouched.
             primary = keras.tree.flatten(outputs)[0]
-            store[layer.name] = keras.ops.convert_to_numpy(primary)
+            primary_np = keras.ops.convert_to_numpy(primary)
+            # Cast float16/bfloat16 to float32 to avoid np.linalg.svd TypeError
+            store[layer.name] = to_full_precision(primary_np)
             order[layer.name] = next(counter)
             return outputs
 
@@ -486,25 +509,60 @@ class InformationFlowAnalyzer(BaseAnalyzer):
         return extraction_layers
 
     def _safely_flatten_activations(self, output: np.ndarray) -> tuple:
-        """Safely flatten activation tensors using known batch size."""
-        if output is None or output.size == 0: return None, None
+        """Flatten an activation to a ``(batch, features)`` matrix plus a spatial view.
+
+        The batch axis is ``self._batch_size``, which D-037 pins to ONE value for the
+        whole run so ``effective_rank`` (bounded above by the batch) is comparable across
+        models. A tensor whose leading axis is a MULTIPLE of that batch is a per-sample
+        axis that was folded by a wrapper (a ``Conv2D`` inside ``TimeDistributed`` emits
+        ``(B*T, H, W, C)``); it is reshaped to ``(B, T*H*W*C)``, which keeps the row count
+        at the shared batch and folds the time axis into the features. Before this, such a
+        tensor fell to ``reshape(1, -1)``, whose ``min(shape) == 1`` made
+        ``_analyze_layer_information`` report ``effective_rank = 0.0`` — a total collapse
+        recorded for a perfectly healthy layer, purely because of the wrapper's layout.
+
+        Returns:
+            ``(flattened, spatial)``. ``spatial`` is ``None`` when the input was already
+            2-D, and otherwise a 4-D-or-higher view for the per-layer activation maps.
+        """
+        if output is None or output.size == 0:
+            return None, None
         original_shape = output.shape
-        if len(original_shape) == 2: return output, None
-        elif len(original_shape) == 1: return output.reshape(1, -1), None
-        elif len(original_shape) >= 3:
+        if len(original_shape) == 2:
+            return output, None
+        if len(original_shape) == 1:
+            return output.reshape(1, -1), None
+        if len(original_shape) >= 3:
             expected_batch_size = getattr(self, '_batch_size', None)
             if expected_batch_size is not None and original_shape[0] == expected_batch_size:
-                flattened = output.reshape(original_shape[0], -1)
-                return flattened, output
-            else:
-                flattened = output.reshape(1, -1)
-                return flattened, output.reshape(1, *original_shape)
+                return output.reshape(original_shape[0], -1), output
+            if (expected_batch_size and expected_batch_size > 0
+                    and original_shape[0] % expected_batch_size == 0):
+                # Leading axis is batch x steps (a TimeDistributed / per-step layer).
+                # Fold the steps into the feature axis so the row count stays the shared
+                # batch and effective_rank stays comparable (D-037).
+                logger.debug(
+                    f"Activation of shape {original_shape} has a leading axis of "
+                    f"{original_shape[0]} = {expected_batch_size} x "
+                    f"{original_shape[0] // expected_batch_size}; folding the extra axis "
+                    f"into features to keep the shared batch.")
+                return output.reshape(expected_batch_size, -1), output
+            # Genuinely unrecognised layout: keep the old single-row fallback rather than
+            # guessing a batch, but say so — it yields effective_rank = 0.0.
+            logger.debug(
+                f"Activation of shape {original_shape} matches neither the batch "
+                f"{expected_batch_size} nor a multiple of it; flattening to one row, "
+                f"which reports effective_rank = 0.0.")
+            return output.reshape(1, -1), output.reshape(1, *original_shape)
         return output.reshape(1, 1), None
 
     def _analyze_layer_information(self, output: np.ndarray, layer_info: Dict) -> Dict[str, Any]:
         """Analysis of layer information content with improved effective rank calculation."""
         output_flat, spatial_output = self._safely_flatten_activations(output)
         if output_flat is None: return {'error': 'Invalid or empty activation output'}
+
+        # Cast to float32 for SVD (float16/bfloat16 not supported by np.linalg.svd)
+        output_flat = to_full_precision(output_flat)
 
         analysis = {
             'layer_type': layer_info['type'], 'output_shape': output.shape,

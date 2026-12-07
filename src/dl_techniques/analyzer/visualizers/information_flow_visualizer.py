@@ -16,6 +16,8 @@ from typing import Any, List
 
 from .base import BaseVisualizer
 from ..constants import ACTIVATION_MAGNITUDE_NORMALIZER, LAYER_SPECIALIZATION_MAX_RANK
+from ..utils import truncate_model_name
+from dl_techniques.utils.logger import logger
 
 # ---------------------------------------------------------------------
 # constants
@@ -47,11 +49,7 @@ ALPHA_GRID = 0.3
 
 # Subplot Layout Constants
 SUB_WSPACE_WIDE = 0.4
-SUB_WSPACE_NARROW = 0.1
-SUB_HSPACE_STANDARD = 0.4
 SUB_HSPACE_NARROW = 0.1
-HEIGHT_RATIOS_EQUAL = [1, 1]
-HEIGHT_RATIOS_BOTTOM_HEAVY = [1, 1.5]
 
 # Heatmap Constants
 HEATMAP_VMIN = 0
@@ -335,6 +333,11 @@ class InformationFlowVisualizer(BaseVisualizer):
                 # most saturated layer in the network. The measure was also near-always
                 # zero by construction (it is < 0.1 whenever non-zero), which is why the
                 # panel rendered as a uniformly blank orange block under a fixed vmax.
+                #
+                # NOTE: This "saturation" metric counts non-positive activations as saturated.
+                # For ReLU this correctly identifies dead neurons (at 0). For Tanh/GELU/Sigmoid
+                # it is misleading because zero-centered activations naturally have ~50% non-positive.
+                # A more accurate saturation measure would require activation-specific thresholds.
                 saturation = 1.0 - positive_ratio
                 activation_magnitude = min(mean_activation,
                                            ACTIVATION_MAGNITUDE_NORMALIZER) / ACTIVATION_MAGNITUDE_NORMALIZER
@@ -347,7 +350,7 @@ class InformationFlowVisualizer(BaseVisualizer):
                     'Layer': layer_label,
                     'Layer_Index': i,  # Keep index for sorting
                     'Dead Neurons': dead_neurons,
-                    'Saturation': saturation,
+                    'Saturation (non-pos. fraction)': saturation,
                     'Activation Level': activation_magnitude
                 })
 
@@ -366,7 +369,7 @@ class InformationFlowVisualizer(BaseVisualizer):
             layer_labels = [f"L{i}" for i in unique_layers]
 
             # Create separate heatmaps for each metric
-            metrics = ['Dead Neurons', 'Saturation', 'Activation Level']
+            metrics = ['Dead Neurons', 'Saturation (non-pos. fraction)', 'Activation Level']
 
             # Create subplots within the main axis
             gs_sub = GridSpecFromSubplotSpec(1, 3, subplot_spec=ax.get_subplotspec(),
@@ -432,7 +435,7 @@ class InformationFlowVisualizer(BaseVisualizer):
 
                 # Only show model names on the leftmost heatmap (truncated for space)
                 if idx == 0:
-                    truncated_names = [name[:8] + '...' if len(name) > 8 else name for name in heatmap_data.index]
+                    truncated_names = [truncate_model_name(name, max_len=11) for name in heatmap_data.index]
                     ax_sub.set_yticklabels(truncated_names, fontsize=LABEL_FONT_SIZE)
                 else:
                     ax_sub.set_yticklabels([])
@@ -471,6 +474,7 @@ class InformationFlowVisualizer(BaseVisualizer):
 
             max_layers = self.config.max_layers_info_flow
             layer_specializations = []
+            layer_depths = []  # Track actual depth indices
 
             for i, (layer_name, analysis) in enumerate(ordered_layers[:max_layers]):
                 # Specialization indicators:
@@ -528,11 +532,13 @@ class InformationFlowVisualizer(BaseVisualizer):
                 # Combined specialization score
                 layer_spec = (activation_health + balance_score + rank_score) / SPECIALIZATION_SCORE_COMPONENTS
                 layer_specializations.append(layer_spec)
+                layer_depths.append(i)  # Preserve actual depth index
 
             if layer_specializations:
                 specialization_data.append({
                     'Model': model_name,
-                    'Layer Specializations': layer_specializations
+                    'Layer Specializations': layer_specializations,
+                    'Layer Depths': layer_depths
                 })
 
         if specialization_data:
@@ -540,10 +546,11 @@ class InformationFlowVisualizer(BaseVisualizer):
             for data in specialization_data:
                 model_name = data['Model']
                 layer_specs = data['Layer Specializations']
+                layer_depths = data.get('Layer Depths', list(range(len(layer_specs))))
                 color = self._get_model_color(model_name)
 
-                x_positions = range(len(layer_specs))
-                ax.plot(x_positions, layer_specs, 'o-',
+                # Use actual depth indices to avoid shifting when layers are skipped
+                ax.plot(layer_depths, layer_specs, 'o-',
                         color=color,
                         linewidth=LINE_WIDTH_STANDARD, markersize=MARKER_SIZE_SMALL)
 
