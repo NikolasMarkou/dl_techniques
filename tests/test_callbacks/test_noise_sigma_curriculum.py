@@ -21,7 +21,7 @@ class TestNoiseSigmaCurriculumCallback:
             NoiseSigmaCurriculumCallback(total_epochs=0)
 
     def test_negative_sigma_raises(self):
-        with pytest.raises(ValueError, match=">= 0"):
+        with pytest.raises(ValueError, match="must be a finite non-negative float"):
             NoiseSigmaCurriculumCallback(sigma_max_start=-0.1)
 
     def test_exp_requires_positive(self):

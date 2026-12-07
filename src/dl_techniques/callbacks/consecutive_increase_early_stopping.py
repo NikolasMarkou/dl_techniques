@@ -102,16 +102,14 @@ class ConsecutiveIncreaseEarlyStopping(keras.callbacks.Callback):
     ) -> None:
         super().__init__()
 
-        if patience < 1:
-            raise ValueError(f"patience must be >= 1, got {patience}")
+        if isinstance(patience, bool) or not isinstance(patience, int) or patience < 1:
+            raise ValueError(f"patience must be a positive integer, got {patience}")
         if mode not in ("min", "max"):
             raise ValueError(
                 f"mode must be 'min' or 'max', got {mode!r}"
             )
-        if min_delta < 0.0:
-            raise ValueError(
-                f"min_delta must be >= 0, got {min_delta}"
-            )
+        if isinstance(min_delta, bool) or not isinstance(min_delta, (int, float)) or not math.isfinite(min_delta) or min_delta < 0.0:
+            raise ValueError(f"min_delta must be a finite non-negative float, got {min_delta!r}")
 
         self.monitor = monitor
         self.patience = int(patience)

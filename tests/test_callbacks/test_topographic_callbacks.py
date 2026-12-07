@@ -150,9 +150,9 @@ class TestConsecutiveIncreaseRule:
     @pytest.mark.parametrize(
         "kwargs,message",
         [
-            ({"patience": 0}, "patience must be >= 1"),
+            ({"patience": 0}, "patience must be a positive integer"),
             ({"mode": "auto"}, "mode must be 'min' or 'max'"),
-            ({"min_delta": -1.0}, "min_delta must be >= 0"),
+            ({"min_delta": -1.0}, "min_delta must be a finite non-negative float"),
             ({"log_every": 0}, None),
         ],
     )

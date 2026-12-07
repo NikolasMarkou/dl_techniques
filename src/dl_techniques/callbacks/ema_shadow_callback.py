@@ -25,6 +25,7 @@ References:
 
 from __future__ import annotations
 
+import math
 from typing import Callable, Optional, Union
 
 import keras
@@ -201,6 +202,8 @@ class EMAShadowCallback(keras.callbacks.Callback):
             raise ValueError(f"update_every must be positive, got {update_every}")
         if start_step < 0:
             raise ValueError(f"start_step must be >= 0, got {start_step}")
+        if isinstance(decay, bool) or (not callable(decay) and (not isinstance(decay, (int, float)) or not math.isfinite(decay) or decay < 0 or decay > 1)):
+            raise ValueError(f"decay must be a float in [0, 1] or a callable, got {decay!r}")
 
         if callable(decay):
             self.decay_schedule: Callable[[int], float] = decay
@@ -252,10 +255,18 @@ class EMAShadowCallback(keras.callbacks.Callback):
         if self._disabled:
             return
 
+        optimizer = self._step_optimizer()
+        if optimizer is None:
+            logger.warning(
+                "EMAShadowCallback: model has no optimizer; disabling callback."
+            )
+            self._disabled = True
+            return
+
         # `iterations` is post-increment here: the first batch of a fresh run
         # sees 1. See the D-018 anchor above.
         current_step = (
-            int(keras.ops.convert_to_numpy(self._step_optimizer().iterations)) - 1
+            int(keras.ops.convert_to_numpy(optimizer.iterations)) - 1
         )
         if current_step < self.start_step:
             return

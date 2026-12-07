@@ -122,14 +122,21 @@ class DepthPredictionGridCallback(keras.callbacks.Callback):
                     pred_depth = pred_depth["depth"]
                 else:
                     primary = [k for k in pred_depth if "_aux_" not in k]
-                    pred_depth = pred_depth[primary[0]]
+                    if primary:
+                        pred_depth = pred_depth[primary[0]]
+                    else:
+                        logger.warning(
+                            "DepthPredictionGridCallback: no primary depth head found "
+                            f"in output dict (keys: {list(pred_depth.keys())}); skipping."
+                        )
+                        return
 
             pred_depth = align_scale_and_shift(
                 pred_depth, self.val_depth, self.val_mask)
 
             # Log masked MSE (of the aligned prediction) for quick monitoring
-            valid_count = keras.ops.sum(self.val_mask)
-            if valid_count > 0:
+            valid_count = float(keras.ops.sum(self.val_mask))
+            if valid_count > 0.0:
                 masked_mse = (
                     keras.ops.sum(
                         keras.ops.square(pred_depth - self.val_depth) * self.val_mask
@@ -156,6 +163,7 @@ class DepthPredictionGridCallback(keras.callbacks.Callback):
     ) -> None:
         """Render and save a 3-row comparison grid."""
         plt = import_pyplot()
+        fig = None
         try:
             n = min(self.max_samples, self.val_rgb.shape[0])
             fig, axes = plt.subplots(3, n, figsize=(2.5 * n, 7.5))
@@ -207,10 +215,15 @@ class DepthPredictionGridCallback(keras.callbacks.Callback):
             plt.subplots_adjust(top=0.92, left=0.10)
             path = self.output_dir / f"epoch_{epoch:03d}_depth.png"
             plt.savefig(str(path), dpi=150, bbox_inches="tight")
-            plt.close(fig)
-            gc.collect()
         except Exception as e:
             logger.warning(f"Failed to save depth grid: {e}")
+        finally:
+            if fig is not None:
+                try:
+                    plt.close(fig)
+                except Exception:
+                    pass
+            gc.collect()
 
 # ------------------------------------------------------------------------------
 
@@ -278,12 +291,13 @@ class DepthMetricsCurveCallback(keras.callbacks.Callback):
                 self.history[key].append(float(logs[key]))
                 self.epochs[key].append(epoch + 1)
 
-        if (epoch + 1) % self.frequency == 0 or epoch == 0:
+        if (epoch + 1) % self.frequency == 0:
             self._create_plots(epoch + 1)
 
     def _create_plots(self, epoch: int) -> None:
         """Render metric curves as a multi-panel figure."""
         plt = import_pyplot()
+        fig = None
         try:
             # Pair train/val metrics for plotting
             pairs = list(zip(self.train_keys, self.val_keys))
@@ -317,10 +331,15 @@ class DepthMetricsCurveCallback(keras.callbacks.Callback):
             plt.tight_layout()
             path = self.output_dir / f"epoch_{epoch:03d}_metrics.png"
             plt.savefig(str(path), dpi=100, bbox_inches="tight")
-            plt.close(fig)
-            gc.collect()
         except Exception as e:
             logger.warning(f"Failed to create metric curve plots: {e}")
+        finally:
+            if fig is not None:
+                try:
+                    plt.close(fig)
+                except Exception:
+                    pass
+            gc.collect()
 
 # ------------------------------------------------------------------------------
 

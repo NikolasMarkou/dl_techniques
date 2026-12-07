@@ -156,7 +156,9 @@ class LatentMaskOverlayCallback(keras.callbacks.Callback):
         super().__init__()
         if frequency < 1:
             raise ValueError(f"frequency must be >= 1, got {frequency}")
-        self.eval_pixels = _normalize_pixels(eval_pixels)
+        full_pixels = _normalize_pixels(eval_pixels)
+        # Cap the forward pass to the samples we actually plot.
+        self.eval_pixels = full_pixels[:max_samples, :max_frames]
         self.output_dir = Path(output_dir)
         self.output_dir.mkdir(parents=True, exist_ok=True)
         self.frequency = int(frequency)
@@ -302,7 +304,9 @@ class PatchPredictionErrorCallback(keras.callbacks.Callback):
         super().__init__()
         if frequency < 1:
             raise ValueError(f"frequency must be >= 1, got {frequency}")
-        self.eval_pixels = _normalize_pixels(eval_pixels)
+        full_pixels = _normalize_pixels(eval_pixels)
+        # Cap the forward pass to the samples we actually plot.
+        self.eval_pixels = full_pixels[:max_samples, :max_frames]
         self.output_dir = Path(output_dir)
         self.output_dir.mkdir(parents=True, exist_ok=True)
         self.frequency = int(frequency)
@@ -339,8 +343,8 @@ class PatchPredictionErrorCallback(keras.callbacks.Callback):
             return
 
         try:
-            pixels = ops.convert_to_tensor(self.eval_pixels)
-            z = self.model.encode_frames(pixels)  # (B, T, Hp, Wp, D)
+            pixels = ops.convert_to_tensor(self.eval_pixels, dtype="float32")
+            z = self.model.encode_frames(pixels, training=False)  # (B, T, Hp, Wp, D)
             if self._mask_enabled:
                 B = self.eval_pixels.shape[0]
                 mask_spatial = self.model.mask_gen(

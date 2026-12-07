@@ -220,7 +220,12 @@ class COCOMultiTaskPredictionGridCallback(keras.callbacks.Callback):
     def _save_cls_summary(self, epoch: int, pred_cls: np.ndarray) -> None:
         # pred_cls: (N, 80) logits
         # Convert to probabilities via sigmoid (multi-label) for ranking only.
-        probs = 1.0 / (1.0 + np.exp(-pred_cls))
+        # Stable sigmoid: 1 / (1 + exp(-x)) for x >= 0, exp(x) / (1 + exp(x)) for x < 0
+        probs = np.empty_like(pred_cls, dtype=np.float32)
+        pos = pred_cls >= 0
+        neg = ~pos
+        probs[pos] = 1.0 / (1.0 + np.exp(-pred_cls[pos]))
+        probs[neg] = np.exp(pred_cls[neg]) / (1.0 + np.exp(pred_cls[neg]))
         lines: List[str] = [f"Classification top-{self.top_k} (epoch {epoch})\n"]
         for i in range(self.max_samples):
             gt_idx = np.flatnonzero(self.val_cls[i] > 0.5).tolist()
@@ -291,8 +296,9 @@ class COCOMultiTaskPredictionGridCallback(keras.callbacks.Callback):
                         linewidth=1.5, edgecolor="#ff3030", facecolor="none",
                         linestyle="--",
                     ))
+                    text_x = max(0, x2 - 40)
                     ax.text(
-                        x2 - 40, min(H - 2, y2 - 2),
+                        text_x, min(H - 2, y2 - 2),
                         f"{self.class_names[keep_c[j]] if keep_c[j] < len(self.class_names) else keep_c[j]}:{keep_s[j]:.2f}",
                         color="#ff3030", fontsize=6,
                         bbox=dict(boxstyle="round,pad=0.2", facecolor="black", alpha=0.5, edgecolor="none"),
@@ -313,6 +319,8 @@ class COCOMultiTaskPredictionGridCallback(keras.callbacks.Callback):
 
     def on_epoch_end(self, epoch: int, logs: Optional[Dict[str, Any]] = None) -> None:
         if (epoch + 1) % self.frequency != 0:
+            return
+        if self.max_samples == 0:
             return
         try:
             out = self.model(self.val_rgb, training=False)

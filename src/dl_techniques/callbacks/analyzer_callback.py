@@ -78,6 +78,8 @@ class EpochAnalyzerCallback(keras.callbacks.Callback):
         super().__init__()
         if epoch_frequency < 1:
             raise ValueError(f"epoch_frequency must be >= 1, got {epoch_frequency}")
+        if isinstance(start_epoch, bool) or not isinstance(start_epoch, int) or start_epoch < 1:
+            raise ValueError(f"start_epoch must be a positive integer, got {start_epoch}")
         self.output_dir = output_dir
         self.start_epoch = start_epoch
         self.epoch_frequency = epoch_frequency
@@ -98,8 +100,6 @@ class EpochAnalyzerCallback(keras.callbacks.Callback):
             )
         else:
             self.analysis_config = analysis_config
-
-        os.makedirs(self.output_dir, exist_ok=True)
         logger.info(
             f"EpochAnalyzerCallback configured. Analysis will run every "
             f"{self.epoch_frequency} epochs, starting from epoch {self.start_epoch}."
@@ -113,6 +113,7 @@ class EpochAnalyzerCallback(keras.callbacks.Callback):
         :type epoch_number: int
         """
         epoch_output_dir = os.path.join(self.output_dir, f"epoch_{epoch_number:03d}")
+        os.makedirs(epoch_output_dir, exist_ok=True)
         logger.info(
             f"Running EpochAnalyzerCallback for epoch {epoch_number} ---"
         )

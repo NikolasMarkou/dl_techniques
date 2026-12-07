@@ -26,6 +26,7 @@ no-op until a variable is attached; this keeps the callback round-trippable
 without binding it to a specific training graph.
 """
 
+import math
 from typing import Optional
 
 import keras
@@ -85,16 +86,16 @@ class NoiseSigmaCurriculumCallback(keras.callbacks.Callback):
             raise ValueError(
                 f"schedule must be one of {sorted(self.SCHEDULES)}; got {schedule!r}."
             )
-        if total_epochs < 1:
-            raise ValueError("total_epochs must be >= 1.")
+        if isinstance(total_epochs, bool) or not isinstance(total_epochs, int) or total_epochs < 1:
+            raise ValueError("total_epochs must be a positive integer.")
         for name, val in (
             ("sigma_max_start", sigma_max_start),
             ("sigma_max_end", sigma_max_end),
             ("sigma_min_start", sigma_min_start),
             ("sigma_min_end", sigma_min_end),
         ):
-            if val < 0:
-                raise ValueError(f"{name} must be >= 0; got {val}.")
+            if isinstance(val, bool) or not isinstance(val, (int, float)) or not math.isfinite(val) or val < 0:
+                raise ValueError(f"{name} must be a finite non-negative float, got {val!r}.")
         if schedule == "exp" and (sigma_max_start <= 0 or sigma_max_end <= 0):
             raise ValueError(
                 "schedule='exp' requires sigma_max_start and sigma_max_end > 0."
@@ -127,6 +128,7 @@ class NoiseSigmaCurriculumCallback(keras.callbacks.Callback):
         self.sigma_min_var = sigma_min_var
         self.sigma_min_start = float(sigma_min_start)
         self.sigma_min_end = float(sigma_min_end)
+        self._warned_no_var = False
 
     # ------------------------------------------------------------------
     def _interp(self, start: float, end: float, epoch: int) -> float:
@@ -146,10 +148,12 @@ class NoiseSigmaCurriculumCallback(keras.callbacks.Callback):
     # ------------------------------------------------------------------
     def on_epoch_begin(self, epoch: int, logs: Optional[dict] = None) -> None:
         if self.sigma_max_var is None:
-            logger.warning(
-                "NoiseSigmaCurriculumCallback: sigma_max_var is None; "
-                "noise curriculum is a no-op this run."
-            )
+            if not self._warned_no_var:
+                logger.warning(
+                    "NoiseSigmaCurriculumCallback: sigma_max_var is None; "
+                    "noise curriculum is a no-op this run."
+                )
+                self._warned_no_var = True
             return
         smax = self.sigma_max_at(epoch)
         self.sigma_max_var.assign(smax)

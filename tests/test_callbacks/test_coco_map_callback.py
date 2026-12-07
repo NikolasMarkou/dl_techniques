@@ -77,12 +77,13 @@ class TestScoreResults:
             suppress_stdout=True,
         )
 
-    def test_empty_results_returns_zero(self, tmp_path):
+    def test_empty_results_with_no_evaluated_images_returns_nan(self, tmp_path):
         fake = self._make_fake_loader(tmp_path)
         cb = self._build_callback(fake)
+        # Empty evaluated_ids means no images were evaluated - this should return NaN
         ap50, ap5095 = cb._score_results([], [])
-        assert ap50 == 0.0
-        assert ap5095 == 0.0
+        assert math.isnan(ap50)
+        assert math.isnan(ap5095)
 
     def test_perfect_predictions_high_map(self, tmp_path):
         """Feed pycocotools the GT boxes as predictions with high score → mAP ~1.0."""

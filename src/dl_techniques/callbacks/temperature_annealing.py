@@ -62,10 +62,11 @@ class TemperatureAnnealingCallback(keras.callbacks.Callback):
             raise ValueError(
                 f"schedule must be one of {sorted(self.SCHEDULES)}; got {schedule!r}."
             )
-        if t_init <= 0 or t_final <= 0:
-            raise ValueError("t_init and t_final must be positive.")
-        if total_epochs < 1:
-            raise ValueError("total_epochs must be >= 1.")
+        for name, val in (("t_init", t_init), ("t_final", t_final)):
+            if isinstance(val, bool) or not isinstance(val, (int, float)) or not math.isfinite(val) or val <= 0:
+                raise ValueError(f"{name} must be a finite positive float, got {val!r}")
+        if isinstance(total_epochs, bool) or not isinstance(total_epochs, int) or total_epochs < 1:
+            raise ValueError("total_epochs must be a positive integer.")
         self.schedule = schedule
         self.t_init = float(t_init)
         self.t_final = float(t_final)
@@ -92,8 +93,13 @@ class TemperatureAnnealingCallback(keras.callbacks.Callback):
         """Assign the temperature, honoring softplus_temperature mode."""
         soft = bool(getattr(layer, "softplus_temperature", False))
         if soft:
-            # softplus_inv(y) = log(exp(y) - 1).
-            raw = math.log(math.expm1(value))
+            # softplus_inv(y) = log(exp(y) - 1), computed stably.
+            # For large y: expm1(y) ~ exp(y), so log(expm1(y)) ~ y.
+            # For small y: use the direct formula.
+            if value > 20.0:
+                raw = value
+            else:
+                raw = math.log(math.expm1(value))
         else:
             raw = value
         layer.temperature.assign(raw)
@@ -101,7 +107,17 @@ class TemperatureAnnealingCallback(keras.callbacks.Callback):
     # ------------------------------------------------------------------
     def on_train_begin(self, logs: Optional[dict] = None) -> None:
         # Counted once per run: a layer_names typo is otherwise a silent dead knob.
-        if not any(True for _ in self._iter_target_layers()):
+        matched = set()
+        for layer in self._iter_target_layers():
+            matched.add(layer.name)
+        if self.layer_names is not None:
+            for name in self.layer_names:
+                if name not in matched:
+                    logger.warning(
+                        f"TemperatureAnnealingCallback: layer '{name}' not found in model; "
+                        f"available matching layers: {sorted(matched) if matched else 'none'}"
+                    )
+        if not matched:
             logger.warning(
                 "TemperatureAnnealingCallback: no layer matched "
                 f"(layer_names={self.layer_names!r}); the schedule changes nothing."

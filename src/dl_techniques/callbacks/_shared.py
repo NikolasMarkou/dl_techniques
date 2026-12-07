@@ -84,7 +84,8 @@ def walk_layers(model: keras.Model) -> List[keras.layers.Layer]:
     ``Sequential`` models may contribute their ``InputLayer``; no target predicate
     used by the callbacks accepts one. Order is not specified. Never raises for a
     model whose private ``_flatten_layers`` has moved: the fallback is a depth-first
-    walk over each layer's attributes that are layers or lists / tuples of layers.
+    walk over each layer's attributes that are layers, lists / tuples of layers,
+    or dicts of layers. Works with ``__slots__`` classes via ``dir()``.
 
     ``Layer._flatten_layers`` is private but stable across the Keras 3 series;
     ``Layer.submodules`` does not exist on Keras 3.8 and must not be used.
@@ -107,18 +108,36 @@ def walk_layers(model: keras.Model) -> List[keras.layers.Layer]:
     found: List[keras.layers.Layer] = []
     seen = set()
 
-    def visit(layer):
-        if id(layer) in seen:
+    def visit(obj):
+        """Recursively visit layers, lists, tuples, and dicts."""
+        if id(obj) in seen:
             return
-        seen.add(id(layer))
-        found.append(layer)
-        for attribute in vars(layer).values():
-            if isinstance(attribute, keras.layers.Layer):
+        seen.add(id(obj))
+        if isinstance(obj, keras.layers.Layer):
+            found.append(obj)
+            # Check Functional/Sequential model internal layers first.
+            for internal_attr in ("_layers", "layers"):
+                if hasattr(obj, internal_attr):
+                    try:
+                        visit(getattr(obj, internal_attr))
+                    except Exception:
+                        pass
+            # Use dir() to also capture attributes on __slots__ classes.
+            for attr_name in dir(obj):
+                # Skip private/dunder attributes and methods.
+                if attr_name.startswith("_"):
+                    continue
+                try:
+                    attribute = getattr(obj, attr_name)
+                except Exception:  # noqa: BLE001 - properties like .losses call _flatten_layers
+                    continue
                 visit(attribute)
-            elif isinstance(attribute, (list, tuple)):
-                for entry in attribute:
-                    if isinstance(entry, keras.layers.Layer):
-                        visit(entry)
+        elif isinstance(obj, (list, tuple)):
+            for entry in obj:
+                visit(entry)
+        elif isinstance(obj, dict):
+            for entry in obj.values():
+                visit(entry)
 
     visit(model)
     return found[1:]  # found[0] is ``model`` itself

@@ -16,6 +16,7 @@ Targeted layers expose ``num_levels`` (int) and
 value per level.
 """
 
+import math
 from typing import List, Optional, Sequence, Union
 
 import keras
@@ -32,7 +33,7 @@ from dl_techniques.utils.keras_registration import register_dl_technique
 # ------------------------------------------------------------------------------
 
 
-@register_dl_technique("dl_techniques.callbacks.harmonic_exponent_annealing")
+@register_dl_technique("dl_techniques.callbacks.anneal_harmonic_exponent")
 class HarmonicExponentAnnealingCallback(keras.callbacks.Callback):
     """Anneal per-level harmonic exponents across epochs.
 
@@ -73,10 +74,14 @@ class HarmonicExponentAnnealingCallback(keras.callbacks.Callback):
             n_final = n_final.tolist()
         for name, value in (("n_init", n_init), ("n_final", n_final)):
             vals = list(value) if isinstance(value, (list, tuple)) else [value]
-            if any(float(v) <= 0 for v in vals):
-                raise ValueError(f"{name} values must be positive, got {value!r}.")
-        if total_epochs < 1:
-            raise ValueError("total_epochs must be >= 1.")
+            if not vals:
+                raise ValueError(f"{name} must not be empty")
+            for v in vals:
+                fv = float(v)
+                if not math.isfinite(fv) or fv <= 0:
+                    raise ValueError(f"{name} values must be finite positive floats, got {value!r}.")
+        if isinstance(total_epochs, bool) or not isinstance(total_epochs, int) or total_epochs < 1:
+            raise ValueError("total_epochs must be a positive integer.")
         self.schedule = schedule
         self.n_init = n_init
         self.n_final = n_final
@@ -137,7 +142,17 @@ class HarmonicExponentAnnealingCallback(keras.callbacks.Callback):
 
     def on_train_begin(self, logs: Optional[dict] = None) -> None:
         # Counted once per run: a layer_names typo is otherwise a silent dead knob.
-        if not any(True for _ in self._iter_target_layers()):
+        matched = set()
+        for layer in self._iter_target_layers():
+            matched.add(layer.name)
+        if self.layer_names is not None:
+            for name in self.layer_names:
+                if name not in matched:
+                    logger.warning(
+                        f"HarmonicExponentAnnealingCallback: layer '{name}' not found in model; "
+                        f"available matching layers: {sorted(matched) if matched else 'none'}"
+                    )
+        if not matched:
             logger.warning(
                 "HarmonicExponentAnnealingCallback: no layer matched "
                 f"(layer_names={self.layer_names!r}); the schedule changes nothing."
@@ -160,10 +175,14 @@ class HarmonicExponentAnnealingCallback(keras.callbacks.Callback):
             )
 
     def get_config(self) -> dict:
+        def to_python(v):
+            if isinstance(v, (list, tuple)):
+                return [float(x) for x in v]
+            return float(v)
         return {
             "schedule": self.schedule,
-            "n_init": self.n_init,
-            "n_final": self.n_final,
+            "n_init": to_python(self.n_init),
+            "n_final": to_python(self.n_final),
             "total_epochs": self.total_epochs,
             "layer_names": self.layer_names,
         }

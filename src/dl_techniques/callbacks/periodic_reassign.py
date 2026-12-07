@@ -93,7 +93,9 @@ class PeriodicReassignCallback(keras.callbacks.Callback):
         if start_epoch < 1:
             raise ValueError(f"start_epoch must be >= 1, got {start_epoch}")
         x = np.asarray(x)
-        y = np.asarray(y)
+        y = np.asarray(y).squeeze()
+        if y.ndim != 1:
+            raise ValueError(f"y must be 1-D after squeeze, got shape {y.shape}")
         if x.shape[0] != y.shape[0]:
             raise ValueError(
                 f"x and y disagree on sample count: {x.shape[0]} vs {y.shape[0]}"
@@ -169,7 +171,15 @@ class PeriodicReassignCallback(keras.callbacks.Callback):
                         f"Feature layer '{self.feature_layer_name}' not found "
                         f"among top-level model layers."
                     ) from e
-                self._extractor = keras.Model(self.model.input, feature_output)
+                try:
+                    model_input = self.model.input
+                except AttributeError as e:
+                    raise ValueError(
+                        "Cannot build feature extractor from layer name on a "
+                        "subclassed model (no .input attribute). Pass "
+                        "feature_model explicitly instead."
+                    ) from e
+                self._extractor = keras.Model(model_input, feature_output)
             else:
                 raise ValueError(
                     "Neither feature_model nor feature_layer_name was given."
@@ -188,9 +198,10 @@ class PeriodicReassignCallback(keras.callbacks.Callback):
             for c in range(self.num_classes)
         ])
         stats = head.reassign(means)
+        moved = stats.get('moved', '?') if isinstance(stats, dict) else '?'
         logger.info(
             f"PeriodicReassignCallback: epoch {epoch + 1}: "
-            f"reassigned {stats.get('moved', '?')} of {self.num_classes} classes."
+            f"reassigned {moved} of {self.num_classes} classes."
         )
 
     def get_config(self) -> dict:

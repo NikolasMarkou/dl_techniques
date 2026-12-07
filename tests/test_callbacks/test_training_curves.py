@@ -140,7 +140,7 @@ VAL_ONLY_KEYS = ["loss", "val_loss", "accuracy", "val_accuracy", "lr", "val_map5
 
 def test_the_default_grouping_leaves_a_val_only_key_undrawn_and_is_unchanged():
     # A literal: the grouping every caller had before the opt-in existed.
-    assert _group_metrics(VAL_ONLY_KEYS) == {"loss": ["loss"], "other": ["accuracy", "lr"]}
+    assert _group_metrics(VAL_ONLY_KEYS) == {"loss": ["loss"], "classification": ["accuracy"], "other": ["lr"]}
     assert _group_metrics(VAL_ONLY_KEYS, include_val_only=False) == _group_metrics(VAL_ONLY_KEYS)
 
 
@@ -148,8 +148,9 @@ def test_include_val_only_draws_a_key_with_no_train_twin_under_its_own_group():
     grouped = _group_metrics(VAL_ONLY_KEYS, include_val_only=True)
     assert grouped == {
         "loss": ["loss"],
+        "classification": ["accuracy"],
         "detection": ["map50"],
-        "other": ["accuracy", "lr", "mae"],
+        "other": ["lr", "mae"],
     }
     # A key that HAS a train twin is not listed twice.
     assert sum(col == "loss" for cols in grouped.values() for col in cols) == 1

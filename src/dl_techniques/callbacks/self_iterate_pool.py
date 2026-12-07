@@ -133,8 +133,12 @@ class SelfIteratePoolCallback(keras.callbacks.Callback):
         super().__init__()
         if not (0.0 <= mix_ratio <= 1.0):
             raise ValueError(f"mix_ratio must be in [0, 1]; got {mix_ratio}.")
-        if regen_freq < 1:
-            raise ValueError(f"regen_freq must be >= 1; got {regen_freq}.")
+        if isinstance(regen_freq, bool) or not isinstance(regen_freq, int) or regen_freq < 1:
+            raise ValueError(f"regen_freq must be a positive integer; got {regen_freq}.")
+        if isinstance(predict_batch_size, bool) or not isinstance(predict_batch_size, int) or predict_batch_size < 1:
+            raise ValueError(f"predict_batch_size must be a positive integer; got {predict_batch_size}.")
+        if clip_min >= clip_max:
+            raise ValueError(f"clip_min must be < clip_max; got clip_min={clip_min}, clip_max={clip_max}.")
         if clean_pool is not None and current_input is not None:
             if clean_pool.shape != current_input.shape:
                 raise ValueError(

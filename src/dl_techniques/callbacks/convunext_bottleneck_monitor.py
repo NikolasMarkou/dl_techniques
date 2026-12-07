@@ -38,6 +38,7 @@ forward-pass failure can never raise into the training loop.
 
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Union
+import gc
 
 import keras
 import numpy as np
@@ -110,6 +111,11 @@ class ConvUnextBottleneckMonitorCallback(keras.callbacks.Callback):
         super().__init__()
         if monitor_freq < 1:
             raise ValueError(f"monitor_freq must be >= 1, got {monitor_freq}")
+        if isinstance(max_featuremap_channels, bool) or not isinstance(max_featuremap_channels, int) or max_featuremap_channels < 1:
+            raise ValueError(f"max_featuremap_channels must be a positive integer, got {max_featuremap_channels}")
+        val_batch_arr = np.asarray(val_batch)
+        if val_batch_arr.ndim < 4 or val_batch_arr.shape[0] == 0:
+            raise ValueError("val_batch must be a non-empty array with at least 4 dimensions (B, H, W, C)")
         # Store the FULL 2-output model explicitly: the callback attaches to the
         # single-output training view, so self.model would be the WRONG model.
         self.full_model = full_model
@@ -207,36 +213,43 @@ class ConvUnextBottleneckMonitorCallback(keras.callbacks.Callback):
             title: Figure super-title.
         """
         plt = import_pyplot()
+        fig = None
+        try:
+            k = len(indices)
+            cols = int(np.ceil(np.sqrt(k)))
+            rows = int(np.ceil(k / cols))
 
-        k = len(indices)
-        cols = int(np.ceil(np.sqrt(k)))
-        rows = int(np.ceil(k / cols))
+            fig, axes = plt.subplots(rows, cols, figsize=(2 * cols, 2 * rows))
+            axes = np.atleast_1d(axes).ravel()
+            for i in range(len(axes)):
+                ax = axes[i]
+                if i < k:
+                    # DECISION plan_2026-06-20_0f7a354e/D-001: FIXED absolute color
+                    # scale (vmin/vmax constant across all epochs). Do NOT drop these
+                    # kwargs / let imshow autoscale per tile -- that per-epoch remap
+                    # is the exact "colors shift between iterations" bug (F2). See
+                    # decisions.md D-001.
+                    ax.imshow(
+                        sample[:, :, indices[i]],
+                        cmap="viridis",
+                        vmin=self.featuremap_vmin,
+                        vmax=self.featuremap_vmax,
+                    )
+                    ax.set_title(f"ch {int(indices[i])}", fontsize=7)
+                ax.axis("off")
 
-        fig, axes = plt.subplots(rows, cols, figsize=(2 * cols, 2 * rows))
-        axes = np.atleast_1d(axes).ravel()
-        for i in range(len(axes)):
-            ax = axes[i]
-            if i < k:
-                # DECISION plan_2026-06-20_0f7a354e/D-001: FIXED absolute color
-                # scale (vmin/vmax constant across all epochs). Do NOT drop these
-                # kwargs / let imshow autoscale per tile -- that per-epoch remap
-                # is the exact "colors shift between iterations" bug (F2). See
-                # decisions.md D-001.
-                ax.imshow(
-                    sample[:, :, indices[i]],
-                    cmap="viridis",
-                    vmin=self.featuremap_vmin,
-                    vmax=self.featuremap_vmax,
-                )
-                ax.set_title(f"ch {int(indices[i])}", fontsize=7)
-            ax.axis("off")
-
-        tag_str = f"{tag:04d}" if isinstance(tag, int) else str(tag)
-        fig.suptitle(title, fontsize=10)
-        plt.tight_layout()
-        out_path = self._subdir / f"epoch_{tag_str}_bottleneck_{suffix}.png"
-        plt.savefig(out_path, dpi=120, bbox_inches="tight")
-        plt.close(fig)
+            tag_str = f"{tag:04d}" if isinstance(tag, int) else str(tag)
+            fig.suptitle(title, fontsize=10)
+            plt.tight_layout()
+            out_path = self._subdir / f"epoch_{tag_str}_bottleneck_{suffix}.png"
+            plt.savefig(out_path, dpi=120, bbox_inches="tight")
+        finally:
+            if fig is not None:
+                try:
+                    plt.close(fig)
+                except Exception:
+                    pass
+            gc.collect()
 
     # -----------------------------------------------------------------
     # Health curves (cumulative)
@@ -244,25 +257,32 @@ class ConvUnextBottleneckMonitorCallback(keras.callbacks.Callback):
     def _save_health_curves(self) -> None:
         """Plot each cumulative health metric versus epoch (overwrites)."""
         plt = import_pyplot()
-
-        metrics = list(self.history.keys())
-        fig, axes = plt.subplots(2, 3, figsize=(15, 8))
-        axes = axes.ravel()
-        for idx, name in enumerate(metrics):
-            ax = axes[idx]
-            ax.plot(self.epochs_seen, self.history[name], marker="o", ms=3)
-            ax.set_title(name, fontsize=10)
-            ax.set_xlabel("epoch", fontsize=8)
-            ax.grid(True, alpha=0.3)
-        # Hide any unused panels.
-        for idx in range(len(metrics), len(axes)):
-            axes[idx].axis("off")
-        fig.suptitle("ConvUNeXt bottleneck health over training", fontsize=12)
-        plt.tight_layout()
-        plt.savefig(
-            self._subdir / "bottleneck_health.png", dpi=120, bbox_inches="tight"
-        )
-        plt.close(fig)
+        fig = None
+        try:
+            metrics = list(self.history.keys())
+            fig, axes = plt.subplots(2, 3, figsize=(15, 8))
+            axes = axes.ravel()
+            for idx, name in enumerate(metrics):
+                ax = axes[idx]
+                ax.plot(self.epochs_seen, self.history[name], marker="o", ms=3)
+                ax.set_title(name, fontsize=10)
+                ax.set_xlabel("epoch", fontsize=8)
+                ax.grid(True, alpha=0.3)
+            # Hide any unused panels.
+            for idx in range(len(metrics), len(axes)):
+                axes[idx].axis("off")
+            fig.suptitle("ConvUNeXt bottleneck health over training", fontsize=12)
+            plt.tight_layout()
+            plt.savefig(
+                self._subdir / "bottleneck_health.png", dpi=120, bbox_inches="tight"
+            )
+        finally:
+            if fig is not None:
+                try:
+                    plt.close(fig)
+                except Exception:
+                    pass
+            gc.collect()
 
     # -----------------------------------------------------------------
     # Emit (stats + two feature-map grids + health curves)

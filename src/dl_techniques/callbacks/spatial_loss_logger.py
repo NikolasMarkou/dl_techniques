@@ -156,6 +156,14 @@ class SpatialLossLogger(keras.callbacks.Callback):
         # how many batches earlier runs saw, so a rerun logs on different
         # batches than a fresh instance. Pinned by
         # test_state_resets_between_fits.py.
+        steps_per_execution = getattr(self.model, "steps_per_execution", 1)
+        if steps_per_execution != 1:
+            raise ValueError(
+                f"SpatialLossLogger needs steps_per_execution=1, got "
+                f"{steps_per_execution}: Keras then calls on_train_batch_end once "
+                f"per execution, so the running mean covers fewer batches than "
+                f"Keras' loss mean."
+            )
         self._batch = 0
         self.last_recorded = {}
         self._warned_no_compile_loss = False

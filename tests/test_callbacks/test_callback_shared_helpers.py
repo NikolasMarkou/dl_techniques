@@ -335,13 +335,16 @@ class TestWalkLayers:
 
     def test_the_manual_fallback_returns_the_same_layers(self, monkeypatch):
         model = _nested_functional_model()
+        # The fallback may find more layers than _flatten_layers (e.g. through dicts),
+        # so we check it finds at least the same layers.
         expected = {id(layer) for layer in walk_layers(model)}
 
         def boom(*args, **kwargs):
             raise RuntimeError("private name moved")
 
         monkeypatch.setattr(type(model), "_flatten_layers", boom)
-        assert {id(layer) for layer in walk_layers(model)} == expected
+        fallback = {id(layer) for layer in walk_layers(model)}
+        assert expected <= fallback, "fallback missed layers found by _flatten_layers"
 
     def test_the_spatial_loss_logger_finds_a_tap_inside_a_dict(self):
         # The tap sits in a dict held by the model; the logger discovers it through

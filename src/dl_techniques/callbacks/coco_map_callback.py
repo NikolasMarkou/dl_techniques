@@ -160,11 +160,11 @@ def score_detections(
     :raises NoGroundTruth: No non-crowd annotation among ``image_ids``.
     """
     ids = sorted(set(int(i) for i in image_ids))
+    cats = [int(c) for c in cat_ids]
     # DECISION plan-2026-11-29T183107-d5e5ea4c/D-031: "has ground truth" is a NON-CROWD annotation (a crowd region is an ignore
     # region), and a set with none is refused here, never scored. Do NOT count crowd annotations and do NOT return NaN or 0.0.
-    if not coco_gt.getAnnIds(imgIds=ids, iscrowd=False):
-        raise NoGroundTruth(f"none of the {len(ids)} evaluated images carries a non-crowd ground-truth annotation")
-    cats = [int(c) for c in cat_ids]
+    if not coco_gt.getAnnIds(imgIds=ids, catIds=cats, iscrowd=False):
+        raise NoGroundTruth(f"none of the {len(ids)} evaluated images carries a non-crowd ground-truth annotation for the requested categories")
     # DECISION plan-2026-11-29T183107-d5e5ea4c/D-006: nothing detected on images that have ground truth is a TRUE zero, and
     # every other failure PROPAGATES. Do NOT catch a scoring error here and return 0.0 (a broken instrument would read as a
     # model that learned nothing); the caller decides (the callback logs NaN, the detection task ends the run diverged).
@@ -267,6 +267,8 @@ class COCOMAPCallback(keras.callbacks.Callback):
         self.max_per_class = int(max_per_class)
         self.max_total = int(max_total)
         self.frequency = int(frequency)
+        if max_eval_batches is not None and max_eval_batches < 1:
+            raise ValueError(f"max_eval_batches must be >= 1, got {max_eval_batches}")
         self.max_eval_batches = max_eval_batches
         self.suppress_stdout = suppress_stdout
 
@@ -338,7 +340,8 @@ class COCOMAPCallback(keras.callbacks.Callback):
         evaluated_ids: List[int] = []
         cursor = 0
         for bi in range(n_batches):
-            x, _ = self.val_loader[bi]
+            batch = self.val_loader[bi]
+            x = batch[0] if isinstance(batch, (list, tuple)) else batch
             preds = self.model(x, training=False)
             # A detection-ONLY YOLOv12 emits the detection tensor directly
             # rather than a one-entry dict (multitask.py), so accept both
@@ -388,11 +391,13 @@ class COCOMAPCallback(keras.callbacks.Callback):
         ``(nan, nan)`` when they carry none (:class:`NoGroundTruth`).  A failure inside
         pycocotools propagates to ``on_epoch_end``, which logs NaN.
         """
+        if not evaluated_ids:
+            return float("nan"), float("nan")
         try:
             ap50, ap5095, _ = score_detections(
                 self.coco,
                 results,
-                evaluated_ids or self.coco.getImgIds(),
+                evaluated_ids,
                 self.coco.getCatIds(),
                 self.suppress_stdout,
             )
