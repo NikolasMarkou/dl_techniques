@@ -72,7 +72,10 @@ def _prepare_probs(y_pred: keras.KerasTensor, from_logits: bool) -> keras.KerasT
         if y_pred.shape[-1] == 1:
             return keras.ops.sigmoid(y_pred)
         return keras.ops.softmax(y_pred, axis=-1)
-    return y_pred
+    # Cast y_pred to float32 so that y_true (cast to float32 below in callers)
+    # and y_pred share a dtype. Direct calls with float16/bfloat16/float64
+    # y_pred would otherwise crash at y_true * probs.
+    return keras.ops.cast(y_pred, "float32")
 
 
 def _log_probs_from_logits(y_pred: keras.KerasTensor) -> keras.KerasTensor:
@@ -229,7 +232,12 @@ def focal_tversky_per_sample(
     # Focal Tversky applies gamma to the per-class (1-tversky) then means.
     # To match the original scalar behavior exactly, we'd need per-class tversky.
     # This implementation applies gamma to the per-sample loss (approximate).
-    return keras.ops.power(tversky_loss, gamma)
+    # gamma < 1 has an infinite slope at tversky_loss == 0, producing NaN
+    # gradients (0 * inf). Floor the base inside power, matching
+    # focal_per_sample's _FOCAL_TINY pattern.
+    return keras.ops.power(
+        keras.ops.maximum(tversky_loss, _FOCAL_TINY), gamma
+    )
 
 
 #: Floor of ``1 - p_t`` in the focal modulating factor: ``(1 - p_t) ** gamma`` has an infinite

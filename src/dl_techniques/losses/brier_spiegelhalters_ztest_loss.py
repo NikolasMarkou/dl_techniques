@@ -396,7 +396,12 @@ class BrierScoreLoss(keras.losses.Loss):
 
         Returns:
             A tensor of shape ``(batch,)``.
+
+        Raises:
+            ValueError: If `y_pred` has a statically-known last axis wider
+                than one column.
         """
+        _require_binary(y_pred)
         dtype = _accumulation_dtype(self.dtype, y_pred.dtype, y_true.dtype)
         y_pred = _to_probabilities(y_pred, self.from_logits, dtype, clip=False)
         y_true = keras.ops.cast(y_true, dtype)

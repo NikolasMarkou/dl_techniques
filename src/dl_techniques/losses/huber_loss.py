@@ -116,7 +116,9 @@ class HuberLoss(keras.losses.Loss):
         # row the batch aggregate, making both `sample_weight` and `reduction=`
         # dead knobs.
         non_batch_axes = tuple(range(1, len(loss.shape)))
-        return keras.ops.mean(loss, axis=non_batch_axes)
+        if non_batch_axes:
+            return keras.ops.mean(loss, axis=non_batch_axes)
+        return loss
 
     def get_config(self) -> dict:
         """Get loss configuration."""

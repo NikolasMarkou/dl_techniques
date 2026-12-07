@@ -150,8 +150,14 @@ def compute_optimal_scale(
             keras.ops.shape(pred_affine_points),
         )
         mask_flat = keras.ops.reshape(mask_broadcast, (batch_size, -1))
-        pred_flat = pred_flat * mask_flat
-        gt_flat = gt_flat * mask_flat
+        # Use ops.where instead of multiplication so Inf/NaN in masked-out
+        # pixels cannot poison the alignment sums (Inf * 0 = NaN).
+        pred_flat = keras.ops.where(
+            mask_flat > 0, pred_flat, keras.ops.zeros_like(pred_flat)
+        )
+        gt_flat = keras.ops.where(
+            mask_flat > 0, gt_flat, keras.ops.zeros_like(gt_flat)
+        )
 
     numerator = keras.ops.sum(pred_flat * gt_flat, axis=-1)
     denominator = keras.ops.sum(pred_flat * pred_flat, axis=-1)
@@ -460,12 +466,19 @@ class NormalConsistencyLoss(keras.losses.Loss):
     def __init__(self, name: str = "normal_consistency_loss", **kwargs: Any) -> None:
         super().__init__(name=name, **kwargs)
 
-    def call(self, y_true: keras.KerasTensor, y_pred: keras.KerasTensor) -> keras.KerasTensor:
+    def call(
+            self,
+            y_true: keras.KerasTensor,
+            y_pred: keras.KerasTensor,
+            valid_mask: Optional[keras.KerasTensor] = None,
+    ) -> keras.KerasTensor:
         """Compute the finite-difference normal-consistency L1 loss.
 
         Args:
             y_true: Ground-truth point map, shape ``(batch, height, width, 3)``.
             y_pred: Predicted point map, shape ``(batch, height, width, 3)``.
+            valid_mask: Optional per-pixel validity mask, see
+                :func:`_masked_mean_over_all_but_batch`.
 
         Returns:
             Per-sample loss, shape ``(batch,)``.
@@ -473,7 +486,11 @@ class NormalConsistencyLoss(keras.losses.Loss):
         normal_true = _finite_difference_normals(y_true)
         normal_pred = _finite_difference_normals(y_pred)
         per_pixel = keras.ops.mean(keras.ops.abs(normal_true - normal_pred), axis=-1)
-        return _masked_mean_over_all_but_batch(per_pixel)
+        # _finite_difference_normals crops the last row and column, so the
+        # validity mask must be cropped to match before masking.
+        if valid_mask is not None:
+            valid_mask = valid_mask[:, :-1, :-1]
+        return _masked_mean_over_all_but_batch(per_pixel, valid_mask)
 
     def get_config(self) -> dict[str, Any]:
         return super().get_config()
@@ -498,12 +515,19 @@ class LocalConsistencyLoss(keras.losses.Loss):
     def __init__(self, name: str = "local_consistency_loss", **kwargs: Any) -> None:
         super().__init__(name=name, **kwargs)
 
-    def call(self, y_true: keras.KerasTensor, y_pred: keras.KerasTensor) -> keras.KerasTensor:
+    def call(
+            self,
+            y_true: keras.KerasTensor,
+            y_pred: keras.KerasTensor,
+            valid_mask: Optional[keras.KerasTensor] = None,
+    ) -> keras.KerasTensor:
         """Compute the discrete-Laplacian consistency L1 loss.
 
         Args:
             y_true: Ground-truth point map, shape ``(batch, height, width, 3)``.
             y_pred: Predicted point map, shape ``(batch, height, width, 3)``.
+            valid_mask: Optional per-pixel validity mask, see
+                :func:`_masked_mean_over_all_but_batch`.
 
         Returns:
             Per-sample loss, shape ``(batch,)``.
@@ -511,7 +535,11 @@ class LocalConsistencyLoss(keras.losses.Loss):
         laplacian_true = _discrete_laplacian(y_true)
         laplacian_pred = _discrete_laplacian(y_pred)
         per_pixel = keras.ops.mean(keras.ops.abs(laplacian_true - laplacian_pred), axis=-1)
-        return _masked_mean_over_all_but_batch(per_pixel)
+        # _discrete_laplacian crops a 1-pixel border, so the validity mask must
+        # be cropped to match before masking.
+        if valid_mask is not None:
+            valid_mask = valid_mask[:, 1:-1, 1:-1]
+        return _masked_mean_over_all_but_batch(per_pixel, valid_mask)
 
     def get_config(self) -> dict[str, Any]:
         return super().get_config()
@@ -642,8 +670,8 @@ class OmniPointCombinedLoss:
         pred_metric_points = keras.ops.reshape(
             pred_scale, (-1,) + (1,) * (len(pred_affine_points.shape) - 1)
         ) * pred_affine_points
-        l_normal = self._normal_loss.call(gt_point, pred_metric_points)
-        l_local = self._local_loss.call(gt_point, pred_metric_points)
+        l_normal = self._normal_loss.call(gt_point, pred_metric_points, valid_mask=valid_mask)
+        l_local = self._local_loss.call(gt_point, pred_metric_points, valid_mask=valid_mask)
 
         total = (
                 l_point

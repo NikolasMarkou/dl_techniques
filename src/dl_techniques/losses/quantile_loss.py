@@ -52,6 +52,8 @@ The foundational work on quantile regression was introduced by:
 import keras
 from typing import List
 
+import numpy as np
+
 # ---------------------------------------------------------------------
 # local imports
 # ---------------------------------------------------------------------
@@ -174,10 +176,12 @@ class QuantileLoss(keras.losses.Loss):
         # derive the tensor from them; do NOT serialize the tensor.
         self.quantiles = [float(q) for q in quantiles]
 
-        # Store quantiles as a tensor shaped for broadcasting against (batch, time, quantiles)
-        # Shape: (1, 1, num_quantiles)
-        self.quantiles_tensor = keras.ops.convert_to_tensor(self.quantiles, dtype=keras.config.floatx())
-        self.quantiles_tensor = keras.ops.reshape(self.quantiles_tensor, (1, 1, len(self.quantiles)))
+        # Store quantiles as a NumPy array to avoid binding a backend tensor to
+        # the active FuncGraph at construction time (see losses/AGENTS.md graph
+        # safety rule). Converted to a tensor inside `call()`.
+        self._quantiles_numpy = np.array(
+            self.quantiles, dtype=keras.config.floatx()
+        ).reshape(1, 1, len(self.quantiles))
 
     def call(self, y_true: keras.KerasTensor, y_pred: keras.KerasTensor) -> keras.KerasTensor:
         """
@@ -205,11 +209,12 @@ class QuantileLoss(keras.losses.Loss):
         error = y_true_expanded - y_pred
 
         # Calculate pinball loss using vectorized operations.
-        # Broadcasting self.quantiles_tensor against error.
-        # self.quantiles_tensor shape: (1, 1, num_quantiles)
+        # Broadcasting self._quantiles_numpy against error.
+        # self._quantiles_numpy shape: (1, 1, num_quantiles)
+        quantiles_tensor = keras.ops.convert_to_tensor(self._quantiles_numpy)
         loss = keras.ops.maximum(
-            self.quantiles_tensor * error,
-            (self.quantiles_tensor - 1) * error
+            quantiles_tensor * error,
+            (quantiles_tensor - 1) * error
         )
 
         if self.normalize:

@@ -30,6 +30,8 @@ import keras
 from keras import ops
 from typing import Optional, List, Union, Dict, Any
 
+import numpy as np
+
 # ---------------------------------------------------------------------
 # local imports
 # ---------------------------------------------------------------------
@@ -144,6 +146,19 @@ class PerChannelBinaryLoss(PerSampleCallMixin, keras.losses.Loss):
             self.base_loss_name = base_loss.__class__.__name__
 
         self.channel_weights = channel_weights
+
+        # Validate channel_weights: convert numpy arrays to list[float] for
+        # JSON serialization, reject negative values.
+        if self.channel_weights is not None:
+            if isinstance(self.channel_weights, np.ndarray):
+                self.channel_weights = self.channel_weights.tolist()
+            elif not isinstance(self.channel_weights, (list, tuple)):
+                self.channel_weights = [float(self.channel_weights)]
+            self.channel_weights = [float(w) for w in self.channel_weights]
+            if any(w < 0 for w in self.channel_weights):
+                raise ValueError(
+                    f"channel_weights must be non-negative, got {self.channel_weights}"
+                )
 
     def call(self, y_true: keras.KerasTensor, y_pred: keras.KerasTensor) -> keras.KerasTensor:
         """

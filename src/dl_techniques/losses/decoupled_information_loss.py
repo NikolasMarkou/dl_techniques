@@ -295,6 +295,12 @@ class DecoupledInformationLoss(keras.losses.Loss):
         # via sample_weight is now exact at diversity_weight=0.
         total_loss = ce_loss - uncertainty_regularization - diversity_regularization
 
+        # Reduce all non-batch axes so call() returns (batch,) for any input
+        # rank (e.g. (B, T, K) temporal inputs return (B,), not (B, T)).
+        non_batch_axes = tuple(range(1, len(total_loss.shape)))
+        if non_batch_axes:
+            total_loss = ops.mean(total_loss, axis=non_batch_axes)
+
         return total_loss
 
     def get_config(self) -> Dict[str, Any]:

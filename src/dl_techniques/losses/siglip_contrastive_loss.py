@@ -147,7 +147,7 @@ class SigLIPContrastiveLoss(keras.losses.Loss):
         batch_size = ops.shape(logits_per_image)[0]
 
         # Create labels: 1 for positive pairs (i==j), -1 for negative pairs
-        labels = ops.eye(batch_size, dtype='float32') * 2.0 - 1.0  # {-1, 1}
+        labels = ops.eye(batch_size, dtype=logits_per_image.dtype) * 2.0 - 1.0  # {-1, 1}
 
         # Apply temperature scaling (logits are already normalized)
         scaled_logits_per_image = logits_per_image * temperature
@@ -337,7 +337,7 @@ class AdaptiveSigLIPLoss(keras.losses.Loss):
         self.adaptive_temperature.assign(new_temperature)
 
         # Create labels
-        labels = ops.eye(batch_size, dtype='float32') * 2.0 - 1.0
+        labels = ops.eye(batch_size, dtype=logits_per_image.dtype) * 2.0 - 1.0
 
         # Apply adaptive temperature
         temperature = ops.cast(self.adaptive_temperature, logits_per_image.dtype)

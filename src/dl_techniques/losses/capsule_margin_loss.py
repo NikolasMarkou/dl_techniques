@@ -65,7 +65,7 @@ from dl_techniques.utils.keras_registration import register_dl_technique
 
 # ---------------------------------------------------------------------
 
-def capsule_margin_loss(y_pred, y_true, downweight, positive_margin, negative_margin):
+def capsule_margin_loss(y_true, y_pred, downweight, positive_margin, negative_margin):
     # Ensure compatible dtypes
     y_true = ops.cast(y_true, dtype=y_pred.dtype)
 
@@ -116,9 +116,11 @@ class CapsuleMarginLoss(keras.losses.Loss):
             negative_margin: float = 0.1,
             downweight: float = 0.5,
             name: str = 'capsule_margin_loss',
-            reduction: str = 'sum_over_batch_size'
+            reduction: str = 'sum_over_batch_size',
+            **kwargs: Any
     ) -> None:
         """
+
         Initializes the CapsuleMarginLoss.
 
         :param positive_margin: Margin for positive classes (m^+). Capsule lengths
@@ -200,13 +202,13 @@ class CapsuleMarginLoss(keras.losses.Loss):
             Values should typically be in range [0, 1] representing the
             magnitude/length of capsule vectors.
         :type y_pred: keras.KerasTensor
-        :return: Scalar tensor representing the margin loss.
+        :return: Per-sample loss tensor of shape (batch_size,).
         :rtype: keras.KerasTensor
         :raises ValueError: If tensor shapes are incompatible.
         """
         return capsule_margin_loss(
-            y_pred=y_pred,
             y_true=y_true,
+            y_pred=y_pred,
             positive_margin=self.positive_margin,
             negative_margin=self.negative_margin,
             downweight=self.downweight)

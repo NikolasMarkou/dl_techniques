@@ -112,6 +112,8 @@ class TabMLoss(keras.losses.Loss):
             return self._unreduced_base_loss(y_true, y_pred_flat)
 
         # Repeat true labels for each ensemble member
+        if len(y_true.shape) == 1:
+            y_true = ops.expand_dims(y_true, axis=-1)
         y_true_expanded = ops.repeat(y_true, k, axis=0)
 
         # DECISION plan-2026-08-18T140459-7991552f/D-027: reduce the ENSEMBLE axis

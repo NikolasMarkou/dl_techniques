@@ -110,6 +110,11 @@ class FlowMatchingVelocityLoss(keras.losses.Loss):
         """
         y_true = ops.cast(y_true, y_pred.dtype)
         per_sample = ops.mean(ops.square(y_pred - y_true), axis=-1)
+        # Reduce all remaining non-batch axes so call() returns (batch,)
+        # for any input rank (e.g. (B, H, W) for 4D image velocities).
+        non_batch_axes = tuple(range(1, len(per_sample.shape)))
+        if non_batch_axes:
+            per_sample = ops.mean(per_sample, axis=non_batch_axes)
         return self.loss_weight * per_sample
 
     def get_config(self) -> Dict[str, Any]:

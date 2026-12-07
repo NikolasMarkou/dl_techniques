@@ -108,6 +108,8 @@ Notes
 import keras
 import tensorflow as tf
 
+import numpy as np
+
 # ---------------------------------------------------------------------
 # local imports
 # ---------------------------------------------------------------------
@@ -141,9 +143,10 @@ class CharbonnierLoss(keras.losses.Loss):
         self,
         epsilon: float = 1e-3,
         reduction: str = "sum_over_batch_size",
-        name: str = "charbonnier_loss"
+        name: str = "charbonnier_loss",
+        **kwargs
     ):
-        super().__init__(reduction=reduction, name=name)
+        super().__init__(reduction=reduction, name=name, **kwargs)
         self.epsilon = epsilon
 
     def call(
@@ -207,9 +210,10 @@ class FrequencyLoss(keras.losses.Loss):
         loss_weight: float = 1.0,
         norm: str = 'l1',
         reduction: str = "sum_over_batch_size",
-        name: str = "frequency_loss"
+        name: str = "frequency_loss",
+        **kwargs
     ):
-        super().__init__(reduction=reduction, name=name)
+        super().__init__(reduction=reduction, name=name, **kwargs)
         # DECISION plan-2026-11-11T131349-13b28b37/D-029: `call` used to treat
         # every string that was not 'l1' as l2, so a typo ('L1', 'l3', 'mse')
         # silently trained against the wrong distance. Do NOT restore that
@@ -305,31 +309,27 @@ class EdgeLoss(keras.losses.Loss):
         loss_weight: float = 1.0,
         channels: int = 3,
         reduction: str = "sum_over_batch_size",
-        name: str = "edge_loss"
+        name: str = "edge_loss",
+        **kwargs
     ):
-        super().__init__(reduction=reduction, name=name)
+        super().__init__(reduction=reduction, name=name, **kwargs)
         self.loss_weight = loss_weight
         self.channels = channels
 
-        # Build Gaussian kernel for edge detection
-        # Define 1D Gaussian kernel: [0.05, 0.25, 0.4, 0.25, 0.05]
-        k = keras.ops.convert_to_tensor(
-            [0.05, 0.25, 0.4, 0.25, 0.05],
-            dtype="float32"
-        )
+        # Build Gaussian kernel for edge detection.
+        # Stored as a NumPy array to avoid binding a backend tensor to the
+        # active FuncGraph at construction time (see losses/AGENTS.md graph
+        # safety rule). Converted to a tensor inside `_gaussian_blur`.
+        k = np.array([0.05, 0.25, 0.4, 0.25, 0.05], dtype="float32")
+        kernel_2d = np.outer(k, k).reshape(5, 5, 1, 1)  # (5, 5, 1, 1)
+        self._kernel_numpy = np.tile(
+            kernel_2d, (1, 1, self.channels, 1)
+        ).astype("float32")  # (5, 5, channels, 1)
 
-        # Create 2D Gaussian kernel via outer product
-        kernel_2d = keras.ops.outer(k, k)  # (5, 5)
-
-        # Reshape for depthwise convolution: (H, W, in_channels, depth_multiplier)
-        # For depthwise conv with depth_multiplier=1
-        kernel_2d = keras.ops.reshape(kernel_2d, (5, 5, 1, 1))
-
-        # Replicate for each channel
-        self.kernel = keras.ops.tile(
-            kernel_2d,
-            (1, 1, self.channels, 1)
-        )  # (5, 5, channels, 1)
+    @property
+    def kernel(self) -> keras.KerasTensor:
+        """The Gaussian kernel as a backend tensor (converted from NumPy on access)."""
+        return keras.ops.convert_to_tensor(self._kernel_numpy)
 
     def _gaussian_blur(self, img: keras.KerasTensor) -> keras.KerasTensor:
         """
@@ -349,9 +349,10 @@ class EdgeLoss(keras.losses.Loss):
         )
 
         # Apply depthwise convolution
+        kernel = keras.ops.convert_to_tensor(self._kernel_numpy)
         blurred = keras.ops.depthwise_conv(
             img_padded,
-            self.kernel,
+            kernel,
             strides=(1, 1),
             padding="valid"
         )
@@ -442,9 +443,10 @@ class VGGLoss(keras.losses.Loss):
         self,
         loss_weight: float = 1.0,
         reduction: str = "sum_over_batch_size",
-        name: str = "vgg_loss"
+        name: str = "vgg_loss",
+        **kwargs
     ):
-        super().__init__(reduction=reduction, name=name)
+        super().__init__(reduction=reduction, name=name, **kwargs)
         self.loss_weight = loss_weight
         # Layer-specific weights (increasing importance for deeper layers)
         self.layer_weights = [1.0/32, 1.0/16, 1.0/8, 1.0/4, 1.0]
@@ -507,6 +509,17 @@ class VGGLoss(keras.losses.Loss):
         y_true_norm = self._preprocess(y_true)
         y_pred_norm = self._preprocess(y_pred)
 
+        # VGG19 has 5 max-pooling layers (2x2, stride 2). Inputs smaller than
+        # 16x16 will crash inside block5_conv1's pooling. Check static shape
+        # when known; dynamic shapes will surface a TF error naturally.
+        for name, t in (("y_true", y_true_norm), ("y_pred", y_pred_norm)):
+            if t.shape[1] is not None and t.shape[2] is not None:
+                if t.shape[1] < 16 or t.shape[2] < 16:
+                    raise ValueError(
+                        f"VGGLoss requires {name} spatial dims >= 16x16, "
+                        f"got {t.shape[1]}x{t.shape[2]}."
+                    )
+
         # Extract multi-scale features
         feat_true = self.vgg_model(y_true_norm)
         feat_pred = self.vgg_model(y_pred_norm)
@@ -563,9 +576,10 @@ class EnhanceLoss(keras.losses.Loss):
         vgg_weight: float = 0.01,
         scale_factor: int = 8,
         reduction: str = "sum_over_batch_size",
-        name: str = "enhance_loss"
+        name: str = "enhance_loss",
+        **kwargs
     ):
-        super().__init__(reduction=reduction, name=name)
+        super().__init__(reduction=reduction, name=name, **kwargs)
         self.loss_weight = loss_weight
         self.vgg_weight = vgg_weight
         self.scale_factor = scale_factor

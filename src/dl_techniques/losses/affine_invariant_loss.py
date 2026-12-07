@@ -61,6 +61,7 @@ References:
 """
 
 import keras
+from keras import ops
 from typing import Any
 
 # ---------------------------------------------------------------------
@@ -83,7 +84,12 @@ def _masked_median(values: keras.KerasTensor, mask: keras.KerasTensor) -> keras.
     count = keras.ops.sum(mask, axis=1)
     n_pixels = keras.ops.shape(values)[1]
     # Invalid entries sort after every valid one.
-    above = keras.ops.stop_gradient(keras.ops.max(values)) + 1.0
+    # Masked-out pixels must not contribute to `max` (NaN/Inf in invalid
+    # depth pixels would poison `above` for the entire batch).
+    masked_values = keras.ops.where(
+        mask > 0, values, keras.ops.full_like(values, -1e30)
+    )
+    above = keras.ops.stop_gradient(keras.ops.max(masked_values)) + 1.0
     ordered = keras.ops.sort(keras.ops.where(mask > 0, values, above), axis=1)
     rank = keras.ops.maximum(count - 1.0, 0.0) / 2.0
     lo = keras.ops.cast(keras.ops.floor(rank), "int32")
@@ -172,15 +178,33 @@ class AffineInvariantLoss(keras.losses.Loss):
             keras.ops.reshape(y_true[..., :-1], (batch_size, -1)), pred.dtype)
         mask = keras.ops.cast(
             keras.ops.reshape(y_true[..., -1:], (batch_size, -1)), pred.dtype)
+        # Expand mask across channels so it matches (B, H*W*C):
+        # (B, H*W) -> (B, H*W, 1) -> repeat across C -> (B, H*W*C).
+        num_channels = ops.shape(pred)[-1] // ops.shape(mask)[-1]
+        mask = ops.expand_dims(mask, axis=-1)
+        mask = ops.repeat(mask, num_channels, axis=-1)
+        mask = ops.reshape(mask, (batch_size, -1))
         count = keras.ops.maximum(keras.ops.sum(mask, axis=1), 1.0)
 
         def normalize(d):
             t = keras.ops.expand_dims(_masked_median(d, mask), axis=-1)
-            s = keras.ops.sum(keras.ops.abs(d - t) * mask, axis=1, keepdims=True)
+            # Replace NaN in masked-out pixels with 0 before computing MAD,
+            # so NaN * 0 = NaN cannot poison the per-sample scale.
+            d_safe = keras.ops.where(
+                keras.ops.isnan(d), keras.ops.zeros_like(d), d
+            )
+            diff = keras.ops.abs(d_safe - t)
+            # Use where instead of * mask to avoid NaN * 0 = NaN.
+            diff = keras.ops.where(mask > 0, diff, keras.ops.zeros_like(diff))
+            s = keras.ops.sum(diff, axis=1, keepdims=True)
             s = s / keras.ops.expand_dims(count, axis=-1)
-            return (d - t) / keras.ops.maximum(s, keras.ops.cast(self.epsilon, s.dtype))
+            norm = (d_safe - t) / keras.ops.maximum(s, keras.ops.cast(self.epsilon, s.dtype))
+            # Zero out invalid positions in the normalized result.
+            return keras.ops.where(mask > 0, norm, keras.ops.zeros_like(norm))
 
-        error = keras.ops.abs(normalize(pred) - normalize(target)) * mask
+        error = keras.ops.abs(normalize(pred) - normalize(target))
+        # Use where instead of * mask so NaN * 0 cannot poison the result.
+        error = keras.ops.where(mask > 0, error, keras.ops.zeros_like(error))
         return keras.ops.sum(error, axis=1) / count
 
     def _scale_and_shift(self, d: keras.KerasTensor) -> keras.KerasTensor:

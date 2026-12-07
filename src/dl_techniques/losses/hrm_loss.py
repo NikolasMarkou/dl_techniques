@@ -287,7 +287,6 @@ class HRMLoss(keras.losses.Loss):
         # Compute valid token mask
         valid_mask = keras.ops.not_equal(labels, self.ignore_index)
         valid_counts = keras.ops.sum(keras.ops.cast(valid_mask, "float32"), axis=-1)
-        valid_counts = keras.ops.maximum(valid_counts, 1.0)  # Avoid division by zero
 
         # LM term, PER SAMPLE. This used to be the scalar
         # `sum(lm_losses) / sum(valid_counts)` -- the mean over every valid token
@@ -296,6 +295,7 @@ class HRMLoss(keras.losses.Loss):
         # is scaled by the batch-global token count and by the batch size, which
         # makes Keras' `sum_over_batch_size` reproduce that mean EXACTLY.
         total_valid = keras.ops.sum(valid_counts)
+        total_valid = keras.ops.maximum(total_valid, 1.0)  # Clamp AFTER sum, not before
         batch_size = keras.ops.cast(
             keras.ops.shape(valid_counts)[0], lm_losses.dtype
         )
@@ -306,7 +306,9 @@ class HRMLoss(keras.losses.Loss):
         )
 
         # Compute sequence-level correctness for Q-learning targets
-        pred_labels = keras.ops.argmax(logits, axis=-1)
+        pred_labels = keras.ops.cast(
+            keras.ops.argmax(logits, axis=-1), labels.dtype
+        )
         correct_tokens = valid_mask & keras.ops.equal(pred_labels, labels)
         seq_correct = keras.ops.equal(
             keras.ops.sum(keras.ops.cast(correct_tokens, "float32"), axis=-1),

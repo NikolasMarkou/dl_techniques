@@ -333,12 +333,32 @@ class CLIPContrastiveLoss(keras.losses.Loss):
         # Validate all inputs before storing
         self._validate_inputs(temperature, label_smoothing, loss_weight_i2t, loss_weight_t2i)
 
-        # Store all configuration parameters for serialization
-        self.temperature = temperature
+        # Store temperature as a keras.Variable so `update_temperature()` takes
+        # effect during `model.fit()` (a plain Python float is constant-folded
+        # by @tf.function tracing). Schedulable scalars must be a keras.Variable
+        # per losses/AGENTS.md ("Schedulable scalars"). Use float64 storage so
+        # get_config() round-trips exactly (0.05 stays 0.05, not 0.0500000007).
+        self._temperature = keras.Variable(
+            temperature, dtype="float64", trainable=False, name="temperature"
+        )
         self.label_smoothing = label_smoothing
         self.apply_temperature = apply_temperature
         self.loss_weight_i2t = loss_weight_i2t
         self.loss_weight_t2i = loss_weight_t2i
+
+    @property
+    def temperature(self) -> float:
+        """Current temperature value (reads from the keras.Variable)."""
+        return float(keras.ops.convert_to_numpy(self._temperature))
+
+    @temperature.setter
+    def temperature(self, value: float) -> None:
+        """Set temperature value (updates the keras.Variable)."""
+        if value <= 0.0:
+            raise ValueError(
+                f"Temperature must be positive, got {value}."
+            )
+        self._temperature.assign(value)
 
         # Log initialization for debugging and monitoring
         logger.info(
@@ -476,8 +496,8 @@ class CLIPContrastiveLoss(keras.losses.Loss):
         # Temperature scales logits before softmax: logits' = logits / τ
         # Lower τ → sharper distribution → higher confidence/penalty
         if self.apply_temperature:
-            logits_per_image = logits_per_image / self.temperature
-            logits_per_text = logits_per_text / self.temperature
+            logits_per_image = logits_per_image / self._temperature
+            logits_per_text = logits_per_text / self._temperature
 
         # Generate ground truth labels: diagonal elements are correct pairs
         # For batch_size=N, labels = [0, 1, 2, ..., N-1]
@@ -700,7 +720,7 @@ class CLIPContrastiveLoss(keras.losses.Loss):
 
         # Add all custom parameters
         config.update({
-            "temperature": self.temperature,
+            "temperature": float(keras.ops.convert_to_numpy(self._temperature)),
             "label_smoothing": self.label_smoothing,
             "apply_temperature": self.apply_temperature,
             "loss_weight_i2t": self.loss_weight_i2t,
@@ -719,15 +739,8 @@ class CLIPContrastiveLoss(keras.losses.Loss):
 
         Returns:
             Current temperature value as float.
-
-        Example:
-            ```python
-            loss = CLIPContrastiveLoss(temperature=0.07)
-            print(f"Current temperature: {loss.temperature_value}")
-            # Output: Current temperature: 0.07
-            ```
         """
-        return self.temperature
+        return float(keras.ops.convert_to_numpy(self._temperature))
 
     def update_temperature(self, new_temperature: float) -> None:
         """
@@ -735,44 +748,15 @@ class CLIPContrastiveLoss(keras.losses.Loss):
 
         Allows temperature to be adjusted between training epochs or based on
         validation metrics. This can be useful for curriculum learning or
-        adaptive training strategies.
+        adaptive training strategies. Because ``temperature`` is a
+        ``keras.Variable``, the update takes effect immediately inside
+        ``model.fit()`` without recompiling.
 
         Args:
             new_temperature: New temperature value. Must be positive.
 
         Raises:
             ValueError: If new_temperature is not positive.
-
-        Examples:
-            ```python
-            # Create loss with initial temperature
-            loss = CLIPContrastiveLoss(temperature=0.1, apply_temperature=True)
-
-            # Train for some epochs...
-
-            # Decrease temperature for harder training
-            loss.update_temperature(0.05)
-
-            # Continue training with new temperature
-            ```
-
-            ```python
-            # Temperature annealing schedule
-            loss = CLIPContrastiveLoss(temperature=0.2, apply_temperature=True)
-
-            for epoch in range(num_epochs):
-                # Gradually decrease temperature
-                if epoch % 10 == 0:
-                    new_temp = max(0.05, 0.2 * (0.9 ** (epoch // 10)))
-                    loss.update_temperature(new_temp)
-
-                # Train for one epoch
-                model.fit(train_dataset, epochs=1)
-            ```
-
-        Note:
-            Temperature updates are logged for monitoring. Changes take effect
-            immediately for all subsequent forward passes.
         """
         if new_temperature <= 0.0:
             raise ValueError(
@@ -780,8 +764,8 @@ class CLIPContrastiveLoss(keras.losses.Loss):
                 "Temperature controls softmax sharpness and must be > 0."
             )
 
-        old_temp = self.temperature
-        self.temperature = new_temperature
+        old_temp = float(keras.ops.convert_to_numpy(self._temperature))
+        self._temperature.assign(new_temperature)
 
         logger.info(
             f"Temperature updated: {old_temp:.6f} → {new_temperature:.6f} "

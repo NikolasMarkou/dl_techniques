@@ -142,7 +142,7 @@ class FocalCausalLMLoss(keras.losses.Loss):
         """
         # Mask: 1.0 for real tokens, 0.0 for ignored
         mask = ops.cast(y_true != self.ignore_index, "float32")
-        safe_labels = ops.maximum(y_true, 0)
+        safe_labels = ops.cast(ops.maximum(y_true, 0), "int32")
 
         # Convert logits to log-probabilities and probabilities
         if self.from_logits:
@@ -155,8 +155,11 @@ class FocalCausalLMLoss(keras.losses.Loss):
         one_hot = ops.one_hot(safe_labels, ops.shape(y_pred)[-1])
         # log_p_t: (batch, seq_len) — log probability of correct token
         log_p_t = ops.sum(log_probs * one_hot, axis=-1)
-        # p_t: probability of correct token
-        p_t = ops.exp(log_p_t)
+        # p_t: probability of correct token. Clip to [0, 1] so that
+        # (1 - p_t) is never negative when from_logits=False and y_pred
+        # contains exact 1.0 probabilities (log(1.0 + 1e-8) > 0 would
+        # otherwise make p_t > 1.0, and power(negative, gamma) → NaN).
+        p_t = ops.clip(ops.exp(log_p_t), 0.0, 1.0)
 
         # Focal modulating factor: (1 - p_t)^gamma
         focal_weight = ops.power(1.0 - p_t, self.gamma)

@@ -364,10 +364,8 @@ __all__ = [
     "FeatureAlignmentLoss",
     # flow_matching_velocity_loss
     "FlowMatchingVelocityLoss",
-    # focal_uncertainty_loss
     # focal_causal_lm_loss
     "FocalCausalLMLoss",
-    # focal_uncertainty_loss
     "FocalUncertaintyLoss",
     "analyze_focal_uncertainty_loss",
     # hrm_loss
@@ -381,7 +379,6 @@ __all__ = [
     "create_symmetric_infonce_loss",
     # lpips_loss
     "LPIPSLoss",
-    # mase_loss
     # harmonic_loss
     "HarmonicCausalLMLoss",
     "harmonic_logits",

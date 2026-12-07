@@ -280,18 +280,6 @@ class FocalUncertaintyLoss(keras.losses.Loss):
 
         return total_loss
 
-    def compute_output_shape(self, input_shape) -> tuple:
-        """Compute the output shape of the loss.
-
-        Args:
-            input_shape: Shape of the input tensors.
-
-        Returns:
-            Output shape tuple.
-        """
-        # Loss function returns a scalar or tensor based on reduction
-        return ()
-
     def get_config(self) -> Dict[str, Any]:
         """Return the configuration dictionary for serialization.
 

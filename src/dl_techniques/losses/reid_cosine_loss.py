@@ -52,15 +52,15 @@ def _pairwise_squared_distance(
 ) -> keras.KerasTensor:
     """Squared Euclidean distance matrix with the transcribed floor.
 
-    Uses ``max(0, eps + sq)`` under the root (ref ``_pdist`` + eps), so
-    rounding never feeds a negative to ``sqrt``.
+    Uses ``max(0, eps + sq)`` (ref ``_pdist`` + eps), so rounding never feeds
+    a negative to downstream ``sqrt`` callers.
 
     Args:
         features: Matrix ``(N, M)``.
         eps: Floor constant (ref: 1e-5).
 
     Returns:
-        Distance matrix ``(N, N)``.
+        Squared distance matrix ``(N, N)``.
     """
     sq = keras.ops.sum(keras.ops.square(features), axis=1)
     squared = (
@@ -68,7 +68,7 @@ def _pairwise_squared_distance(
         + keras.ops.reshape(sq, (-1, 1))
         + keras.ops.reshape(sq, (1, -1))
     )
-    return keras.ops.sqrt(keras.ops.maximum(0.0, eps + squared))
+    return keras.ops.maximum(0.0, eps + squared)
 
 
 @register_dl_technique("dl_techniques.losses.reid_cosine_loss")

@@ -145,10 +145,13 @@ class FeatureAlignmentLoss(keras.losses.Loss):
             loss
         )
 
-        # Per-sample: `loss` is already (batch_size,). An `ops.mean` here would
-        # collapse the batch axis BEFORE Keras applies `sample_weight`, so the
-        # weights would multiply a scalar and every row would be charged the batch
-        # aggregate. Do not reintroduce it.
+        # Reduce all non-batch axes so call() returns (batch,) for any input
+        # rank (e.g. (B, H, W) spatial features from Depth Anything, not just
+        # (B, feature_dim) vectors). A scalar return would make sample_weight
+        # and reduction= dead knobs.
+        non_batch_axes = tuple(range(1, len(loss.shape)))
+        if non_batch_axes:
+            loss = ops.mean(loss, axis=non_batch_axes)
         return loss
 
     def get_config(self) -> dict[str, Any]:

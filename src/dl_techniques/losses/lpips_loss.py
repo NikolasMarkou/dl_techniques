@@ -175,14 +175,12 @@ class LPIPSLoss(keras.losses.Loss):
         self.distance = distance
         self.loss_weight = float(loss_weight)
 
-        # Lazy-built on first call (see _build_extractor). After
-        # deserialization, this is None until first invocation.
+        # Build the frozen VGG extractor eagerly in __init__ so that variable
+        # creation happens outside any @tf.function tracing context. Building
+        # inside `call()` would bind VGG variables to the first FuncGraph that
+        # traces train_step/test_step, breaking reuse across graphs.
         self._extractor: Optional[keras.Model] = None
-        # VGG extractor lazily built and held inside the Loss to defer the
-        # `keras.applications.VGG{16,19}` import + ImageNet weight download
-        # until first call. This keeps deserialization fast and avoids a
-        # download-during-config failure when networks are offline. The
-        # weights are frozen for the lifetime of this Loss instance.
+        self._build_extractor()
 
     # ------------------------------------------------------------------
     # Lazy VGG extractor
@@ -259,9 +257,6 @@ class LPIPSLoss(keras.losses.Loss):
         y_true: keras.KerasTensor,
         y_pred: keras.KerasTensor,
     ) -> keras.KerasTensor:
-        if self._extractor is None:
-            self._build_extractor()
-
         y_true_n = self._preprocess(y_true)
         y_pred_n = self._preprocess(y_pred)
 

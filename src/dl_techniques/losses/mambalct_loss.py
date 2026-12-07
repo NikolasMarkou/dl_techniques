@@ -87,8 +87,9 @@ class MambaLCTBoxLoss(keras.losses.Loss):
         Returns:
             Per-sample loss ``(batch,)``.
         """
+        l1_axes = (-1, -2) if len(y_true.shape) > 2 else (-1,)
         l1 = keras.ops.mean(
-            keras.ops.abs(y_true - y_pred), axis=(-1, -2)
+            keras.ops.abs(y_true - y_pred), axis=l1_axes
         )
         giou = bbox_iou(y_true, y_pred, xywh=True, GIoU=True)
         giou_term = keras.ops.mean(1.0 - giou, axis=-1)

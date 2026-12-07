@@ -97,6 +97,10 @@ class MASELoss(keras.losses.Loss):
         **kwargs
     ):
         super().__init__(name=name, **kwargs)
+        if seasonal_periods <= 0:
+            raise ValueError(
+                f"seasonal_periods must be positive, got {seasonal_periods}"
+            )
         self.seasonal_periods = seasonal_periods
         self.epsilon = epsilon
 
@@ -130,14 +134,15 @@ class MASELoss(keras.losses.Loss):
         # Calculate MAE of the naive forecast
         # Note: This is a batch-wise approximation. For a canonical MASE, the
         # scaling factor should be computed on the training set.
-        if len(y_true.shape) > 1 and y_true.shape[1] > self.seasonal_periods:
+        seq_len = y_true.shape[1] if len(y_true.shape) > 1 else None
+        if seq_len is not None and seq_len > self.seasonal_periods:
             naive_true = y_true[:, self.seasonal_periods:]
             naive_forecast = y_true[:, :-self.seasonal_periods]
             mae_naive = ops.mean(ops.abs(naive_true - naive_forecast))
         else:
             # Fallback for short sequences where seasonal naive is not possible.
             # Uses a simple naive-1 forecast error.
-            if len(y_true.shape) > 1 and y_true.shape[1] > 1:
+            if seq_len is not None and seq_len > 1:
                 mae_naive = ops.mean(ops.abs(y_true[:, 1:] - y_true[:, :-1]))
             else:
                 # Heuristic for very short or 1D sequences. This is not a
@@ -204,12 +209,13 @@ def mase_metric(seasonal_periods: int = 1):
 
         mae_forecast = ops.mean(ops.abs(y_true - y_pred))
 
-        if len(y_true.shape) > 1 and y_true.shape[1] > seasonal_periods:
+        seq_len = y_true.shape[1] if len(y_true.shape) > 1 else None
+        if seq_len is not None and seq_len > seasonal_periods:
             naive_true = y_true[:, seasonal_periods:]
             naive_forecast = y_true[:, :-seasonal_periods]
             mae_naive = ops.mean(ops.abs(naive_true - naive_forecast))
         else:
-            if len(y_true.shape) > 1 and y_true.shape[1] > 1:
+            if seq_len is not None and seq_len > 1:
                 mae_naive = ops.mean(ops.abs(y_true[:, 1:] - y_true[:, :-1]))
             else:
                 mae_naive = ops.mean(ops.abs(y_true))

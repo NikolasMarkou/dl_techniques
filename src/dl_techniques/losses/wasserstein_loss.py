@@ -270,6 +270,10 @@ class WassersteinLoss(keras.losses.Loss):
         y_true = ops.cast(y_true, dtype="float32")
         y_pred = ops.cast(y_pred, dtype="float32")
 
+        # Match ranks: y_true (B,) vs y_pred (B, 1) would broadcast to (B, B).
+        # Reshape y_true to y_pred's shape so the multiply is element-wise per row.
+        y_true = ops.reshape(y_true, ops.shape(y_pred))
+
         if self.for_critic:
             # Critic loss: E[D(fake)] - E[D(real)]
             # y_true: 1 for real, 0 for fake
@@ -285,6 +289,10 @@ class WassersteinLoss(keras.losses.Loss):
             # For generator, we only care about fake samples (y_true should be 0)
             # We want to maximize D(fake), so minimize -D(fake)
             loss = -y_pred
+
+        # Squeeze trailing size-1 dim so (B, 1) -> (B,) for per-sample output.
+        if len(loss.shape) > 1 and loss.shape[-1] == 1:
+            loss = ops.squeeze(loss, axis=-1)
 
         return loss
 
@@ -487,7 +495,9 @@ class WassersteinDivergence(keras.losses.Loss):
         y_pred_cumsum = ops.cumsum(y_pred, axis=-1)
 
         # Compute L1 distance between cumulative sums
-        wasserstein_dist = ops.mean(ops.abs(y_true_cumsum - y_pred_cumsum), axis=-1)
+        # W_1 is the sum (integral) of CDF differences, not the mean -- using
+        # mean would scale W_1 by 1/K where K is the number of bins.
+        wasserstein_dist = ops.sum(ops.abs(y_true_cumsum - y_pred_cumsum), axis=-1)
 
         return wasserstein_dist
 
@@ -511,7 +521,9 @@ def create_wgan_losses(lambda_gp: float = 10.0) -> tuple[WassersteinLoss, Wasser
     """Create critic and generator losses for WGAN.
 
     Args:
-        lambda_gp: Gradient penalty coefficient (not used in basic WGAN).
+        lambda_gp: Gradient penalty coefficient. Accepted for API symmetry
+            with ``create_wgan_gp_losses`` but not used in basic WGAN (no
+            gradient penalty term).
 
     Returns:
         Tuple of (critic_loss, generator_loss).

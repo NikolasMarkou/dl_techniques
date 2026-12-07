@@ -79,12 +79,13 @@ class ScaledMseLoss(keras.losses.Loss):
             size=(pred_shape[1], pred_shape[2]),
             interpolation=self.interpolation,
         )
-        # Mean over the spatial and channel axes ONLY, keeping the batch axis.
+        # Mean over all non-batch axes, keeping the batch axis.
         # A scalar here would be multiplied by `sample_weight` before Keras
-        # reduces, charging every row the batch aggregate. Each row holds the same
-        # H'*W'*C element count, so the mean of this vector equals the old
+        # reduces, charging every row the batch aggregate. Each row holds the
+        # same element count, so the mean of this vector equals the old
         # all-axes mean exactly.
-        return ops.mean(ops.square(y_pred - y_true_resized), axis=(1, 2, 3))
+        non_batch_axes = tuple(range(1, len(ops.shape(y_pred - y_true_resized))))
+        return ops.mean(ops.square(y_pred - y_true_resized), axis=non_batch_axes)
 
     def get_config(self) -> Dict[str, Any]:
         config = super().get_config()

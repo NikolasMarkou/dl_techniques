@@ -181,6 +181,20 @@ def _split_views(y_pred: Any) -> Tuple[keras.KerasTensor, keras.KerasTensor]:
                 f"{len(view.shape)} with shape {tuple(view.shape)}."
             )
 
+    # Check that both views have compatible shapes when statically known.
+    if view_a.shape[0] is not None and view_b.shape[0] is not None:
+        if int(view_a.shape[0]) != int(view_b.shape[0]):
+            raise ValueError(
+                f"view_a and view_b must have the same batch size, got "
+                f"{view_a.shape[0]} and {view_b.shape[0]}."
+            )
+    if view_a.shape[1] is not None and view_b.shape[1] is not None:
+        if int(view_a.shape[1]) != int(view_b.shape[1]):
+            raise ValueError(
+                f"view_a and view_b must have the same feature dimension, got "
+                f"{view_a.shape[1]} and {view_b.shape[1]}."
+            )
+
     # DECISION plan-2026-08-30T191258-29fae917/D-004
     # REJECT a statically-known batch of 1; do NOT downgrade this to a warning or to a
     # silent 0.0. A 1x1 logit matrix softmaxes to exactly 1.0, so the loss is 0.0 and the

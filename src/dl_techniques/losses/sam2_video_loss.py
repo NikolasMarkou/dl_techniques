@@ -564,6 +564,10 @@ class SAM2ObjectScoreLoss(keras.losses.Loss):
             raise ValueError(
                 "SAM2ObjectScoreLoss expects y_pred of shape (batch, "
                 f"num_frames, 1), the 'object_score_logits' output; got {shape}.")
+        if shape[1] is None:
+            raise ValueError(
+                "SAM2ObjectScoreLoss requires a statically-known num_frames "
+                "(shape[1]); dynamic time axes are not supported.")
         per_frame = keras.losses.binary_crossentropy(
             keras.ops.cast(y_true, y_pred.dtype), y_pred, from_logits=True)
         return frame_sum(per_frame, int(shape[1]))
