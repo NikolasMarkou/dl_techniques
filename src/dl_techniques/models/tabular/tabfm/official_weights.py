@@ -39,6 +39,9 @@ import numpy as np
 __all__ = [
     "WeightMapEntry",
     "attention_block_map",
+    "induced_block_map",
+    "column_stage_map",
+    "row_stage_map",
 ]
 
 #: One entry of a weight map: ``(official tensor name, Keras variable, transform)``,
@@ -54,8 +57,13 @@ def _transpose(t: np.ndarray) -> np.ndarray:
 
 
 def _same(t: np.ndarray) -> np.ndarray:
-    """Biases, norm weights and ``per_dim_scale`` keep their layout."""
+    """Biases, norm weights, ``per_dim_scale`` and ``rope.freqs`` keep their layout."""
     return t
+
+
+def _add_leading_axis(t: np.ndarray) -> np.ndarray:
+    """Official ``ind_vectors`` ``[R, D]`` to the ``RegisterTokens`` bank ``(1, R, D)``."""
+    return np.reshape(t, (1,) + tuple(t.shape))
 
 
 def attention_block_map(block: "keras.layers.Layer", prefix: str) -> List[WeightMapEntry]:
@@ -109,6 +117,102 @@ def attention_block_map(block: "keras.layers.Layer", prefix: str) -> List[Weight
             (f"{prefix}.{official}.weight", layer.kernel, _transpose),
             (f"{prefix}.{official}.bias", layer.bias, _same),
         ]
+    return entries
+
+
+def induced_block_map(block: "keras.layers.Layer", prefix: str) -> List[WeightMapEntry]:
+    """Pair the 43 official tensors of one induced set attention block with its variables.
+
+    Interface contract: ``block`` is a built ``TabFMInducedBlock`` and ``prefix`` is the
+    official name of the block (for example ``"col_embedder.tf_col.blocks.0"``). Returns
+    exactly 43 entries, each official name once and each variable once, in the order
+    ``<prefix>.ind_vectors`` (``[num_inds, dim]``, reshaped to the ``RegisterTokens``
+    bank ``(1, num_inds, dim)``), then the 21 names of ``<prefix>.mab1`` and the 21 of
+    ``<prefix>.mab2`` (see :func:`attention_block_map`). Raises ``ValueError`` when
+    ``block`` is not built.
+
+    :param block: The built ``TabFMInducedBlock`` to fill.
+    :type block: keras.layers.Layer
+    :param prefix: The official name of the block, without a trailing dot.
+    :type prefix: str
+    :return: The weight map of the block.
+    :rtype: List[WeightMapEntry]
+    :raises ValueError: If ``block`` is not built.
+    """
+    if not block.built:
+        raise ValueError(
+            "induced_block_map needs a built block (its variables are created in "
+            "build()); call block.build((None, None, dim)) or run it once first")
+    entries: List[WeightMapEntry] = [
+        (f"{prefix}.ind_vectors", block.ind_vectors.register_tokens, _add_leading_axis),
+    ]
+    entries += attention_block_map(block.mab1, f"{prefix}.mab1")
+    entries += attention_block_map(block.mab2, f"{prefix}.mab2")
+    return entries
+
+
+def column_stage_map(stage: "keras.layers.Layer", prefix: str) -> List[WeightMapEntry]:
+    """Pair the official tensors of one column stage with the variables of a ``TabFMColumnStage``.
+
+    Interface contract: ``stage`` is a built ``TabFMColumnStage`` and ``prefix`` is the
+    official name of the stage (``"col_embedder"`` or ``"col_embedder_2"``). Returns
+    ``43 * num_blocks + 3`` entries, each official name once and each variable once:
+    ``<prefix>.tf_col.blocks.<i>.*`` for every block (see :func:`induced_block_map`),
+    then ``<prefix>.out_w.weight`` (transposed), ``<prefix>.out_w.bias`` and
+    ``<prefix>.ln_w.weight``. Raises ``ValueError`` when ``stage`` is not built.
+
+    :param stage: The built ``TabFMColumnStage`` to fill.
+    :type stage: keras.layers.Layer
+    :param prefix: The official name of the stage, without a trailing dot.
+    :type prefix: str
+    :return: The weight map of the stage.
+    :rtype: List[WeightMapEntry]
+    :raises ValueError: If ``stage`` is not built.
+    """
+    if not stage.built:
+        raise ValueError(
+            "column_stage_map needs a built stage (its variables are created in "
+            "build()); call stage.build((None, None, None, dim)) or run it once first")
+    entries: List[WeightMapEntry] = []
+    for index, block in enumerate(stage.blocks):
+        entries += induced_block_map(block, f"{prefix}.tf_col.blocks.{index}")
+    entries += [
+        (f"{prefix}.out_w.weight", stage.out_w.kernel, _transpose),
+        (f"{prefix}.out_w.bias", stage.out_w.bias, _same),
+        (f"{prefix}.ln_w.weight", stage.ln_w.scale, _same),
+    ]
+    return entries
+
+
+def row_stage_map(stage: "keras.layers.Layer", prefix: str) -> List[WeightMapEntry]:
+    """Pair the official tensors of one row stage with the variables of a ``TabFMRowStage``.
+
+    Interface contract: ``stage`` is a built ``TabFMRowStage`` and ``prefix`` is the
+    official name of the stage (``"row_interactor"`` or ``"row_interactor_2"``). Returns
+    ``21 * num_blocks + 2`` entries, each official name once and each variable once:
+    ``<prefix>.tf_row.rope.freqs`` (the non-trainable ``rope_freqs`` weight, the
+    checkpoint's own bf16-rounded values, never recomputed), ``<prefix>.tf_row.blocks.<i>.*``
+    for every block (see :func:`attention_block_map`) and ``<prefix>.out_ln.weight``.
+    Raises ``ValueError`` when ``stage`` is not built.
+
+    :param stage: The built ``TabFMRowStage`` to fill.
+    :type stage: keras.layers.Layer
+    :param prefix: The official name of the stage, without a trailing dot.
+    :type prefix: str
+    :return: The weight map of the stage.
+    :rtype: List[WeightMapEntry]
+    :raises ValueError: If ``stage`` is not built.
+    """
+    if not stage.built:
+        raise ValueError(
+            "row_stage_map needs a built stage (its variables are created in "
+            "build()); call stage.build((None, None, None, dim)) or run it once first")
+    entries: List[WeightMapEntry] = [
+        (f"{prefix}.tf_row.rope.freqs", stage.rope_freqs, _same),
+    ]
+    for index, block in enumerate(stage.blocks):
+        entries += attention_block_map(block, f"{prefix}.tf_row.blocks.{index}")
+    entries.append((f"{prefix}.out_ln.weight", stage.out_ln.scale, _same))
     return entries
 
 # ---------------------------------------------------------------------
