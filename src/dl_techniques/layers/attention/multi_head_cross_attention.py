@@ -203,8 +203,8 @@ class MultiHeadCrossAttention(keras.layers.Layer):
     :type probability_type: str
     :param probability_config: Optional dictionary of arguments forwarded to the
         underlying :class:`ProbabilityOutput` strategy. For ``"adaptive"`` accepts
-        keys such as ``min_temp``, ``max_temp``, ``entropy_threshold``,
-        ``polynomial_coeffs``. Its ``axis`` entry, if present, also supplies the
+        keys such as ``entropy_threshold``, ``polynomial_coeffs``, ``max_beta``,
+        ``stop_temperature_gradient``. Its ``axis`` entry, if present, also supplies the
         mask rescue axis; see :meth:`_apply_attention_mask`.
     :type probability_config: Optional[Dict[str, Any]]
     :param qk_norm_type: Optional normalization type applied to Q and K projections
@@ -264,7 +264,7 @@ class MultiHeadCrossAttention(keras.layers.Layer):
         >>> # Adaptive temperature plus QK-norm
         >>> attn = MultiHeadCrossAttention(
         ...     dim=512, num_heads=8, probability_type="adaptive",
-        ...     probability_config={"min_temp": 0.5, "max_temp": 2.0},
+        ...     probability_config={"max_beta": 2.0},
         ...     qk_norm_type="rms_norm",
         ... )
 

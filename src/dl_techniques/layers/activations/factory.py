@@ -107,7 +107,7 @@ from .thresh_max import ThreshMax
 
 # Type definition for Activation types
 ActivationType = Literal[
-    'adaptive_softmax',
+    'adaptive_temperature_softmax',
     'basis_function',
     'differentiable_step',
     'elu_plus_one',
@@ -163,13 +163,17 @@ _KERAS_BASE_PARAMS = frozenset(
 
 # Activation layer registry mapping types to classes and parameter info
 ACTIVATION_REGISTRY: Dict[str, Dict[str, Any]] = {
-    'adaptive_softmax': {
+    'adaptive_temperature_softmax': {
         'class': AdaptiveTemperatureSoftmax,
-        'description': 'Softmax with dynamic temperature based on input entropy.',
+        'description': (
+            'Softmax whose logits are multiplied by an entropy-driven inverse '
+            'temperature beta = max(polyval(coeffs, H), 1) where H > entropy_threshold '
+            '(arXiv 2410.01104).'
+        ),
         'required_params': [],
         'use_case': (
-            'Maintains sharpness in softmax for large output spaces, '
-            'improving retrieval tasks.'
+            'Keeps softmax outputs sharp over large output spaces, for inputs '
+            'with more classes than the model saw in training.'
         )
     },
     'basis_function': {

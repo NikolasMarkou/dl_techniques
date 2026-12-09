@@ -48,16 +48,6 @@ from dl_techniques.utils.keras_registration import register_dl_technique
 
 # ---------------------------------------------------------------------
 
-# Probability types whose underlying implementation does not honor a
-# user-supplied ``axis`` argument. For these we have to fall back to
-# axis=-1 routing semantics when the routing math requires a different axis.
-_AXIS_AGNOSTIC_PROB_TYPES: Tuple[str, ...] = (
-    "adaptive",
-    "adaptive_softmax",
-)
-
-# ---------------------------------------------------------------------
-
 @register_dl_technique("dl_techniques.layers.attention.capsule_routing_attention")
 class CapsuleRoutingSelfAttention(keras.layers.Layer):
     """
@@ -188,8 +178,8 @@ class CapsuleRoutingSelfAttention(keras.layers.Layer):
     :param probability_config: Optional configuration dictionary forwarded to
         ``ProbabilityOutput`` as ``type_config``. Any ``"axis"`` key it contains is
         OVERRIDDEN per site (``-1`` / ``-2`` / ``-1``) because the routing maths
-        depends on the axis; for the axis-agnostic ``"adaptive"`` family the key is
-        dropped instead. Defaults to ``None``.
+        depends on the axis; every probability type honors it, ``"adaptive"``
+        included. Defaults to ``None``.
     :type probability_config: Optional[Dict[str, Any]]
     :param qk_norm_type: Optional normalization type applied to the per-head query
         and key tensors before the dot product. Forwarded to
@@ -302,23 +292,15 @@ class CapsuleRoutingSelfAttention(keras.layers.Layer):
             """Compose the type_config for one ProbabilityOutput site.
 
             :param axis: The routing axis this site normalizes over. It is
-                written into the returned config for every probability type
-                that honors an axis, overriding any ``axis`` the caller put in
-                ``probability_config``.
+                written into the returned config, overriding any ``axis`` the
+                caller put in ``probability_config``.
             :type axis: int
             :return: A copy of ``probability_config`` with ``axis`` set to the
-                site's routing axis, or with ``axis`` removed when the
-                probability type ignores it.
+                site's routing axis.
             :rtype: Dict[str, Any]
             """
             cfg = dict(self.probability_config or {})
-            if self.probability_type.lower() in _AXIS_AGNOSTIC_PROB_TYPES:
-                # Adaptive softmax does not honor a custom axis, so we
-                # silently drop it here. Callers needing non-default axes
-                # must use softmax/sparsemax/threshmax.
-                cfg.pop("axis", None)
-            else:
-                cfg["axis"] = axis
+            cfg["axis"] = axis
             return cfg
 
         # Site 1: final attention weights (axis=-1, normalize over keys).

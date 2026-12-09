@@ -190,7 +190,7 @@ class TestProbabilityOutputForwardPass:
         """Test adaptive softmax forward pass."""
         layer = ProbabilityOutput(
             probability_type="adaptive",
-            type_config={"min_temp": 0.1, "max_temp": 1.0}
+            type_config={"entropy_threshold": 0.5, "max_beta": 3.0}
         )
         output = layer(sample_logits)
 
@@ -356,7 +356,7 @@ class TestProbabilityOutputSerialization:
         """Test layer can be reconstructed from config."""
         original = ProbabilityOutput(
             probability_type="adaptive",
-            type_config={"min_temp": 0.05, "max_temp": 2.0}
+            type_config={"entropy_threshold": 0.3, "max_beta": 2.0}
         )
         config = original.get_config()
 
@@ -369,7 +369,7 @@ class TestProbabilityOutputSerialization:
         ("softmax", {"axis": -1}),
         ("sparsemax", {}),
         ("threshmax", {"slope": 10.0}),
-        ("adaptive", {"min_temp": 0.1, "max_temp": 1.0}),
+        ("adaptive", {"entropy_threshold": 0.5, "max_beta": 3.0}),
     ])
     def test_serialization_cycle_logit_based(
             self,
@@ -787,7 +787,8 @@ class TestProbabilityOutputDispatchesToTheNamedStrategy:
 
         Threshold 0.05. Derivation: the measured `max|strategy - softmax|` on
         this input is 0.624859 (`sparsemax`), 0.127702 (`threshmax`) and
-        0.694678 (`adaptive`). 0.05 is 2.6x below the SMALLEST of those --
+        0.369869 (`adaptive`; re-measured for the paper form of step 6, it was
+        0.694678). 0.05 is 2.6x below the SMALLEST of those --
         `threshmax`, which is the closest of the three to a plain softmax by
         construction, since it is a softmax with a confidence gate.
         """

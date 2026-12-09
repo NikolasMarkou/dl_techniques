@@ -111,7 +111,7 @@ attn_weights = self.score_activation(scores)
 | **`softmax`** | Standard exponential normalization. | `{'axis': -1}` | Standard Attention (Transformer). |
 | **`sparsemax`** | Euclidean projection to simplex. Outputs exact zeros. | `{'axis': -1}` | Sparse Attention (Interpretability). |
 | **`threshmax`** | Differentiable confidence thresholding. | `{'slope': 10.0, 'trainable_slope': False}` | Hard Gating / Noise Filtration. |
-| **`adaptive`** | Temperature scaling based on entropy. | `{'min_temp': 0.1, 'max_temp': 1.0}` | Stabilizing training dynamics. |
+| **`adaptive`** | Entropy-driven inverse temperature, `softmax(z * max(polyval(c, H), 1))` where `H > 0.5` (arXiv 2410.01104). | `{'axis': -1, 'entropy_threshold': 0.5, 'max_beta': None}` | Keeping scores sharp over many keys. |
 | **`ssmax`** | Scalable-Softmax, `softmax((s*log(n)+b)*z)`, learnable `s`, `b`. | `{'axis': -1, 'head_axis': 1, 'use_bias': False}` | Long context, sharpness that does not decay with the key length. |
 
 *(Note: `ssmax` takes `n` from the `mask` passed to `ProbabilityOutput`, otherwise from the size of the score axis. Attention layers mask their scores before calling it, so inside them `n` is the padded key length. `head_axis=1` gives one scale per head for `(B, H, Q, K)` scores.)*

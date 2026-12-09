@@ -204,8 +204,8 @@ class WindowAttention(keras.layers.Layer):
         windowed attention and will raise ``ValueError``. Default: 'softmax'.
     :type probability_type: str
     :param probability_config: Optional config dict forwarded to
-        :class:`ProbabilityOutput` (e.g. adaptive softmax temperature
-        parameters). Default: None.
+        :class:`ProbabilityOutput` (e.g. ``entropy_threshold`` or ``max_beta``
+        for the adaptive inverse temperature). Default: None.
     :type probability_config: Optional[Dict[str, Any]]
     :param qk_norm_type: Optional normalization type applied to Q and K prior
         to the attention dot product. If ``None``, no Q/K normalization is
@@ -1295,9 +1295,10 @@ def create_adaptive_softmax_window_attention(
     module-level "Public vs. internal surface" note above.
 
     Configures :class:`WindowAttention` with ``probability_type='adaptive'``,
-    so scores become weights through an adaptive-temperature softmax. That can
-    improve calibration by sharpening or flattening the distribution with the
-    model's confidence. Only the probability step changes.
+    so scores become weights through an adaptive-temperature softmax: the scores
+    are multiplied by an entropy-driven inverse temperature ``beta >= 1``, so a
+    high-entropy row is sharpened and a low-entropy row is left alone. Only the
+    probability step changes.
 
     No diagram here: the data flow is :class:`WindowAttention`'s Architecture
     Overview unchanged.
@@ -1312,8 +1313,8 @@ def create_adaptive_softmax_window_attention(
         `'band'`). Default: 'grid'.
     :type partition_mode: Literal["grid", "zigzag", "band"]
     :param kwargs: Additional keyword arguments to pass to `WindowAttention`,
-        especially `probability_config` for adaptive-softmax temperature
-        parameters.
+        especially `probability_config` for the adaptive inverse-temperature
+        parameters (`entropy_threshold`, `max_beta`, `polynomial_coeffs`).
     :type kwargs: Any
     :return: A `WindowAttention` layer with adaptive softmax normalization.
     :rtype: WindowAttention

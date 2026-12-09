@@ -200,13 +200,14 @@ class TestConstructorsRejectBoolNanInf:
         lambda: SoftValueRange(min_value=0.0, sharpness=INF),
         lambda: SoftValueRange(min_value=NAN),
         lambda: SoftValueRange(min_value=0.0, max_value=INF),
-        lambda: AdaptiveTemperatureSoftmax(min_temp=NAN),
-        lambda: AdaptiveTemperatureSoftmax(max_temp=INF),
+        lambda: AdaptiveTemperatureSoftmax(max_beta=NAN),
+        lambda: AdaptiveTemperatureSoftmax(max_beta=INF),
+        lambda: AdaptiveTemperatureSoftmax(max_beta=0.5),
         lambda: AdaptiveTemperatureSoftmax(entropy_threshold=NAN),
-        lambda: AdaptiveTemperatureSoftmax(eps=0.0),
-        lambda: AdaptiveTemperatureSoftmax(eps=-1e-7),
-        lambda: AdaptiveTemperatureSoftmax(eps=0.5),
-        lambda: AdaptiveTemperatureSoftmax(eps=NAN),
+        lambda: AdaptiveTemperatureSoftmax(epsilon=0.0),
+        lambda: AdaptiveTemperatureSoftmax(epsilon=-1e-7),
+        lambda: AdaptiveTemperatureSoftmax(epsilon=0.5),
+        lambda: AdaptiveTemperatureSoftmax(epsilon=NAN),
         lambda: AdaptiveTemperatureSoftmax(polynomial_coeffs=[]),
         lambda: AdaptiveTemperatureSoftmax(polynomial_coeffs=[1.0, NAN]),
     ])
@@ -409,8 +410,9 @@ class TestFactoryHardening:
         ("monotonicity", {"min_spacing": 2.0, "max_spacing": 1.0}),
         ("monotonicity", {"method": "sigmoid", "value_range": (1.0, 0.0)}),
         ("monotonicity", {"method": "sigmoid", "value_range": (0.0, NAN)}),
-        ("adaptive_softmax", {"eps": 0.0}),
-        ("adaptive_softmax", {"polynomial_coeffs": []}),
+        ("adaptive_temperature_softmax", {"epsilon": 0.0}),
+        ("adaptive_temperature_softmax", {"polynomial_coeffs": []}),
+        ("adaptive_temperature_softmax", {"max_beta": 0.5}),
         ("hierarchical_routing", {"output_dim": True}),
     ])
     def test_validate_rejects(self, activation_type, kwargs):
@@ -506,11 +508,13 @@ class TestSecondAuditValidation:
         assert layer.head_axis == 1 and type(layer.head_axis) is int
         assert layer.min_length == 2.0
 
-    def test_adaptive_softmax_compute_output_shape_needs_a_static_last_dim(self):
-        with pytest.raises(ValueError, match="static last dimension"):
-            AdaptiveTemperatureSoftmax().compute_output_shape((None, None))
+    def test_adaptive_softmax_compute_output_shape_accepts_a_dynamic_class_axis(self):
+        """The class axis needs no static extent (step 6, B1); the rank still must be 2 or more."""
+        assert AdaptiveTemperatureSoftmax().compute_output_shape((None, None)) == (None, None)
         assert AdaptiveTemperatureSoftmax().compute_output_shape((None, 4)) == (None, 4)
+        with pytest.raises(ValueError, match="at least 2D"):
+            AdaptiveTemperatureSoftmax().compute_output_shape((4,))
 
     def test_factory_rejects_a_non_sequence_polynomial_coeffs_with_value_error(self):
         with pytest.raises(ValueError, match="polynomial_coeffs"):
-            validate_activation_config("adaptive_softmax", polynomial_coeffs=5)
+            validate_activation_config("adaptive_temperature_softmax", polynomial_coeffs=5)

@@ -305,7 +305,7 @@ class TestWindowAttention:
             {
                 "partition_mode": "zigzag", "probability_type": "adaptive", "window_size": 5,
                 "use_relative_position_bias": False,
-                "probability_config": {"min_temp": 0.1}
+                "probability_config": {"entropy_threshold": 0.1}
             },
             # Standard default config with a non-default window size
             {"window_size": 6},
@@ -399,7 +399,7 @@ class TestWindowAttention:
 
     def test_factory_adaptive_softmax_attention(self):
         """Test the adaptive softmax attention factory function and kwarg passthrough."""
-        config = {"min_temp": 0.5}
+        config = {"max_beta": 1.5}
         layer = create_adaptive_softmax_window_attention(
             dim=96, window_size=7, num_heads=4, probability_config=config
         )

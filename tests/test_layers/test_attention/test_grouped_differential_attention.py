@@ -706,9 +706,15 @@ class TestKnobs:
             _x(), knob="probability_type", atol=1e-3)
 
     def test_probability_config_reaches_the_probability_layer(self):
-        assert_value_knob_changes_output(
-            {t: self._builder(probability_type="adaptive", probability_config={"min_temp": t, "max_temp": t + 5.0})
-             for t in (0.1, 2.0)}, _x(), knob="probability_config", atol=1e-3)
+        """``entropy_threshold`` 10 puts every row in the ``beta = 1`` bypass (a plain softmax); 0.1
+        lets the 12-key rows (entropy near ln 12 = 2.48, ``beta`` near 2.2) be sharpened, so the output
+        moves. The measured delta is asserted, not assumed: 1.1998 at the step-6 commit
+        (``scratch_step6/gda_delta.txt``), 1200x the instrument's tolerance. A threshold of 0.5 gives
+        0.0 against 0.1, since every row is above both: the knob pair is chosen, not any pair."""
+        deltas = assert_value_knob_changes_output(
+            {t: self._builder(probability_type="adaptive", probability_config={"entropy_threshold": t})
+             for t in (0.1, 10.0)}, _x(), knob="probability_config", atol=1e-3)
+        assert max(deltas.values()) > 1e-2, deltas
 
     def test_dropout_rates_act_in_training_and_only_there(self):
         x = _x()

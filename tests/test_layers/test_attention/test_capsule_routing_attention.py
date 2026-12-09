@@ -1629,3 +1629,57 @@ class TestCapsuleRoutingStaticSeqLenGuardPlacement:
             "the diagnostic no longer offers the remedy that now genuinely works"
         )
         assert "statically-known sequence length" in message
+
+
+# ==============================================================================
+# `probability_type="adaptive"` honors the routing axis (plan-2026-12-09T143156-1f87a838,
+# step 6).
+#
+# `AdaptiveTemperatureSoftmax` ignored `axis`, so the layer dropped the key for adaptive
+# and every site normalized over -1, whatever the routing math needed. The layer now has
+# an `axis`, so the three sites are configured like every other probability type:
+# keys (-1), input capsules (-2) and aggregation (-1).
+# ==============================================================================
+
+
+class TestCapsuleRoutingAdaptiveHonorsTheRoutingAxis:
+    """The coupling-coefficient site of an adaptive layer normalizes over -2."""
+
+    @staticmethod
+    def _layer(**kwargs):
+        return CapsuleRoutingSelfAttention(
+            num_heads=4, key_dim=16, probability_type="adaptive", **kwargs
+        )
+
+    def test_the_three_sites_get_their_routing_axes(self):
+        layer = self._layer()
+        axes = {
+            site: getattr(layer, site).strategy_layer.axis
+            for site in ("attn_prob_attention", "attn_prob_routing", "attn_prob_aggregation")
+        }
+        assert axes == {
+            "attn_prob_attention": -1,
+            "attn_prob_routing": -2,
+            "attn_prob_aggregation": -1,
+        }
+
+    def test_a_caller_supplied_axis_is_overridden_per_site(self):
+        layer = self._layer(probability_config={"axis": 0, "max_beta": 2.0})
+        assert layer.attn_prob_routing.strategy_layer.axis == -2
+        assert layer.attn_prob_attention.strategy_layer.axis == -1
+        assert layer.attn_prob_routing.strategy_layer.max_beta == 2.0
+
+    def test_the_routing_site_normalizes_over_the_capsule_axis(self):
+        """Columns of ``(B, H, N, M)`` sum to 1 over -2, and that is not the -1 result."""
+        layer = self._layer()
+        logits = keras.random.normal([2, 4, 12, 6], seed=3)
+        routed = ops.convert_to_numpy(layer.attn_prob_routing(logits))
+        np.testing.assert_allclose(routed.sum(axis=-2), np.ones((2, 4, 6)), atol=1e-5)
+        last = ops.convert_to_numpy(layer.attn_prob_attention(logits))
+        assert np.abs(routed - last).max() > 1e-3
+
+    def test_a_forward_pass_runs_and_is_finite(self):
+        layer = self._layer(use_vertical_routing=True, use_horizontal_routing=True)
+        out = layer(keras.random.normal([2, 10, 64], seed=5))
+        assert out.shape == (2, 10, 64)
+        assert np.isfinite(ops.convert_to_numpy(out)).all()

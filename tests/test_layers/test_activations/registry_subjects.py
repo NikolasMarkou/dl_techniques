@@ -161,7 +161,6 @@ def _reason(kind: str, step: int) -> str:
 #: strict xfail reports the first step where the subject really passes.
 KNOWN_FAILURES: Dict[str, Dict[str, str]] = {
     "test_an_implicit_keras_mask_is_kept_without_a_warning": {
-        "registry:adaptive_softmax": _reason(_MASK_DROPPED, 6),
         "registry:basis_function": _reason(_MASK_DROPPED, 10),
         "registry:differentiable_step": _reason(_MASK_DROPPED, 10),
         "registry:elu_plus_one": _reason(_MASK_DROPPED, 10),

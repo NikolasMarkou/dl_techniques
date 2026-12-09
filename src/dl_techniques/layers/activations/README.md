@@ -48,7 +48,7 @@ The factory rejects any keyword the key does not declare, checks values (for exa
 - `thresh_max.py` - `ThreshMax` and function `thresh_max`: softmax, smooth gate against `1/N`, renormalize.
 - `scalable_softmax.py` - `ScalableSoftmax`, `scalable_softmax`: Scalable-Softmax, `softmax((s * log(n) + b) * z)` with `n` the number of valid positions and `s`, `b` learnable (optionally per head via `head_axis`). Reachable through `ProbabilityOutput` as `ssmax`.
 - `sigsoftmax.py` - `SigSoftmax`, `sigsoftmax`, `log_sigsoftmax`: normalizes `exp(z) * sigmoid(z)` in log space.
-- `adaptive_softmax.py` - `AdaptiveTemperatureSoftmax`, softmax with an entropy-driven temperature.
+- `adaptive_softmax.py` - `AdaptiveTemperatureSoftmax`, softmax with an entropy-driven inverse temperature (arXiv 2410.01104); registry key `adaptive_temperature_softmax`.
 - `harmax.py` - `HarMax`, `d_i^-n / sum_j d_j^-n` for distances.
 - `soft_value_range.py` - `SoftValueRange` and function `soft_value_range`, a smooth stand-in for `clip`.
 - `monotonicity_layer.py` - `MonotonicityLayer`, turns raw scores into a non-decreasing sequence (6 methods).
@@ -122,7 +122,7 @@ from dl_techniques.layers.activations.common import (
 # get_config:  "activation": serialize_activation(self.activation)
 ```
 
-Registry keys: `adaptive_softmax`, `basis_function`, `differentiable_step`, `elu_plus_one`, `gelu`, `golu`, `hard_sigmoid`, `hard_swish`, `harmax`, `hierarchical_routing`, `mish`, `monotonicity`, `relu`, `relu_k`, `routing_probabilities`, `saturated_mish`, `scalable_softmax`, `sigsoftmax`, `silu`, `soft_value_range`, `sparsemax`, `squash`, `thresh_max`, `xatlu`, `xgelu`, `xsilu`.
+Registry keys: `adaptive_temperature_softmax`, `basis_function`, `differentiable_step`, `elu_plus_one`, `gelu`, `golu`, `hard_sigmoid`, `hard_swish`, `harmax`, `hierarchical_routing`, `mish`, `monotonicity`, `relu`, `relu_k`, `routing_probabilities`, `saturated_mish`, `scalable_softmax`, `sigsoftmax`, `silu`, `soft_value_range`, `sparsemax`, `squash`, `thresh_max`, `xatlu`, `xgelu`, `xsilu`.
 
 ## Things to know
 
@@ -132,7 +132,7 @@ Registry keys: `adaptive_softmax`, `basis_function`, `differentiable_step`, `elu
 - **`'relu'` builds `keras.layers.ReLU`**, not a class from this package. `'gelu'` and `'silu'` build the `GELU` and `SiLU` layers from `expanded_activations.py`.
 - **`'routing_probabilities'` and `'hierarchical_routing'` build the same class.** The first defaults to `mode='deterministic'` (cosine basis, no trainable weights), the second to `mode='trainable'` and requires `output_dim`.
 - **`ProbabilityOutput` is not a factory key.** Import it directly. Its `mask` argument reaches the `softmax` and `ssmax` strategies; any other type raises `ValueError` when a mask is passed.
-- **`AdaptiveTemperatureSoftmax` is not monotonic in entropy** at its default polynomial, jumps at `entropy_threshold`, and needs at least 10 classes to reach `min_temp`. Passing `polynomial_coeffs=[]` raises; `None` gives the defaults.
+- **`AdaptiveTemperatureSoftmax` is the form of the paper, not a monotone schedule**: `beta = max(polyval(coeffs, H), 1)` multiplies the logits where `H > entropy_threshold`; at the default coefficients `beta` peaks at 2.42 at `H = 4.41` (at least 83 classes) and is back to 1 by `H = 6`. Passing `polynomial_coeffs=[]` raises; `None` gives the paper's coefficients; `min_temp`/`max_temp`/`eps` no longer exist.
 - **`ThreshMax` suppresses, it does not zero.** Use `Sparsemax` for exact zeros. `slope` is ignored for the initial weight value if you pass a non-default `slope_initializer`.
 - **`DifferentiableStep` and `ThreshMax` use a negative L2 coefficient on purpose** (`L2_custom(-1e-3)` and `L2_custom(-1e-4)`) so the slope drifts steeper. Slope is clipped to `[1, 10]` and `[1, 50]` respectively. Do not flip the sign.
 - **`SaturatedMish` overshoots** its plateau (max about 3.1277 at the defaults) and the bare `saturated_mish` function defaults `mish_at_alpha=None`, meaning `mish(alpha)`, so it matches the layer.

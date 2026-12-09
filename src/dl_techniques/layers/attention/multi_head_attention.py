@@ -123,7 +123,7 @@ class MultiHeadAttention(keras.layers.Layer):
     :type probability_type: str
     :param probability_config: Optional dictionary forwarded to the
         :class:`ProbabilityOutput` strategy as ``type_config`` (e.g.
-        ``min_temp``/``max_temp`` for ``"adaptive"``). Defaults to ``None``.
+        ``entropy_threshold``/``max_beta`` for ``"adaptive"``). Defaults to ``None``.
     :type probability_config: Optional[Dict[str, Any]]
     :param qk_norm_type: Optional normalization type applied to the Q and K
         projections before scoring (QK-norm), forwarded to

@@ -288,7 +288,7 @@ class TestProbabilityConfiguration:
 
     def test_adaptive_config(self):
         """Test passing config dict to ProbabilityOutput."""
-        config = {"min_temp": 0.5, "max_temp": 2.0}
+        config = {"entropy_threshold": 0.3, "max_beta": 2.0}
         layer = AnchorAttention(
             dim=32, num_heads=4, 
             probability_type="adaptive",

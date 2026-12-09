@@ -336,7 +336,6 @@ _DTYPE_NAMES = frozenset({"float16", "bfloat16", "float32", "float64"})
 #: it: it spells no dtype idiom today (it never widens); step 13 adds the
 #: widening through ``widened_dtype``.
 INLINE_DTYPE_IDIOM_ALLOWLIST = frozenset({
-    "adaptive_softmax",
     "exact_activations",
     "golu",
     "harmax",

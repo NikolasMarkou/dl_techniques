@@ -126,14 +126,14 @@ WHAT THIS GUARD DOES **NOT** SEE (stated, not hidden)
    so this is a several-dozen-member class, and the exact size depends on how tightly you match.
    `mixtures:rbf.gamma_init` (`mixtures/radial_basis_function.py:282,313,329`, resolved per
    `output_mode` during `build()`) is one INSTANCE of it, not the whole of it; others include
-   `activations:adaptive_softmax.polynomial_coeffs` (resolves to a 5-element list at
-   `adaptive_softmax.py:185`), `attention:{energy,gated}.head_dim`, and
+   `activations:adaptive_temperature_softmax.polynomial_coeffs` (resolves to a 5-element list in
+   `AdaptiveTemperatureSoftmax.__init__`), `attention:{energy,gated}.head_dim`, and
    `logic:arithmetic.operation_types`. Catching these needs a mode/shape context the registry has
    not got; resolving them by instantiating every layer was considered and rejected, because
    instantiation cannot reach a per-`output_mode` `build()` resolution either.
 2. **Whether a recorded `SENTINEL_RESOLUTIONS` value still matches its resolver.** If
-   `adaptive_softmax.py:181` changed `1e-7` to `1e-9` while both the registry and the table below
-   still said `1e-7`, this guard would stay green on real drift. The table is hand-maintained;
+   a constructor's `None`-resolver changed `1e-7` to `1e-9` while both the registry and the table
+   below still said `1e-7`, this guard would stay green on real drift. The table is hand-maintained;
    that is the price of not instantiating. It is bounded to the entries listed (none since
    2026-12-09, plan-2026-12-09T143156-1f87a838 step 3: the activations registry now derives
    its defaults from the constructors, so no resolved value is typed into it) -- but the same
@@ -548,7 +548,8 @@ SENTINEL_RESOLUTIONS = {
     # value 1e-7 against the constructor's `eps=None`. The activations registry now
     # derives every `optional_params` default from the constructor signature
     # (factory.py `_derive_optional_params`), so it reports the constructor's own `None`
-    # and the divergence is gone. The mechanism stays for the other factories.
+    # and the divergence is gone (step 6 renamed the parameter `epsilon` with the literal
+    # default `1e-7`). The mechanism stays for the other factories.
 }
 
 # (factory, type_name, param) -> (expected_registry_value, reason)

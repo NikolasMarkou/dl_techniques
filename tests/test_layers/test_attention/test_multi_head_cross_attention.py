@@ -540,7 +540,7 @@ class TestMultiHeadCrossAttention:
     def test_initialization_custom(self):
         """Test initialization with custom parameters."""
         custom_regularizer = keras.regularizers.L2(1e-4)
-        adaptive_config = {"min_temp": 0.05, "max_temp": 5.0}
+        adaptive_config = {"entropy_threshold": 0.3, "max_beta": 2.5}
 
         layer = MultiHeadCrossAttention(
             dim=128,
@@ -591,12 +591,12 @@ class TestMultiHeadCrossAttention:
 
     def test_invalid_adaptive_softmax_config(self):
         """Test invalid parameters for adaptive softmax."""
-        with pytest.raises(ValueError, match="min_temp must be positive"):
+        with pytest.raises(ValueError, match="max_beta must be >= 1"):
             MultiHeadCrossAttention(
                 dim=64,
                 num_heads=8,
                 probability_type="adaptive",
-                probability_config={"min_temp": 0},
+                probability_config={"max_beta": 0.5},
             )
 
     def test_alternative_probability_types(self):
@@ -811,7 +811,7 @@ class TestMultiHeadCrossAttention:
             num_heads=16,
             dropout_rate=0.2,
             probability_type="adaptive",
-            probability_config={"min_temp": 0.1, "max_temp": 2.0},
+            probability_config={"entropy_threshold": 0.3, "max_beta": 2.0},
         )
 
         config = layer.get_config()
@@ -820,7 +820,7 @@ class TestMultiHeadCrossAttention:
         assert recreated_layer.dim == 256
         assert recreated_layer.num_heads == 16
         assert recreated_layer.probability_type == "adaptive"
-        assert recreated_layer.probability_config == {"min_temp": 0.1, "max_temp": 2.0}
+        assert recreated_layer.probability_config == {"entropy_threshold": 0.3, "max_beta": 2.0}
 
     # ==================== Model Integration Tests ====================
 
