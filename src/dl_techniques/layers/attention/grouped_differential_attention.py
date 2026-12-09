@@ -65,6 +65,7 @@ from .common import (
     merge_heads,
     probability_axis,
     split_heads,
+    ssmax_logit_mask,
     validate_logit_probability_type,
 )
 from dl_techniques.utils.keras_registration import register_dl_technique
@@ -455,7 +456,8 @@ class GroupedDifferentialAttention(keras.layers.Layer):
         self,
         scores: keras.KerasTensor,
         attention_mask: keras.KerasTensor,
-    ) -> keras.KerasTensor:
+        attn_prob: ProbabilityOutput,
+    ) -> Tuple[keras.KerasTensor, Optional[keras.KerasTensor]]:
         """Broadcast the keep mask to rank 4 and apply it to ``scores``.
 
         Rank 2 is a key padding mask, rank 3 a per-query mask; both gain size-1
@@ -466,8 +468,14 @@ class GroupedDifferentialAttention(keras.layers.Layer):
         :type scores: keras.KerasTensor
         :param attention_mask: Keep mask of rank 2, 3 or 4.
         :type attention_mask: keras.KerasTensor
-        :return: Masked scores, same shape as ``scores``.
-        :rtype: keras.KerasTensor
+        :param attn_prob: The probability layer of the map these scores feed.
+        :type attn_prob: ProbabilityOutput
+        :return: ``(masked_scores, logit_mask)``. ``masked_scores`` has the shape of
+            ``scores``. ``logit_mask`` is the rescued keep for ``attn_prob`` when it
+            counts length (Scalable-Softmax: ``n`` is the number of kept keys, not the
+            padded key length), else ``None``; see
+            :func:`~dl_techniques.layers.attention.common.ssmax_logit_mask`.
+        :rtype: Tuple[keras.KerasTensor, Optional[keras.KerasTensor]]
         """
         attention_mask = keras.ops.cast(attention_mask, scores.dtype)
         if len(attention_mask.shape) == 2:
@@ -475,12 +483,20 @@ class GroupedDifferentialAttention(keras.layers.Layer):
         elif len(attention_mask.shape) == 3:
             attention_mask = keras.ops.expand_dims(attention_mask, 1)
 
-        return apply_attention_mask(
+        masked = apply_attention_mask(
             scores,
             attention_mask,
             out_dtype=dtype_name(scores),
             rescue_axis=probability_axis(self.probability_config),
         )
+        # The same keep and rescue axis, so n counts the keys the bias leaves attended.
+        logit_mask = ssmax_logit_mask(
+            attn_prob,
+            scores,
+            attention_mask,
+            rescue_axis=probability_axis(self.probability_config),
+        )
+        return masked, logit_mask
 
     def _attention_map(
         self,
@@ -523,10 +539,13 @@ class GroupedDifferentialAttention(keras.layers.Layer):
         scores = keras.ops.matmul(q, keras.ops.transpose(k, (0, 1, 3, 2)))
         scores = scores * keras.ops.cast(self.scale, q.dtype)
 
+        logit_mask = None
         if attention_mask is not None:
-            scores = self._apply_attention_mask(scores, attention_mask)
+            scores, logit_mask = self._apply_attention_mask(
+                scores, attention_mask, attn_prob
+            )
 
-        attn = attn_prob(scores, training=training)
+        attn = attn_prob(scores, training=training, logit_mask=logit_mask)
         if self.attention_dropout_rate > 0.0:
             attn = attn_dropout_layer(attn, training=training)
         return attn

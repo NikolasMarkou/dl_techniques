@@ -257,7 +257,9 @@ class ScalableSoftmax(keras.layers.Layer):
     ``logit_mask`` of :meth:`call`, which is how
     :class:`~dl_techniques.layers.activations.probability_output.ProbabilityOutput`
     passes it. Inside an attention layer the caller supplies the keep tensor
-    as ``logit_mask``; without it ``n`` is the padded length of the axis.
+    as ``logit_mask`` (``attention.common.ssmax_logit_mask`` builds it from the
+    keep the layer gives ``apply_attention_mask``); without it ``n`` is the
+    padded length of the axis.
 
     Input shape:
         Arbitrary, rank 1 or higher. ``axis`` (and ``head_axis``) must address

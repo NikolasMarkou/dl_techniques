@@ -36,7 +36,7 @@ from typing import Optional, Dict, Any, Tuple, Union, List
 from dl_techniques.utils.logger import logger
 from dl_techniques.initializers import clone_initializer
 from dl_techniques.layers.activations import ProbabilityOutput
-from .common import create_qk_norms, validate_logit_probability_type
+from .common import create_qk_norms, ssmax_logit_mask, validate_logit_probability_type
 from dl_techniques.utils.masking import MaskFactory
 from dl_techniques.utils.keras_registration import register_dl_technique
 
@@ -947,11 +947,18 @@ class LighthouseAttention(keras.layers.Layer):
 
         # Lower-triangular keep-mask, inclusive of the diagonal.
         blocked = MaskFactory.create_causal_mask(keras.ops.shape(scores)[-1], dtype="bool")
+        # Scalable-Softmax counts the kept keys: row i has i + 1 of them, not S. This
+        # layer builds its keep here and never calls apply_attention_mask, and the
+        # diagonal is always kept, so no row is empty and there is nothing to rescue
+        # (rescue_axis=None). Any other strategy gets None.
+        logit_mask = ssmax_logit_mask(
+            self.attn_prob, scores, keras.ops.logical_not(blocked), rescue_axis=None
+        )
         scores = keras.ops.where(
             blocked, keras.ops.cast(_mask_value(scores.dtype), scores.dtype), scores
         )
 
-        attn = self.attn_prob(scores)
+        attn = self.attn_prob(scores, logit_mask=logit_mask)
         if self.attn_dropout is not None:
             attn = self.attn_dropout(attn, training=training)
         # out_t is (B, H, S, D); the transpose returns (B, S, H, D).

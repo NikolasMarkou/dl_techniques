@@ -41,6 +41,7 @@ from .common import (
     compute_attention_scale,
     dtype_name,
     probability_axis,
+    ssmax_logit_mask,
     validate_logit_probability_type,
 )
 
@@ -567,6 +568,7 @@ class GatedAttention(keras.layers.Layer):
         # float self.scale; see D-001 anchor in __init__).
         scaled_attention_logits = matmul_qk * keras.ops.cast(self.scale, matmul_qk.dtype)
 
+        logit_mask = None
         if attention_mask is not None:
             # The mask can be (batch, seq_len) for padding or (batch, seq_len, seq_len) for causal.
             # We must broadcast it to (batch, num_heads, seq_len, seq_len).
@@ -584,6 +586,13 @@ class GatedAttention(keras.layers.Layer):
 
             # `dtype_name` (common.py, D-007) reads the dtype name; the idiom's reasoning lives there.
             logits_dtype = dtype_name(scaled_attention_logits)
+            # The same keep and rescue axis as the bias below, so n counts the keys it leaves attended.
+            logit_mask = ssmax_logit_mask(
+                self.attn_prob,
+                scaled_attention_logits,
+                mask,
+                rescue_axis=probability_axis(self.probability_config),
+            )
             scaled_attention_logits = apply_attention_mask(
                 scaled_attention_logits,
                 mask,
@@ -592,7 +601,9 @@ class GatedAttention(keras.layers.Layer):
             )
 
         # Parameterized attention-probability transform over the key dimension
-        attention_weights = self.attn_prob(scaled_attention_logits)
+        attention_weights = self.attn_prob(
+            scaled_attention_logits, logit_mask=logit_mask
+        )
 
         # Apply dropout during training
         if training and self.dropout is not None:

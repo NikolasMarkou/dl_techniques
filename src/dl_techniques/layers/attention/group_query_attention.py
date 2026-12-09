@@ -48,6 +48,7 @@ from .common import (
     create_qk_norms,
     dtype_name,
     probability_axis,
+    ssmax_logit_mask,
     validate_head_divisibility,
     validate_logit_probability_type,
 )
@@ -611,10 +612,11 @@ class GroupedQueryAttention(keras.layers.Layer):
         # `self.scale` is the Python float precomputed in `__init__` (D-001).
         scores = scores * keras.ops.cast(self.scale, scores.dtype)
 
+        logit_mask = None
         if attention_mask is not None:
-            scores = self._apply_mask(scores, attention_mask)
+            scores, logit_mask = self._apply_mask(scores, attention_mask)
 
-        attention_weights = self.attn_prob(scores)
+        attention_weights = self.attn_prob(scores, logit_mask=logit_mask)
         attention_weights = self.dropout(attention_weights, training=training)
 
         # 7. Apply weights to Values
@@ -641,7 +643,7 @@ class GroupedQueryAttention(keras.layers.Layer):
             self,
             scores: keras.KerasTensor,
             mask: keras.KerasTensor
-    ) -> keras.KerasTensor:
+    ) -> Tuple[keras.KerasTensor, Optional[keras.KerasTensor]]:
         """Broadcast and apply the attention mask to the scores.
 
         Rank 2 is reshaped (not expanded) to ``(B, 1, 1, S)`` and rank 3 gains a
@@ -654,8 +656,12 @@ class GroupedQueryAttention(keras.layers.Layer):
         :type scores: keras.KerasTensor
         :param mask: Attention mask tensor, ``1 = keep``, of rank 2, 3 or 4.
         :type mask: keras.KerasTensor
-        :return: Masked scores tensor, in the scores' own dtype.
-        :rtype: keras.KerasTensor
+        :return: ``(masked_scores, logit_mask)``. ``masked_scores`` is in the scores'
+            own dtype. ``logit_mask`` is the rescued keep for the probability layer when
+            it counts length (Scalable-Softmax: ``n`` is the number of kept keys, not
+            the padded key length), else ``None``; see
+            :func:`~dl_techniques.layers.attention.common.ssmax_logit_mask`.
+        :rtype: Tuple[keras.KerasTensor, Optional[keras.KerasTensor]]
         """
         # This helper is not shared with the other two mask-broadcasting variants
         # in this package: it repeats the head axis to num_heads explicitly (a real memory cost), needed because 4D inputs flatten H*W into the sequence axis.
@@ -684,12 +690,20 @@ class GroupedQueryAttention(keras.layers.Layer):
         # DECISION plan-2026-07-27T183600-b4ef45f0/D-017: rescue axis is derived
         # from this layer's own probability_config, not the helper's -1 default -- a caller can move the reduction axis. See decisions.md.
         scores_dtype = dtype_name(scores)
-        return apply_attention_mask(
+        masked = apply_attention_mask(
             scores,
             mask,
             out_dtype=scores_dtype,
             rescue_axis=probability_axis(self.probability_config),
         )
+        # The same keep and rescue axis, so n counts the keys the bias leaves attended.
+        logit_mask = ssmax_logit_mask(
+            self.attn_prob,
+            scores,
+            mask,
+            rescue_axis=probability_axis(self.probability_config),
+        )
+        return masked, logit_mask
 
     def compute_output_shape(self, input_shape: Tuple[Optional[int], ...]) -> Tuple[Optional[int], ...]:
         """Return the output shape, which equals the input shape.

@@ -33,6 +33,7 @@ from .common import (
     create_qk_norms,
     dtype_name,
     probability_axis,
+    ssmax_logit_mask,
     validate_logit_probability_type,
 )
 from ..activations import ProbabilityOutput
@@ -461,6 +462,7 @@ class HopfieldAttention(keras.layers.Layer):
         else:
             actual_mask = attention_mask
 
+        logit_mask = None
         if actual_mask is not None:
             mask_tensor = ops.cast(actual_mask, attention_scores.dtype)
             # Add heads dimension if missing for broadcasting.
@@ -473,6 +475,13 @@ class HopfieldAttention(keras.layers.Layer):
             # apply_attention_mask does no polarity inference, so inverting it here would silently attend to padding instead of raising.
             # dtype_name (common.py, D-007) reads the dtype name; the idiom's reasoning lives there.
             scores_dtype = dtype_name(attention_scores)
+            # The same keep and rescue axis as the bias below, so n counts the keys it leaves attended.
+            logit_mask = ssmax_logit_mask(
+                self.attn_prob,
+                attention_scores,
+                mask_tensor,
+                rescue_axis=probability_axis(self.probability_config),
+            )
             attention_scores = apply_attention_mask(
                 attention_scores,
                 mask_tensor,
@@ -480,7 +489,9 @@ class HopfieldAttention(keras.layers.Layer):
                 rescue_axis=probability_axis(self.probability_config),
             )
 
-        attention_weights = self.attn_prob(attention_scores, training=training)
+        attention_weights = self.attn_prob(
+            attention_scores, training=training, logit_mask=logit_mask
+        )
 
         # Apply dropout if configured
         if self.dropout_rate > 0.0:

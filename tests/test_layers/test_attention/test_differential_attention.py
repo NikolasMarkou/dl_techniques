@@ -698,7 +698,9 @@ class TestDifferentialAttentionMaskBiasExpression:
         compute = keras.mixed_precision.global_policy().compute_dtype
         scores = keras.ops.cast(keras.ops.convert_to_tensor(scores_np), compute)
         mask = keras.ops.convert_to_tensor(mask_np)
-        biased = layer._apply_attention_mask(scores, mask)
+        # The helper also returns the SSMax `logit_mask` (None for softmax); this
+        # class pins the bias only.
+        biased, _ = layer._apply_attention_mask(scores, mask, layer.attn_prob_1)
         return biased
 
     @pytest.mark.parametrize("kind", ["all_ones", "padding", "causal"])

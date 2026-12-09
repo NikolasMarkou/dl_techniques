@@ -41,6 +41,7 @@ from .common import (
     create_qk_norms,
     dtype_name,
     probability_axis,
+    ssmax_logit_mask,
     validate_head_divisibility,
     validate_logit_probability_type,
 )
@@ -501,7 +502,7 @@ class MultiHeadCrossAttention(keras.layers.Layer):
             self,
             scores: keras.KerasTensor,
             attention_mask: keras.KerasTensor
-    ) -> keras.KerasTensor:
+    ) -> Tuple[keras.KerasTensor, Optional[keras.KerasTensor]]:
         """Broadcast the mask to rank 4 and apply it to the scores.
 
         ``attention_mask`` is a keep mask: ``1`` means attend to that position,
@@ -519,8 +520,12 @@ class MultiHeadCrossAttention(keras.layers.Layer):
             ``(batch, kv_seq)`` for padding mask, ``(batch, query_seq, kv_seq)``
             for full attention mask, or other broadcastable shapes.
         :type attention_mask: keras.KerasTensor
-        :return: Masked scores tensor with same shape as input scores.
-        :rtype: keras.KerasTensor
+        :return: ``(masked_scores, logit_mask)``. ``masked_scores`` has the shape of
+            ``scores``. ``logit_mask`` is the rescued keep for the probability layer
+            when it counts length (Scalable-Softmax: ``n`` is the number of kept keys,
+            not the padded key length), else ``None``; see
+            :func:`~dl_techniques.layers.attention.common.ssmax_logit_mask`.
+        :rtype: Tuple[keras.KerasTensor, Optional[keras.KerasTensor]]
         """
         # Two sibling files (MultiHeadLatentAttention, GroupedQueryAttention)
         # implement the same broadcast with a different cast order and rank probe; do not merge them into one shared helper.
@@ -539,12 +544,20 @@ class MultiHeadCrossAttention(keras.layers.Layer):
         # normalize or invert it, since the helper infers no polarity and an inversion would fail silently.
         # dtype_name (common.py, D-007) reads the dtype name; the idiom's reasoning lives there.
         scores_dtype = dtype_name(scores)
-        return apply_attention_mask(
+        masked = apply_attention_mask(
             scores,
             attention_mask,
             out_dtype=scores_dtype,
             rescue_axis=probability_axis(self.probability_config),
         )
+        # The same keep and rescue axis, so n counts the keys the bias leaves attended.
+        logit_mask = ssmax_logit_mask(
+            self.attn_prob,
+            scores,
+            attention_mask,
+            rescue_axis=probability_axis(self.probability_config),
+        )
+        return masked, logit_mask
 
     def call(
             self,
@@ -621,10 +634,11 @@ class MultiHeadCrossAttention(keras.layers.Layer):
         scores = keras.ops.matmul(q, keras.ops.transpose(k, (0, 1, 3, 2)))
         scores = scores * keras.ops.cast(self.scale, q.dtype)
 
+        logit_mask = None
         if attention_mask is not None:
-            scores = self._apply_attention_mask(scores, attention_mask)
+            scores, logit_mask = self._apply_attention_mask(scores, attention_mask)
 
-        attn_weights = self.attn_prob(scores, training=training)
+        attn_weights = self.attn_prob(scores, training=training, logit_mask=logit_mask)
 
         if self.dropout_layer is not None:
             attn_weights = self.dropout_layer(attn_weights, training=training)

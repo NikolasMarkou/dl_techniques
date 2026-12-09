@@ -40,6 +40,7 @@ from .common import (
     create_qk_norms,
     dtype_name,
     probability_axis,
+    ssmax_logit_mask,
     validate_head_divisibility,
 )
 
@@ -454,7 +455,15 @@ class AreaAttention(keras.layers.Layer):
             q, keras.ops.transpose(k, (0, 1, 2, 4, 3))
         ) * self.scale
 
+        logit_mask = None
         if keep is not None:
+            # The same keep and rescue axis as the bias below, so n counts the keys it leaves attended.
+            logit_mask = ssmax_logit_mask(
+                self.attn_prob,
+                scores,
+                keep,
+                rescue_axis=probability_axis(self.probability_config),
+            )
             # DECISION plan-2026-09-01T055648-e6d380a5/D-003: rescue_axis is derived
             # from this layer's own probability_config, not the helper's -1 default, so a moved softmax axis gets the right rescue. See decisions.md.
             scores = apply_attention_mask(
@@ -464,7 +473,7 @@ class AreaAttention(keras.layers.Layer):
                 rescue_axis=probability_axis(self.probability_config),
             )
 
-        attn_weights = self.attn_prob(scores)
+        attn_weights = self.attn_prob(scores, logit_mask=logit_mask)
         attn_weights = self.attn_dropout(attn_weights, training=training)
 
         attn_output = keras.ops.matmul(attn_weights, v)

@@ -202,7 +202,9 @@ class ProbabilityOutput(keras.layers.Layer):
       positions per row. Without it, ``n`` is the size of the axis, padding
       included. :attr:`needs_length_mask` is ``True`` for exactly this
       strategy, so a caller that owns a keep tensor can ask whether to hand
-      it over.
+      it over. The attention layers do this through
+      ``attention.common.ssmax_logit_mask``, which returns the rescued keep
+      when this property is true and ``None`` otherwise.
     - **Only ``hierarchical_routing`` validates ``output_dim``.**
       Constructing ``routing_probabilities`` without it raises nothing and
       logs one warning; ``RoutingProbabilitiesLayer`` defaults ``output_dim``
@@ -511,7 +513,8 @@ class ProbabilityOutput(keras.layers.Layer):
         ``True`` only for ``scalable_softmax``: its scale is ``log n`` where
         ``n`` is the number of kept positions, so a caller that owns a keep
         tensor (an attention layer padding a batch) must hand it over as
-        ``logit_mask`` or ``n`` counts the padding. Read-only.
+        ``logit_mask`` or ``n`` counts the padding. The attention layers ask
+        this through ``attention.common.ssmax_logit_mask``. Read-only.
 
         :return: ``True`` for ``scalable_softmax``, else ``False``.
         :rtype: bool

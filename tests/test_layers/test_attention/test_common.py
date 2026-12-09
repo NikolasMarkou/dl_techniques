@@ -45,6 +45,7 @@ from dl_techniques.layers.attention.common import (
     merge_heads,
     probability_axis,
     split_heads,
+    ssmax_logit_mask,
     validate_head_divisibility,
     validate_logit_probability_type,
 )
@@ -1895,3 +1896,101 @@ def _is_qk_norm_creation(node) -> bool:
         and kw.value.value.startswith(("q_norm", "k_norm"))
         for kw in node.keywords
     )
+
+
+class TestSsmaxLogitMask:
+    """``ssmax_logit_mask``: the keep a Scalable-Softmax site counts ``n`` from.
+
+    The rescue rule has one home (``_rescued_keep``): ``apply_attention_mask`` builds its
+    bias from it and ``ssmax_logit_mask`` returns it. The claim pinned here is the one
+    that makes the two agree: the positions a row's bias leaves untouched are exactly the
+    positions the mask returns as ``True``, rescued rows included.
+    """
+
+    @staticmethod
+    def _prob(probability_type):
+        from dl_techniques.layers.activations import ProbabilityOutput
+
+        return ProbabilityOutput(probability_type=probability_type)
+
+    @staticmethod
+    def _logits_and_keep():
+        rng = np.random.RandomState(0)
+        logits = ops.convert_to_tensor(rng.randn(2, 3, 4, 6).astype("float32"))
+        keep = np.ones((2, 1, 4, 6), "float32")
+        keep[0, :, :, 4:] = 0.0          # key padding on batch element 0
+        keep[1, :, 2, :] = 0.0           # query row 2 of element 1 keeps nothing
+        return logits, ops.convert_to_tensor(keep)
+
+    def test_a_strategy_that_does_not_count_length_gets_none(self):
+        logits, keep = self._logits_and_keep()
+        for probability_type in ("softmax", "sparsemax", "threshmax", "adaptive", "harmax"):
+            assert ssmax_logit_mask(self._prob(probability_type), logits, keep) is None
+
+    def test_ssmax_gets_a_boolean_keep_of_the_keeps_own_shape(self):
+        logits, keep = self._logits_and_keep()
+        mask = ssmax_logit_mask(self._prob("scalable_softmax"), logits, keep)
+        assert mask is not None
+        assert tuple(mask.shape) == tuple(keep.shape)
+        assert np.asarray(mask).dtype == np.bool_
+
+    def test_the_mask_is_exactly_what_the_bias_leaves_attended(self):
+        """A position is kept iff ``apply_attention_mask`` added no bias there."""
+        logits, keep = self._logits_and_keep()
+        mask = np.asarray(ssmax_logit_mask(self._prob("ssmax"), logits, keep))
+        biased = np.asarray(apply_attention_mask(logits, keep))
+        untouched = biased == np.asarray(logits)
+        np.testing.assert_array_equal(np.broadcast_to(mask, untouched.shape), untouched)
+
+    def test_a_row_that_keeps_nothing_is_rescued_to_keep_everything(self):
+        logits, keep = self._logits_and_keep()
+        mask = np.asarray(ssmax_logit_mask(self._prob("ssmax"), logits, keep))
+        assert mask[1, 0, 2].all()                       # the dead row keeps all six keys
+        assert mask[0, 0, 0].tolist() == [True] * 4 + [False] * 2   # padding stays dropped
+
+    def test_rescue_axis_none_returns_the_plain_keep(self):
+        logits, keep = self._logits_and_keep()
+        mask = np.asarray(
+            ssmax_logit_mask(self._prob("ssmax"), logits, keep, rescue_axis=None)
+        )
+        np.testing.assert_array_equal(mask, np.asarray(keep) > 0)
+        assert not mask[1, 0, 2].any()
+
+    def test_a_tuple_axis_rescues_the_joint_block(self):
+        logits = ops.convert_to_tensor(np.zeros((1, 2, 3, 3), "float32"))
+        keep = ops.convert_to_tensor(np.zeros((1, 2, 3, 3), "float32"))
+        mask = np.asarray(
+            ssmax_logit_mask(self._prob("ssmax"), logits, keep, rescue_axis=(-2, -1))
+        )
+        assert mask.all()
+
+    def test_the_errors_of_the_rescue_name_the_caller(self):
+        logits, keep = self._logits_and_keep()
+        with pytest.raises(ValueError, match="ssmax_logit_mask: rescue_axis="):
+            ssmax_logit_mask(self._prob("ssmax"), logits, keep, rescue_axis="last")
+        with pytest.raises(ValueError, match="apply_attention_mask: rescue_axis="):
+            apply_attention_mask(logits, keep, rescue_axis="last")
+        broadcast = ops.convert_to_tensor(np.ones((2, 1, 4, 1), "float32"))
+        with pytest.raises(ValueError, match="ssmax_logit_mask: `keep` has shape"):
+            ssmax_logit_mask(self._prob("ssmax"), logits, broadcast)
+
+    def test_a_strategy_that_does_not_count_length_never_reaches_the_checks(self):
+        """softmax with an invalid axis is answered None, not an error: the bias call raises it."""
+        logits, keep = self._logits_and_keep()
+        assert ssmax_logit_mask(
+            self._prob("softmax"), logits, keep, rescue_axis="last"
+        ) is None
+
+    def test_the_mask_makes_n_the_number_of_kept_keys(self):
+        """End to end through ProbabilityOutput: the multiplier is s * log(kept)."""
+        logits, keep = self._logits_and_keep()
+        prob = self._prob("ssmax")
+        mask = ssmax_logit_mask(prob, logits, keep)
+        with_mask = np.asarray(prob(logits, logit_mask=mask))
+        padded = np.asarray(prob(logits))
+        # Element 1 keeps all six keys except one dead (rescued) row: same n as the
+        # padded length, so only the padded element 0 changes.
+        np.testing.assert_allclose(with_mask[1], padded[1], rtol=0, atol=1e-6)
+        assert np.abs(with_mask[0, :, :, :4] - padded[0, :, :, :4]).max() > 1e-3
+        np.testing.assert_allclose(with_mask[0, :, :, 4:], 0.0, atol=0)
+

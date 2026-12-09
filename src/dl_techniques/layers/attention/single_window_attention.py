@@ -29,6 +29,7 @@ from .common import (
     create_qk_norms,
     dtype_name,
     probability_axis,
+    ssmax_logit_mask,
     validate_logit_probability_type,
 )
 from dl_techniques.initializers import clone_initializer
@@ -878,6 +879,13 @@ class SingleWindowAttention(keras.layers.Layer):
             broadcast_mask = keras.ops.reshape(
                 final_attention_mask, (B, 1, 1, N)
             )
+        # The same keep and rescue axis as the bias below, so n counts the keys it leaves attended.
+        logit_mask = ssmax_logit_mask(
+            self.attn_prob,
+            attn,
+            broadcast_mask,
+            rescue_axis=probability_axis(self.probability_config),
+        )
         attn = apply_attention_mask(
             attn,
             broadcast_mask,
@@ -886,7 +894,7 @@ class SingleWindowAttention(keras.layers.Layer):
             rescue_axis=probability_axis(self.probability_config),
         )
 
-        attn = self.attn_prob(attn, training=training)
+        attn = self.attn_prob(attn, training=training, logit_mask=logit_mask)
 
         if self.attn_dropout is not None:
             attn = self.attn_dropout(attn, training=training)

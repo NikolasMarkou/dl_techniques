@@ -114,7 +114,7 @@ attn_weights = self.score_activation(scores)
 | **`adaptive`** | Entropy-driven inverse temperature, `softmax(z * max(polyval(c, H), 1))` where `H > 0.5` (arXiv 2410.01104). | `{'axis': -1, 'entropy_threshold': 0.5, 'max_beta': None}` | Keeping scores sharp over many keys. |
 | **`ssmax`** | Scalable-Softmax, `softmax((s*log(n)+b)*z)`, learnable `s`, `b`. | `{'axis': -1, 'head_axis': 1, 'use_bias': False}` | Long context, sharpness that does not decay with the key length. |
 
-*(Note: `ssmax` takes `n` from the `logit_mask` passed to `ProbabilityOutput`, otherwise from the size of the score axis. Attention layers mask their scores before calling it, so inside them `n` is the padded key length. `head_axis=1` gives one scale per head for `(B, H, Q, K)` scores.)*
+*(Note: `ssmax` takes `n` from the `logit_mask` passed to `ProbabilityOutput`, otherwise from the size of the score axis. Attention layers that own a keep tensor pass the same keep they give `apply_attention_mask` as `logit_mask` through `ssmax_logit_mask` (section 3), so inside them `n` is the number of kept keys of the row: padding a batch does not change the unpadded rows, and a causal row has `i + 1`. A row that keeps nothing is rescued to keep everything and so has `n = K`. Layers with no keep tensor still see the padded key length: `non_local` (additive mask), `anchor`, `shared_weights_cross` and `mobile_mqa` (no mask read), the second `rpc` call and the routing and aggregation sites of `capsule_routing`; `rpc` and the convolutions around `area` change the output with the padded length for a reason other than `n`, measured with the softmax arm of `tests/test_layers/test_attention/test_the_ssmax_length_ignores_padding.py`. `head_axis=1` gives one scale per head for `(B, H, Q, K)` scores.)*
 
 *(Note: `routing` and `hierarchical` types exist but are generally used for Mixture-of-Experts gating or classification heads, not internal attention scores).*
 
@@ -170,7 +170,7 @@ self.norm = create_normalization_layer('layer_norm', axis=-1)
 
 `dl_techniques/layers/attention/common.py` is this package's single home for the small,
 provably-identical primitives that were previously re-derived across a dozen modules. It is
-deliberately **flat**: twelve module-level names, **no classes, no registry, no Keras
+deliberately **flat**: thirteen module-level names, **no classes, no registry, no Keras
 registration**. Import from it the way you would import `math`.
 
 ```python
@@ -178,6 +178,7 @@ from .common import (
     MASK_BIAS_VALUE,
     mask_dtype,
     apply_attention_mask,
+    ssmax_logit_mask,
     validate_head_divisibility,
     compute_attention_scale,
     dtype_name,
@@ -400,9 +401,34 @@ scores = apply_attention_mask(scores, mask, out_dtype=scores_dtype)
     token, while every finiteness test in the module still passed. Ring therefore passes
     `rescue_axis=None` per tile and rescues **once, over the full key axis, before** its block
     loop.
-*   **Do not add a second masking helper to `common.py`.** The rescue lives inside this one
-    function precisely so there is exactly one implementation; a sibling helper is a named STOP
-    condition in that plan's complexity budget.
+*   **Do not add a second masking helper to `common.py`.** The rescue lives in one private
+    function (`_rescued_keep`) precisely so there is exactly one implementation; a sibling helper
+    is a named STOP condition in that plan's complexity budget. `ssmax_logit_mask` (below) is not
+    one: it returns that same rescued keep.
+
+#### `ssmax_logit_mask(attn_prob, logits, keep, *, rescue_axis=-1)`
+
+Returns the rescued keep as the `logit_mask` of a Scalable-Softmax probability layer, or `None`
+when `attn_prob.needs_length_mask` is false (every strategy but `scalable_softmax`). Scalable-Softmax
+scales the logits by `s * log(n)`; without a `logit_mask` it reads `n` from the size of the key axis,
+which inside an attention layer is the padded length and, for a causal row, `K` instead of `i + 1`.
+
+```python
+logit_mask = ssmax_logit_mask(self.attn_prob, scores, keep, rescue_axis=probability_axis(self.probability_config))
+scores = apply_attention_mask(scores, keep, out_dtype=scores_dtype, rescue_axis=probability_axis(self.probability_config))
+attn = self.attn_prob(scores, logit_mask=logit_mask)
+```
+
+*   **Pass the same `keep` and the same `rescue_axis` as `apply_attention_mask`.** The result is the
+    RESCUED keep: a row that keeps nothing is biased nowhere by `apply_attention_mask`, so it must count
+    `n = K`; the raw keep would give it `n = 0`. A layer whose keep provably never empties a row
+    (`lighthouse`, causal with the diagonal kept) passes `rescue_axis=None`.
+*   **A layer never spells a probability type to decide.** `needs_length_mask` of `ProbabilityOutput`
+    is the one place that knows which strategy counts length.
+*   **Covered**: `multi_head_cross` (so `multi_head` and `perceiver`), `differential`,
+    `grouped_differential`, `group_query`, `multi_head_latent`, `gated`, `area`, `hopfield`,
+    `single_window` (so `window`), the first site of `capsule_routing`, and `lighthouse` (its local
+    causal keep). Guard: `tests/test_layers/test_attention/test_the_ssmax_length_ignores_padding.py`.
 *   **One measured exception to "just adopt it":** the helper *adds* the bias. A site that
     previously *replaced* the score with `-1e9` is indistinguishable in float32/float16 (one ULP
     at 1e9 is 64) but differs in float64. That bit the `rpc_attention.py` migration; see D-005.

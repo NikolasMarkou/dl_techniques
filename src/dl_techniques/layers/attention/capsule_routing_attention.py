@@ -42,6 +42,7 @@ from .common import (
     dtype_name,
     merge_heads,
     split_heads,
+    ssmax_logit_mask,
     validate_logit_probability_type,
 )
 from dl_techniques.utils.keras_registration import register_dl_technique
@@ -574,11 +575,16 @@ class CapsuleRoutingSelfAttention(keras.layers.Layer):
             routing_output = routing_output + horizontal_output
 
         # Apply attention mask if provided
+        logit_mask = None
         if attention_mask is not None:
-            routing_output = self._apply_attention_mask(routing_output, attention_mask)
+            routing_output, logit_mask = self._apply_attention_mask(
+                routing_output, attention_mask
+            )
 
         # Convert to attention weights and apply dropout
-        attention_weights = self.attn_prob_attention(routing_output, training=training)
+        attention_weights = self.attn_prob_attention(
+            routing_output, training=training, logit_mask=logit_mask
+        )
         attention_weights = self.dropout_layer(attention_weights, training=training)
 
         # Apply attention to values
@@ -596,7 +602,7 @@ class CapsuleRoutingSelfAttention(keras.layers.Layer):
         self,
         attention_logits: keras.KerasTensor,
         attention_mask: keras.KerasTensor
-    ) -> keras.KerasTensor:
+    ) -> Tuple[keras.KerasTensor, Optional[keras.KerasTensor]]:
         """
         Apply attention mask to logits.
 
@@ -608,8 +614,13 @@ class CapsuleRoutingSelfAttention(keras.layers.Layer):
             row that keeps NOTHING is rescued and treated as keeping everything —
             see the D-006 anchor below.
         :type attention_mask: keras.KerasTensor
-        :return: Masked attention logits, in the same dtype as ``attention_logits``.
-        :rtype: keras.KerasTensor
+        :return: ``(masked_logits, logit_mask)``. ``masked_logits`` is in the same dtype
+            as ``attention_logits``. ``logit_mask`` is the rescued keep for the
+            attention-site probability layer when it counts length (Scalable-Softmax:
+            ``n`` is the number of kept keys, not the padded key length), else ``None``;
+            see :func:`~dl_techniques.layers.attention.common.ssmax_logit_mask`. Only
+            this site has a mask: the routing and aggregation sites stay unmasked.
+        :rtype: Tuple[keras.KerasTensor, Optional[keras.KerasTensor]]
         """
         # Expand mask to match attention shape
         if len(attention_mask.shape) == 2:
@@ -639,9 +650,15 @@ class CapsuleRoutingSelfAttention(keras.layers.Layer):
 
         # DECISION plan-2026-07-27T183600-b4ef45f0/D-006: a query row that
         # keeps nothing is rescued to keep everything, via the shared helper's default rescue_axis=-1 -- an all-False row otherwise softmaxes an all -inf row to NaN under float16. See decisions.md D-006, D-008, D-009.
-        return apply_attention_mask(
+        masked = apply_attention_mask(
             attention_logits, keep, out_dtype=logits_dtype
         )
+        # The same keep and the same default rescue axis (-1, the axis this site's
+        # probability layer reduces over), so n counts the keys the bias leaves attended.
+        logit_mask = ssmax_logit_mask(
+            self.attn_prob_attention, attention_logits, keep
+        )
+        return masked, logit_mask
 
     def _squash(self, vectors: keras.KerasTensor) -> keras.KerasTensor:
         """

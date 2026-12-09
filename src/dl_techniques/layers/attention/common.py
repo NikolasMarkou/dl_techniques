@@ -1,7 +1,8 @@
 """
 Shared primitives for the ``layers/attention`` package: the attention-mask
 bias constant and its dtype rule, ``apply_attention_mask`` (the fp16-safe way
-to apply that bias), ``validate_head_divisibility``,
+to apply that bias), ``ssmax_logit_mask`` (the same keep, as the ``logit_mask``
+of a Scalable-Softmax probability layer), ``validate_head_divisibility``,
 ``compute_attention_scale``, ``dtype_name``, the head layout pair
 ``split_heads`` / ``merge_heads``, ``create_qk_norms``,
 ``NON_LOGIT_PROBABILITY_TYPES`` with ``validate_logit_probability_type``, and
@@ -15,6 +16,15 @@ polarity inference, and by default treats a fully-masked row as keeping
 everything rather than producing a NaN softmax (``rescue_axis=None`` opts
 out). Adoption of these helpers across sibling modules is partial; a module
 that declines one says so in a comment naming what it measured instead.
+
+There is ONE rescue rule, ``_rescued_keep`` (a slice that keeps nothing keeps
+everything): ``apply_attention_mask`` builds its bias from it and
+``ssmax_logit_mask`` returns it, so the keys a site's softmax is biased away
+from and the keys Scalable-Softmax counts as ``n`` cannot disagree. Neither is
+a second masking helper; a site passes the same ``keep`` and ``rescue_axis`` to
+both. ``ssmax_logit_mask`` answers ``None`` for every strategy that does not
+count length (``ProbabilityOutput.needs_length_mask``), so a layer never spells
+a probability type to decide.
 
 ``validate_head_divisibility`` (16 importers) and ``compute_attention_scale``
 (19 importers) are consolidated here. **Those two counts are MECHANICAL.
@@ -90,6 +100,92 @@ def mask_dtype(compute_dtype: str) -> str:
     :rtype: str
     """
     return "float64" if compute_dtype == "float64" else "float32"
+
+
+# ---------------------------------------------------------------------
+
+def _rescued_keep(
+        logits: Any,
+        keep: Any,
+        md: str,
+        rescue_axis: Optional[Union[int, Sequence[int]]],
+        caller: str,
+) -> Any:
+    """Return ``keep`` as a boolean tensor, with a slice that keeps nothing keeping everything.
+
+    The one home of the rescue rule. :func:`apply_attention_mask` builds its bias from
+    the result and :func:`ssmax_logit_mask` hands the same result to the probability
+    layer, so the keys a softmax is biased away from and the keys Scalable-Softmax
+    counts as ``n`` are decided by one function and cannot drift apart.
+
+    :param logits: The scores the keep belongs to; only its static shape is read.
+    :type logits: Any
+    :param keep: The keep predicate, any tensor broadcastable against ``logits``.
+    :type keep: Any
+    :param md: The dtype ``keep`` is cast to for the ``> 0`` comparison
+        (:func:`mask_dtype` of the logits).
+    :type md: str
+    :param rescue_axis: As in :func:`apply_attention_mask`: ``None`` for no rescue, an
+        ``int`` or a non-empty tuple/list of ``int`` for the axes the caller's softmax
+        reduces over.
+    :type rescue_axis: Optional[Union[int, Sequence[int]]]
+    :param caller: Name put in front of the error messages.
+    :type caller: str
+    :return: A boolean tensor of ``keep``'s own shape (not broadcast against
+        ``logits``), ``True`` for a position that is attended.
+    :rtype: Any
+    :raises ValueError: For an invalid ``rescue_axis``, and for a ``keep`` broadcast
+        across every named axis (see :func:`apply_attention_mask`).
+    """
+    kept = keras.ops.cast(keep, md) > 0.0
+    if rescue_axis is None:
+        return kept
+    # D-018: normalize to a tuple of axes once, since keras.layers.Softmax
+    # accepts a tuple axis and a deriving site can hand us one.
+    axes = tuple(rescue_axis) if isinstance(rescue_axis, (tuple, list)) else (rescue_axis,)
+    if not axes or not all(
+            isinstance(a, int) and not isinstance(a, bool) for a in axes
+    ):
+        raise ValueError(
+            f"{caller}: rescue_axis={rescue_axis!r} is not an axis. "
+            "Pass an int, a non-empty tuple/list of ints (the axes the caller's "
+            "softmax reduces over, as `keras.layers.Softmax` spells them), or "
+            "None to opt out of the fully-masked-slice rescue."
+        )
+    # D-017: static shapes only. Rejected only when broadcast (size 1) while
+    # logits is genuinely longer -- a length-1 key axis with logits also size 1 is an ordinary single-token sequence, not a mistake.
+    keep_shape = tuple(getattr(keep, "shape", ()) or ())
+    logits_shape = tuple(getattr(logits, "shape", ()) or ())
+    if all(
+            -len(keep_shape) <= a < len(keep_shape)
+            and -len(logits_shape) <= a < len(logits_shape)
+            and keep_shape[a] == 1
+            and logits_shape[a] not in (1, None)
+            for a in axes
+    ):
+        raise ValueError(
+            f"{caller}: `keep` has shape {keep_shape}, whose extent "
+            f"along rescue_axis={rescue_axis} is size 1, while `logits` has "
+            f"shape {logits_shape} — so the predicate is broadcast across the "
+            "axis the caller's softmax reduces over. Softmax is invariant to a "
+            "constant shift of the axis it reduces over, so such a mask cannot "
+            "mask anything and would be silently ignored. Broadcast the mask "
+            "along the softmax axis, pass the axis this site's softmax actually "
+            "reduces over as `rescue_axis=`, or pass `rescue_axis=None` to opt "
+            "out of the fully-masked-slice rescue entirely."
+        )
+    # A row that keeps nothing keeps everything; for a multi-axis softmax a
+    # "row" is the joint block over axes, computed by one keras.ops.any call.
+    return keras.ops.logical_or(
+        kept,
+        keras.ops.logical_not(
+            keras.ops.any(
+                kept,
+                axis=axes[0] if len(axes) == 1 else axes,
+                keepdims=True,
+            )
+        ),
+    )
 
 # ---------------------------------------------------------------------
 
@@ -237,7 +333,7 @@ def apply_attention_mask(
         was named); the extent is unknown at trace time; ``logits`` is itself size 1
         along that axis (an ordinary single-token sequence); or, for a multi-axis
         softmax, ``keep`` varies along at least one of the named axes.
-        See the D-017 and D-018 comments in the body below.
+        See the D-017 and D-018 comments in ``_rescued_keep``.
 
     :return: ``logits + bias``, broadcast to the common shape of ``logits`` and
         ``keep``, in ``out_dtype`` if given, else in ``mask_dtype(...)``.
@@ -247,54 +343,7 @@ def apply_attention_mask(
     # dtype_name (getattr(d, "name", None) or str(d)), not keras.backend.standardize_dtype (a banned Keras-2 residue) or a bare str(d) (wrong for a tf.DType). See decisions.md.
     md = mask_dtype(dtype_name(logits))
     x = keras.ops.cast(logits, md)
-    kept = keras.ops.cast(keep, md) > 0.0
-    if rescue_axis is not None:
-        # D-018: normalize to a tuple of axes once, since keras.layers.Softmax
-        # accepts a tuple axis and a deriving site can hand us one.
-        axes = tuple(rescue_axis) if isinstance(rescue_axis, (tuple, list)) else (rescue_axis,)
-        if not axes or not all(
-                isinstance(a, int) and not isinstance(a, bool) for a in axes
-        ):
-            raise ValueError(
-                f"apply_attention_mask: rescue_axis={rescue_axis!r} is not an axis. "
-                "Pass an int, a non-empty tuple/list of ints (the axes the caller's "
-                "softmax reduces over, as `keras.layers.Softmax` spells them), or "
-                "None to opt out of the fully-masked-slice rescue."
-            )
-        # D-017: static shapes only. Rejected only when broadcast (size 1) while
-        # logits is genuinely longer -- a length-1 key axis with logits also size 1 is an ordinary single-token sequence, not a mistake.
-        keep_shape = tuple(getattr(keep, "shape", ()) or ())
-        logits_shape = tuple(getattr(logits, "shape", ()) or ())
-        if all(
-                -len(keep_shape) <= a < len(keep_shape)
-                and -len(logits_shape) <= a < len(logits_shape)
-                and keep_shape[a] == 1
-                and logits_shape[a] not in (1, None)
-                for a in axes
-        ):
-            raise ValueError(
-                f"apply_attention_mask: `keep` has shape {keep_shape}, whose extent "
-                f"along rescue_axis={rescue_axis} is size 1, while `logits` has "
-                f"shape {logits_shape} — so the predicate is broadcast across the "
-                "axis the caller's softmax reduces over. Softmax is invariant to a "
-                "constant shift of the axis it reduces over, so such a mask cannot "
-                "mask anything and would be silently ignored. Broadcast the mask "
-                "along the softmax axis, pass the axis this site's softmax actually "
-                "reduces over as `rescue_axis=`, or pass `rescue_axis=None` to opt "
-                "out of the fully-masked-slice rescue entirely."
-            )
-        # A row that keeps nothing keeps everything; for a multi-axis softmax a
-        # "row" is the joint block over axes, computed by one keras.ops.any call.
-        kept = keras.ops.logical_or(
-            kept,
-            keras.ops.logical_not(
-                keras.ops.any(
-                    kept,
-                    axis=axes[0] if len(axes) == 1 else axes,
-                    keepdims=True,
-                )
-            ),
-        )
+    kept = _rescued_keep(logits, keep, md, rescue_axis, "apply_attention_mask")
     # Both `where` branches are tensors IN `md`: a bare Python `0.0` / `-1e9` pair is
     # promoted to float32 and then collides with float64 logits under a float64 policy.
     bias = keras.ops.where(
@@ -306,6 +355,61 @@ def apply_attention_mask(
     if out_dtype is not None:
         biased = keras.ops.cast(biased, out_dtype)
     return biased
+
+# ---------------------------------------------------------------------
+
+def ssmax_logit_mask(
+        attn_prob: Any,
+        logits: Any,
+        keep: Any,
+        *,
+        rescue_axis: Optional[Union[int, Sequence[int]]] = -1,
+) -> Optional[Any]:
+    """Return the ``logit_mask`` an attention site hands its probability layer, or ``None``.
+
+    Scalable-Softmax scales the logits by ``s * log(n)``. Given no mask it takes ``n``
+    from the size of the key axis, which is the PADDED length inside an attention layer
+    and, for a causal row, ``K`` instead of ``i + 1``. A site that owns a keep tensor
+    passes this function's result as ``logit_mask=`` so that ``n`` counts the kept keys.
+
+    The result is the RESCUED keep, the same one :func:`apply_attention_mask` biases the
+    logits with, because a row that keeps nothing is rescued to keep everything there:
+    the original keep would give such a row ``n = 0`` while its logits were left
+    unbiased. Pass the ``keep`` and ``rescue_axis`` the site gives
+    :func:`apply_attention_mask`, and call this with the unbiased or the biased logits
+    (only their shape and dtype are read).
+
+    For any other strategy the answer is ``None``: ``ProbabilityOutput`` refuses a
+    ``logit_mask`` it cannot apply, and ``softmax`` would gain nothing from one. The
+    question "does this strategy count length" stays inside ``ProbabilityOutput``
+    (``needs_length_mask``), so no attention layer spells a probability type.
+
+    :param attn_prob: The site's ``ProbabilityOutput``.
+    :type attn_prob: Any
+    :param logits: The scores the keep belongs to, any float dtype.
+    :type logits: Any
+    :param keep: The keep predicate of the site, as given to
+        :func:`apply_attention_mask`.
+    :type keep: Any
+    :param rescue_axis: The ``rescue_axis`` of the site's :func:`apply_attention_mask`
+        call (``None`` for a keep that provably never drops a whole row).
+    :type rescue_axis: Optional[Union[int, Sequence[int]]]
+    :return: A boolean tensor of ``keep``'s shape, or ``None`` when ``attn_prob`` does
+        not count length.
+    :rtype: Optional[Any]
+    :raises ValueError: As :func:`apply_attention_mask`, for an invalid ``rescue_axis``
+        or a ``keep`` broadcast across it.
+    """
+    if not attn_prob.needs_length_mask:
+        return None
+    # DECISION plan-2026-12-09T143156-1f87a838/D-030: return the RESCUED keep from the
+    # one rule _rescued_keep, never the raw keep, and keep it the only home of that rule
+    # (apply_attention_mask calls it too). A row that keeps nothing is biased nowhere, so
+    # it must count every key; the raw keep gives it n = 0 clamped to min_length. Do NOT
+    # add a second rescue here and do NOT spell the probability type to decide. See decisions.md.
+    return _rescued_keep(
+        logits, keep, mask_dtype(dtype_name(logits)), rescue_axis, "ssmax_logit_mask"
+    )
 
 
 def validate_head_divisibility(

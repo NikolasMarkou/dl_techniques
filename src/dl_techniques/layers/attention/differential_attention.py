@@ -60,6 +60,7 @@ from .common import (
     merge_heads,
     probability_axis,
     split_heads,
+    ssmax_logit_mask,
     validate_logit_probability_type,
 )
 from dl_techniques.utils.keras_registration import register_dl_technique
@@ -642,7 +643,8 @@ class DifferentialMultiHeadAttention(keras.layers.Layer):
         self,
         scores: keras.KerasTensor,
         attention_mask: keras.KerasTensor,
-    ) -> keras.KerasTensor:
+        attn_prob: ProbabilityOutput,
+    ) -> Tuple[keras.KerasTensor, Optional[keras.KerasTensor]]:
         """Broadcast the mask up to rank 4 and apply it to the scores.
 
         A rank-2 mask is treated as a padding mask over keys. A rank-3 mask is
@@ -656,8 +658,14 @@ class DifferentialMultiHeadAttention(keras.layers.Layer):
             (padding mask), ``(batch, q_seq, kv_seq)`` (full mask), or
             ``(batch, num_heads, q_seq, kv_seq)``.
         :type attention_mask: keras.KerasTensor
-        :return: Masked scores tensor with same shape as input scores.
-        :rtype: keras.KerasTensor
+        :param attn_prob: The probability layer of the stream these scores feed.
+        :type attn_prob: ProbabilityOutput
+        :return: ``(masked_scores, logit_mask)``. ``masked_scores`` has the shape of
+            ``scores``. ``logit_mask`` is the rescued keep for ``attn_prob`` when it
+            counts length (Scalable-Softmax: ``n`` is the number of kept keys, not the
+            padded key length), else ``None``; see
+            :func:`~dl_techniques.layers.attention.common.ssmax_logit_mask`.
+        :rtype: Tuple[keras.KerasTensor, Optional[keras.KerasTensor]]
         """
         attention_mask = keras.ops.cast(attention_mask, scores.dtype)
         if len(attention_mask.shape) == 2:
@@ -665,13 +673,21 @@ class DifferentialMultiHeadAttention(keras.layers.Layer):
         elif len(attention_mask.shape) == 3:
             attention_mask = keras.ops.expand_dims(attention_mask, 1)
 
-        return apply_attention_mask(
+        masked = apply_attention_mask(
             scores,
             attention_mask,
             # `dtype_name` (common.py, D-007) reads the dtype name; the idiom's reasoning lives there.
             out_dtype=dtype_name(scores),
             rescue_axis=probability_axis(self.probability_config),
         )
+        # The same keep and rescue axis, so n counts the keys the bias leaves attended.
+        logit_mask = ssmax_logit_mask(
+            attn_prob,
+            scores,
+            attention_mask,
+            rescue_axis=probability_axis(self.probability_config),
+        )
+        return masked, logit_mask
 
     def _stream(
         self,
@@ -722,10 +738,13 @@ class DifferentialMultiHeadAttention(keras.layers.Layer):
         scores = keras.ops.matmul(q, keras.ops.transpose(k, (0, 1, 3, 2)))
         scores = scores * keras.ops.cast(self.scale, q.dtype)
 
+        logit_mask = None
         if attention_mask is not None:
-            scores = self._apply_attention_mask(scores, attention_mask)
+            scores, logit_mask = self._apply_attention_mask(
+                scores, attention_mask, attn_prob
+            )
 
-        attn = attn_prob(scores, training=training)
+        attn = attn_prob(scores, training=training, logit_mask=logit_mask)
 
         if attn_dropout_layer is not None:
             attn = attn_dropout_layer(attn, training=training)

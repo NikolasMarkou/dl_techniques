@@ -34,6 +34,7 @@ from .common import (
     compute_attention_scale,
     dtype_name,
     probability_axis,
+    ssmax_logit_mask,
     validate_logit_probability_type,
 )
 
@@ -590,11 +591,12 @@ class MultiHeadLatentAttention(keras.layers.Layer):
 
         scores = (score_content + score_pos) * self._scale
 
+        logit_mask = None
         if attention_mask is not None:
-            scores = self._apply_attention_mask(scores, attention_mask)
+            scores, logit_mask = self._apply_attention_mask(scores, attention_mask)
 
         # `training` is forwarded so the probability layer can honour it.
-        attn_weights = self.attn_prob(scores, training=training)
+        attn_weights = self.attn_prob(scores, training=training, logit_mask=logit_mask)
 
         # Unconditional, exactly like the sibling `graphs/graph_neural_network.py`
         # (D-017). A `self.dropout_rate > 0.0` gate here was MEASURED
@@ -623,7 +625,7 @@ class MultiHeadLatentAttention(keras.layers.Layer):
         self,
         scores: keras.KerasTensor,
         attention_mask: keras.KerasTensor
-    ) -> keras.KerasTensor:
+    ) -> Tuple[keras.KerasTensor, Optional[keras.KerasTensor]]:
         """
         Apply attention mask to scores.
 
@@ -631,8 +633,11 @@ class MultiHeadLatentAttention(keras.layers.Layer):
         :type scores: keras.KerasTensor
         :param attention_mask: Mask tensor with values 1 for positions to attend to.
         :type attention_mask: keras.KerasTensor
-        :return: Masked scores tensor.
-        :rtype: keras.KerasTensor
+        :return: ``(masked_scores, logit_mask)``. ``logit_mask`` is the rescued keep for
+            the probability layer when it counts length (Scalable-Softmax: ``n`` is the
+            number of kept keys, not the padded key length), else ``None``; see
+            :func:`~dl_techniques.layers.attention.common.ssmax_logit_mask`.
+        :rtype: Tuple[keras.KerasTensor, Optional[keras.KerasTensor]]
         """
         # Not shared with the near-identical helpers in
         # MultiHeadCrossAttention and GroupedQueryAttention -- each casts and
@@ -657,14 +662,20 @@ class MultiHeadLatentAttention(keras.layers.Layer):
         # default rescue axis so a fully-masked row never forms a NaN gradient. See decisions.md.
         # DECISION plan-2026-07-27T183600-b4ef45f0/D-017: rescue axis is
         # derived from probability_config, not a bare -1 default. See decisions.md.
-        scores = apply_attention_mask(
+        masked = apply_attention_mask(
             scores,
             attention_mask,
             out_dtype=dtype_name(scores),
             rescue_axis=probability_axis(self.probability_config),
         )
-
-        return scores
+        # The same keep and rescue axis, so n counts the keys the bias leaves attended.
+        logit_mask = ssmax_logit_mask(
+            self.attn_prob,
+            scores,
+            attention_mask,
+            rescue_axis=probability_axis(self.probability_config),
+        )
+        return masked, logit_mask
 
     def compute_output_shape(
             self,
