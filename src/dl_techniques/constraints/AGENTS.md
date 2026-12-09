@@ -5,7 +5,7 @@ Custom Keras weight constraints applied during training to enforce value bounds 
 ## Modules
 
 - `value_range_constraint.py` — `ValueRangeConstraint` that clips weights to a configurable `[min_value, max_value]` range
-- `soft_value_range_constraint.py` — `SoftValueRangeConstraint` that projects weights into `[min_value, max_value]` with a smooth softplus map instead of a hard clip
+- `soft_value_range_constraint.py` — `SoftValueRangeConstraint` that projects weights into `[min_value, max_value]` with a smooth softplus map instead of a hard clip; `enforce_hard_bounds=True` (default) repairs float32 rounding of the bounds (1 to 2 ulps on some intervals, measured), not the map, which has no undershoot
 
 ## Conventions
 

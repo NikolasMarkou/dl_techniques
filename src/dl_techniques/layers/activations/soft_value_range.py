@@ -10,59 +10,85 @@ the WGAN critic, whose weights are clipped to a small box after every step.
 This module ships the softplus composition that removes that structural zero::
 
     sp(u) = softplus(beta * u) / beta
-    y     = lo + sp(x - lo)          # lower bound, always applied
-    y     = hi - sp(hi - y)          # upper bound, only when max_value is given
+    W     = hi - lo
+    y     = lo + sp(x - lo)                          # one-sided (max_value is None)
+    y     = hi - sp(W - sp(x - lo)) * (W / sp(W))    # two-sided
 
 ``sp`` is a smooth lower-bounded ramp: it is close to ``u`` for ``u >> 1/beta`` and
 decays smoothly to ``0`` for ``u << -1/beta``, so the composition is a smoothed
 ``clip`` whose derivative is a product of sigmoids -- never structurally zero, and
 strictly positive as a real-valued function.
 
+The two-sided form reads as follows. ``sp(x - lo)`` lifts ``x`` above ``lo``; the
+distance of that lifted value below ``hi`` is ``W - sp(x - lo)``, and the second ``sp``
+keeps it non-negative. Its largest value, ``sp(W)``, is reached when ``x`` is far
+below ``lo`` (``sp(x - lo) -> 0``), so the factor ``W / sp(W)`` rescales that value to
+exactly ``W`` and ``y`` lands exactly on ``hi - W = lo``. ``W / sp(W)`` is computed
+once, in Python float64 (``numpy.logaddexp``); it is ``1.0`` to double precision from
+relative sharpness 50 upward. The earlier nested form
+``y = hi - sp(hi - (lo + sp(x - lo)))`` pulled the lifted value back down by up to
+``log(1 + exp(-beta * W)) / beta`` and so undershot ``lo`` (0.6265 at relative
+sharpness 1 on ``[-1, 1]``); see the SUPERSEDED note on the D-002 anchor below.
+
 Guarantees, by regime
 ---------------------
 The distinction below is not pedantry; it is the difference between a docstring
 this module's own test suite confirms and one it disproves.
 
-**True unconditionally, in every dtype, for every finite input:**
+**True of the real-valued map for every sharpness, finite input and mode:**
 
 * *Upper feasibility.* ``y <= hi`` whenever ``max_value`` is given, structurally:
-  ``sp >= 0``, so ``hi - sp(...)`` can never exceed ``hi``. Holds at ``+-1e6``.
-* *Lower feasibility in one-sided mode.* ``y = lo + sp(x - lo) >= lo``, structurally.
+  ``sp >= 0`` and the rescale factor is positive, so ``hi - sp(...) * (W / sp(W))``
+  can never exceed ``hi``.
+* *Lower feasibility, one-sided and two-sided.* One-sided, ``y = lo + sp(x - lo) >=
+  lo``. Two-sided, ``sp(x - lo) >= 0`` gives ``sp(W - sp(x - lo)) <= sp(W)``, so
+  ``y >= hi - W = lo``. No undershoot at ANY sharpness.
 * *Monotone non-decreasing* in ``x``.
-* *Interior bias is bounded by* ``log(2) / beta``, and the bound is tight. Measured
-  in float64 at ``lo=-1, hi=1, sharpness=50`` relative (so ``beta = 25``):
-  ``max|y - x|`` over 2001 interior points is ``0.027725887222397994``, against
-  ``log(2)/25 = 0.027725887222397813``. In float32 the same probe reads
-  ``0.027725934982299805`` -- the bound plus ``4.8e-08``, which is rounding of the
-  result at ``|y| ~ 1`` (local spacing ``1.19e-07``), not a wider bias.
+* *Interior bias is bounded by* ``log(2) / beta``, and the bound is tight at high
+  sharpness. Measured in float64 on ``[-1, 1]`` (``W = 2``, ``beta = sharpness / W``),
+  ``scale`` is ``W / sp(W)`` and ``max |y - x|`` is taken over 200001 points of the
+  interval:
 
-**Two float-level caveats that are NOT regime hedges but exact statements:**
+  ======================  ==========  ===========  ===========
+  ``sharpness`` (rel.)    scale       max bias     log(2)/beta
+  ======================  ==========  ===========  ===========
+  1.0                     0.761463    0.8357       1.3863
+  2.0                     0.940323    0.5940       0.6931
+  5.0                     0.998659    0.2755       0.2773
+  10.0                    0.999995    0.1386       0.1386
+  20.0                    1.000000    0.0693       0.0693
+  50.0                    1.000000    0.0277       0.0277
+  ======================  ==========  ===========  ===========
 
-* *Lower feasibility in TWO-sided mode is bounded, not exact, at low sharpness.*
-  The upper branch pulls the already-lifted value back down, and it overshoots by at
-  most ``log(1 + exp(-beta * (hi - lo))) / beta``. MEASURED at ``lo=-1, hi=1`` over
-  20001 points spanning ``+-50``, undershoot below ``lo``:
+  ``test_soft_value_range.py::TestTheModuleDocstringTable`` recomputes every row.
+  At the default ``sharpness = 50`` the float64 maximum is ``0.027725887222397994``
+  against ``log(2)/25 = 0.027725887222397813``. In float32 the same probe reads ``0.027725934982299805``, the bound plus
+  ``4.8e-08``: rounding of the result at ``|y| ~ 1`` (local spacing ``1.19e-07``),
+  not a wider bias.
 
-  =====================  ==================  ====================
-  ``sharpness`` (rel.)   measured            predicted by the formula
-  =====================  ==================  ====================
-  1.0                    ``6.265e-01``       ``6.265e-01``
-  2.0                    ``1.269e-01``       ``1.269e-01``
-  5.0                    ``2.686e-03``       ``2.686e-03``
-  10.0                   ``9.060e-06``       ``9.080e-06``
-  20.0                   ``0.0`` (exact)     ``2.061e-10``
-  50.0 (the default)     ``0.0`` (exact)     ``7.715e-24``
-  =====================  ==================  ====================
+**Float-level caveats that are exact statements, not regime hedges:**
 
-  So at the default ``sharpness=50`` the lower bound is exact in float32, and the
-  undershoot only becomes observable below ``beta * (hi - lo) ~ 20``. A caller who
-  needs an EXACT lower bound at low sharpness wants the constraint wrapper's hard
-  guard, not this function -- the smooth map deliberately never clips.
+* *Exact two-sided bounds hold in float64, and in float32 to the rounding of the
+  bounds.* MEASURED over 11 intervals (including ``[-1, 1]``, ``[0.3, 0.7]``,
+  ``[3.7, 9.1]``, ``[-100, 100]``, ``[1e-3, 2e-3]``), relative sharpness
+  1, 2, 5, 10, 50 and 200, and 1.6 million inputs each (far outside the interval
+  included; ``scratch_step12/sweep_bounds.py`` in plan-2026-12-09T143156-1f87a838):
+  float64 never crosses a bound, float32 never crosses ``hi`` and falls below
+  ``lo`` by at most 2 ulps of the larger bound on 7 of 66 configurations (for
+  instance ``[0.3, 0.7]`` at every sharpness but 5: ``y(-inf)`` is one ulp,
+  ``2.98e-08``, under ``float32(0.3)``). The cause is the saturation value
+  ``hi - W`` evaluated from ``float32(hi)`` and ``float32(W)``:
+  ``float32(0.7) - float32(0.4) = 0.29999998`` while ``float32(0.3) = 0.30000001``.
+  On ``[-1, 1]`` the bound is exact in float32 at every sharpness. A caller who needs
+  an exact lower bound in float32 on any interval wants the constraint wrapper's
+  ``enforce_hard_bounds`` guard, not this function -- the smooth map deliberately
+  never clips.
 * *After the cast back to a narrower dtype, the bound is only as exact as the
   dtype's representation of it.* In float16, ``0.01`` is not representable and
   rounds to ``0.010002136230468750``, so a saturated output compares ``> 0.01`` in
   float64 while being exactly ``cast(0.01, float16)``. Compare against the bound
-  CAST TO THE OUTPUT DTYPE, not against the Python float.
+  CAST TO THE OUTPUT DTYPE, not against the Python float. Against the cast bound the
+  same sweep gave 0 crossings in float16 and bfloat16.
 
 **True of the REAL-VALUED map, but only in-regime in float32:**
 
@@ -107,8 +133,8 @@ The compute dtype WIDENS only when the input is narrower than float32
 (float16/bfloat16 -> float32), then the result is cast back to the input dtype.
 ``beta * x`` overflows float16 at any realistic ``beta``. The widening is
 deliberately not an unconditional cast to ``"float32"``: that silently narrows a
-float64 caller (repo decision ``plan-2026-07-29T070705-9bfc04c5/D-007``, idiom at
-``sparsemax.py:232-241``).
+float64 caller (repo decision ``plan-2026-07-29T070705-9bfc04c5/D-007``; the rule is
+:func:`dl_techniques.layers.activations.common.widened_dtype`).
 
 This function NEVER hard-clips. An exact bound guard belongs in the constraint
 wrapper, where it is a projection detail, not in the differentiable map.
@@ -140,6 +166,7 @@ References:
 """
 
 import keras
+import numpy as np
 from typing import Any, Dict, Optional, Tuple
 
 # ---------------------------------------------------------------------
@@ -147,7 +174,11 @@ from typing import Any, Dict, Optional, Tuple
 # ---------------------------------------------------------------------
 
 from dl_techniques.utils.logger import logger
-from dl_techniques.layers.activations.common import require_finite
+from dl_techniques.layers.activations.common import (
+    dtype_name,
+    require_finite,
+    widened_dtype,
+)
 from dl_techniques.utils.keras_registration import register_dl_technique
 
 
@@ -217,18 +248,20 @@ def soft_value_range(
 ) -> keras.KerasTensor:
     """Softly map ``x`` into ``[min_value, max_value]`` without hard clipping.
 
-    Computes ``y = lo + sp(x - lo)`` and then, when ``max_value`` is given,
-    ``y = hi - sp(hi - y)``, where ``sp(u) = softplus(beta * u) / beta``. The result
-    is smooth, monotone non-decreasing, and never crosses a bound.
+    One-sided (``max_value is None``): ``y = lo + sp(x - lo)``. Two-sided:
+    ``y = hi - sp(W - sp(x - lo)) * (W / sp(W))`` with ``W = hi - lo``, where
+    ``sp(u) = softplus(beta * u) / beta``. The result is smooth and monotone
+    non-decreasing, and in real arithmetic it never crosses a bound at any sharpness.
 
     See the module docstring for which guarantees are unconditional (``y <= hi``,
-    monotonicity, the ``log(2)/beta`` interior-bias bound), which are real-valued
-    properties that float32 realises only in-regime (strict interiority; a nonzero
-    gradient outside the interval, which underflows once ``d > ~88/beta``), and for
-    the two exact float-level caveats: the two-sided lower bound may undershoot by up
-    to ``log(1 + exp(-beta*(hi - lo))) / beta`` (measured ``0.0`` at the default
-    ``sharpness=50``, ``6.27e-01`` at ``sharpness=1``), and a narrow output dtype can
-    only represent the bound to its own resolution.
+    ``y >= lo``, monotonicity, the ``log(2)/beta`` interior-bias bound and its
+    measured table), which are real-valued properties that float32 realises only
+    in-regime (strict interiority; a nonzero gradient outside the interval, which
+    underflows once ``d > ~88/beta``), and for the two exact float-level caveats: in
+    float32 the two-sided lower bound may be missed by up to two ulps of the larger
+    bound on some intervals (measured ``0.0`` on ``[-1, 1]`` at every sharpness,
+    ``2.98e-08`` on ``[0.3, 0.7]``), and a narrow output dtype can only represent the
+    bound to its own resolution.
 
     :param x: Input tensor of any shape.
     :type x: keras.KerasTensor
@@ -271,10 +304,14 @@ def soft_value_range(
     # `getattr(d, "name", None) or str(d)`, not `keras.backend.standardize_dtype`:
     # a Keras-2 residue banned across all of `src/`. Do NOT reduce it to a bare
     # `str(d)` -- a `tf.DType` stringifies as "<dtype: 'float32'>". D-007.
-    input_dtype = getattr(x.dtype, "name", None) or str(x.dtype)
-    compute_dtype = (
-        "float32" if input_dtype in ("float16", "bfloat16") else input_dtype
-    )
+    # SUPERSEDED 2026-12-09 (plan-2026-12-09T143156-1f87a838/D-034, step 12): the
+    # inline idiom above is gone. `common.dtype_name` reads the name and
+    # `common.widened_dtype` decides the compute dtype; both keep the policy this
+    # anchor records (widen only below float32, never narrow a float64 caller, no
+    # `keras.backend`), and `test_common.py`'s dtype-idiom census now has an empty
+    # allowlist. The reasoning of D-001 stands; only the spelling moved.
+    input_dtype = dtype_name(x.dtype)
+    compute_dtype = widened_dtype(input_dtype)
     x_wide = keras.ops.cast(x, compute_dtype)
 
     # `relative_sharpness` has no meaning without a width, so one-sided mode ignores
@@ -294,8 +331,9 @@ def soft_value_range(
         """
         return keras.ops.softplus(u * beta) / beta
 
-    y = lo + _soft_ramp(x_wide - lo)
-    if hi is not None:
+    if hi is None:
+        y = lo + _soft_ramp(x_wide - lo)
+    else:
         # DECISION plan-2026-09-01T175024-5a32e889/D-002
         # The upper branch reads the ALREADY-lifted `y`, not `x_wide`. Composing the
         # two branches this way makes `y <= hi` structural, but it costs an exact
@@ -307,7 +345,30 @@ def soft_value_range(
         # whole module exists to avoid. The exact guard belongs in
         # `SoftValueRangeConstraint(enforce_hard_bounds=True)`, where the value is
         # assigned outside any tape and no gradient is at stake (decisions.md D-002).
-        y = hi - _soft_ramp(hi - y)
+        # SUPERSEDED 2026-12-09 (plan-2026-12-09T143156-1f87a838/D-034, step 12): the
+        # nested composition this anchor describes is gone. The rescaled form below
+        # has zero undershoot and overshoot at relative sharpness 1, 2, 5, 10 and 50
+        # in float64 (measured, `scratch_step12`), so the "costs an exact lower
+        # bound" premise no longer holds; the warning against clamping here stands,
+        # and the constraint guard now repairs only float32 rounding of the bounds
+        # (1 to 2 ulps on some intervals).
+        # DECISION plan-2026-12-09T143156-1f87a838/D-034
+        # Two-sided form `hi - sp(W - sp(x - lo)) * (W / sp(W))`: the second ramp reads
+        # the DISTANCE below `hi` of the lifted value, and `W / sp(W)` rescales its
+        # largest value `sp(W)` (reached as x -> -inf) to exactly `W`, so y -> hi - W
+        # = lo. Do NOT go back to the nested `y = hi - sp(hi - (lo + sp(x - lo)))`:
+        # it pulls the lifted value back down and undershoots `lo` by up to
+        # log(1 + exp(-beta * W)) / beta (0.6265 at relative sharpness 1 on [-1, 1],
+        # measured). And do NOT "fix" a float32 miss of `lo` by clamping here: a hard
+        # bound reintroduces the exactly-zero gradient this module exists to remove.
+        # In float32 the saturation value `hi - W` can sit up to two ulps under
+        # `lo` for some intervals (measured, module docstring); the exact guard is
+        # `SoftValueRangeConstraint(enforce_hard_bounds=True)`, outside any tape.
+        # The factor is a Python float64 constant, computed once with `logaddexp`
+        # (no overflow for any `beta * W`).
+        width = hi - lo
+        rescale = width / (float(np.logaddexp(0.0, beta * width)) / beta)
+        y = hi - _soft_ramp(width - _soft_ramp(x_wide - lo)) * rescale
 
     return keras.ops.cast(y, input_dtype)
 
@@ -329,10 +390,10 @@ class SoftValueRange(keras.layers.Layer):
     constrained at the edges -- a smooth projection. It is a poor choice as a general
     saturating head; ``min + (max - min) * sigmoid(x)`` is better there. See the
     module docstring for the full comparison and for which guarantees are
-    unconditional (``y <= hi``, monotonicity, the ``log(2)/beta`` interior bias)
-    versus which are real-valued properties float32 realises only in-regime (strict
-    interiority; a nonzero gradient outside the interval, which underflows once the
-    distance exceeds roughly ``88/beta``).
+    unconditional (``y <= hi``, ``y >= lo``, monotonicity, the ``log(2)/beta``
+    interior bias) versus which are real-valued properties float32 realises only
+    in-regime (strict interiority; a nonzero gradient outside the interval, which
+    underflows once the distance exceeds roughly ``88/beta``).
 
     **Architecture Overview:**
 
@@ -341,22 +402,25 @@ class SoftValueRange(keras.layers.Layer):
                              x  [B, ..., F]
                                      |
                                      v
-                 +-------------------------------------------+
-                 | y = lo + softplus(beta*(x - lo)) / beta    |   lower knee
-                 +--------------------+----------------------+
+                 +--------------------------------------------+
+                 | r = softplus(beta*(x - lo)) / beta          |   lower knee
+                 +--------------------+-----------------------+
                                      |
                                      v   (only when max_value is not None)
-                 +-------------------------------------------+
-                 | y = hi - softplus(beta*(hi - y)) / beta    |   upper knee
-                 +--------------------+----------------------+
+                 +--------------------------------------------+
+                 | y = hi - softplus(beta*(W - r)) / beta      |   upper knee,
+                 |          * (W / sp(W))                      |   rescaled
+                 +--------------------+-----------------------+
                                      |
                                      v
                              y  [B, ..., F]
 
-    The two knees are composed, not applied independently: the upper branch reads the
-    already-lifted value. That is what makes ``y <= hi`` structural, and it is also
-    the source of the small low-sharpness lower-bound undershoot documented in the
-    module docstring.
+    The two knees are composed: the upper branch reads the distance of the lifted value
+    below ``hi``. The factor ``W / sp(W)`` (``W = hi - lo``, ``sp(u) =
+    softplus(beta * u) / beta``, computed once in Python float64) is what makes the
+    far-below saturation land exactly on ``lo`` at every sharpness; without it the
+    composition undershoots ``lo`` by up to ``log(1 + exp(-beta * W)) / beta``. See
+    the module docstring.
 
     Choosing ``sharpness``
     ^^^^^^^^^^^^^^^^^^^^^^

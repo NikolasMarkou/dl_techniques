@@ -5,7 +5,8 @@ This module contains comprehensive tests for the SoftValueRangeConstraint class:
 - Initialization with default and custom parameters
 - Direct application to a weight tensor, two-sided and one-sided
 - Parameter validation, cross-checked against the shared core function
-- The `enforce_hard_bounds` flag: that it is observable, and what it costs
+- The `enforce_hard_bounds` flag: that it is observable (it repairs float32 rounding of
+  the bounds, not the map), where it is inert, and what it costs
 - Serialization and deserialization of all five parameters
 - Model integration: a `.keras` save/load round trip and a WGAN-style critic
 
@@ -29,6 +30,7 @@ from dl_techniques.utils.logger import logger
 from dl_techniques.constraints.soft_value_range_constraint import (
     SoftValueRangeConstraint,
 )
+from dl_techniques.layers.activations.common import dtype_name
 from dl_techniques.layers.activations.soft_value_range import soft_value_range
 from tests.optimizer_state import build_optimizer_state
 
@@ -177,7 +179,7 @@ class TestSoftValueRangeConstraint:
         out = constraint(weights)
 
         assert keras.ops.shape(out) == (3, 4, 5)
-        assert keras.backend.standardize_dtype(out.dtype) == "float32"
+        assert dtype_name(out.dtype) == "float32"
 
 
 class TestValidation:
@@ -229,36 +231,41 @@ class TestValidation:
 
 
 class TestEnforceHardBounds:
-    """The one knob this class adds over the plain map, and its measured effect."""
+    """The one knob this class adds over the plain map, and its measured effect.
 
-    # `[-1, 1]` at relative sharpness 1.0 -- the regime in which the composition's
-    # lower-bound undershoot is largest (measured maximum 6.265e-01, against a
-    # predicted log(1 + exp(-beta*(hi-lo)))/beta with beta = 0.5).
-    LO = -1.0
-    HI = 1.0
-    SHARPNESS = 1.0
+    Since plan-2026-12-09T143156-1f87a838 D-034 the smooth map has no real-valued
+    undershoot (the rescaled composition, 0.6265 at relative sharpness 1 before it),
+    so the guard no longer corrects a defect of the map. What it corrects is float32
+    rounding of the bounds: ``float32(hi) - float32(W)`` is not always
+    ``float32(lo)``, and on 7 of 66 measured float32 configurations the far-below
+    saturation value sits one to two ulps under ``lo`` (``scratch_step12/
+    sweep_real_float32.txt``). The flag stays because that measurement says it is not
+    dead; ``[0.3, 0.7]`` is the interval used here because every sharpness but 5
+    shows the miss on it.
+    """
+
+    LO = 0.3
+    HI = 0.7
+    SHARPNESS = 50.0
 
     @pytest.fixture
     def far_weights(self) -> keras.KerasTensor:
-        """Weights far enough below `lo` for the undershoot to be fully developed."""
+        """Weights below ``lo`` far enough for the saturation value to be reached but
+        near enough (``beta * d`` of 15 to 40) for the soft gradient to be nonzero."""
+        beta = self.SHARPNESS / (self.HI - self.LO)
+        below = [self.LO - d / beta for d in (15.0, 20.0, 40.0)]
         return keras.ops.convert_to_tensor(
-            np.array([[-50.0, -10.0, -5.0, -2.0, 0.0, 2.0, 5.0, 50.0]],
-                     dtype="float32")
+            np.array([below + [0.0, 0.5, 1.0, 50.0]], dtype="float32")
         )
 
     def test_the_flag_changes_the_output(
             self, far_weights: keras.KerasTensor
     ) -> None:
-        """`enforce_hard_bounds` is observable: it changes output bits.
+        """``enforce_hard_bounds`` is observable: it changes output bits.
 
-        This test is the whole justification for the flag's existence (plan
-        pre-mortem #2 pre-registered dropping it if no such pair could be found).
-        The composed upper branch reads the ALREADY-lifted value and pulls it back
-        below `lo` by up to `log(1 + exp(-beta*(hi - lo)))/beta`. At
-        `(hi - lo, sharpness) = (2.0, 1.0)` that undershoot is ~6.3e-01, far above
-        any float32 resolution question. At the DEFAULT `sharpness=50` the undershoot
-        is exactly 0.0 and the flag would be inert -- which is why this test does not
-        use the default.
+        RED at the nested composition: the old assertion was an undershoot above 0.5
+        at sharpness 1 on ``[-1, 1]``. Here the unguarded map misses ``float32(lo)``
+        by one ulp (``2.98e-08``) and the guard lands the value exactly on it.
         """
         hard = SoftValueRangeConstraint(
             min_value=self.LO, max_value=self.HI, sharpness=self.SHARPNESS,
@@ -271,54 +278,57 @@ class TestEnforceHardBounds:
 
         y_hard = np.asarray(hard(far_weights))
         y_soft = np.asarray(soft(far_weights))
+        lo32 = np.float32(self.LO)
 
         assert not np.array_equal(y_hard, y_soft), (
-            "the guard changed no output bit; per pre-mortem #2 the flag would then "
-            "have to be dropped rather than kept as an unobservable knob"
+            "the guard changed no output bit; the measured float32 rounding at the "
+            "bound is the only reason the flag exists, so this would mean it is dead"
         )
-
         # The guard makes the lower bound EXACT ...
-        assert np.all(y_hard >= np.float32(self.LO))
-        # ... and without it the smooth map really does undershoot it.
-        assert np.any(y_soft < np.float32(self.LO))
-        undershoot = float(np.float32(self.LO) - y_soft.min())
-        assert undershoot > 0.5, f"undershoot {undershoot} is smaller than measured"
+        assert np.all(y_hard >= lo32)
+        # ... and without it float32 rounding really does land below it, by at most
+        # two ulps of the larger bound (never more: it is rounding, not a defect).
+        assert np.any(y_soft < lo32)
+        miss = float(lo32 - y_soft.min())
+        assert 0.0 < miss <= 2.0 * float(np.spacing(np.float32(self.HI))), miss
 
-    def test_upper_bound_holds_without_the_guard(
-            self, far_weights: keras.KerasTensor
+    @pytest.mark.parametrize("enforce", [True, False])
+    @pytest.mark.parametrize("sharpness", [1.0, 10.0, 50.0])
+    def test_upper_bound_holds_with_and_without_the_guard(
+            self, far_weights: keras.KerasTensor, sharpness: float, enforce: bool
     ) -> None:
-        """Only the LOWER bound needs the guard; `y <= hi` is structural.
-
-        `sp` is non-negative, so `hi - sp(...)` can never exceed `hi` regardless of
-        sharpness. Pinning this asymmetry stops a future reader from "fixing" the
-        upper branch too.
-        """
-        soft = SoftValueRangeConstraint(
-            min_value=self.LO, max_value=self.HI, sharpness=self.SHARPNESS,
-            enforce_hard_bounds=False,
+        """Only the LOWER bound ever needed a guard: ``y <= hi`` is ``hi`` minus a
+        non-negative number, exact in float, and measured at 0 crossings in 106
+        million float32 points. The guard therefore has no ``minimum`` half (a
+        mutant that drops one is invisible, which is why there is none); this pins
+        that both flag values keep the upper bound."""
+        constraint = SoftValueRangeConstraint(
+            min_value=self.LO, max_value=self.HI, sharpness=sharpness,
+            enforce_hard_bounds=enforce,
         )
-        y_soft = np.asarray(soft(far_weights))
+        weights = keras.ops.concatenate(
+            [far_weights, keras.ops.convert_to_tensor(
+                np.array([[0.7, 0.8, 5.0, 1e6]], dtype="float32"))], axis=1)
+        assert np.all(np.asarray(constraint(weights)) <= np.float32(self.HI))
 
-        assert np.all(y_soft <= np.float32(self.HI))
-
-    def test_the_flag_is_inert_at_the_default_sharpness(
-            self, far_weights: keras.KerasTensor
+    @pytest.mark.parametrize("sharpness", [1.0, 2.0, 5.0, 10.0, 50.0])
+    def test_the_flag_is_inert_where_the_float32_bounds_are_exact(
+            self, sharpness: float
     ) -> None:
-        """At `sharpness=50` the guard is measurably a no-op, and that is documented.
-
-        The docstring claims the undershoot is exactly 0.0 from sharpness 20 upward.
-        A claim like that goes stale silently unless something re-derives it.
-        """
+        """On ``[-1, 1]`` the rescaled map is exact in float32 at every sharpness, so
+        the guard is a bitwise no-op. RED at the nested composition: sharpness 1 to 10
+        undershot by 0.6265 to 9e-06 and the guard changed bits."""
+        weights = keras.ops.convert_to_tensor(
+            np.array([[-50.0, -10.0, -5.0, -2.0, -1.0, 0.0, 1.0, 2.0, 50.0]],
+                     dtype="float32")
+        )
         hard = SoftValueRangeConstraint(
-            min_value=self.LO, max_value=self.HI, enforce_hard_bounds=True
+            min_value=-1.0, max_value=1.0, sharpness=sharpness, enforce_hard_bounds=True
         )
         soft = SoftValueRangeConstraint(
-            min_value=self.LO, max_value=self.HI, enforce_hard_bounds=False
+            min_value=-1.0, max_value=1.0, sharpness=sharpness, enforce_hard_bounds=False
         )
-
-        assert np.array_equal(
-            np.asarray(hard(far_weights)), np.asarray(soft(far_weights))
-        )
+        assert np.array_equal(np.asarray(hard(weights)), np.asarray(soft(weights)))
 
     def test_hard_bounds_zero_the_gradient_in_a_HYPOTHETICAL_forward_pass(
             self, far_weights: keras.KerasTensor
@@ -326,15 +336,15 @@ class TestEnforceHardBounds:
         """An exact clamp is flat outside the box -- but this never happens in role.
 
         HYPOTHETICAL FRAMING, deliberately. Keras applies a constraint via
-        `variable.assign(variable.constraint(variable))` after
-        `_backend_apply_gradients` and OUTSIDE any gradient tape
-        (`keras/src/optimizers/base_optimizer.py:447-452`), so no gradient is ever
-        taken through `__call__` in the projection role and this measurement costs
-        that role nothing. It is recorded because it is exactly the reason
-        `enforce_hard_bounds` does NOT exist on the `SoftValueRange` layer: in a
-        forward pass the same clamp would destroy the nonzero outside gradient the
-        map exists to provide. Anyone tempted to reuse this object inside a model's
-        forward pass should read this test and use `soft_value_range` instead.
+        ``variable.assign(variable.constraint(variable))`` after the optimizer has
+        applied the gradients (``BaseOptimizer.apply``) and OUTSIDE any gradient
+        tape, so no gradient is ever taken through ``__call__`` in the projection role
+        and this measurement costs that role nothing. It is recorded because it is
+        exactly the reason ``enforce_hard_bounds`` does NOT exist on the
+        ``SoftValueRange`` layer: in a forward pass the same clamp would destroy the
+        nonzero outside gradient the map exists to provide. Anyone tempted to reuse
+        this object inside a model's forward pass should read this test and use
+        ``soft_value_range`` instead.
         """
         x = tf.constant(np.asarray(far_weights))
 
@@ -352,10 +362,8 @@ class TestEnforceHardBounds:
             outputs[enforce] = np.asarray(y)
             grads[enforce] = np.asarray(tape.gradient(total, x))
 
-        # The clamp binds exactly where the smooth map undershot `lo` -- DERIVED
-        # from the unguarded output, not from a hand-picked input threshold. At
-        # sharpness 1.0 on [-1, 1] the undershoot only develops a couple of interval
-        # widths out, so `x = -2.0` is NOT clamped while `x <= -5.0` is.
+        # The clamp binds exactly where the unguarded map fell below `lo` -- DERIVED
+        # from the unguarded output, not from a hand-picked input threshold.
         clamped = outputs[False][0] < np.float32(self.LO)
         assert clamped.sum() >= 3, "the clamp binds nowhere; nothing is being tested"
 

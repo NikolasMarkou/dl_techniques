@@ -16,18 +16,27 @@ Measured numbers quoted in the assertions come from the plan's
 ``findings/measured-numerics.md`` (keras 3.8.0 / TF 2.18, float32 CPU).
 """
 
+import ast
 import functools
+import importlib
+import inspect
 import math
+import re
 
 import keras
 import numpy as np
 import pytest
 import tensorflow as tf
 
+from dl_techniques.layers.activations.common import dtype_name
 from dl_techniques.layers.activations.soft_value_range import (
     SoftValueRange,
     soft_value_range,
 )
+
+# The package re-exports the FUNCTION under the submodule's name, so `from
+# dl_techniques.layers.activations import soft_value_range` is the function.
+svr_module = importlib.import_module("dl_techniques.layers.activations.soft_value_range")
 
 # ---------------------------------------------------------------------
 # Helpers
@@ -57,15 +66,15 @@ def _beta(min_value: float, max_value, sharpness: float, relative: bool) -> floa
 
 
 class TestFeasibilityIsUnconditional:
-    """``y <= hi`` always; ``y >= lo`` up to a QUANTIFIED low-sharpness undershoot.
+    """``y <= hi`` and ``y >= lo`` for the rescaled two-sided composition.
 
-    ``y >= lo`` is structural in one-sided mode. In two-sided mode the upper branch
-    reads the already-lifted value and pulls it back down by at most
-    ``log(1 + exp(-beta*(hi-lo))) / beta`` -- exactly ``0.0`` in float32 from
-    relative sharpness 20 upward (so at the default 50), but ``0.627`` at sharpness
-    1. Asserting a plain ``y >= lo`` here would be asserting something measurably
-    false; asserting only the derived bound would not notice a regression at the
-    default. Both are asserted.
+    ``y = hi - sp(W - sp(x - lo)) * (W / sp(W))`` (plan-2026-12-09T143156-1f87a838
+    D-034, replacing the nested ``y = hi - sp(hi - (lo + sp(x - lo)))`` that
+    undershot ``lo`` by 0.6265 at relative sharpness 1): ``sp(x - lo) >= 0`` gives
+    ``sp(W - sp(x - lo)) <= sp(W)``, so ``y >= lo`` for every sharpness. In float64
+    the bound holds exactly; in float32 the REAL-VALUED guarantee survives only to
+    the rounding of the bounds themselves (see
+    :class:`TestFloat32RoundingAtTheBound`).
     """
 
     @pytest.mark.parametrize("sharpness", [1.0, 50.0, 1000.0])
@@ -76,32 +85,46 @@ class TestFeasibilityIsUnconditional:
         assert np.all(np.isfinite(y))
         assert np.all(y <= hi), f"max {y.max()!r} crossed hi={hi}"
 
-    @pytest.mark.parametrize("sharpness", [1.0, 50.0, 1000.0])
-    def test_two_sided_lower_undershoot_respects_the_derived_bound(
+    @pytest.mark.parametrize("sharpness", [1.0, 2.0, 5.0, 10.0, 50.0])
+    def test_float64_has_exactly_zero_undershoot_and_overshoot(
             self, sharpness: float
     ) -> None:
+        """RED at the nested composition: 0.6206 at relative sharpness 1, 0.1269 at 2,
+        2.686e-03 at 5 and 9.08e-06 at 10 on ``[-1, 1]`` (``findings/repro.md``)."""
         lo, hi = -1.0, 1.0
-        beta = _beta(lo, hi, sharpness, True)
-        bound = math.log1p(math.exp(-beta * (hi - lo))) / beta
-        x = np.linspace(-50.0, 50.0, 4001).astype("float32")
-        y = _np(soft_value_range(x, lo, hi, sharpness=sharpness)).astype(np.float64)
-        undershoot = float(max(0.0, lo - y.min()))
-        assert undershoot <= bound + 1e-9, (
-            f"undershoot {undershoot!r} exceeds log(1+exp(-beta*W))/beta = {bound!r}"
-        )
+        x = np.concatenate([
+            np.linspace(-50.0, 50.0, 100001),
+            np.linspace(lo - 1.0, lo + 1.0, 20001),
+            np.linspace(hi - 1.0, hi + 1.0, 20001),
+        ])
+        y = _np(soft_value_range(x.astype("float64"), lo, hi, sharpness=sharpness))
+        assert y.dtype == np.float64
+        assert float(max(0.0, lo - y.min())) == 0.0, f"undershoot {lo - y.min()!r}"
+        assert float(max(0.0, y.max() - hi)) == 0.0, f"overshoot {y.max() - hi!r}"
 
-    @pytest.mark.parametrize("sharpness", [20.0, 50.0, 1000.0])
-    def test_lower_bound_is_exact_at_usable_sharpness(self, sharpness: float) -> None:
-        """From relative sharpness 20 upward the undershoot is exactly 0.0, measured.
-
-        This is the arm that would catch a regression at the DEFAULT setting, which
-        the derived-bound test above cannot: at ``sharpness=50`` its bound is
-        ``7.7e-24``, i.e. it permits nothing anyway.
-        """
+    @pytest.mark.parametrize("sharpness", [1.0, 2.0, 5.0, 10.0, 20.0, 50.0, 1000.0])
+    def test_lower_bound_is_exact_in_float32_on_the_unit_interval(
+            self, sharpness: float
+    ) -> None:
+        """Measured: zero crossings of either bound on ``[-1, 1]`` in float32 for
+        every sharpness here (``scratch_step12/sweep_candidate_float32.txt``). Other
+        intervals may round one or two ulps below ``lo``; that is the next class."""
         lo, hi = -1.0, 1.0
         x = np.linspace(-50.0, 50.0, 4001).astype("float32")
         y = _np(soft_value_range(x, lo, hi, sharpness=sharpness))
         assert np.all(y >= lo), f"min {y.min()!r} fell below lo={lo}"
+        assert np.all(y <= hi)
+
+    @pytest.mark.parametrize("sharpness", [1.0, 2.0, 5.0, 10.0, 50.0])
+    def test_the_map_saturates_on_both_bounds_in_float64(
+            self, sharpness: float
+    ) -> None:
+        """The rescale is what puts ``x -> -inf`` exactly on ``lo``: without the
+        ``W / sp(W)`` factor sharpness 1 would saturate 0.2385 above it."""
+        lo, hi = -1.0, 1.0
+        y = _np(soft_value_range(np.array([-1e3, 1e3], "float64"), lo, hi,
+                                 sharpness=sharpness))
+        np.testing.assert_allclose(y, [lo, hi], rtol=0.0, atol=1e-14)
 
     def test_feasible_at_plus_minus_1e6(self) -> None:
         """The magnitude the brief asked about. Feasible -- but NOT strictly interior."""
@@ -120,6 +143,76 @@ class TestFeasibilityIsUnconditional:
         y = _np(soft_value_range(x, lo, None, sharpness=5.0))
         assert np.all(np.isfinite(y))
         assert np.all(y >= lo), f"min {y.min()!r} fell below lo={lo}"
+
+
+class TestFloat32RoundingAtTheBound:
+    """What float32 does to the exact lower bound, measured, not assumed.
+
+    The real-valued map never crosses a bound. In float32 the saturation value
+    ``hi - W * (sp(W) / sp(W))`` is evaluated from ``float32(hi)`` and
+    ``float32(W)``, and ``float32(hi) - float32(W)`` is not always ``float32(lo)``
+    (``float32(0.7) - float32(0.4) = 0.29999998`` against ``float32(0.3) =
+    0.30000001``). Sweep ``scratch_step12/sweep_bounds.py`` over 11 intervals,
+    6 sharpness values and 1.6 million inputs each: ``y > hi`` never, ``y < lo`` on
+    7 of the 66 float32 configurations by at most 2 ulps of the larger bound,
+    float64 never. That residue is why ``SoftValueRangeConstraint`` keeps its
+    ``enforce_hard_bounds`` guard.
+    """
+
+    INTERVALS = [(-1.0, 1.0), (0.0, 1.0), (0.3, 0.7), (3.7, 9.1), (-100.0, 100.0),
+                 (-0.01, 0.01), (1e-3, 2e-3)]
+
+    @pytest.mark.parametrize("lo,hi", INTERVALS)
+    @pytest.mark.parametrize("sharpness", [1.0, 10.0, 50.0])
+    def test_float32_never_exceeds_hi_and_misses_lo_by_at_most_two_ulps(
+            self, lo: float, hi: float, sharpness: float
+    ) -> None:
+        width = hi - lo
+        beta = sharpness / width
+        x = np.concatenate([
+            np.linspace(lo - 100.0 * width, hi + 100.0 * width, 40001),
+            lo + np.linspace(-40.0 / beta, 40.0 / beta, 40001),
+            hi + np.linspace(-40.0 / beta, 40.0 / beta, 40001),
+        ]).astype("float32")
+        y = _np(soft_value_range(x, lo, hi, sharpness=sharpness)).astype(np.float64)
+        lo32, hi32 = float(np.float32(lo)), float(np.float32(hi))
+        assert float((y - hi32).max()) <= 0.0, "y crossed hi in float32"
+        ulp = float(np.spacing(np.float32(max(abs(lo), abs(hi)))))
+        assert float((lo32 - y).max()) <= 2.0 * ulp, (
+            f"y fell {lo32 - y.min()!r} below float32(lo); two ulps are {2 * ulp!r}"
+        )
+
+    def test_the_rounding_below_lo_is_real_for_some_intervals(self) -> None:
+        """Non-vacuity of the bound above, and the measured reason the constraint
+        keeps its guard: on ``[0.3, 0.7]`` the far-below saturation value is one
+        float32 ulp (``2.98e-08``) under ``float32(0.3)``."""
+        y = _np(soft_value_range(np.array([-50.0], "float32"), 0.3, 0.7,
+                                 sharpness=50.0))
+        assert float(y[0]) < float(np.float32(0.3))
+        assert float(np.float32(0.3)) - float(y[0]) <= 2.0 * float(np.spacing(np.float32(0.7)))
+
+    @pytest.mark.parametrize("dtype", ["float16", "bfloat16"])
+    def test_narrow_dtypes_stay_inside_the_bound_cast_to_their_dtype(
+            self, dtype: str
+    ) -> None:
+        """Computed in float32 and rounded to the output dtype: 0 crossings against
+        the bound CAST to that dtype over the same sweep (``sweep_candidate_float16.txt``,
+        ``sweep_candidate_bfloat16.txt``)."""
+        for lo, hi in self.INTERVALS:
+            x = keras.ops.cast(
+                keras.ops.convert_to_tensor(
+                    np.linspace(lo - 10.0 * (hi - lo), hi + 10.0 * (hi - lo), 20001)
+                    .astype("float32")),
+                dtype,
+            )
+            y = keras.ops.cast(soft_value_range(x, lo, hi, sharpness=10.0), "float32")
+            lo_c = keras.ops.convert_to_numpy(keras.ops.cast(keras.ops.cast(
+                keras.ops.convert_to_tensor(lo, "float32"), dtype), "float32"))
+            hi_c = keras.ops.convert_to_numpy(keras.ops.cast(keras.ops.cast(
+                keras.ops.convert_to_tensor(hi, "float32"), dtype), "float32"))
+            y = _np(y)
+            assert float(y.min()) >= float(lo_c) and float(y.max()) <= float(hi_c), (
+                dtype, lo, hi, float(y.min()), float(y.max()))
 
 
 # ---------------------------------------------------------------------
@@ -184,6 +277,14 @@ class TestMonotonicity:
         diffs = np.diff(y)
         assert np.all(diffs >= 0.0), f"most negative step {diffs.min()!r}"
 
+    @pytest.mark.parametrize("sharpness", [1.0, 2.0, 5.0, 10.0, 50.0])
+    def test_float64_is_non_decreasing_at_every_measured_sharpness(
+            self, sharpness: float
+    ) -> None:
+        x = np.linspace(-60.0, 60.0, 200001).astype("float64")
+        y = _np(soft_value_range(x, -1.0, 1.0, sharpness=sharpness))
+        assert np.all(np.diff(y) >= 0.0), f"most negative step {np.diff(y).min()!r}"
+
     def test_strictly_increasing_in_the_interior_where_resolution_permits(self) -> None:
         """Strictness is only claimed where the step exceeds the local float spacing."""
         x = np.linspace(-0.9, 0.9, 1001).astype("float32")
@@ -222,6 +323,20 @@ class TestInteriorBiasIsBoundedAndTight:
         assert measured <= bound + 1e-9, (
             f"interior bias {measured!r} exceeded log(2)/beta = {bound!r}"
         )
+
+    @pytest.mark.parametrize("sharpness", [1.0, 2.0, 5.0, 10.0, 20.0, 50.0])
+    def test_the_rescaled_composition_keeps_the_log2_over_beta_bound(
+            self, sharpness: float
+    ) -> None:
+        """The rescale does not widen the interior bias: measured 0.8357, 0.5940,
+        0.2755, 0.1386, 0.0693, 0.0277 against ``log(2)/beta`` of 1.3863, 0.6931,
+        0.2773, 0.1386, 0.0693, 0.0277 (module docstring table)."""
+        lo, hi = -1.0, 1.0
+        beta = _beta(lo, hi, sharpness, True)
+        x = np.linspace(lo, hi, 20001).astype("float64")
+        measured = float(np.max(np.abs(_np(soft_value_range(x, lo, hi,
+                                                            sharpness=sharpness)) - x)))
+        assert measured <= math.log(2.0) / beta + 1e-12
 
     def test_bias_respects_the_bound_in_float32_within_one_ulp_of_the_result(self) -> None:
         """Same claim in float32, where the max is attained at ``x = -1`` and the
@@ -452,19 +567,19 @@ class TestDtypes:
 
     def test_float32_control(self) -> None:
         x = keras.ops.convert_to_tensor(np.linspace(-3.0, 3.0, 51).astype("float32"))
-        assert keras.backend.standardize_dtype(x.dtype) == "float32"
+        assert dtype_name(x.dtype) == "float32"
         y = soft_value_range(x, -1.0, 1.0, sharpness=50.0)
-        assert keras.backend.standardize_dtype(y.dtype) == "float32"
+        assert dtype_name(y.dtype) == "float32"
         assert np.all(np.isfinite(_np(y)))
 
     def test_float64_input_is_not_silently_narrowed(self, float64_policy) -> None:
         """The realised INPUT dtype is asserted, per the fixture's own docstring."""
         x = keras.ops.convert_to_tensor(np.linspace(-3.0, 3.0, 51).astype("float64"))
-        assert keras.backend.standardize_dtype(x.dtype) == "float64", (
+        assert dtype_name(x.dtype) == "float64", (
             "the float64 arm never realised float64; the guard below cannot fail"
         )
         y = soft_value_range(x, -1.0, 1.0, sharpness=50.0)
-        assert keras.backend.standardize_dtype(y.dtype) == "float64", (
+        assert dtype_name(y.dtype) == "float64", (
             "a hardcoded float32 upcast silently narrowed a float64 caller (D-007)"
         )
         assert np.all(np.isfinite(_np(y)))
@@ -476,9 +591,9 @@ class TestDtypes:
             keras.ops.convert_to_tensor(np.linspace(-1.0, 1.0, 201).astype("float32")),
             "float16",
         )
-        assert keras.backend.standardize_dtype(x.dtype) == "float16"
+        assert dtype_name(x.dtype) == "float16"
         y = soft_value_range(x, -0.01, 0.01, sharpness=200.0, relative_sharpness=True)
-        assert keras.backend.standardize_dtype(y.dtype) == "float16"
+        assert dtype_name(y.dtype) == "float16"
         y_np = _np(y).astype(np.float64)
         assert np.all(np.isfinite(y_np)), "fp16 overflow: the upcast is missing"
         # The bound is compared CAST TO THE OUTPUT DTYPE: 0.01 is not representable in
@@ -820,10 +935,10 @@ class TestLayerDtypes:
         x = keras.ops.convert_to_tensor(
             np.linspace(-3.0, 3.0, 51).astype("float32")[None, :]
         )
-        assert keras.backend.standardize_dtype(x.dtype) == "float32"
+        assert dtype_name(x.dtype) == "float32"
         layer = SoftValueRange(min_value=-1.0, max_value=1.0)
         y = layer(x)
-        assert keras.backend.standardize_dtype(y.dtype) == "float32"
+        assert dtype_name(y.dtype) == "float32"
         assert np.all(keras.ops.convert_to_numpy(keras.ops.all(keras.ops.isfinite(y))))
 
     def test_float64_is_not_silently_narrowed(self, float64_policy) -> None:
@@ -831,12 +946,12 @@ class TestLayerDtypes:
         x = keras.ops.convert_to_tensor(
             np.linspace(-3.0, 3.0, 51).astype("float64")[None, :]
         )
-        assert keras.backend.standardize_dtype(x.dtype) == "float64", (
+        assert dtype_name(x.dtype) == "float64", (
             "the float64 arm never realised float64; the guard below cannot fail"
         )
         layer = SoftValueRange(min_value=-1.0, max_value=1.0)
         y = layer(x)
-        assert keras.backend.standardize_dtype(y.dtype) == "float64"
+        assert dtype_name(y.dtype) == "float64"
         y_np = _np(y)
         assert np.all(np.isfinite(y_np))
         assert np.all(y_np >= -1.0) and np.all(y_np <= 1.0)
@@ -860,7 +975,7 @@ class TestLayerDtypes:
             "float16",
         )
         y = layer(x)
-        assert keras.backend.standardize_dtype(y.dtype) == "float16"
+        assert dtype_name(y.dtype) == "float16"
         y_np = _np(y).astype(np.float64)
         assert np.all(np.isfinite(y_np)), "fp16 overflow: the upcast is missing"
         hi16, lo16 = float(np.float16(0.01)), float(np.float16(-0.01))
@@ -878,9 +993,9 @@ class TestLayerDtypes:
         x = keras.ops.convert_to_tensor(
             np.linspace(-3.0, 3.0, 51).astype("float32")[None, :]
         )
-        assert keras.backend.standardize_dtype(
+        assert dtype_name(
             SoftValueRange(min_value=-1.0, max_value=1.0)(x).dtype) == "float16"
-        assert keras.backend.standardize_dtype(
+        assert dtype_name(
             SoftValueRange(min_value=-1.0, max_value=1.0, dtype="float32")(x).dtype
         ) == "float32"
 
@@ -942,3 +1057,55 @@ class TestTrainingSmoke:
         predictions = _np(model(x, training=False))
         assert np.all(np.isfinite(predictions))
         assert np.all(predictions >= -1.0) and np.all(predictions <= 1.0)
+
+
+# =====================================================================
+# The module docstring is re-derived, not remembered
+# =====================================================================
+
+
+class TestTheModuleDocstringTable:
+    """Every number in the docstring table is recomputed here, in float64, from the
+    function itself and from the closed form ``W / sp(W)``."""
+
+    _ROW = re.compile(
+        r"^\s*(?P<sharp>\d+\.\d+)\s+(?P<scale>\d\.\d+)\s+(?P<bias>\d\.\d+)\s+(?P<bound>\d\.\d+)\s*$",
+        re.MULTILINE,
+    )
+
+    @staticmethod
+    def _decimals(text: str) -> int:
+        return len(text.split(".")[1])
+
+    def _rows(self):
+        return list(self._ROW.finditer(svr_module.__doc__))
+
+    def test_the_table_lists_the_six_measured_sharpness_values(self) -> None:
+        assert [float(m["sharp"]) for m in self._rows()] == [1.0, 2.0, 5.0, 10.0, 20.0, 50.0]
+
+    def test_every_row_is_reproduced_to_its_printed_digits(self) -> None:
+        lo, hi = -1.0, 1.0
+        width = hi - lo
+        x = np.linspace(lo, hi, 200001).astype("float64")
+        for m in self._rows():
+            sharpness = float(m["sharp"])
+            beta = sharpness / width
+            scale = width / (float(np.logaddexp(0.0, beta * width)) / beta)
+            bias = float(np.max(np.abs(_np(soft_value_range(x, lo, hi,
+                                                            sharpness=sharpness)) - x)))
+            bound = math.log(2.0) / beta
+            for key, value in (("scale", scale), ("bias", bias), ("bound", bound)):
+                tol = 0.51 * 10.0 ** -self._decimals(m[key])
+                assert abs(float(m[key]) - value) <= tol, (
+                    f"sharpness {sharpness}: docstring {key} {m[key]} but measured {value!r}"
+                )
+
+    def test_no_docstring_points_at_a_line_number(self) -> None:
+        """Prose names a symbol, never ``file.py:123``: line numbers rot."""
+        pattern = re.compile(r"\.py[`'\"]*:\d+")
+        tree = ast.parse(inspect.getsource(svr_module))
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.Module, ast.FunctionDef, ast.ClassDef)):
+                text = ast.get_docstring(node) or ""
+                assert not pattern.search(text), (getattr(node, "name", "module"),
+                                                  pattern.search(text).group(0))

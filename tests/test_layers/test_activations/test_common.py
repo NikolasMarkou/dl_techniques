@@ -428,9 +428,9 @@ _DTYPE_NAMES = frozenset({"float16", "bfloat16", "float32", "float64"})
 #: ``monotonicity_layer`` is NOT here although the plan's step 1 text listed
 #: it: it spells no dtype idiom today (it never widens); step 13 adds the
 #: widening through ``widened_dtype``.
-INLINE_DTYPE_IDIOM_ALLOWLIST = frozenset({
-    "soft_value_range",
-})
+#: Empty since step 12 of plan-2026-12-09T143156-1f87a838 (``soft_value_range``
+#: moved to ``dtype_name`` and ``widened_dtype``): success criterion 7.
+INLINE_DTYPE_IDIOM_ALLOWLIST: frozenset = frozenset()
 
 
 def _source_of(node: ast.AST) -> str:
@@ -498,6 +498,10 @@ def _modules_spelling_the_idiom() -> frozenset:
 
 
 class TestInlineDtypeIdiomCensus:
+    def test_the_allowlist_is_empty(self):
+        """Success criterion 7: no package module spells the inline idiom."""
+        assert INLINE_DTYPE_IDIOM_ALLOWLIST == frozenset()
+
     def test_the_modules_spelling_the_idiom_are_exactly_the_allowlist(self):
         found = _modules_spelling_the_idiom()
         assert found == INLINE_DTYPE_IDIOM_ALLOWLIST, (

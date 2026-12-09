@@ -17,11 +17,12 @@ This constraint applies the softplus composition from
 ``dl_techniques.layers.activations.soft_value_range`` instead::
 
     sp(u) = softplus(beta * u) / beta
-    w'    = lo + sp(w - lo)          # lower bound, always applied
-    w'    = hi - sp(hi - w')         # upper bound, only when max_value is given
+    W     = hi - lo
+    w'    = lo + sp(w - lo)                          # one-sided
+    w'    = hi - sp(W - sp(w - lo)) * (W / sp(W))    # two-sided
 
-The map is monotone, never crosses a bound, and is the identity in the interior
-up to a bias of at most ``log(2) / beta``. Where the hard clip is flat, this one
+The map is monotone, never crosses a bound in real arithmetic, and is the identity
+in the interior up to a bias of at most ``log(2) / beta``. Where the hard clip is flat, this one
 still moves: two weights at different distances outside the box land at
 different, if very close, values, so their ordering survives the projection.
 The formula lives in one place, the activations module; this class is a thin
@@ -30,8 +31,8 @@ role adapter over it and re-derives nothing.
 This is still a post-hoc projection, exactly like the hard clip. Keras applies
 it through ``variable.assign(variable.constraint(variable))`` after the
 optimizer has applied the gradients, outside any gradient tape
-(``keras/src/optimizers/base_optimizer.py:447-452``). Nothing here is
-differentiated; the class shapes the value the next forward pass sees, not any
+(``keras.optimizers.Optimizer.apply``, which assigns the constrained value back
+to each variable). Nothing here is differentiated; the class shapes the value the next forward pass sees, not any
 gradient of the current step. For a differentiable use of the same map inside a
 forward pass, use ``SoftValueRange`` or ``soft_value_range`` from the
 activations module.
@@ -64,7 +65,7 @@ class SoftValueRangeConstraint(keras.constraints.Constraint):
     """Project weights into a value range with a smooth, monotone map.
 
     Replaces the hard clip ``max(lo, min(w, hi))`` with
-    ``w' = hi - sp(hi - (lo + sp(w - lo)))``, where
+    ``w' = hi - sp(W - sp(w - lo)) * (W / sp(W))``, where ``W = hi - lo`` and
     ``sp(u) = softplus(beta * u) / beta``. The projection is monotone and stays
     inside the box, and unlike the hard clip it is not flat outside it: weights
     landing at different distances beyond a bound are still mapped to different
@@ -96,13 +97,14 @@ class SoftValueRangeConstraint(keras.constraints.Constraint):
            v
         ┌────────────────────────────────────────┐
         │ soft_value_range(...)                  │  the single shared
-        │   w' = lo + sp(w - lo)                 │  definition, in
-        │   w' = hi - sp(hi - w')  (two-sided)   │  layers/activations/
+        │   w' = lo + sp(w - lo)  (one-sided)    │  definition, in
+        │   w' = hi - sp(W - sp(w - lo))         │  layers/activations/
+        │          * (W / sp(W))  (two-sided)    │
         └──────────────────┬─────────────────────┘
                            v
         ┌────────────────────────────────────────┐
         │ maximum(w', lo)                        │  ('enforce_hard_bounds')
-        │ minimum(w', hi)   (two-sided only)     │  makes the bounds exact
+        │                                        │  repairs float32 rounding
         └──────────────────┬─────────────────────┘
                            v
                      constrained weights
@@ -134,9 +136,11 @@ class SoftValueRangeConstraint(keras.constraints.Constraint):
         and a ``[-1, 1]`` box. Ignored, not an error, when ``max_value`` is
         ``None``, where ``beta = sharpness`` in the weights' own units.
     :type relative_sharpness: bool
-    :param enforce_hard_bounds: When ``True``, an exact ``keras.ops.maximum`` /
-        ``keras.ops.minimum`` guard runs after the smooth map, making
-        ``lo <= w' <= hi`` exact rather than merely bounded. See the note below.
+    :param enforce_hard_bounds: When ``True``, an exact ``keras.ops.maximum(w', lo)``
+        guard runs after the smooth map, making ``w' >= lo`` exact in the weight's
+        own dtype. It repairs float32 rounding of the bounds, not the map; there is
+        no upper counterpart because ``w' <= hi`` is exact already (see the note
+        below).
     :type enforce_hard_bounds: bool
     :param kwargs: Must be empty. ``keras.constraints.Constraint`` defines no
         ``__init__``, so any keyword forwarded here reaches ``object.__init__``
@@ -164,30 +168,34 @@ class SoftValueRangeConstraint(keras.constraints.Constraint):
         so no such flag could do anything.
 
     Note:
-        On ``enforce_hard_bounds``: ``w' <= hi`` is already structural, since
-        ``sp`` is non-negative and ``hi - sp(...)`` cannot exceed ``hi``. The
-        lower bound is the one that can be missed. The two branches are
-        composed, so the upper branch reads the already-lifted value and pulls
-        it back down by up to
-        ``log(1 + exp(-beta * (hi - lo))) / beta``. That undershoot is a
-        property of the real-valued map, not of floating point, and it is only
-        visible at low sharpness. Measured on ``[-1, 1]`` over 20001 points
-        spanning +-50, maximum undershoot below ``lo``:
+        On ``enforce_hard_bounds``: the real-valued map never crosses a bound.
+        ``w' <= hi`` is structural in float too (it is ``hi`` minus a non-negative
+        number, and rounding is monotone), so the guard has no ``minimum`` half. The
+        rescale factor ``W / sp(W)`` puts the far-below saturation exactly on ``lo``
+        at every sharpness; the nested composition this class used to project
+        through undershot ``lo`` by 0.6265 at relative sharpness 1 on ``[-1, 1]``,
+        and the flag was introduced for that.
+        What is left for the guard is float32 rounding of the bounds: the saturation
+        value ``hi - W`` is evaluated from ``float32(hi)`` and ``float32(W)``, and
+        ``float32(0.7) - float32(0.4) = 0.29999998`` is not ``float32(0.3) =
+        0.30000001``. Measured over 11 intervals, relative sharpness 1, 2, 5, 10, 50
+        and 200, and 1.6 million float32 inputs each (``scratch_step12/
+        sweep_real_float32.txt`` of plan-2026-12-09T143156-1f87a838): ``w' > hi`` never,
+        float64 never crosses either bound, and the unguarded float32 map falls below
+        ``lo`` on 7 of 66 configurations:
 
-        ===================  ==================
-        sharpness (relative) measured undershoot
-        ===================  ==================
-        1.0                  6.265e-01
-        2.0                  1.269e-01
-        5.0                  2.686e-03
-        10.0                 9.060e-06
-        20.0                 0.0 (exact)
-        50.0 (the default)   0.0 (exact)
-        ===================  ==================
+        =============  ===========  ===========================
+        interval       sharpness    miss below ``float32(lo)``
+        =============  ===========  ===========================
+        [-1, 1]        every one    0.0 (exact)
+        [0.3, 0.7]     all but 5    2.98e-08 (one ulp)
+        [3.7, 9.1]     10           2.38e-07 (one ulp)
+        [-100, 100]    10           1.53e-05 (two ulps)
+        =============  ===========  ===========================
 
-        At the default sharpness the guard changes nothing; at
-        ``sharpness=1.0`` on ``[-1, 1]`` it changes output bits. Set it to
-        ``False`` only to get exactly the smooth map, undershoot included.
+        So the guard is a bitwise no-op on ``[-1, 1]`` and moves a value by at most
+        two ulps elsewhere; set it to ``False`` only to get exactly the smooth map,
+        rounding included.
 
         The guard costs nothing in this role, because no gradient is ever taken
         through this call and there is no gradient for an exact clamp to zero
@@ -231,8 +239,8 @@ class SoftValueRangeConstraint(keras.constraints.Constraint):
         :param relative_sharpness: Whether ``sharpness`` is expressed in
             interval widths. Ignored when ``max_value`` is ``None``.
         :type relative_sharpness: bool
-        :param enforce_hard_bounds: Whether to apply the exact bound guard after
-            the smooth map.
+        :param enforce_hard_bounds: Whether to apply the exact lower-bound guard
+            after the smooth map.
         :type enforce_hard_bounds: bool
         :param kwargs: Must be empty; see the class docstring.
         :raises ValueError: If ``sharpness`` is not strictly positive, or if
@@ -295,10 +303,18 @@ class SoftValueRangeConstraint(keras.constraints.Constraint):
         # runs in a forward pass and would regain the flat region. Here it is
         # free (no tape) and buys an exact lower bound: measured undershoot
         # 6.265e-01 at relative sharpness 1.0 on [-1, 1]. See D-002.
+        # SUPERSEDED 2026-12-09 (plan-2026-12-09T143156-1f87a838/D-034, step 12): the
+        # undershoot named above belongs to the nested composition, which
+        # `soft_value_range` no longer uses (rescaled form, zero undershoot at every
+        # sharpness in float64, measured). The guard stays, re-founded on the one
+        # effect that is still measured: float32 rounding of the bounds puts the
+        # far-below saturation 1 to 2 ulps under `lo` on some intervals (7 of 66
+        # sweep configurations; the class docstring Note has the table). The
+        # warning of this anchor stands: no clamp in `soft_value_range` itself. The
+        # old `minimum(.., max_value)` half is gone: `hi - (non-negative)` cannot
+        # exceed `hi` in float either, and 0 of 106 million swept float32 points did.
         if self.enforce_hard_bounds:
             constrained = keras.ops.maximum(constrained, self.min_value)
-            if self.max_value is not None:
-                constrained = keras.ops.minimum(constrained, self.max_value)
 
         return constrained
 
