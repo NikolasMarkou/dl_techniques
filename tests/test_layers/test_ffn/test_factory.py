@@ -2061,7 +2061,31 @@ def _b_models_topolm_components():
     return b.ffn
 
 
+def _b_tabfm_attention_block():
+    from dl_techniques.layers.tabular.tabfm_attention_block import TabFMAttentionBlock
+    # ONE site in `__init__`: the biased `swiglu` FFN at an explicit `hidden_dim`.
+    return TabFMAttentionBlock(dim=16, num_heads=2, ff_dim=32).ffn
+
+
+def _b_tabfm_cell_embedder():
+    from dl_techniques.layers.tabular.tabfm_cell_embedder import TabFMCellEmbedder
+    # ONE site, reached only for task='regression': the label `mlp` with a gelu_tanh callable.
+    return TabFMCellEmbedder(
+        embed_dim=16, num_freq=4, group_size=3, max_classes=5, task="regression",
+    ).y_embedder_lookup
+
+
+def _b_tabfm_model():
+    from dl_techniques.models.tabular.tabfm.model import TabFM
+    # ONE helper `_mlp` serves the regression label encoder and the decoder; the
+    # decoder exists for include_top=True.
+    return TabFM.from_variant("tiny", task="regression").icl_decoder
+
+
 _FFN_CONSTRUCTION_SITE_BUILDERS = {
+    "layers/tabular/tabfm_attention_block.py": _b_tabfm_attention_block,
+    "layers/tabular/tabfm_cell_embedder.py": _b_tabfm_cell_embedder,
+    "models/tabular/tabfm/model.py": _b_tabfm_model,
     "layers/fnet_encoder_block.py": _b_fnet_encoder_block,
     "layers/fusion/multimodal_fusion.py": _b_multimodal_fusion,
     "layers/graphs/relational_graph_transformer_blocks.py":
