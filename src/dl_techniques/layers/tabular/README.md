@@ -1,6 +1,6 @@
 # tabular
 
-Keras 3 layers for building a TabM-style batched-ensemble MLP, used for tabular (spreadsheet-like) data. It lives at `src/dl_techniques/layers/tabular/` in the `dl_techniques` library.
+Keras 3 layers for tabular (spreadsheet-like) data: the building blocks of a TabM-style batched-ensemble MLP, and the five layers of the TabFM tabular foundation model. It lives at `src/dl_techniques/layers/tabular/` in the `dl_techniques` library.
 
 ## What it is for
 
@@ -41,6 +41,11 @@ The two ensemble modes trade cost for independence. `'efficient'` is cheap. `'pa
 - `nlinear.py` - `NLinear`: `n` fully independent linear layers computed in one `einsum`.
 - `tabm_mlp_block.py` - `TabMMLPBlock`: one linear stage (Dense, `LinearEfficientEnsemble` or `NLinear`), then activation, then optional dropout.
 - `tabm_backbone.py` - `TabMBackbone`: a list of `TabMMLPBlock`, one per entry of `hidden_dims`.
+- `tabfm_attention_block.py` - `TabFMAttentionBlock`: the sandwich-norm attention block of TabFM (biased q/k/v/out projections, RMSNorm on q and k, a learned per-dimension query scale, optional interleaved rotary positions read from a passed frequency tensor, SwiGLU feed-forward). 21 variables.
+- `tabfm_induced_block.py` - `TabFMInducedBlock`: an induced set attention block, a bank of learned inducing points plus two `TabFMAttentionBlock`. 43 variables.
+- `tabfm_column_stage.py` - `TabFMColumnStage`: folds `[B, T, C, E]` to `[B*C, T, E]`, runs induced blocks whose inducing points read the train rows only, unfolds. `43 * num_blocks + 3` variables.
+- `tabfm_row_stage.py` - `TabFMRowStage`: folds to `[B*T, C, E]`, runs attention blocks over the columns with rotary positions and a padded-column mask, full or CLS-only output. `21 * num_blocks + 2` variables.
+- `tabfm_cell_embedder.py` - `TabFMCellEmbedder`: Fourier-feature embedding of every cell and the label embedding of the train rows. 7 variables (classification) or 10 (regression).
 - `__init__.py` - empty. The package exports nothing; import from the module files.
 
 ## How to use it
@@ -67,7 +72,7 @@ head = NLinear(n=8, input_dim=None, output_dim=3)   # input_dim inferred at buil
 out = head(keras.random.normal((32, 8, 256)))        # (32, 8, 3)
 ```
 
-Tests: `tests/test_layers/test_tabular/test_tabm_blocks.py`. The main consumer is the TabM model in `src/dl_techniques/models/tabular/tabm/model.py`, which imports `NLinear`, `ScaleEnsemble` and `TabMBackbone`.
+Tests: `tests/test_layers/test_tabular/test_tabm_blocks.py` for the TabM layers; `tests/test_layers/test_tabular/test_tabfm_blocks.py` for the TabFM layers, which compare against the float64 NumPy transcription in `tests/test_layers/test_tabular/tabfm_numpy_reference.py`. The TabM model in `src/dl_techniques/models/tabular/tabm/model.py` imports `NLinear`, `ScaleEnsemble` and `TabMBackbone`; the TabFM model in `src/dl_techniques/models/tabular/tabfm/model.py` imports the five `tabfm_*` layers, and its README holds the input contract and the license of the official weights.
 
 ## Things to know
 

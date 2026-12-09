@@ -25,11 +25,18 @@ Four families nest one level further (`vision/image_restoration`, `vision/keypoi
 wrong test. Re-derive any count with the command beside it; never quote one from memory.
 
 ```bash
-find src/dl_techniques/models -name '__init__.py' -not -path '*__pycache__*' | wc -l   # 124 packages
+find src/dl_techniques/models -name '__init__.py' -not -path '*__pycache__*' | wc -l   # 125 packages
 find src/dl_techniques/models -name '*.py' -not -path '*__pycache__*' | wc -l          # 380 .py
 ```
 
-Both re-derived 2026-10-27 by running exactly those two commands, after the
+Both re-derived 2026-12-09 by running exactly those two commands in a pristine worktree of
+the commit before the docs step of the TabFM plan (`git worktree add /tmp/tabfm-pristine-b1ee982f3 b1ee982f3`):
+**125 / 380**. `tabular/tabfm/` contributes 1 package and 3 `.py` (`__init__`, `model`,
+`official_weights`) and `tabular/tabicl/` 1 package and 1 `.py` (an empty `__init__.py`
+placeholder); the readings at the commit before either arrived were **123 / 376**, so the
+previous pair (124 / 380) was already out of date before this port. The leaf count (107, from
+`tests/test_models/model_package_discovery.py`) is the one in `README.md`.
+Before that, re-derived 2026-10-27 by running exactly those two commands, after the
 `embeddings_experimental` family (5 packages) was removed. Previously re-derived 2026-10-14, after
 `time_series/neural_hmm/loss.py` was deleted (-1 `.py`, no package change); the readings
 just before the deletion were **124 / 373**, so 3 packages and 13 files had arrived since

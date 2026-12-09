@@ -77,7 +77,7 @@ Subpackages. F = has `factory.py`. Counts were measured with the registry object
 | `geometric/` | | `CliffordNetBlock`, `CausalCliffordNetBlock`, `CliffordRNN`, point-cloud layers, `RayPointCombinator`, `SparseDepthSplat` | |
 | `graphs/` | | `GraphNeuralNetworkLayer`, `SHGCNLayer`, `FermiDiracDecoder`, RELGT blocks, `EntityGraphRefinement` | Seven classes |
 | `time_series/` | | N-BEATS and N-BEATSx blocks, xLSTM, PRISM, DeepAR, TCN, lag attention, temporal fusion, EMA | Curated (29). The quantile and likelihood heads live in `heads/time_series/`. Consumed by `models/time_series/` |
-| `tabular/` | | TabM pieces: `ScaleEnsemble`, `LinearEfficientEnsemble`, `NLinear`, `TabMMLPBlock`, `TabMBackbone` | Private `_ensemble_scaling.py` |
+| `tabular/` | | TabM pieces: `ScaleEnsemble`, `LinearEfficientEnsemble`, `NLinear`, `TabMMLPBlock`, `TabMBackbone`; TabFM pieces: `TabFMAttentionBlock`, `TabFMInducedBlock`, `TabFMColumnStage`, `TabFMRowStage`, `TabFMCellEmbedder` | Private `_ensemble_scaling.py`. The TabFM layers are consumed by `models/tabular/tabfm/` |
 | `matching/` | | LightGlue: `LearnedFourierRotaryEncoding`, `LightGlueSelfBlock`, `LightGlueCrossBlock`, `MatchAssignment`, `MatchTokenConfidence` | Consumed by `models/vision/keypoints/lightglue/` |
 | `physics/` | | `LagrangianNeuralNetworkLayer`, `ApproximatedLNNLayer` | Exact one is TensorFlow only |
 | `tokenizers/` | | `BPETokenizer`, `TokenEmbedding`, `ASCIICharTokenizer`, `ASCIICharPreprocessor` | Curated (8) |

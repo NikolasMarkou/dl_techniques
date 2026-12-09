@@ -1,15 +1,16 @@
 # tabular
 
 Path: `src/dl_techniques/layers/tabular/`
-Purpose: Keras 3 building blocks for a TabM batched-ensemble MLP (k ensemble members for roughly the parameter cost of one).
+Purpose: Keras 3 building blocks for a TabM batched-ensemble MLP (k ensemble members for roughly the parameter cost of one), and the five layers of the TabFM tabular foundation model.
 
 ## Scope
 
-In: the five registered layers `ScaleEnsemble`, `LinearEfficientEnsemble`, `NLinear`, `TabMMLPBlock`, `TabMBackbone`, plus the private helper `_ensemble_scaling.py`. One class per module.
+In: the five registered TabM layers `ScaleEnsemble`, `LinearEfficientEnsemble`, `NLinear`, `TabMMLPBlock`, `TabMBackbone`, plus the private helper `_ensemble_scaling.py`; and the five registered TabFM layers `TabFMAttentionBlock`, `TabFMInducedBlock`, `TabFMColumnStage`, `TabFMRowStage`, `TabFMCellEmbedder`. One class per module.
 
 Not here:
 - The `'random-signs'` initializer: `RandomSigns` is in `src/dl_techniques/initializers/random_signs.py`. `clone_initializer` is in `initializers/clone.py`.
 - The TabM model, factories and trainer: `src/dl_techniques/models/tabular/tabm/model.py` (imports `NLinear`, `ScaleEnsemble`, `TabMBackbone` from here).
+- The TabFM model, its variants, factory and the official-checkpoint map and loaders: `src/dl_techniques/models/tabular/tabfm/` (`model.py`, `official_weights.py`; imports the five `tabfm_*` layers from here). Its README carries the license of the official weights (non-commercial; no distribution of the model or a Derivative). These layers carry no weights.
 - A `factory.py`: none exists in this package.
 - `__init__.py` is empty (zero bytes). The package exports nothing; always import from the leaf module.
 
@@ -42,10 +43,15 @@ All sub-layers are created in `__init__` (dims are config-known), not in `build(
 | `nlinear.py` | `NLinear` | Kernels `(n, input_dim, output_dim)`, biases `(n, output_dim)`; `einsum('bni,nio->bno')`. `input_dim` may be `None` and is filled at build. |
 | `tabm_mlp_block.py` | `TabMMLPBlock` | Sub-layer attribute `linear`, plus `dropout`. `activation` (serializable) vs `activation_fn` (live callable). |
 | `tabm_backbone.py` | `TabMBackbone` | `blocks` list; passes ensemble knobs straight to each block. |
+| `tabfm_attention_block.py` | `TabFMAttentionBlock` | 21 variables. Four `Dense` (`q_proj`, `k_proj`, `v_proj`, `out_proj`, all biased), six RMSNorm layers, `per_dim_scale`, `ffn` (the `swiglu` factory layer). Used by every stage below. |
+| `tabfm_induced_block.py` | `TabFMInducedBlock` | 43 variables: a `RegisterTokens` bank of inducing points (`ind_vectors`) and two `TabFMAttentionBlock` (`mab1` reads the set, `mab2` reads the summary). |
+| `tabfm_column_stage.py` | `TabFMColumnStage` | `43 * num_blocks + 3` variables: `blocks` (flat list of `TabFMInducedBlock`), `out_w`, `ln_w`. |
+| `tabfm_row_stage.py` | `TabFMRowStage` | `21 * num_blocks + 2` variables: `blocks` (flat list of `TabFMAttentionBlock`), `out_ln`, the non-trainable `rope_freqs` `(head_dim // 2,)`. |
+| `tabfm_cell_embedder.py` | `TabFMCellEmbedder` | 7 variables (classification) or 10 (regression); two non-trainable Fourier banks. The only single-use layer of the five. |
 
 ## Public interface
 
-Registration keys (all via `register_dl_technique`): `dl_techniques.layers.tabular.<module>` for `scale_ensemble`, `linear_efficient_ensemble`, `nlinear`, `tabm_mlp_block`, `tabm_backbone`.
+Registration keys (all via `register_dl_technique`): `dl_techniques.layers.tabular.<module>` for `scale_ensemble`, `linear_efficient_ensemble`, `nlinear`, `tabm_mlp_block`, `tabm_backbone`, `tabfm_attention_block`, `tabfm_induced_block`, `tabfm_column_stage`, `tabfm_row_stage`, `tabfm_cell_embedder`.
 
 ```python
 ensemble_scaling_initializer(init_distribution: EnsembleInitDistribution) -> keras.initializers.Initializer
@@ -75,6 +81,29 @@ TabMBackbone(hidden_dims: List[int], k: Optional[int]=None, ensemble_type='effic
 ```
 
 `call(inputs)` for the first three; `call(inputs, training=None)` for the block and backbone. Each layer has `compute_output_shape` and `get_config`.
+
+The TabFM layers (constructor arguments, then `call`; each has `get_config`):
+
+```python
+TabFMAttentionBlock(dim, num_heads, ff_dim, norm_epsilon=1e-6,
+    kernel_initializer='glorot_uniform', bias_initializer='zeros', **kwargs)
+#   call(inputs, kv=None, key_keep=None, rope_freqs=None, training=None)   # [N, Lq, dim] -> [N, Lq, dim]
+
+TabFMInducedBlock(dim, num_heads, ff_dim, num_inds, norm_epsilon=1e-6, kernel_initializer=..., bias_initializer=..., **kwargs)
+#   call(inputs, key_keep=None, training=None)                             # [N, T, dim] -> [N, T, dim]
+
+TabFMColumnStage(dim, num_blocks, num_heads, ff_dim, num_inds, norm_epsilon=1e-6, kernel_initializer=..., bias_initializer=..., **kwargs)
+#   call(inputs, train_size, training=None)                                # [B, T, C, E] -> [B, T, C, E]
+
+TabFMRowStage(dim, num_blocks, num_heads, ff_dim, num_cls, output_full, rope_base=100000.0, norm_epsilon=1e-6,
+    kernel_initializer=..., bias_initializer=..., **kwargs)
+#   call(inputs, d, training=None)    # [B, T, C, E] -> [B, T, C, E] (output_full) or [B, T, num_cls * E]
+
+TabFMCellEmbedder(embed_dim, num_freq, group_size, max_classes, task, kernel_initializer=..., bias_initializer=..., **kwargs)
+#   call(x, y, train_size, cat_mask, d, training=None)                     # x [B, T, H] -> [B, T, H, E]
+```
+
+`key_keep` is `True` where a key may be attended. The input contract of the whole model (dict input, `y = -100` on test rows, train rows first) is in `models/tabular/tabfm/README.md`.
 
 ## Data shapes
 
@@ -111,9 +140,11 @@ Internal:
 - `dl_techniques.utils.activation_serialization`: `serialize_activation`, `deserialize_activation` (block and backbone).
 - Within the package: `tabm_mlp_block` imports `_ensemble_scaling`, `linear_efficient_ensemble`, `nlinear`; `tabm_backbone` imports `_ensemble_scaling`, `tabm_mlp_block`.
 
-External: `keras` (Keras 3, `keras.ops` only for math, backend agnostic), `typing`.
+The `tabfm_*` layers also import `dl_techniques.layers.attention.common` (`apply_attention_mask`, `split_heads`, `merge_heads`, `validate_head_divisibility`), `layers.ffn.factory.create_ffn_layer` (`swiglu`), `layers.norms.factory.create_normalization_layer` (RMSNorm), `layers.embedding.register_tokens.RegisterTokens`, `layers.activations.gelu_tanh` and `utils.dtype_policy.statistics_dtype`. Within the package: `tabfm_induced_block` imports `tabfm_attention_block`, `tabfm_column_stage` imports `tabfm_induced_block`, `tabfm_row_stage` imports `tabfm_attention_block`.
 
-Downstream: `models/tabular/tabm/model.py`.
+External: `keras` (Keras 3, `keras.ops` only for math, backend agnostic), `typing`; `numpy` in `tabfm_row_stage.py`.
+
+Downstream: `models/tabular/tabm/model.py` (TabM layers), `models/tabular/tabfm/model.py` and `models/tabular/tabfm/official_weights.py` (TabFM layers).
 
 ## Failure modes
 
@@ -133,5 +164,6 @@ All are `ValueError` unless noted.
 - Create sub-layers in `__init__`; call child `build()` explicitly from the parent's `build()`.
 - New weights that depend on a flag follow the lockstep rule above.
 - Any new layer with two same-shaped weights drawn from one initializer needs `clone_initializer` per `add_weight`.
-- Tests: `tests/test_layers/test_tabular/test_tabm_blocks.py`. Run only that file, plus tests of the TabM model if you touched anything the model imports (`NLinear`, `ScaleEnsemble`, `TabMBackbone`), e.g. `.venv/bin/python -m pytest tests/test_layers/test_tabular/ -q`. Do not run the full suite.
+- Tests: `tests/test_layers/test_tabular/test_tabm_blocks.py` (TabM layers) and `tests/test_layers/test_tabular/test_tabfm_blocks.py` (TabFM layers, parity against `tabfm_numpy_reference.py`, with `test_tabfm_numpy_reference.py` as the instrument's own self-test). Run only those files, plus tests of the model you touched anything for (TabM: `NLinear`, `ScaleEnsemble`, `TabMBackbone`; TabFM: `tests/test_models/test_tabfm/`), e.g. `.venv/bin/python -m pytest tests/test_layers/test_tabular/ -q`. Do not run the full suite.
+- TabFM layers, do not: fuse `k_proj` and `v_proj`; recompute `rope_freqs` from a formula where a checkpoint value exists (the official values are bf16-rounded and replace the formula's on load); change the literal `1.442695041` of the query scale; apply rotary positions after the q/k norms (upstream rotates first); nest `blocks` in a list of lists (nested layer lists lose weights, which is why `TabFMInducedBlock` is a class); wrap the cell embedder's column grouping over the padded width `H` instead of `max(d, 1)`; move the label embedding onto test rows.
 - No print statements; use `dl_techniques.utils.logger` if logging is ever needed.

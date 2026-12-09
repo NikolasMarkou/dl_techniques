@@ -1,8 +1,8 @@
 # `dl_techniques.models`
 
-Complete model architectures — **106 leaf packages** grouped into **13 family directories**.
+Complete model architectures — **107 leaf packages** grouped into **13 family directories**.
 A *leaf package* is a directory with an `__init__.py` and no `__init__.py`-bearing child; it
-holds one architecture, its blocks, usually a factory, and a `README.md` (106 of 106 have the file; 103 are non-empty, and `vision/metaformer/`, `world_models/video_jepa/` and `vision/vit_siglip/` ship an empty one).
+holds one architecture, its blocks, usually a factory, and a `README.md` (106 of 107 have the file; 103 are non-empty, `vision/metaformer/`, `world_models/video_jepa/` and `vision/vit_siglip/` ship an empty one, and `tabular/tabicl/` is an empty `__init__.py` placeholder with no README and no model code).
 The family directory above it is a filing decision, not a namespace.
 
 This file is the orientation map. For authoring rules, the per-leaf census, the house module
@@ -41,14 +41,14 @@ direct-child count, because those two nest one level further. Re-derive with the
 | [`time_series/`](time_series/) | 9 | forecasting, probabilistic and point |
 | [`general_purpose/`](general_purpose/) | 4 | architecture-level MLP replacements, modality-agnostic |
 | [`graph/`](graph/) | 3 | models over explicit graph inputs |
-| [`neural_computer/`](neural_computer/) | 2 | external-memory / differentiable-computer architectures |
+| [`neural_computer/`](neural_computer/) | 1 | external-memory / differentiable-computer architectures |
 | [`common/`](common/) | 2 | model-agnostic machinery (training heads, inference sampling) |
 | [`memory/`](memory/) | 1 | learned codebook topologies |
 | [`probabilistic/`](probabilistic/) | 1 | latent-variable models with exact, tractable inference |
 | [`point_cloud/`](point_cloud/) | 1 | 3D point set models |
-| [`tabular/`](tabular/) | 1 | tabular-data models |
+| [`tabular/`](tabular/) | 3 | tabular-data models (`tabicl/` is an empty placeholder) |
 | [`world_models/`](world_models/) | 3 | JEPA-style world models and their video encoder |
-| **Sum** | **106** | |
+| **Sum** | **107** | |
 
 ### `vision/` (48)
 
@@ -188,6 +188,8 @@ image-patch input modality now matches its filing.)
 | `memory/som/` | Self-Organizing Maps |
 | `point_cloud/latent_gmm_registration/` | latent GMM registration |
 | `probabilistic/neural_hmm/` | Neural Hidden Markov Model: exact forward-algorithm likelihood, Viterbi and posteriors over neural transitions and emissions; generative or CRF. A sequence model, not a forecaster, so not under `time_series/` |
+| `tabular/tabfm/` | TabFM, Google Research's tabular foundation model (`tabfm-1.0.0`): in-context classification and regression over a table in one forward pass, weight-compatible with the official PyTorch checkpoints through a strict user-run loader. Untrained and ships no weights: the weights are non-commercial and forbid distributing a converted file, and `pretrained` with a true value raises. Dict input `{x, y, train_size, cat_mask, d}`; upstream preprocessing is not ported. Variants `tiny` and `v1_0_0`; the license is quoted in its README |
+| `tabular/tabicl/` | *(a placeholder: an empty `__init__.py`, no README and no model code)* |
 | `tabular/tabm/` | TabM |
 
 ## Second-level nesting
