@@ -1516,5 +1516,312 @@ class TestSymbolicCall:
         assert tuple(spec.shape) == (None, 10)
 
 
+# ==============================================================================
+# Step 5: tree-dtype input path, mask, balanced bias, logit scale
+# ==============================================================================
+
+
+def _float32_reference(layer_kwargs, x_float32, weights=None):
+    """Output of the same layer under the float32 policy, as a numpy array.
+
+    ``weights``: optional ``set_weights`` list so a trainable layer shares the
+    weights of the layer under test. The global policy must be float32 here.
+    """
+    layer = RoutingProbabilitiesLayer(**layer_kwargs)
+    layer.build((None, x_float32.shape[-1]))
+    if weights is not None:
+        layer.set_weights(weights)
+    return keras.ops.convert_to_numpy(layer(x_float32)).astype("float64")
+
+
+class TestTheInputPathRunsInTheTreeDtype:
+    """Routing bug 2: normalization and the projection ran in fp16 under ``mixed_float16``."""
+
+    def test_a_zero_row_with_l2_gives_a_finite_uniform_output(
+            self, mixed_float16_policy) -> None:
+        """RED before: ``np.float16(1e-12) == 0``, so ``rsqrt(0) * 0`` is NaN."""
+        layer = RoutingProbabilitiesLayer(output_dim=8, input_normalization="l2")
+        y = keras.ops.convert_to_numpy(
+            layer(np.zeros((2, 16), dtype="float16"))
+        ).astype("float64")
+        assert np.all(np.isfinite(y))
+        np.testing.assert_allclose(y, 1.0 / 8, rtol=0, atol=1e-7)
+
+    @pytest.mark.parametrize("norm", ["l2", "rms"])
+    def test_a_large_norm_row_is_normalized_not_saturated(
+            self, norm, mixed_float16_policy) -> None:
+        """RED before for ``l2``: ``sum(x**2)`` overflowed fp16 at norm 317 and the row came out uniform."""
+        rng = np.random.default_rng(3)
+        x = rng.standard_normal((3, 16)).astype("float32")
+        x = (x / np.linalg.norm(x, axis=-1, keepdims=True) * 317.0).astype("float16")
+        kwargs = dict(output_dim=8, input_normalization=norm)
+        layer = RoutingProbabilitiesLayer(**kwargs)
+        y = keras.ops.convert_to_numpy(layer(x)).astype("float64")
+
+        keras.mixed_precision.set_global_policy("float32")
+        expected = _float32_reference(kwargs, x.astype("float32"))
+        np.testing.assert_allclose(y, expected, rtol=0, atol=1e-6)
+        # Not the uniform row the overflow produced.
+        assert np.ptp(y, axis=-1).min() > 1e-3
+
+    def test_the_trainable_projection_matches_float32_under_mixed_float16(
+            self, mixed_float16_policy) -> None:
+        """RED before: the kernel was autocast to fp16 and the matmul ran in fp16."""
+        rng = np.random.default_rng(5)
+        x = rng.standard_normal((4, 24)).astype("float16")
+        kwargs = dict(output_dim=10, mode="trainable", use_bias=True)
+        layer = RoutingProbabilitiesLayer(**kwargs)
+        layer.build((None, 24))
+        layer.set_weights([
+            rng.standard_normal(layer.kernel.shape).astype("float32"),
+            rng.standard_normal(layer.bias.shape).astype("float32"),
+        ])
+        assert layer.kernel.dtype == "float32" and layer.bias.dtype == "float32"
+        weights = layer.get_weights()
+        y = keras.ops.convert_to_numpy(layer(x)).astype("float64")
+
+        keras.mixed_precision.set_global_policy("float32")
+        expected = _float32_reference(kwargs, x.astype("float32"), weights)
+        np.testing.assert_allclose(y, expected, rtol=0, atol=1e-6)
+
+    def test_a_mixed_float16_model_round_trips_through_a_keras_file(
+            self, mixed_float16_policy, tmp_path) -> None:
+        """The weights are ``autocast=False``; a saved and reloaded model gives the same output."""
+        rng = np.random.default_rng(9)
+        x = rng.standard_normal((4, 24)).astype("float16")
+        inp = keras.Input((24,), dtype="float16")
+        out = RoutingProbabilitiesLayer(
+            output_dim=10, mode="trainable", logit_scale=1.5,
+            trainable_logit_scale=True,
+        )(inp)
+        model = keras.Model(inp, out)
+        expected = keras.ops.convert_to_numpy(model(x))
+        path = str(tmp_path / "routing_mixed.keras")
+        model.save(path)
+        reloaded = keras.models.load_model(path)
+        np.testing.assert_array_equal(keras.ops.convert_to_numpy(reloaded(x)), expected)
+        layer = reloaded.layers[-1]
+        assert [w.dtype for w in layer.weights] == ["float32"] * len(layer.weights)
+        assert layer.dtype_policy.name == "mixed_float16"
+
+
+class TestComputeMask:
+    """Routing bug 7: a mask over the routed axis was propagated to an output with a new extent there."""
+
+    def test_masking_then_a_routed_axis_inside_the_mask_carries_no_mask(self) -> None:
+        """RED before: the output (None, 8, 4) carried the (None, 6) mask."""
+        inp = keras.Input((6, 4))
+        masked = keras.layers.Masking()(inp)
+        out = RoutingProbabilitiesLayer(output_dim=8, axis=1)(masked)
+        assert tuple(out.shape) == (None, 8, 4)
+        assert getattr(out, "_keras_mask", None) is None
+
+    def test_the_eager_path_drops_the_mask_too(self) -> None:
+        x = np.ones((2, 6, 4), dtype="float32")
+        x[:, 3] = 0.0
+        masked = keras.layers.Masking()(x)
+        assert masked._keras_mask is not None
+        out = RoutingProbabilitiesLayer(output_dim=8, axis=1)(masked)
+        assert getattr(out, "_keras_mask", None) is None
+
+    @pytest.mark.parametrize("axis", [-1, 2])
+    def test_a_routed_axis_outside_the_mask_keeps_the_mask(self, axis) -> None:
+        """Positive control: the routed axis is the feature axis, the mask is (batch, time)."""
+        inp = keras.Input((6, 16))
+        masked = keras.layers.Masking()(inp)
+        out = RoutingProbabilitiesLayer(output_dim=8, axis=axis)(masked)
+        mask = getattr(out, "_keras_mask", None)
+        assert mask is not None and tuple(mask.shape) == (None, 6)
+
+    def test_no_mask_in_no_mask_out(self) -> None:
+        layer = RoutingProbabilitiesLayer(output_dim=8, axis=1)
+        assert layer.compute_mask(keras.Input((6, 4)), None) is None
+
+
+class TestBalancedBias:
+    """Improvement c: ``bias_initializer="balanced"`` removes the prior skew of an unbalanced tree."""
+
+    @pytest.mark.parametrize("output_dim", [10, 33])
+    def test_cross_entropy_on_uniform_labels_is_ln_n(self, output_dim) -> None:
+        d = (output_dim - 1).bit_length()
+        layer = RoutingProbabilitiesLayer(
+            output_dim=output_dim, mode="trainable", bias_initializer="balanced",
+            kernel_initializer="zeros",
+        )
+        layer.build((None, 3))
+        log_p = keras.ops.convert_to_numpy(layer.log_prob(np.zeros((1, 3), "float32")))
+        assert log_p.shape == (1, output_dim) and d == layer.num_decisions
+        np.testing.assert_allclose(-log_p.mean(), np.log(output_dim), rtol=0, atol=1e-6)
+        np.testing.assert_allclose(
+            keras.ops.convert_to_numpy(layer(np.zeros((1, 3), "float32"))),
+            1.0 / output_dim, rtol=0, atol=1e-6,
+        )
+
+    @pytest.mark.parametrize("output_dim, skew", [(10, 2.495), (33, 4.054)])
+    def test_the_documented_unbalanced_prior_skew_numbers(self, output_dim, skew) -> None:
+        """The docstring's numbers: zero logits, uniform labels, cross-entropy against ``ln N``."""
+        layer = RoutingProbabilitiesLayer(
+            output_dim=output_dim, mode="trainable", kernel_initializer="zeros",
+        )
+        layer.build((None, 3))
+        log_p = keras.ops.convert_to_numpy(layer.log_prob(np.zeros((1, 3), "float32")))
+        assert round(float(-log_p.mean()), 3) == skew
+        assert skew > np.log(output_dim) + 0.19
+
+    def test_the_bias_values_are_the_logit_of_the_live_right_fraction(self) -> None:
+        """N=10: level 0 has 2 right leaves of 10 (logit 0.2 = -ln 4), every other level is even."""
+        layer = RoutingProbabilitiesLayer(
+            output_dim=10, mode="trainable", bias_initializer="balanced")
+        layer.build((None, 3))
+        np.testing.assert_allclose(
+            keras.ops.convert_to_numpy(layer.bias),
+            [-np.log(4.0), 0.0, 0.0, 0.0], rtol=0, atol=1e-6,
+        )
+
+    def test_it_is_a_moment_match_not_a_promise_of_uniformity(self) -> None:
+        """N=7 measured: 1.9804 (zeros) -> 1.9599 (balanced) against ``ln 7 = 1.9459``."""
+        ce = {}
+        for init in ("zeros", "balanced"):
+            layer = RoutingProbabilitiesLayer(
+                output_dim=7, mode="trainable", bias_initializer=init,
+                kernel_initializer="zeros")
+            layer.build((None, 3))
+            log_p = keras.ops.convert_to_numpy(layer.log_prob(np.zeros((1, 3), "float32")))
+            ce[init] = float(-log_p.mean())
+        assert round(ce["zeros"], 4) == 1.9804 and round(ce["balanced"], 4) == 1.9599
+        assert np.log(7) + 1e-3 < ce["balanced"] < ce["zeros"]
+
+    def test_it_round_trips_through_the_config_and_a_keras_file(self, tmp_path) -> None:
+        layer = RoutingProbabilitiesLayer(
+            output_dim=10, mode="trainable", bias_initializer="balanced")
+        assert layer.get_config()["bias_initializer"] == "balanced"
+        clone = RoutingProbabilitiesLayer.from_config(layer.get_config())
+        assert clone.get_config()["bias_initializer"] == "balanced"
+        inp = keras.Input((8,))
+        model = keras.Model(inp, layer(inp))
+        path = str(tmp_path / "balanced.keras")
+        model.save(path)
+        x = np.random.default_rng(0).standard_normal((3, 8)).astype("float32")
+        np.testing.assert_array_equal(
+            keras.ops.convert_to_numpy(keras.models.load_model(path)(x)),
+            keras.ops.convert_to_numpy(model(x)),
+        )
+
+    def test_use_bias_false_makes_it_a_no_op(self) -> None:
+        layer = RoutingProbabilitiesLayer(
+            output_dim=10, mode="trainable", bias_initializer="balanced", use_bias=False)
+        layer.build((None, 3))
+        assert layer.bias is None
+
+    def test_deterministic_mode_names_it_as_ignored(self, caplog) -> None:
+        with caplog.at_level(logging.WARNING, logger="dl"):
+            RoutingProbabilitiesLayer(output_dim=10, bias_initializer="balanced")
+        messages = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+        assert len(messages) == 1 and "bias_initializer" in messages[0]
+
+    def test_an_unknown_initializer_name_still_raises(self) -> None:
+        with pytest.raises(ValueError):
+            RoutingProbabilitiesLayer(
+                output_dim=10, mode="trainable", bias_initializer="balancd")
+
+
+class TestLogitScale:
+    """Improvement d: an opt-in scale on the decision logits lifts the ``l2`` confidence ceiling."""
+
+    @staticmethod
+    def _top_point(layer, depth):
+        """The unit-norm input whose logits are all ``1/sqrt(d)``: the l2 arm's best point."""
+        layer.build((None, 32))
+        k = keras.ops.convert_to_numpy(layer.kernel)
+        return (k @ np.ones((depth, 1), "float32") / np.sqrt(depth)).T.astype("float32")
+
+    def test_the_documented_l2_ceiling_numbers(self) -> None:
+        """Max class probability is ``sigmoid(1/sqrt(d))**d``: N=16 gives 0.150, N=1024 gives 0.0042."""
+        for output_dim, depth, ceiling in ((16, 4, 0.150), (1024, 10, 0.0042)):
+            layer = RoutingProbabilitiesLayer(output_dim=output_dim, input_normalization="l2")
+            x = self._top_point(layer, depth)
+            y = keras.ops.convert_to_numpy(layer(x))
+            assert abs(float(y.max()) - ceiling) < 5e-4
+            assert y.argmax() == output_dim - 1
+            np.testing.assert_allclose(
+                y.max(), (1.0 / (1.0 + np.exp(-1.0 / np.sqrt(depth)))) ** depth,
+                rtol=1e-5, atol=0)
+        # The best cross-entropy the head can reach on N=1024: 5.47 against ln N = 6.93.
+        assert round(-np.log((1.0 / (1.0 + np.exp(-1.0 / np.sqrt(10)))) ** 10), 2) == 5.47
+        assert round(float(np.log(1024)), 2) == 6.93
+
+    def test_a_logit_scale_lifts_the_ceiling(self) -> None:
+        default = RoutingProbabilitiesLayer(output_dim=16, input_normalization="l2")
+        scaled = RoutingProbabilitiesLayer(
+            output_dim=16, input_normalization="l2", logit_scale=8.0)
+        x = self._top_point(default, 4)
+        y_default = keras.ops.convert_to_numpy(default(x)).max()
+        scaled.build((None, 32))
+        y_scaled = keras.ops.convert_to_numpy(scaled(x)).max()
+        assert y_default < 0.16 and y_scaled > 0.9
+
+    def test_the_scale_multiplies_the_decision_logits(self) -> None:
+        kwargs = dict(output_dim=8, mode="trainable", kernel_initializer="glorot_uniform")
+        base = RoutingProbabilitiesLayer(**kwargs)
+        base.build((None, 12))
+        scaled = RoutingProbabilitiesLayer(logit_scale=3.0, **kwargs)
+        scaled.build((None, 12))
+        scaled.set_weights(base.get_weights())
+        x = np.random.default_rng(1).standard_normal((4, 12)).astype("float32")
+        z = _decision_logits_numpy(base, x)
+        expected = np.exp(np.log(path_product_oracle(3.0 * z, 8)))
+        np.testing.assert_allclose(
+            keras.ops.convert_to_numpy(scaled(x)), expected, rtol=0, atol=2e-7)
+
+    def test_default_adds_no_weight_and_no_op(self) -> None:
+        layer = RoutingProbabilitiesLayer(output_dim=8, mode="trainable")
+        layer.build((None, 12))
+        assert [w.name for w in layer.weights] == ["kernel", "bias"]
+
+    def test_a_trainable_scale_is_one_scalar_weight_with_a_gradient(self) -> None:
+        layer = RoutingProbabilitiesLayer(
+            output_dim=8, mode="trainable", logit_scale=2.5, trainable_logit_scale=True)
+        layer.build((None, 12))
+        names = [w.name for w in layer.trainable_weights]
+        assert names == ["kernel", "bias", "logit_scale"]
+        scale = layer.trainable_weights[-1]
+        assert tuple(scale.shape) == () and float(keras.ops.convert_to_numpy(scale)) == 2.5
+        x = np.random.default_rng(2).standard_normal((4, 12)).astype("float32")
+        labels = np.array([0, 3, 5, 7])
+        with tf.GradientTape() as tape:
+            loss = -keras.ops.mean(layer.label_log_prob(tf.constant(x), labels))
+        grad = tape.gradient(loss, scale)
+        assert grad is not None and float(grad) != 0.0
+
+    def test_a_trainable_scale_in_deterministic_mode_is_the_only_weight_that_trains(self) -> None:
+        layer = RoutingProbabilitiesLayer(
+            output_dim=8, logit_scale=2.0, trainable_logit_scale=True)
+        layer.build((None, 12))
+        assert [w.name for w in layer.trainable_weights] == ["logit_scale"]
+
+    def test_the_config_round_trips_and_a_file_keeps_the_trained_value(self, tmp_path) -> None:
+        layer = RoutingProbabilitiesLayer(
+            output_dim=10, mode="trainable", logit_scale=2.0, trainable_logit_scale=True)
+        config = layer.get_config()
+        assert config["logit_scale"] == 2.0 and config["trainable_logit_scale"] is True
+        assert RoutingProbabilitiesLayer.from_config(config).get_config() == config
+        inp = keras.Input((8,))
+        model = keras.Model(inp, layer(inp))
+        layer.logit_scale_weight.assign(3.25)
+        path = str(tmp_path / "scale.keras")
+        model.save(path)
+        reloaded = keras.models.load_model(path).layers[-1]
+        assert float(keras.ops.convert_to_numpy(reloaded.logit_scale_weight)) == 3.25
+
+    @pytest.mark.parametrize("bad", [0.0, -1.0, float("nan"), float("inf"), True, "2"])
+    def test_a_non_positive_or_non_finite_scale_is_rejected(self, bad) -> None:
+        with pytest.raises(ValueError):
+            RoutingProbabilitiesLayer(output_dim=8, logit_scale=bad)
+
+    def test_a_non_bool_trainable_flag_is_rejected(self) -> None:
+        with pytest.raises(ValueError):
+            RoutingProbabilitiesLayer(output_dim=8, trainable_logit_scale="yes")
+
+
 if __name__ == "__main__":
     pytest.main([__file__, "-v", "--tb=short"])

@@ -122,10 +122,14 @@ _RECIPES = {
     "HardSwish": lambda: HardSwish(),
     "MonotonicityLayer": lambda: MonotonicityLayer(method="cumulative_softplus"),
     "ProbabilityOutput": lambda: ProbabilityOutput(probability_type="softmax"),
+    # `logit_scale` is a third weight created in `build()` (trainable only); a
+    # non-unit value keeps the all-zeros degeneracy assertion failable for it.
     "RoutingProbabilitiesLayer": lambda: RoutingProbabilitiesLayer(
         output_dim=8,
         mode="trainable",
         bias_initializer=keras.initializers.Constant(0.5),
+        logit_scale=2.0,
+        trainable_logit_scale=True,
     ),
     "ScalableSoftmax": lambda: ScalableSoftmax(
         use_bias=True,
@@ -315,3 +319,18 @@ class TestTheTablesSurviveAParentBuild:
                 f"routes and kept under the direct one -- that is exactly this "
                 f"shape, and the direct build is the arm that looks correct."
             )
+
+
+class TestTheBalancedBiasSurvivesAParentBuild:
+    """``bias_initializer="balanced"`` is resolved inside ``build()``: it must not use ``.assign()``."""
+
+    def test_the_balanced_values_are_present_after_a_symbolic_parent_build(self) -> None:
+        child = RoutingProbabilitiesLayer(
+            output_dim=10, mode="trainable", bias_initializer="balanced"
+        )
+        inputs = keras.Input(shape=(WIDTH,), batch_size=BATCH)
+        _Parent(child)(inputs)
+        np.testing.assert_allclose(
+            np.asarray(keras.ops.convert_to_numpy(child.bias), dtype=np.float64),
+            [-np.log(4.0), 0.0, 0.0, 0.0], rtol=0, atol=1e-6,
+        )

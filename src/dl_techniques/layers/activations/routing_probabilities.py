@@ -60,21 +60,37 @@ What it is NOT, and what that costs:
   (its table entries are 0, so it adds 0 to the log). Mass on the padded leaves
   is therefore exactly zero and the rows sum to 1 without a renormalization.
   Those forced nodes ignore their level's logit, so the prior at zero logits is
-  not uniform over the real classes. Prefer an ``output_dim`` at or near a
-  power of two.
+  not uniform over the real classes. Measured as the cross-entropy of uniform
+  labels at zero logits against ``ln N``: ``N = 10`` gives 2.495 against 2.303,
+  ``N = 33`` gives 4.054 against 3.497. The ratio of the largest to the
+  smallest leaf is 4 at ``N = 10``, 32 at ``N = 33`` and 32768 at
+  ``N = 32769``, where the last class alone gets 0.5. Prefer an ``output_dim`` at or near a power of two, or set
+  ``bias_initializer="balanced"`` (trainable mode): each level's bias becomes
+  ``logit(pos_k / (pos_k + neg_k))``, which makes the zero-kernel output exactly
+  ``1/N`` for ``N`` of 5, 6, 10 and 33 and only closer to it for ``N = 7``
+  (1.9804 to 1.9599 against ``ln 7 = 1.9459``) and ``N = 100``. Deterministic
+  mode has no bias, so it keeps the skew; ``logit_scale`` cannot remove it.
 
 - **Input scale matters in deterministic mode.** Every basis column has unit
   norm, so logits scale linearly with ``||x||`` and saturate the sigmoid for
   large inputs. Set ``input_normalization="rms"`` or ``"l2"`` when the upstream
-  layer does not normalize.
+  layer does not normalize. ``"l2"`` has a ceiling: the columns are orthonormal,
+  so ``||z||_2 <= 1`` and the most confident class has probability
+  ``sigmoid(1/sqrt(d))**d``: 0.150 at ``N = 16``, 0.0042 at ``N = 1024``, where
+  the lowest reachable cross-entropy is 5.47 against ``ln N = 6.93``. A head
+  that must be confident needs ``logit_scale`` above 1 (``trainable_logit_scale``
+  to learn it); ``"rms"`` caps at a value that depends on ``D / d`` instead.
 
 - **The ``probs`` output underflows like ``exp``.** A leaf whose log
   probability is below about -87 (float32) is exactly 0.0 in ``probs`` and
   finite in ``log_probs``; use ``log_probs`` or ``label_log_prob`` for a loss.
 
-- **Under fp16 the output stays float32.** The decision logits are widened to
-  at least float32 (a never-narrow floor: a float64 policy keeps float64)
-  before ``log_sigmoid``, the two matrix products and the ``exp``. In fp16 the
+- **Under fp16 the output stays float32.** The input itself is widened to at
+  least float32 (a never-narrow floor: a float64 policy keeps float64) before
+  the normalization, the projection, ``log_sigmoid``, the two matrix products
+  and the ``exp``; the weights are created ``autocast=False`` so ``mixed_float16``
+  does not hand the projection an fp16 kernel. (Normalizing in fp16 turned an
+  all-zero row into NaN and an ``l2`` row of norm 317 into a uniform one.) In fp16 the
   sum of ``d`` log terms keeps three significant digits and ``exp`` of a log
   probability below about -17 is zero. At ``output_dim=50000`` the mean leaf
   mass is 1/50000 = 2.0e-05, below the smallest fp16 normal (6.104e-05), so a
@@ -109,12 +125,17 @@ from typing import Optional, Tuple, Dict, Any, Union, Literal
 
 from dl_techniques.utils.logger import logger
 
-from .common import axis_is_in_range, dtype_name, normalize_axis, widened_dtype
+from .common import (
+    axis_is_in_range, dtype_name, normalize_axis, require_finite, widened_dtype,
+)
 from dl_techniques.utils.keras_registration import register_dl_technique
 
 
 #: Values accepted by ``RoutingProbabilitiesLayer(output=...)``.
 RoutingOutput = Literal["probs", "log_probs"]
+
+#: ``bias_initializer`` value that picks the balanced prior (see the class docstring).
+_BALANCED_BIAS = "balanced"
 
 #: The one input dtype whose result stays float32 (see :func:`_result_dtype`).
 _FLOAT32_RESULT_INPUT = "float16"
@@ -274,6 +295,7 @@ class RoutingProbabilitiesLayer(keras.layers.Layer):
                         │
                         ▼
         ┌────────────────────────────────┐
+        │ widen to >= float32 (floor)    │  tree dtype
         │ moveaxis: axis -> last         │  (skipped when axis is last)
         └───────────────┬────────────────┘
                         ▼  [..., D]
@@ -282,8 +304,8 @@ class RoutingProbabilitiesLayer(keras.layers.Layer):
         └───────────────┬────────────────┘
                         ▼
         ┌────────────────────────────────┐
-        │ z = x @ kernel (+ bias)        │  weights
-        │ widen to >= float32 (floor)    │
+        │ z = x @ kernel (+ bias)        │  weights, autocast=False
+        │ z = z * logit_scale            │  (only if not 1.0 / trainable)
         └───────────────┬────────────────┘
                         ▼  z [..., d]
         ┌────────────────────────────────┐
@@ -327,6 +349,11 @@ class RoutingProbabilitiesLayer(keras.layers.Layer):
         basis.
     :type kernel_initializer: Union[str, keras.initializers.Initializer]
     :param bias_initializer: Initializer for the bias. Trainable mode only.
+        The string ``"balanced"`` sets ``bias_k = logit(pos_k / (pos_k +
+        neg_k))`` (resolved in ``build``), which removes the zero-logit prior
+        skew of a non-power-of-two ``output_dim`` for ``N`` of 5, 6, 10 and 33
+        and shrinks it elsewhere; all zeros for a power of two. A no-op with
+        ``use_bias=False``; named as ignored in deterministic mode.
     :type bias_initializer: Union[str, keras.initializers.Initializer]
     :param kernel_regularizer: Regularizer for the kernel. Trainable mode
         only.
@@ -352,11 +379,24 @@ class RoutingProbabilitiesLayer(keras.layers.Layer):
         ``"log_probs"`` (or :meth:`label_log_prob`) to build a loss: a
         probability below about 1e-38 underflows to 0.0, its log does not.
     :type output: str
+    :param logit_scale: Positive finite factor on the decision logits
+        (``z * logit_scale``), 1.0 by default (no op). Lifts the ``l2``
+        confidence ceiling of deterministic mode (module docstring). When
+        ``trainable_logit_scale`` is True it is the initial value of a scalar
+        weight and ``get_config`` writes that initial value; the trained value
+        lives in the weights file.
+    :type logit_scale: float
+    :param trainable_logit_scale: Learn ``logit_scale`` as one scalar weight
+        (``logit_scale``), also in deterministic mode, where it is then the only
+        trainable weight. It is not constrained to stay positive.
+    :type trainable_logit_scale: bool
     :param kwargs: Passed to ``keras.layers.Layer``.
 
     :raises ValueError: From ``__init__`` if ``mode``, ``output`` or
         ``input_normalization`` is not one of the accepted values, if ``axis``
-        is not an integer, or if ``output_dim`` is invalid for the chosen mode.
+        is not an integer, if ``output_dim`` is invalid for the chosen mode, if
+        ``logit_scale`` is not a positive finite number, or if
+        ``trainable_logit_scale`` is not a bool.
         From ``build`` if ``axis`` is out of bounds for the input rank, if the
         dimension at ``axis`` is ``None``, or if deterministic mode gets an
         ``input_dim`` below ``num_decisions``.
@@ -368,12 +408,20 @@ class RoutingProbabilitiesLayer(keras.layers.Layer):
     :ivar bias: Shape ``(num_decisions,)``. Created only when
         ``mode="trainable"`` and ``use_bias=True``; ``None`` otherwise.
     :vartype bias: Optional[keras.Variable]
+    :ivar logit_scale_weight: Scalar weight, created only when
+        ``trainable_logit_scale``; ``None`` otherwise.
+    :vartype logit_scale_weight: Optional[keras.Variable]
     :ivar padded_output_dim: ``output_dim`` rounded up to a power of two.
         ``None`` until ``build``.
     :vartype padded_output_dim: Optional[int]
     :ivar num_decisions: Tree depth, ``log2(padded_output_dim)``. ``None``
         until ``build``.
     :vartype num_decisions: Optional[int]
+
+    Masking:
+        An implicit Keras mask (``Masking``, ``Embedding(mask_zero=True)``) is
+        propagated only when ``axis`` lies outside the mask's rank
+        (:meth:`compute_mask`); routing over a masked axis returns no mask.
 
     Note:
         Deterministic mode still stores every trainable-only argument so a
@@ -403,6 +451,8 @@ class RoutingProbabilitiesLayer(keras.layers.Layer):
             use_bias: bool = True,
             input_normalization: Optional[str] = None,
             output: RoutingOutput = "probs",
+            logit_scale: float = 1.0,
+            trainable_logit_scale: bool = False,
             **kwargs: Any
     ) -> None:
         """Validate every argument and store it. No weights are made here.
@@ -427,6 +477,14 @@ class RoutingProbabilitiesLayer(keras.layers.Layer):
         if output not in self._VALID_OUTPUTS:
             raise ValueError(
                 f"'output' must be one of {self._VALID_OUTPUTS}, got: {output!r}"
+            )
+
+        # ``require_finite`` rejects bool, nan, inf and non-numbers.
+        logit_scale = require_finite("logit_scale", logit_scale, positive=True)
+        if not isinstance(trainable_logit_scale, (bool, np.bool_)):
+            raise ValueError(
+                f"'trainable_logit_scale' must be a bool, got: "
+                f"{trainable_logit_scale!r}"
             )
 
         # Accept both Python int and numpy integer types for axis.
@@ -473,12 +531,22 @@ class RoutingProbabilitiesLayer(keras.layers.Layer):
         # output of a functional node) with no setter.
         self.output_mode = output
         self.kernel_initializer = keras.initializers.get(kernel_initializer)
-        self.bias_initializer = keras.initializers.get(bias_initializer)
+        # ``"balanced"`` is this layer's own name, not a Keras initializer: it
+        # is kept as the string and resolved in ``build`` (it needs the tree).
+        self._balanced_bias = (
+            isinstance(bias_initializer, str) and bias_initializer == _BALANCED_BIAS
+        )
+        self.bias_initializer = (
+            _BALANCED_BIAS if self._balanced_bias
+            else keras.initializers.get(bias_initializer)
+        )
         self.kernel_regularizer = keras.regularizers.get(kernel_regularizer)
         self.bias_regularizer = keras.regularizers.get(bias_regularizer)
         self.kernel_constraint = keras.constraints.get(kernel_constraint)
         self.bias_constraint = keras.constraints.get(bias_constraint)
         self.input_normalization = input_normalization
+        self.logit_scale = logit_scale
+        self.trainable_logit_scale = bool(trainable_logit_scale)
 
         # Deterministic mode stores the trainable-only kwargs so a config
         # round-trip is symmetric, but they change nothing. Warn only when one
@@ -499,7 +567,7 @@ class RoutingProbabilitiesLayer(keras.layers.Layer):
             ignored = []
             if _init_id(self.kernel_initializer) != default_kernel_id:
                 ignored.append("kernel_initializer")
-            if _init_id(self.bias_initializer) != default_bias_id:
+            if self._balanced_bias or _init_id(self.bias_initializer) != default_bias_id:
                 ignored.append("bias_initializer")
             if self.kernel_regularizer is not None:
                 ignored.append("kernel_regularizer")
@@ -534,6 +602,8 @@ class RoutingProbabilitiesLayer(keras.layers.Layer):
         self.kernel = None
         # Trainable mode only.
         self.bias = None
+        # Only when ``trainable_logit_scale``; a plain float is used otherwise.
+        self.logit_scale_weight = None
 
     def build(self, input_shape: Tuple[Optional[int], ...]) -> None:
         """Resolve the tree dimensions and create the projection weight.
@@ -647,9 +717,16 @@ class RoutingProbabilitiesLayer(keras.layers.Layer):
         # outside any transient graph. The routing tables are numpy arrays
         # converted to tensors inside call(), for the same reason.
         #
-        # Do NOT pass dtype=self.compute_dtype here. Variables belong in the
-        # layer's variable_dtype, normally float32, even under a
-        # mixed-precision policy; Keras casts to compute_dtype inside call().
+        # DECISION plan-2026-12-09T143156-1f87a838/D-027: every weight below is
+        # ``autocast=False`` and the input path runs at the tree dtype. Do NOT
+        # drop ``autocast=False`` and do NOT cast the input to the compute
+        # dtype: under ``mixed_float16`` the kernel was autocast to fp16 and the
+        # projection became an fp16 matmul (errors of 1e-4 in the leaf
+        # probabilities), and normalizing the fp16 input turned a zero row into
+        # NaN and an l2 row of norm 317 into a uniform one. Do NOT pass
+        # dtype=self.compute_dtype either: variables belong in the layer's
+        # variable_dtype, normally float32; ``_decision_logits`` casts them to
+        # the tree dtype itself.
         if self.mode == "deterministic":
             cosine_np = _cached_cosine_basis(
                 input_dim, self.num_decisions, self._BASIS_NORM_EPS
@@ -659,6 +736,7 @@ class RoutingProbabilitiesLayer(keras.layers.Layer):
                 shape=(input_dim, self.num_decisions),
                 initializer=keras.initializers.Constant(cosine_np),
                 trainable=False,
+                autocast=False,
             )
         else:
             self.kernel = self.add_weight(
@@ -668,15 +746,28 @@ class RoutingProbabilitiesLayer(keras.layers.Layer):
                 regularizer=self.kernel_regularizer,
                 constraint=self.kernel_constraint,
                 trainable=True,
+                autocast=False,
             )
         if self.mode == "trainable" and self.use_bias:
             self.bias = self.add_weight(
                 name="bias",
                 shape=(self.num_decisions,),
-                initializer=self.bias_initializer,
+                initializer=(
+                    self._balanced_bias_initializer()
+                    if self._balanced_bias else self.bias_initializer
+                ),
                 regularizer=self.bias_regularizer,
                 constraint=self.bias_constraint,
                 trainable=True,
+                autocast=False,
+            )
+        if self.trainable_logit_scale:
+            self.logit_scale_weight = self.add_weight(
+                name="logit_scale",
+                shape=(),
+                initializer=keras.initializers.Constant(self.logit_scale),
+                trainable=True,
+                autocast=False,
             )
 
         super().build(input_shape)
@@ -684,6 +775,28 @@ class RoutingProbabilitiesLayer(keras.layers.Layer):
     # -----------------------------------------------------------------
     # Core: decision logits, leaf log-probabilities
     # -----------------------------------------------------------------
+
+    def _balanced_bias_initializer(self) -> keras.initializers.Initializer:
+        """The ``"balanced"`` bias: ``logit(pos_k / (pos_k + neg_k))`` per level.
+
+        ``pos_k`` and ``neg_k`` count the live leaves that go right and left at
+        level ``k``, so ``sigmoid(bias_k)`` is the fraction of the level's live
+        leaves on the right. With a zero projection each level then splits its
+        mass in proportion to its leaf counts. That makes every leaf exactly
+        ``1/N`` where each level's live nodes all split in the same ratio (the
+        tested ``N`` of 5, 6, 10 and 33 do), and merely closer to ``1/N`` where
+        they do not (``N = 7``, ``100``). A power of two gives all zeros.
+
+        :return: A ``Constant`` initializer of shape ``(num_decisions,)``.
+        :rtype: keras.initializers.Initializer
+        """
+        pos, neg = _routing_tables(self.output_dim)
+        # Node 0 of every level is live (its right half starts below N), so both
+        # counts are at least 1 and the log is finite.
+        bias = np.log(pos.sum(axis=1, dtype=np.float64)) - np.log(
+            neg.sum(axis=1, dtype=np.float64)
+        )
+        return keras.initializers.Constant(bias)
 
     def _decision_logits(
             self, inputs: keras.KerasTensor
@@ -706,10 +819,24 @@ class RoutingProbabilitiesLayer(keras.layers.Layer):
         if not self.built:
             self.build(tuple(inputs.shape))
 
-        # ``cast`` to the input's own dtype is the identity on a tensor and the
-        # way to accept a raw backend variable as input: ``moveaxis`` rejects a
-        # variable, and ``convert_to_tensor`` returns one unchanged.
-        x = keras.ops.cast(inputs, inputs.dtype)
+        # The whole input path runs at the TREE dtype: the wider of the incoming
+        # dtype and float32, never an absolute target. Under ``mixed_float16``
+        # the input arrives as fp16; normalizing it there made ``1e-12`` round
+        # to 0 (an all-zero row gave NaN) and ``sum(x**2)`` overflow at norm
+        # 256 (an ``l2`` row of norm 317 came out uniform). Widening first
+        # removes both. Do NOT write ``cast(x, "float32")``: that fixes fp16 but
+        # NARROWS a float64 policy back to float32 precision (measured before:
+        # float32 policy 8.0e-08, float64 policy 8.4e-08, identical). An earlier
+        # plan's D-007 inlined ``getattr(d, "name", None) or str(d)``;
+        # SUPERSEDED 2026-12-09 by ``common.widened_dtype`` / ``dtype_name``,
+        # whose names are torch-safe. ``keras.backend.standardize_dtype`` stays
+        # banned in ``src/``.
+        #
+        # ``cast`` to a dtype is also the way to accept a raw backend variable
+        # as input: ``moveaxis`` rejects a variable, and ``convert_to_tensor``
+        # returns one unchanged.
+        tree_dtype = widened_dtype(inputs.dtype)
+        x = keras.ops.cast(inputs, tree_dtype)
         if normalize_axis(self.axis, len(x.shape)) != len(x.shape) - 1:
             x = keras.ops.moveaxis(x, self.axis, -1)
 
@@ -726,34 +853,24 @@ class RoutingProbabilitiesLayer(keras.layers.Layer):
                 + self._BASIS_NORM_EPS
             )
 
-        # Inside ``__call__`` the kernel is already autocast to the compute
-        # dtype and this cast is a no-op; called directly (log_prob,
-        # label_log_prob) the variable is in its own dtype and must follow the
-        # input.
-        z = keras.ops.matmul(x, keras.ops.cast(self.kernel, x.dtype))
+        # The weights are ``autocast=False``, so they are in their own dtype
+        # (float32) here, inside ``__call__`` or not; they follow the tree.
+        z = keras.ops.matmul(x, keras.ops.cast(self.kernel, tree_dtype))
         if self.bias is not None:
-            z = z + keras.ops.cast(self.bias, z.dtype)
+            z = z + keras.ops.cast(self.bias, tree_dtype)
 
-        # The tree runs at a never-narrow FLOOR: the wider of the incoming
-        # dtype and float32. Never an absolute target. (An earlier plan's D-007
-        # inlined `getattr(d, "name", None) or str(d)` here; SUPERSEDED
-        # 2026-12-09 by `common.widened_dtype` / `common.dtype_name`, whose
-        # names are torch-safe. `keras.backend.standardize_dtype` stays banned
-        # in `src/`.)
-        #
-        # Do NOT write this as ``cast(z, "float32")``. That form fixes fp16
-        # but NARROWS a float64 policy back to float32 precision, so a caller
-        # who selects float64 to tighten the sum-to-one invariant gets
-        # float32's ~1e-07 floor and no warning (measured before the fix:
-        # float32 policy 8.0e-08, float64 policy 8.4e-08, identical).
-        #
-        # The log_sigmoid, both matrix products and the exp all run at
+        if self.logit_scale_weight is not None:
+            z = z * keras.ops.cast(self.logit_scale_weight, tree_dtype)
+        elif self.logit_scale != 1.0:
+            # A Python float takes the dtype of ``z``.
+            z = z * self.logit_scale
+
+        # log_sigmoid, both table matrix products and the exp all run at
         # ``tree_dtype``; they must agree or the widening is undone by an
         # implicit promotion. In fp16 the sum of d log terms keeps three
         # significant digits and exp of a log probability below about -17 is
         # exactly zero.
-        tree_dtype = widened_dtype(z.dtype)
-        return keras.ops.cast(z, tree_dtype), tree_dtype
+        return z, tree_dtype
 
     def _leaf_log_probs(self, z: keras.KerasTensor, tree_dtype: str) -> keras.KerasTensor:
         """Leaf log-probabilities ``(..., N)`` from the decision logits ``(..., d)``.
@@ -884,6 +1001,34 @@ class RoutingProbabilitiesLayer(keras.layers.Layer):
         )
         return keras.ops.cast(values, _result_dtype(inputs.dtype))
 
+    def compute_mask(
+            self,
+            inputs: keras.KerasTensor,
+            previous_mask: Optional[keras.KerasTensor] = None
+    ) -> Optional[keras.KerasTensor]:
+        """Propagate an implicit Keras mask only if ``axis`` lies outside it.
+
+        A mask of rank ``r`` covers the first ``r`` axes of the input (a
+        ``Masking`` or ``Embedding(mask_zero=True)`` mask is ``(batch, time)``).
+        The layer changes only the extent at ``axis``, so a mask that does not
+        reach ``axis`` is still valid for the output. A mask that does reach it
+        (``axis=1`` on ``(batch, 6, 4)`` with a ``(batch, 6)`` mask) would
+        describe 6 positions of an output that now has ``output_dim`` of them,
+        so it is dropped: ``None``.
+
+        :param inputs: The layer input.
+        :type inputs: keras.KerasTensor
+        :param previous_mask: The mask Keras attached to ``inputs``, or ``None``.
+        :type previous_mask: Optional[keras.KerasTensor]
+        :return: ``previous_mask`` when ``axis`` is outside its rank, else ``None``.
+        :rtype: Optional[keras.KerasTensor]
+        """
+        if previous_mask is None:
+            return None
+        if normalize_axis(self.axis, len(inputs.shape)) < len(previous_mask.shape):
+            return None
+        return previous_mask
+
     def compute_output_shape(
             self,
             input_shape: Tuple[Optional[int], ...]
@@ -1013,11 +1158,14 @@ class RoutingProbabilitiesLayer(keras.layers.Layer):
             "use_bias": self.use_bias,
             "input_normalization": self.input_normalization,
             "output": self.output_mode,
+            "logit_scale": self.logit_scale,
+            "trainable_logit_scale": self.trainable_logit_scale,
             "kernel_initializer": keras.initializers.serialize(
                 self.kernel_initializer
             ),
-            "bias_initializer": keras.initializers.serialize(
-                self.bias_initializer
+            "bias_initializer": (
+                _BALANCED_BIAS if self._balanced_bias
+                else keras.initializers.serialize(self.bias_initializer)
             ),
             "kernel_regularizer": keras.regularizers.serialize(
                 self.kernel_regularizer
