@@ -31,8 +31,9 @@ repository therefore ships no weights and no converted file, and nothing here
 downloads one: the user downloads the official checkpoint from the URL above,
 accepts its license and runs the loader on their own machine into a model built from
 this code. Never commit, upload or share a file written from a loaded model. The
-TabFM source code is Apache-2.0; read the license text on the model card before
-using the weights.
+model card states that the TabFM source code is Apache-2.0, but the weights license
+defines the TabFM Model broadly and restricts Derivatives; read it before using the
+weights.
 
 References:
     - Google Research, TabFM. https://github.com/google-research/tabfm

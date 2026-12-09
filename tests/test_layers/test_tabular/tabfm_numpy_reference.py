@@ -34,7 +34,7 @@ Contract
 """
 
 import math
-from typing import Dict, Mapping, Optional, Set, Tuple, Union
+from typing import Dict, Mapping, Optional, Tuple, Union
 
 import numpy as np
 

@@ -79,7 +79,11 @@ from dl_techniques.layers.embedding.register_tokens import RegisterTokens
 from dl_techniques.layers.ffn.factory import create_ffn_layer
 from dl_techniques.layers.norms.factory import create_normalization_layer
 from dl_techniques.layers.tabular.tabfm_attention_block import TabFMAttentionBlock
-from dl_techniques.layers.tabular.tabfm_cell_embedder import TASKS, TabFMCellEmbedder
+from dl_techniques.layers.tabular.tabfm_cell_embedder import (
+    TASKS,
+    TabFMCellEmbedder,
+    _require_positive_int,
+)
 from dl_techniques.layers.tabular.tabfm_column_stage import TabFMColumnStage
 from dl_techniques.layers.tabular.tabfm_row_stage import TabFMRowStage
 from dl_techniques.utils.keras_registration import register_dl_technique
@@ -96,12 +100,6 @@ _POSITIVE_INT_ARGUMENTS = (
     "row_nhead", "row_num_cls", "icl_num_blocks", "icl_nhead", "ff_factor",
     "num_freq", "feature_group_size",
 )
-
-
-def _require_positive_int(value: Any, name: str) -> None:
-    """Raise ``ValueError`` unless ``value`` is an ``int`` (not a ``bool``) above zero."""
-    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
-        raise ValueError(f"{name} must be a positive integer; got {value!r}")
 
 
 # ---------------------------------------------------------------------

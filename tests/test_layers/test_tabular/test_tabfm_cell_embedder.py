@@ -216,7 +216,7 @@ class TestTabFMCellEmbedder:
 
     @pytest.mark.parametrize("task, count", [("classification", 7), ("regression", 10)])
     def test_call_builds_the_same_variables_without_an_explicit_build(self, task, count):
-        sd32, inputs = _draw(0, task, sentinel=False)
+        _, inputs = _draw(0, task, sentinel=False)
         layer = TabFMCellEmbedder(EMBED, NUM_FREQ, GROUP, CLASSES, task)
         _run(layer, inputs)
         assert len(layer.weights) == count
@@ -244,7 +244,7 @@ class TestTabFMCellEmbedder:
         _randomized(layer, 11)
         fresh = TabFMCellEmbedder(EMBED, NUM_FREQ, GROUP, CLASSES, task)
         fresh.build((None, None, None))
-        sd32, inputs = _draw(3, task, sentinel=False)
+        _, inputs = _draw(3, task, sentinel=False)
         before = keras.ops.convert_to_numpy(model(inputs))
         path = os.path.join(tmp_path, "cell_embedder.keras")
         model.save(path)

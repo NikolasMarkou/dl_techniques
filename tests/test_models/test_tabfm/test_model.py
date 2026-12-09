@@ -428,7 +428,7 @@ class TestSerialization:
         # included) holds the saved value, and the saved values are not the initial draw.
         assert [w.path for w in restored.weights] == [w.path for w in model.weights]
         fresh = tiny_model(task, include_top=include_top)
-        for saved, loaded, initial in zip(model.weights, restored.weights, fresh.weights):
+        for saved, loaded in zip(model.weights, restored.weights):
             np.testing.assert_array_equal(
                 keras.ops.convert_to_numpy(loaded), keras.ops.convert_to_numpy(saved), err_msg=saved.path)
         moved = [w.path for w, f in zip(model.weights, fresh.weights)
