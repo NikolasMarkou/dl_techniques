@@ -43,6 +43,7 @@ __all__ = [
     "induced_block_map",
     "column_stage_map",
     "row_stage_map",
+    "tabfm_weight_map",
 ]
 
 #: One entry of a weight map: ``(official tensor name, Keras variable, transform)``,
@@ -65,6 +66,21 @@ def _same(t: np.ndarray) -> np.ndarray:
 def _add_leading_axis(t: np.ndarray) -> np.ndarray:
     """Official ``ind_vectors`` ``[R, D]`` to the ``RegisterTokens`` bank ``(1, R, D)``."""
     return np.reshape(t, (1,) + tuple(t.shape))
+
+
+def _mlp_entries(layer: "keras.layers.Layer", prefix: str) -> List[WeightMapEntry]:
+    """Pair an upstream ``MLP`` (``<prefix>.layers.{0,1}.{weight,bias}``) with an ``mlp`` factory layer.
+
+    ``layers.0`` is ``fc1`` and ``layers.1`` is ``fc2`` (the activation sits between them
+    and has no weights); both kernels are transposed, both biases are unchanged.
+    """
+    entries: List[WeightMapEntry] = []
+    for index, dense in enumerate((layer.fc1, layer.fc2)):
+        entries += [
+            (f"{prefix}.layers.{index}.weight", dense.kernel, _transpose),
+            (f"{prefix}.layers.{index}.bias", dense.bias, _same),
+        ]
+    return entries
 
 
 def cell_embedder_map(embedder: "keras.layers.Layer", prefix: str) -> List[WeightMapEntry]:
@@ -110,11 +126,7 @@ def cell_embedder_map(embedder: "keras.layers.Layer", prefix: str) -> List[Weigh
     if embedder.task == "classification":
         entries.append((f"{prefix}.y_embedder_lookup.weight", lookup.embeddings, _same))
     else:
-        for index, layer in enumerate((lookup.fc1, lookup.fc2)):
-            entries += [
-                (f"{prefix}.y_embedder_lookup.layers.{index}.weight", layer.kernel, _transpose),
-                (f"{prefix}.y_embedder_lookup.layers.{index}.bias", layer.bias, _same),
-            ]
+        entries += _mlp_entries(lookup, f"{prefix}.y_embedder_lookup")
     return entries
 
 
@@ -265,6 +277,55 @@ def row_stage_map(stage: "keras.layers.Layer", prefix: str) -> List[WeightMapEnt
     for index, block in enumerate(stage.blocks):
         entries += attention_block_map(block, f"{prefix}.tf_row.blocks.{index}")
     entries.append((f"{prefix}.out_ln.weight", stage.out_ln.scale, _same))
+    return entries
+
+
+def tabfm_weight_map(model: "keras.Model") -> List[WeightMapEntry]:
+    """Pair every official tensor of a ``TabFM`` checkpoint with the one variable it fills.
+
+    Interface contract: ``model`` is a BUILT ``TabFM`` (run it once or call
+    ``model.build`` with a dict of shapes). Returns one entry per official tensor, each
+    official name once and each variable once, module by module in the order of the
+    official state dict (inside one attention block the order is the block map's, see
+    :func:`attention_block_map`):
+    ``cell_embedder.*``, ``col_embedder.*``, ``cls_tokens`` (``[num_cls, E]``, reshaped to
+    the ``RegisterTokens`` bank ``(1, num_cls, E)``), ``row_interactor.*``,
+    ``col_embedder_2.*``, ``row_interactor_2.*``, ``icl_predictor.tf_icl.blocks.<i>.*``,
+    ``icl_predictor.ln.weight``, the label encoder (classification
+    ``icl_predictor.y_encoder.projection.{weight,bias}``, regression
+    ``icl_predictor.y_encoder.layers.{0,1}.{weight,bias}``) and, only when the model has
+    its decoder, ``icl_predictor.decoder.layers.{0,1}.{weight,bias}``. The two Fourier
+    banks and the two rotary frequency vectors are entries too (non-trainable
+    variables). Raises ``ValueError`` when ``model`` is not built.
+
+    :param model: The built ``TabFM`` to fill.
+    :type model: keras.Model
+    :return: The weight map of the model.
+    :rtype: List[WeightMapEntry]
+    :raises ValueError: If ``model`` is not built.
+    """
+    if not model.built:
+        raise ValueError(
+            "tabfm_weight_map needs a built model (its variables are created in "
+            "build()); call model.build with a dict of shapes or run it once first")
+    entries: List[WeightMapEntry] = cell_embedder_map(model.cell_embedder, "cell_embedder")
+    entries += column_stage_map(model.col_embedder, "col_embedder")
+    entries.append(("cls_tokens", model.cls_tokens.register_tokens, _add_leading_axis))
+    entries += row_stage_map(model.row_interactor, "row_interactor")
+    entries += column_stage_map(model.col_embedder_2, "col_embedder_2")
+    entries += row_stage_map(model.row_interactor_2, "row_interactor_2")
+    for index, block in enumerate(model.icl_blocks):
+        entries += attention_block_map(block, f"icl_predictor.tf_icl.blocks.{index}")
+    entries.append(("icl_predictor.ln.weight", model.icl_ln.scale, _same))
+    if model.task == "classification":
+        entries += [
+            ("icl_predictor.y_encoder.projection.weight", model.icl_y_encoder.kernel, _transpose),
+            ("icl_predictor.y_encoder.projection.bias", model.icl_y_encoder.bias, _same),
+        ]
+    else:
+        entries += _mlp_entries(model.icl_y_encoder, "icl_predictor.y_encoder")
+    if model.icl_decoder is not None:
+        entries += _mlp_entries(model.icl_decoder, "icl_predictor.decoder")
     return entries
 
 # ---------------------------------------------------------------------
