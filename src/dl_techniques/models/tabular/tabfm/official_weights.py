@@ -38,6 +38,7 @@ import numpy as np
 
 __all__ = [
     "WeightMapEntry",
+    "cell_embedder_map",
     "attention_block_map",
     "induced_block_map",
     "column_stage_map",
@@ -64,6 +65,57 @@ def _same(t: np.ndarray) -> np.ndarray:
 def _add_leading_axis(t: np.ndarray) -> np.ndarray:
     """Official ``ind_vectors`` ``[R, D]`` to the ``RegisterTokens`` bank ``(1, R, D)``."""
     return np.reshape(t, (1,) + tuple(t.shape))
+
+
+def cell_embedder_map(embedder: "keras.layers.Layer", prefix: str) -> List[WeightMapEntry]:
+    """Pair the official tensors of the cell embedder with the variables of a ``TabFMCellEmbedder``.
+
+    Interface contract: ``embedder`` is a built ``TabFMCellEmbedder`` and ``prefix`` is
+    the official name of the module (``"cell_embedder"``). Returns 7 entries
+    (classification) or 10 (regression), each official name once and each variable once,
+    in this order: ``<prefix>.fourier_frequencies`` and ``<prefix>.fourier_frequencies_cat``
+    (the non-trainable banks ``[group_size, num_freq]``, the checkpoint's own values),
+    ``<prefix>.in_linear.{weight,bias}`` and ``<prefix>.in_linear_cat.{weight,bias}``
+    (kernels transposed), then the label embedder: classification
+    ``<prefix>.y_embedder_lookup.weight`` (``[max_classes, embed_dim]``, an
+    ``Embedding`` table, NOT transposed), regression
+    ``<prefix>.y_embedder_lookup.layers.0.{weight,bias}`` -> ``fc1`` and
+    ``<prefix>.y_embedder_lookup.layers.1.{weight,bias}`` -> ``fc2`` (kernels transposed).
+    Raises ``ValueError`` when ``embedder`` is not built.
+
+    :param embedder: The built ``TabFMCellEmbedder`` to fill.
+    :type embedder: keras.layers.Layer
+    :param prefix: The official name of the module, without a trailing dot.
+    :type prefix: str
+    :return: The weight map of the cell embedder.
+    :rtype: List[WeightMapEntry]
+    :raises ValueError: If ``embedder`` is not built.
+    """
+    if not embedder.built:
+        raise ValueError(
+            "cell_embedder_map needs a built embedder (its variables are created in "
+            "build()); call embedder.build((None, None, None)) or run it once first")
+
+    entries: List[WeightMapEntry] = [
+        (f"{prefix}.fourier_frequencies", embedder.fourier_frequencies, _same),
+        (f"{prefix}.fourier_frequencies_cat", embedder.fourier_frequencies_cat, _same),
+    ]
+    for name in ("in_linear", "in_linear_cat"):
+        layer = getattr(embedder, name)
+        entries += [
+            (f"{prefix}.{name}.weight", layer.kernel, _transpose),
+            (f"{prefix}.{name}.bias", layer.bias, _same),
+        ]
+    lookup = embedder.y_embedder_lookup
+    if embedder.task == "classification":
+        entries.append((f"{prefix}.y_embedder_lookup.weight", lookup.embeddings, _same))
+    else:
+        for index, layer in enumerate((lookup.fc1, lookup.fc2)):
+            entries += [
+                (f"{prefix}.y_embedder_lookup.layers.{index}.weight", layer.kernel, _transpose),
+                (f"{prefix}.y_embedder_lookup.layers.{index}.bias", layer.bias, _same),
+            ]
+    return entries
 
 
 def attention_block_map(block: "keras.layers.Layer", prefix: str) -> List[WeightMapEntry]:
