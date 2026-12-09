@@ -148,9 +148,9 @@ class TestMonotonicityFollowsTheRankOfEachCall:
 
     def test_out_of_range_axis_raises_in_call_and_compute_output_shape(self):
         layer = MonotonicityLayer(axis=3)
-        with pytest.raises(ValueError, match="out of bounds"):
+        with pytest.raises(ValueError, match="out of range"):
             layer(tf.zeros((2, 3, 4)))
-        with pytest.raises(ValueError, match="out of bounds"):
+        with pytest.raises(ValueError, match="out of range"):
             MonotonicityLayer(axis=3).compute_output_shape((2, 3, 4))
 
     def test_short_axis_raises_in_compute_output_shape(self):

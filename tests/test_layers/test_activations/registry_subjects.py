@@ -156,8 +156,6 @@ def sample_input(subject_id: str, shape: Sequence[int] = (4, 8)) -> np.ndarray:
 #: in the package, so the behaviour is that of db8ba9c61.
 _MEASURED_AT = "586c48d73"
 
-_MASK_DROPPED = "Keras drops the implicit mask and emits a UserWarning (no supports_masking)"
-_AXIS_NUMPY = "a numpy integer axis is rejected at construction"
 _AXIS_BOOL = "a bool axis is rejected with ValueError, not TypeError (wrong class)"
 
 
@@ -173,19 +171,13 @@ def _reason(kind: str, step: int) -> str:
 #: until their own step; step 9 deleted the ``harmax``, ``sigsoftmax`` and ``sparsemax``
 #: ones (mask, ``np.int64`` axis, ``bool`` axis), 12 entries; step 11 deleted the five of
 #: ``thresh_max`` (mask, ``np.int64`` axis, two ``bool`` axis) and ``differentiable_step``
-#: (``np.int64`` axis).
+#: (``np.int64`` axis); step 13 deleted the four of ``monotonicity`` (mask, ``np.int64``
+#: axis, two ``bool`` axis), so the mask and ``np.int64`` tables are empty and gone. What is
+#: left is the six ``bool`` axis entries of step 14.
 KNOWN_FAILURES: Dict[str, Dict[str, str]] = {
-    "test_an_implicit_keras_mask_is_kept_without_a_warning": {
-        "registry:monotonicity": _reason(_MASK_DROPPED, 13),
-    },
-    "test_a_numpy_integer_axis_is_accepted": {
-        "registry:monotonicity": _reason(_AXIS_NUMPY, 13),
-    },
     "test_a_bool_axis_is_rejected": {
         "registry:hierarchical_routing|True": _reason(_AXIS_BOOL, 14),
         "registry:hierarchical_routing|False": _reason(_AXIS_BOOL, 14),
-        "registry:monotonicity|True": _reason(_AXIS_BOOL, 13),
-        "registry:monotonicity|False": _reason(_AXIS_BOOL, 13),
         "registry:routing_probabilities|True": _reason(_AXIS_BOOL, 14),
         "registry:routing_probabilities|False": _reason(_AXIS_BOOL, 14),
         "registry:scalable_softmax|True": _reason(_AXIS_BOOL, 14),
