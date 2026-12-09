@@ -13,10 +13,10 @@ import keras
 from typing import Any, Dict, Type
 import tensorflow as tf
 
-from dl_techniques.layers.activations import expanded_activations
+from dl_techniques.layers.activations import create_activation_layer, expanded_activations
 from dl_techniques.layers.activations.expanded_activations import (
     BaseActivation, GELU, SiLU, ExpandedActivation,
-    xATLU, xGELU, xSiLU, EluPlusOne, get_activation,
+    xATLU, xGELU, xSiLU, EluPlusOne,
     elu_plus_one_plus_epsilon
 )
 
@@ -246,7 +246,12 @@ class TestExpandedActivations:
 
 
 class TestFactoryFunction:
-    """Test suite for get_activation factory function."""
+    """Test suite for building these layers through ``create_activation_layer``.
+
+    The module's own name table (``expanded_activations.get_activation``, which lowercased
+    and stripped its argument) is gone: the package factory is the one way to build a
+    layer by name (plan-2026-12-09T143156-1f87a838, step 14).
+    """
 
     @pytest.fixture
     def sample_input(self) -> keras.KerasTensor:
@@ -263,26 +268,27 @@ class TestFactoryFunction:
     ])
     def test_factory_creation(self, activation_name: str, expected_class: Type[BaseActivation]):
         """Test factory function creates correct activation."""
-        activation = get_activation(activation_name)
+        activation = create_activation_layer(activation_name)
         assert isinstance(activation, expected_class)
 
-    @pytest.mark.parametrize("activation_name", [
-        'GELU', 'SiLU', 'xGELU',  # Test case insensitive
-        ' gelu ', ' silu '  # Test whitespace handling
-    ])
-    def test_case_insensitive_and_whitespace(self, activation_name: str):
-        """Test factory handles case insensitive input and whitespace."""
-        activation = get_activation(activation_name)
-        assert isinstance(activation, BaseActivation)
+    @pytest.mark.parametrize("activation_name", ['GELU', 'SiLU', 'xGELU', ' gelu ', ' silu '])
+    def test_the_registry_keys_are_exact_lowercase_names(self, activation_name: str):
+        """The factory does not normalize its key: a miscased or padded name is refused,
+        where the removed ``get_activation`` lowercased and stripped it."""
+        with pytest.raises(ValueError, match="Unknown activation"):
+            create_activation_layer(activation_name)
 
     def test_unknown_activation_raises_error(self):
         """Test that unknown activation names raise ValueError."""
         with pytest.raises(ValueError, match="Unknown activation"):
-            get_activation("unknown_activation")
+            create_activation_layer("unknown_activation")
+
+    def test_get_activation_is_gone(self):
+        assert not hasattr(expanded_activations, "get_activation")
 
     def test_factory_serialization(self, sample_input):
         """Test that factory-created activations can be serialized."""
-        activation = get_activation("xgelu")
+        activation = create_activation_layer("xgelu")
 
         # Create model
         inputs = keras.Input(shape=sample_input.shape[1:])
@@ -387,7 +393,7 @@ class TestIntegrationWithModels:
     def test_in_dense_model(self, activation_name: str, sample_data):
         """Test activations in a simple dense model."""
         x, y = sample_data
-        activation = get_activation(activation_name)
+        activation = create_activation_layer(activation_name)
 
         model = keras.Sequential([
             keras.layers.Dense(64),

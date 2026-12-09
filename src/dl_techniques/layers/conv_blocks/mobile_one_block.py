@@ -26,7 +26,7 @@ from typing import Optional, Union, Tuple, Dict, Any
 # ---------------------------------------------------------------------
 
 from dl_techniques.layers.activations.exact_activations import exact_name
-from dl_techniques.layers.activations.gelu_tanh import resolve_activation
+from dl_techniques.layers.activations.common import resolve_activation
 from dl_techniques.initializers.clone import clone_initializer
 from .squeeze_excitation import SqueezeExcitation
 from dl_techniques.utils.keras_registration import register_dl_technique
@@ -337,7 +337,7 @@ class MobileOneBlock(keras.layers.Layer):
         self.se_reduction_ratio = se_reduction_ratio
         self.se_use_bias = se_use_bias
         self.se_position = se_position
-        self.activation = resolve_activation(activation)  # D-277: float64-exact, bit-identical to stock at float32
+        self.activation = resolve_activation(activation, allow_layer=True)  # D-277: float64-exact, bit-identical to stock at float32
         # Every kernel this block creates takes `clone_initializer(self.kernel_initializer)`,
         # never the bare attribute: one resolved seedless instance handed to several weights
         # replays one sample at each (measured in a FastViT tower: the conv branch and the

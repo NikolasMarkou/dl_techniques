@@ -12,18 +12,13 @@ One checklist, run over every subject in ``registry_subjects`` (the registry key
 4. ``compute_output_shape`` works on a layer that was never built and agrees with the real
    output shape.
 5. A float32 input comes back float32 under the default policy.
-
-The known-failure tables in ``registry_subjects`` carry the subjects that fail a claim today,
-each tied to the plan step that repairs it; the last test keeps those tables honest.
 """
 
 import keras
 import numpy as np
 import pytest
 
-from . import registry_subjects
 from .registry_subjects import (
-    SUBJECT_IDS,
     build_subject,
     constructor_parameters,
     sample_input,
@@ -91,21 +86,3 @@ def test_compute_output_shape_works_on_an_unbuilt_layer(subject_id):
 def test_a_float32_input_comes_back_float32(subject_id):
     layer = build_subject(subject_id)
     assert _call(layer, subject_id).dtype == np.float32
-
-
-def test_every_known_failure_names_a_real_subject():
-    """A strict xfail on a node that no longer exists is silent: check the tables here."""
-    stale = [
-        f"{test}: {key}"
-        for test, table in registry_subjects.KNOWN_FAILURES.items()
-        for key in table
-        if key.partition("|")[0] not in SUBJECT_IDS
-    ]
-    assert stale == []
-    unfixed = [
-        f"{test}: {key}"
-        for test, table in registry_subjects.KNOWN_FAILURES.items()
-        for key, reason in table.items()
-        if "fixed in step " not in reason
-    ]
-    assert unfixed == [], "every known failure must name the plan step that fixes it"

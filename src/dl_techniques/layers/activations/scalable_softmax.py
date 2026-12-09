@@ -40,7 +40,6 @@ References:
 """
 
 import keras
-import numpy as np
 from typing import Any, Dict, Optional, Tuple, Union
 
 # ---------------------------------------------------------------------
@@ -48,11 +47,13 @@ from typing import Any, Dict, Optional, Tuple, Union
 # ---------------------------------------------------------------------
 
 from .common import (
-    axis_is_in_range,
+    ActivationArgumentError,
+    check_axis,
     dtype_name,
     normalize_axis,
     require_bool,
     require_finite,
+    validate_axis_arg,
     widened_dtype,
 )
 from dl_techniques.utils.dtype_policy import mask_sentinel
@@ -124,7 +125,9 @@ def scalable_softmax(
 
     min_length = require_finite("min_length", min_length)
     if min_length < 1.0:
-        raise ValueError(f"min_length must be a finite number >= 1, got {min_length}")
+        raise ActivationArgumentError(
+            f"min_length must be a finite number >= 1, got {min_length}"
+        )
     log_n = keras.ops.log(keras.ops.maximum(n, min_length))
 
     multiplier = keras.ops.cast(scale, reduction_dtype) * log_n
@@ -245,10 +248,11 @@ class ScalableSoftmax(keras.layers.Layer):
     :type bias_constraint: Optional[Union[str, keras.constraints.Constraint]]
     :param kwargs: Additional keyword arguments passed to the Layer base class.
 
-    :raises ValueError: If ``axis`` or ``head_axis`` is not an ``int`` (or is a
-        ``bool``), if ``head_axis == axis``, if ``use_bias``,
-        ``trainable_scale`` or ``trainable_bias`` is not a bool, or if
-        ``min_length`` is not a finite number >= 1. Raised from ``__init__``.
+    :raises ActivationArgumentTypeError: If ``axis`` or ``head_axis`` is not an
+        ``int`` (or is a ``bool``), or ``use_bias``, ``trainable_scale`` or
+        ``trainable_bias`` is not a bool. A ``TypeError`` and a ``ValueError``.
+    :raises ActivationArgumentError: If ``head_axis == axis`` or ``min_length`` is
+        not a finite number >= 1. Raised from ``__init__``.
 
     Masking: ``supports_masking`` is ``True``. An implicit Keras mask
     (``Embedding(mask_zero=True)``, ``Masking``) is a ``(batch, time)`` mask
@@ -321,40 +325,30 @@ class ScalableSoftmax(keras.layers.Layer):
         :param bias_constraint: Constraint for ``b``.
         :type bias_constraint: Optional[Union[str, keras.constraints.Constraint]]
         :param kwargs: Additional keyword arguments for the Layer base class.
-        :raises ValueError: See the class docstring. The range of ``axis`` and
+        :raises ActivationArgumentError: See the class docstring. The range of ``axis`` and
             ``head_axis`` depends on the input rank and is validated in
             ``build`` and ``call``, not here.
         """
         super().__init__(**kwargs)
 
-        # `bool` is a subclass of `int`, so `isinstance(True, int)` is True and
-        # an unguarded `axis=True` would behave as `axis=1`.
-        # NumPy integer scalars are integers too; normalise them to int first.
-        if isinstance(axis, np.integer):
-            axis = int(axis)
-        if isinstance(head_axis, np.integer):
-            head_axis = int(head_axis)
-        if isinstance(axis, bool) or not isinstance(axis, int):
-            raise ValueError(f"axis must be an integer, got {type(axis).__name__}")
-        if head_axis is not None and (
-                isinstance(head_axis, bool) or not isinstance(head_axis, int)
-        ):
-            raise ValueError(
-                f"head_axis must be an integer or None, got {type(head_axis).__name__}"
-            )
+        # `validate_axis_arg` rejects a bool (`isinstance(True, int)` is True, and an
+        # unguarded `axis=True` would behave as `axis=1`) and normalizes a NumPy integer
+        # scalar to a Python int.
+        axis = validate_axis_arg("axis", axis)
+        head_axis = validate_axis_arg("head_axis", head_axis, allow_none=True)
         if head_axis is not None and head_axis == axis:
-            raise ValueError(f"head_axis must differ from axis, both are {axis}")
-        if not isinstance(use_bias, bool):
-            raise ValueError(f"use_bias must be a bool, got {type(use_bias).__name__}")
-        if not isinstance(trainable_scale, bool):
-            raise ValueError(
-                f"trainable_scale must be a bool, got {type(trainable_scale).__name__}"
+            raise ActivationArgumentError(
+                f"head_axis must differ from axis, both are {axis}"
             )
+        use_bias = require_bool("use_bias", use_bias)
+        trainable_scale = require_bool("trainable_scale", trainable_scale)
         if trainable_bias is not None:
             trainable_bias = require_bool("trainable_bias", trainable_bias)
         min_length = require_finite("min_length", min_length)
         if min_length < 1.0:
-            raise ValueError(f"min_length must be a finite number >= 1, got {min_length}")
+            raise ActivationArgumentError(
+                f"min_length must be a finite number >= 1, got {min_length}"
+            )
 
         # DECISION plan-2026-12-09T143156-1f87a838/D-029: the per-logit mask is the argument
         # `logit_mask`; `call` has NO parameter named `mask`. Keras fills a `mask` parameter
@@ -392,26 +386,16 @@ class ScalableSoftmax(keras.layers.Layer):
 
         :param shape: Shape tuple of the input tensor.
         :type shape: Tuple[Optional[int], ...]
-        :raises ValueError: If ``axis`` or ``head_axis`` is out of range for
+        :raises ActivationArgumentError: If ``axis`` or ``head_axis`` is out of range for
             the rank, or if both address the same dimension.
         """
         ndim = len(shape)
-        if not axis_is_in_range(self.axis, ndim):
-            raise ValueError(
-                f"axis={self.axis} is out of range for an input of rank "
-                f"{ndim} (shape {tuple(shape)}); axis must be in "
-                f"[{-ndim}, {ndim - 1}]"
-            )
+        axis = check_axis(self.axis, shape)
         if self.head_axis is None:
             return
-        if not axis_is_in_range(self.head_axis, ndim):
-            raise ValueError(
-                f"head_axis={self.head_axis} is out of range for an input of "
-                f"rank {ndim} (shape {tuple(shape)}); head_axis must be in "
-                f"[{-ndim}, {ndim - 1}]"
-            )
-        if normalize_axis(self.head_axis, ndim) == normalize_axis(self.axis, ndim):
-            raise ValueError(
+        head_axis = check_axis(self.head_axis, shape, name="head_axis")
+        if head_axis == axis:
+            raise ActivationArgumentError(
                 f"head_axis={self.head_axis} and axis={self.axis} address the "
                 f"same dimension of a rank-{ndim} input"
             )
@@ -425,7 +409,7 @@ class ScalableSoftmax(keras.layers.Layer):
 
         :param input_shape: Shape of the logits.
         :type input_shape: Tuple[Optional[int], ...]
-        :raises ValueError: If ``axis`` or ``head_axis`` is out of range, or
+        :raises ActivationArgumentError: If ``axis`` or ``head_axis`` is out of range, or
             the dimension at ``head_axis`` is undefined.
         """
         if self.built:
@@ -439,7 +423,7 @@ class ScalableSoftmax(keras.layers.Layer):
             ndim = len(input_shape)
             num_heads = input_shape[normalize_axis(self.head_axis, ndim)]
             if num_heads is None:
-                raise ValueError(
+                raise ActivationArgumentError(
                     f"The dimension at head_axis={self.head_axis} must be "
                     f"defined, got input shape {tuple(input_shape)}"
                 )
@@ -489,7 +473,7 @@ class ScalableSoftmax(keras.layers.Layer):
         :return: Probabilities of the same shape and dtype as ``inputs``.
             A fully masked row is all zeros.
         :rtype: keras.KerasTensor
-        :raises ValueError: If ``axis`` or ``head_axis`` is out of range for
+        :raises ActivationArgumentError: If ``axis`` or ``head_axis`` is out of range for
             the rank of ``inputs``, or the static size at ``head_axis`` is not
             the one the weights were built for.
         """
@@ -503,7 +487,7 @@ class ScalableSoftmax(keras.layers.Layer):
             head = normalize_axis(self.head_axis, ndim)
             size = inputs.shape[head]
             if size is not None and size != self._num_heads:
-                raise ValueError(
+                raise ActivationArgumentError(
                     f"The dimension at head_axis={self.head_axis} is {size} "
                     f"but the layer was built for {self._num_heads}"
                 )
@@ -535,7 +519,7 @@ class ScalableSoftmax(keras.layers.Layer):
         :type input_shape: Tuple[Optional[int], ...]
         :return: Output shape, identical to the input.
         :rtype: Tuple[Optional[int], ...]
-        :raises ValueError: If ``axis`` or ``head_axis`` is out of range for
+        :raises ActivationArgumentError: If ``axis`` or ``head_axis`` is out of range for
             ``input_shape``'s rank.
         """
         self._check_ranks(input_shape)

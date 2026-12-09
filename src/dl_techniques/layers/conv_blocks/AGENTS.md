@@ -153,7 +153,7 @@ Helpers:
 Internal:
 
 - `dl_techniques.layers.norms` (`create_normalization_layer`, `NormalizationType`, `bias_free_batch_norm.BiasFreeBatchNorm`, `global_response_norm.GlobalResponseNormalization`).
-- `dl_techniques.layers.activations` (`create_activation_layer`, `resolve_activation_layer`, `ACTIVATION_REGISTRY`, `common.resolve_activation` / `serialize_activation` / `activation_spec`, `exact_activations` (`substitute_exact`, `exact_name`, `ExactLeakyReLU`), `gelu_tanh.resolve_activation`).
+- `dl_techniques.layers.activations` (`create_activation_layer`, `resolve_activation_layer`, `ACTIVATION_REGISTRY`, `common.resolve_activation` / `serialize_activation` / `activation_spec`, `exact_activations` (`substitute_exact`, `exact_name`, `ExactLeakyReLU`), `gelu_tanh.EXTENDED_ACTIVATIONS`). `common.resolve_activation(..., allow_layer=True)` is what MobileOne and ReparamLargeKernelConv call.
 - `dl_techniques.layers.regularization` (`layer_scale.LayerScale`, `stochastic_depth.StochasticDepth`).
 - `dl_techniques.layers.acc_unet.reference_batch_norm.reference_batch_norm` (only `ResPath`).
 - `dl_techniques.initializers` (`clone`, `gabor_filters_initializer`, `hypersphere_orthogonal_initializer`), `dl_techniques.regularizers.soft_orthogonal`, `dl_techniques.constraints.value_range_constraint`.

@@ -45,6 +45,11 @@ from typing import Dict, Any, Literal, Optional
 # local imports
 # ---------------------------------------------------------------------
 
+from dl_techniques.layers.activations.common import (
+    ActivationArgumentError,
+    ActivationArgumentTypeError,
+    resolve_activation,
+)
 from dl_techniques.utils.logger import logger
 
 # DECISION plan-2026-08-27T103353-60745fe0/D-011
@@ -423,7 +428,7 @@ def _derive_optional_params(
       required (a parameter with a constructor default may still be required
       by the registry, as ``output_dim`` is for ``hierarchical_routing``).
     - ``overrides``: ``{param: value}`` applied on top. A name that is not a
-      derived parameter raises ``ValueError`` so a typo or a stale override
+      derived parameter raises ``ActivationArgumentError`` so a typo or a stale override
       fails at import instead of doing nothing.
     - returns a new plain dict, parameter order as in the signature.
     """
@@ -442,7 +447,7 @@ def _derive_optional_params(
     }
     unknown = sorted(set(overrides) - set(derived))
     if unknown:
-        raise ValueError(
+        raise ActivationArgumentError(
             f"{cls.__name__}: override(s) {unknown} name no optional "
             f"constructor parameter (found {sorted(derived)})."
         )
@@ -478,13 +483,13 @@ def get_activation_info() -> Dict[str, Dict[str, Any]]:
 
 
 def _require_string_type(activation_type: Any) -> None:
-    """Raise ``ValueError`` unless ``activation_type`` is a ``str`` (B8d).
+    """Raise ``ActivationArgumentTypeError`` unless ``activation_type`` is a ``str`` (B8d).
 
     Without it an unhashable identifier such as ``['mish']`` reaches the
     registry lookup and escapes as ``TypeError: unhashable type``.
     """
     if not isinstance(activation_type, str):
-        raise ValueError(
+        raise ActivationArgumentTypeError(
             f"activation_type must be a string registry key, got "
             f"{type(activation_type).__name__}: {activation_type!r}"
         )
@@ -494,20 +499,20 @@ def _checked_entry(activation_type: str, kwargs: Dict[str, Any]) -> Dict[str, An
     """Return the registry entry after the two generic checks.
 
     Interface contract: ``activation_type`` must be a ``str`` (the caller
-    ran :func:`_require_string_type`); raises ``ValueError`` when the key is
+    ran :func:`_require_string_type`); raises ``ActivationArgumentError`` when the key is
     not in ``ACTIVATION_REGISTRY`` or a name in the entry's
     ``required_params`` is absent from ``kwargs``.
     """
     if activation_type not in ACTIVATION_REGISTRY:
         available_types = sorted(list(ACTIVATION_REGISTRY.keys()))
-        raise ValueError(
+        raise ActivationArgumentError(
             f"Unknown activation type '{activation_type}'. "
             f"Available types: {available_types}"
         )
     entry = ACTIVATION_REGISTRY[activation_type]
     for param in entry['required_params']:
         if param not in kwargs:
-            raise ValueError(
+            raise ActivationArgumentError(
                 f"Missing required parameter '{param}' for activation "
                 f"type '{activation_type}'."
             )
@@ -635,7 +640,7 @@ def create_activation_layer(
         )
         dropped = sorted(set(kwargs) - _valid_param_names)
         if dropped:
-            raise ValueError(
+            raise ActivationArgumentError(
                 f"create_activation_layer('{activation_type}'): "
                 f"{len(dropped)} {STRICT_DROPPED_KEY_MARKER} {dropped}. "
                 f"'{activation_type}' ({_info['class'].__name__}) accepts only "
@@ -661,7 +666,7 @@ def create_activation_layer(
         act_info = ACTIVATION_REGISTRY.get(activation_type)
         class_name = act_info.get('class', type(None)).__name__ if act_info else "Unknown"
 
-        raise ValueError(
+        raise ActivationArgumentError(
             f"Failed to create {activation_type} layer ({class_name}). "
             f"Provided keys: {list(kwargs.keys())}. "
             f"Error: {e}"
@@ -679,21 +684,25 @@ def resolve_activation_layer(
     Build an activation layer from either a registry key or a Keras name.
 
     A registry key goes to :func:`create_activation_layer`. Anything else is
-    handed to ``keras.layers.Activation``, which covers the standard Keras
-    strings such as ``'sigmoid'``, ``'tanh'``, ``'linear'`` and ``'softmax'``.
+    resolved by :func:`~dl_techniques.layers.activations.common.resolve_activation`
+    and wrapped in ``keras.layers.Activation``, which covers the standard Keras
+    strings such as ``'sigmoid'``, ``'tanh'``, ``'linear'`` and ``'softmax'``,
+    the repo's exact forms (``'leaky_relu'`` gives ``exact_leaky_relu``, never
+    Keras's float32-slope kernel) and the three tanh-GELU spellings
+    (``'gelu_tanh'``, ``'gelu_approximate'``, ``'gelu_pytorch_tanh'``).
 
     Use this when a layer's ``activation`` argument should accept both, so a
     caller can write ``'mish'`` or ``'sigmoid'`` without knowing which side
     of the line it falls on.
 
-    ``kwargs`` cannot reach ``keras.layers.Activation``, so on the Keras
-    fallback path they are dropped, and a warning naming them is logged.
+    ``kwargs`` cannot reach ``keras.layers.Activation``, so on the fallback
+    path they are dropped, and a warning naming them is logged.
     Measured: ``resolve_activation_layer('sigmoid')`` returns an
     ``Activation`` layer; ``resolve_activation_layer('mish')`` returns a
     ``Mish`` layer.
 
     :param activation_type: Either a key in ``ACTIVATION_REGISTRY`` or any
-        string ``keras.activations.get`` accepts.
+        string ``resolve_activation`` accepts.
     :type activation_type: str
     :param name: Layer name, applied on both paths.
     :type name: Optional[str]
@@ -702,7 +711,7 @@ def resolve_activation_layer(
     :return: A built activation layer.
     :rtype: keras.layers.Layer
     :raises ValueError: If ``activation_type`` is neither a registry key nor a
-        name Keras recognises. The message then comes from
+        name the resolver recognises. The message then comes from
         ``keras.activations.get``, not from this factory.
     """
     if activation_type in ACTIVATION_REGISTRY:
@@ -713,7 +722,14 @@ def resolve_activation_layer(
             f"key, so it builds keras.layers.Activation, which takes no "
             f"parameters. Ignoring {sorted(kwargs)}."
         )
-    return keras.layers.Activation(activation_type, name=name)
+    # DECISION plan-2026-12-09T143156-1f87a838/D-036
+    # Resolve the name through the package's one resolver, then wrap the CALLABLE: do NOT
+    # hand the bare string to keras.layers.Activation. Keras reads "leaky_relu" as its stock
+    # float32-slope kernel (the repo's exact form is exact at float64, D-277) and refuses
+    # "gelu_tanh", "gelu_approximate" and "gelu_pytorch_tanh" outright; the resolver gives
+    # exact_leaky_relu, exact_gelu and gelu_tanh, which are registered and so survive a
+    # .keras round trip. The result is still a plain keras.layers.Activation.
+    return keras.layers.Activation(resolve_activation(activation_type), name=name)
 
 
 # ---------------------------------------------------------------------
@@ -738,10 +754,10 @@ def create_activation_from_config(config: Dict[str, Any]) -> keras.layers.Layer:
         :func:`create_activation_layer` rejects the rest.
     """
     if not isinstance(config, dict):
-        raise ValueError(f"config must be a dictionary, got {type(config)}")
+        raise ActivationArgumentTypeError(f"config must be a dictionary, got {type(config)}")
 
     if 'type' not in config:
-        raise ValueError("Configuration must include a 'type' key")
+        raise ActivationArgumentError("Configuration must include a 'type' key")
 
     config_copy = config.copy()
     activation_type = config_copy.pop('type')

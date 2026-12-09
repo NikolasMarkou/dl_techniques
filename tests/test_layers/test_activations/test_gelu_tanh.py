@@ -20,7 +20,6 @@ form cannot pass by agreeing with itself.
 import keras
 import numpy as np
 import pytest
-from keras import ops
 
 from dl_techniques.layers.activations import exact_gelu, gelu_tanh, resolve_activation
 
@@ -47,7 +46,7 @@ def grid() -> np.ndarray:
 
 
 def test_gelu_tanh_matches_the_reference_tanh_formula(grid: np.ndarray) -> None:
-    got = np.asarray(gelu_tanh(ops.convert_to_tensor(grid)))
+    got = np.asarray(gelu_tanh(keras.ops.convert_to_tensor(grid)))
     expected = _reference_tanh_gelu(grid.astype("float64")).astype("float32")
     # float32 round-off only; measured 9.54e-07.
     assert np.abs(got - expected).max() < 1e-5, (
@@ -57,8 +56,8 @@ def test_gelu_tanh_matches_the_reference_tanh_formula(grid: np.ndarray) -> None:
 
 def test_gelu_tanh_is_not_the_exact_erf_form(grid: np.ndarray) -> None:
     """The whole point of this function: it must NOT be ``keras.activations.gelu``."""
-    got = np.asarray(gelu_tanh(ops.convert_to_tensor(grid)))
-    exact = np.asarray(keras.activations.gelu(ops.convert_to_tensor(grid)))
+    got = np.asarray(gelu_tanh(keras.ops.convert_to_tensor(grid)))
+    exact = np.asarray(keras.activations.gelu(keras.ops.convert_to_tensor(grid)))
     separation = float(np.abs(got - exact).max())
     assert separation > 1e-5, (
         f"separation from the exact/erf GELU is {separation:.6e}; a separation of "
@@ -88,6 +87,38 @@ def test_resolve_activation_maps_every_reference_spelling(grid: np.ndarray) -> N
     assert resolve_activation("gelu") is exact_gelu
     with pytest.raises(ValueError):
         resolve_activation("no_such_activation")
+
+
+@pytest.mark.parametrize("spelling", ["gelu_tanh", "gelu_approximate", "gelu_pytorch_tanh"])
+def test_every_entry_point_resolves_the_reference_spellings(spelling: str) -> None:
+    """One table behind three doors: the package export, ``common.resolve_activation`` and
+    ``resolve_activation_layer`` all give the tanh form (the last two raised before the
+    resolvers were unified, plan-2026-12-09T143156-1f87a838 step 14)."""
+    from dl_techniques.layers.activations import resolve_activation_layer
+    from dl_techniques.layers.activations.common import resolve_activation as common_resolve
+
+    assert resolve_activation(spelling) is gelu_tanh
+    assert common_resolve(spelling) is gelu_tanh
+    layer = resolve_activation_layer(spelling, name="act")
+    assert type(layer) is keras.layers.Activation
+    assert layer.activation is gelu_tanh
+
+
+def test_the_layer_entry_point_computes_the_tanh_form_and_survives_a_round_trip(tmp_path) -> None:
+    from dl_techniques.layers.activations import resolve_activation_layer
+
+    x = np.linspace(-4.0, 4.0, 33, dtype="float32").reshape(3, 11)
+    model = keras.Sequential(
+        [keras.layers.Input((11,)), resolve_activation_layer("gelu_pytorch_tanh")]
+    )
+    np.testing.assert_allclose(
+        np.asarray(model(x)), _reference_tanh_gelu(x.astype("float64")), atol=1e-5
+    )
+    path = tmp_path / "act.keras"
+    model.save(path)
+    reloaded = keras.models.load_model(path)
+    assert reloaded.layers[-1].activation is gelu_tanh
+    np.testing.assert_array_equal(np.asarray(model(x)), np.asarray(reloaded(x)))
 
 
 def test_gelu_tanh_round_trips_through_keras_serialization(grid: np.ndarray) -> None:

@@ -304,16 +304,16 @@ class SigSoftmax(keras.layers.Layer):
 
     def compute_output_shape(
             self,
-            input_shape: tuple
-    ) -> tuple:
+            input_shape: Tuple[Optional[int], ...]
+    ) -> Tuple[Optional[int], ...]:
         """Return the input shape unchanged, after the same axis check.
 
         Reads only ``self.axis``, so it answers correctly on an unbuilt layer.
 
         :param input_shape: Shape tuple of the input tensor.
-        :type input_shape: tuple
+        :type input_shape: Tuple[Optional[int], ...]
         :return: Output shape tuple, identical to the input.
-        :rtype: tuple
+        :rtype: Tuple[Optional[int], ...]
         :raises ActivationArgumentError: If ``axis`` is out of range for
             ``input_shape``'s rank (a ``ValueError``). The range is the one
             :meth:`call` enforces, because both call ``common.check_axis``.

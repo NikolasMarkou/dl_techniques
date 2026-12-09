@@ -56,6 +56,8 @@ from typing import Optional, Any, Tuple, Dict, Union
 # ---------------------------------------------------------------------
 
 from dl_techniques.layers.activations.common import (
+    ActivationArgumentError,
+    ActivationArgumentTypeError,
     check_axis,
     constant_initializer_value,
     require_bool,
@@ -178,7 +180,7 @@ class ThreshMax(keras.layers.Layer):
         ``bool`` is rejected; a NumPy integer is accepted), or if
         ``trainable_slope`` is not a ``bool``. It is both a ``TypeError`` and a
         ``ValueError``.
-    :raises ValueError: If ``epsilon`` or ``slope`` is not a positive finite
+    :raises ActivationArgumentError: If ``epsilon`` or ``slope`` is not a positive finite
         number, if ``slope`` differs from its default 10.0 while
         ``slope_initializer`` is given, or if ``trainable_slope`` is set with
         the default constraint and the starting value lies outside
@@ -255,7 +257,7 @@ class ThreshMax(keras.layers.Layer):
         :param kwargs: Additional keyword arguments for the Layer base class.
         :raises ActivationArgumentTypeError: If ``axis`` is not an integer or
             is a ``bool``, or ``trainable_slope`` is not a ``bool``.
-        :raises ValueError: If ``epsilon`` or ``slope`` is not a positive
+        :raises ActivationArgumentError: If ``epsilon`` or ``slope`` is not a positive
             finite number, if ``slope`` is not the default while
             ``slope_initializer`` is given, or if ``trainable_slope`` is set
             with the default constraint and the starting value (``slope``, or
@@ -277,7 +279,7 @@ class ThreshMax(keras.layers.Layer):
         # do NOT let `slope` win over an explicit initializer: either way one of
         # two config keys lies about the weight.
         if slope_initializer is not None and slope != _DEFAULT_SLOPE:
-            raise ValueError(
+            raise ActivationArgumentError(
                 f"slope={slope} and slope_initializer={slope_initializer!r} "
                 f"both set the starting slope, and the initializer would win. "
                 f"Pass one of them: slope_initializer=None to start at slope, "
@@ -300,7 +302,7 @@ class ThreshMax(keras.layers.Layer):
                 low, high = _DEFAULT_SLOPE_RANGE
                 if start is not None and not low <= start <= high:
                     origin = "" if initializer is None else " (the value of slope_initializer)"
-                    raise ValueError(
+                    raise ActivationArgumentError(
                         f"slope must lie in [{low}, {high}] when trainable_slope=True "
                         f"with the default constraint, got {start}{origin}. The "
                         f"constraint would move it on the first optimizer step; "
@@ -567,7 +569,7 @@ def thresh_max(
     :raises ActivationArgumentTypeError: If ``axis`` is not an integer (a
         ``bool`` is rejected; a NumPy integer is accepted). It is both a
         ``TypeError`` and a ``ValueError``.
-    :raises ValueError: If ``epsilon`` or ``slope`` is not a positive finite
+    :raises ActivationArgumentError: If ``epsilon`` or ``slope`` is not a positive finite
         number, or if ``axis`` is out of range for the rank of ``x``.
     """
     axis = validate_axis_arg("axis", axis)
@@ -575,11 +577,13 @@ def thresh_max(
     # `float()` first: an eager scalar tensor is allowed here, and
     # `require_finite` takes Python numbers.
     if slope is None or isinstance(slope, (bool, np.bool_)):
-        raise ValueError(f"slope must be a positive finite number, got {slope!r}")
+        raise ActivationArgumentTypeError(
+            f"slope must be a positive finite number, got {slope!r}"
+        )
     try:
         slope = float(slope)
     except (TypeError, ValueError) as error:
-        raise ValueError(
+        raise ActivationArgumentTypeError(
             f"slope must be a positive finite number, got {slope!r}"
         ) from error
     slope = require_finite("slope", slope, positive=True)

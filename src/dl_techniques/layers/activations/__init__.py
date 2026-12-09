@@ -20,12 +20,11 @@ Three groups, matching the sections of ``__all__`` below:
   round-trip. Everything else exported here is a Layer.
 - **Layer classes**. One entry per activation module.
 
-Watch the name ``resolve_activation``. Two different functions in this
-package carry it. The one exported here is ``gelu_tanh.resolve_activation``,
-which extends ``keras.activations.get`` with the tanh-GELU spellings.
-``common.resolve_activation``, which turns an activation spec into a
-callable and rejects Layer instances, is **not** exported and must be
-imported as ``from .common import resolve_activation``.
+``resolve_activation`` is ONE function, ``common.resolve_activation(identifier, *,
+allow_layer=False)``, re-exported here. It reads the package's single name table
+(``gelu_tanh.EXTENDED_ACTIVATIONS``: the exact ``"gelu"`` and ``"leaky_relu"`` and the
+three tanh-GELU spellings), then falls back to ``keras.activations.get``. It rejects a
+``keras.layers.Layer`` unless ``allow_layer=True``.
 
 ``__all__`` is a contract: 43 names. Every name in it must also appear in an
 import above, or ``from ... import *`` raises ``AttributeError`` on that
@@ -49,7 +48,8 @@ from .exact_activations import ExactLeakyReLU, exact_gelu, exact_leaky_relu
 from .expanded_activations import (
     GELU, SiLU, xATLU, xGELU, xSiLU, EluPlusOne
 )
-from .gelu_tanh import gelu_tanh, resolve_activation
+from .common import resolve_activation
+from .gelu_tanh import gelu_tanh
 from .golu import GoLU
 from .hard_sigmoid import HardSigmoid
 from .hard_swish import HardSwish

@@ -40,6 +40,7 @@ from typing import Optional, Union, Any, Tuple, Dict
 # ---------------------------------------------------------------------
 
 from dl_techniques.layers.activations.common import (
+    ActivationArgumentError,
     ElementwiseActivationMixin,
     check_axis,
     constant_initializer_value,
@@ -170,7 +171,7 @@ class DifferentiableStep(ElementwiseActivationMixin, keras.layers.Layer):
     :raises ActivationArgumentTypeError: If ``axis`` is neither an integer nor
         ``None`` (a ``bool`` is rejected; a NumPy integer is accepted). It is
         both a ``TypeError`` and a ``ValueError``. Raised from ``__init__``.
-    :raises ValueError: From ``__init__``, if a constant ``slope_initializer``
+    :raises ActivationArgumentError: From ``__init__``, if a constant ``slope_initializer``
         lies outside the range of the slope constraint. From ``build`` and
         ``compute_output_shape``, if ``axis`` is out of bounds for the input
         rank, or if the input dimension along ``axis`` is ``None``.
@@ -230,7 +231,7 @@ class DifferentiableStep(ElementwiseActivationMixin, keras.layers.Layer):
         :param kwargs: Additional arguments for the Layer base class.
         :raises ActivationArgumentTypeError: If ``axis`` is neither an integer
             nor ``None`` (a ``bool`` is rejected too).
-        :raises ValueError: If a constant ``slope_initializer`` lies outside the
+        :raises ActivationArgumentError: If a constant ``slope_initializer`` lies outside the
             range of the slope constraint.
         """
         super().__init__(**kwargs)
@@ -268,7 +269,7 @@ class DifferentiableStep(ElementwiseActivationMixin, keras.layers.Layer):
         if start is not None and (
                 (low is not None and start < low) or (high is not None and start > high)
         ):
-            raise ValueError(
+            raise ActivationArgumentError(
                 f"slope_initializer starts the slope at {start}, outside the "
                 f"range [{low}, {high}] of the slope constraint "
                 f"({self.slope_constraint!r}); the first optimizer step would "
@@ -298,7 +299,7 @@ class DifferentiableStep(ElementwiseActivationMixin, keras.layers.Layer):
 
         :param input_shape: Shape of the input tensor.
         :type input_shape: Tuple[Optional[int], ...]
-        :raises ValueError: If ``axis`` is out of bounds for the input rank,
+        :raises ActivationArgumentError: If ``axis`` is out of bounds for the input rank,
             or if the input dimension along ``axis`` is ``None``.
         """
         if self.built:
@@ -316,7 +317,7 @@ class DifferentiableStep(ElementwiseActivationMixin, keras.layers.Layer):
             # Broadcast shape: 1 on every axis except the chosen one.
             param_shape = [1] * rank
             if input_shape[axis] is None:
-                raise ValueError(
+                raise ActivationArgumentError(
                     f"The dimension for axis {axis} must be defined, but it is None. "
                     f"Input shape received: {input_shape}"
                 )
@@ -378,15 +379,15 @@ class DifferentiableStep(ElementwiseActivationMixin, keras.layers.Layer):
         :type input_shape: Tuple[Optional[int], ...]
         :return: The same shape tuple, unchanged.
         :rtype: Tuple[Optional[int], ...]
-        :raises ValueError: If ``axis`` is an integer that is out of bounds
-            for the rank of ``input_shape`` (``ActivationArgumentError``), or
+        :raises ActivationArgumentError: If ``axis`` is an integer that is out of bounds
+            for the rank of ``input_shape``, or
             the dimension along it is ``None``: the two conditions
             :meth:`build` rejects.
         """
         if self.axis is not None:
             check_axis(self.axis, input_shape)
             if input_shape[self.axis] is None:
-                raise ValueError(
+                raise ActivationArgumentError(
                     f"The dimension for axis {self.axis} must be defined, but "
                     f"it is None. Input shape received: {input_shape}"
                 )

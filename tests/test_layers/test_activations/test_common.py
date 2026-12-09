@@ -676,3 +676,207 @@ class TestTheSlopeHelpersHaveExactlyTwoCallSites:
     @pytest.mark.parametrize("helper", ["constant_initializer_value", "warn_if_unbounded_reward"])
     def test_the_helper_is_called_once_by_each_slope_layer(self, helper):
         assert sorted(self._call_sites(helper)) == ["differentiable_step.py", "thresh_max.py"]
+
+
+# ---------------------------------------------------------------------------
+# plan-2026-12-09T143156-1f87a838 step 14: one resolver, one name table, one error
+# contract. Each test below was run RED against the parent commit (80ffaff19).
+# ---------------------------------------------------------------------------
+
+import importlib
+
+from dl_techniques.layers.activations import exact_gelu, exact_leaky_relu, gelu_tanh
+from dl_techniques.layers.activations.common import (
+    ActivationArgumentError,
+    ActivationArgumentTypeError,
+)
+
+_TANH_SPELLINGS = ("gelu_tanh", "gelu_approximate", "gelu_pytorch_tanh")
+
+
+class TestTheOneResolver:
+    """``common.resolve_activation`` is the only resolver and reads the one name table."""
+
+    def test_the_package_exports_the_common_function(self):
+        import dl_techniques.layers.activations as package
+
+        assert package.resolve_activation is common.resolve_activation
+        assert "resolve_activation" in package.__all__
+
+    def test_gelu_tanh_holds_a_public_table_and_no_resolver(self):
+        module = importlib.import_module("dl_techniques.layers.activations.gelu_tanh")
+        assert not hasattr(module, "resolve_activation")
+        assert not hasattr(module, "_EXTENDED_ACTIVATIONS")
+        table = module.EXTENDED_ACTIVATIONS
+        assert {name: table[name] for name in _TANH_SPELLINGS} == {
+            name: gelu_tanh for name in _TANH_SPELLINGS
+        }
+        assert table["gelu"] is exact_gelu and table["leaky_relu"] is exact_leaky_relu
+
+    @pytest.mark.parametrize("spelling", _TANH_SPELLINGS)
+    def test_the_tanh_spellings_resolve_through_the_common_function(self, spelling):
+        assert common.resolve_activation(spelling) is gelu_tanh
+        assert common.resolve_activation(spelling, allow_layer=True) is gelu_tanh
+
+    def test_the_stock_vocabulary_and_the_exact_forms_are_unchanged(self):
+        assert common.resolve_activation("relu") is keras.activations.relu
+        assert common.resolve_activation("gelu") is exact_gelu
+        assert common.resolve_activation("leaky_relu") is exact_leaky_relu
+        assert common.resolve_activation(None) is keras.activations.linear
+        assert common.resolve_activation(gelu_tanh) is gelu_tanh
+        with pytest.raises(ValueError, match="Could not interpret activation function identifier"):
+            common.resolve_activation("no_such_activation")
+
+    def test_allow_layer_is_keyword_only_and_accepts_a_layer(self):
+        layer = keras.layers.LeakyReLU(0.2)
+        assert common.resolve_activation(layer, allow_layer=True) is layer
+        with pytest.raises(ValueError, match="keras Layer instance"):
+            common.resolve_activation(layer, allow_layer=False)
+        with pytest.raises(ValueError, match="keras Layer instance"):
+            common.resolve_activation(layer)
+        with pytest.raises(TypeError):
+            common.resolve_activation("relu", True)
+
+    @pytest.mark.parametrize("allow_layer", [False, True])
+    def test_a_dict_that_deserializes_to_a_non_callable_is_refused_here(self, allow_layer):
+        """A stored Layer config read back by ``keras.activations.serialize`` is the dict
+        below; ``keras.activations.deserialize`` turns it into the class-name STRING.
+        It used to be returned (a string that is not callable) and failed later, inside a
+        constructor or a call, with a worse message. ``keras.activations.get`` raised here,
+        and 8 callers relied on that."""
+        spec = keras.activations.serialize(keras.layers.LeakyReLU(0.2))
+        assert isinstance(spec, dict)
+        with pytest.raises(ValueError, match="Could not interpret activation function identifier"):
+            common.resolve_activation(spec, allow_layer=allow_layer)
+
+    def test_get_activation_is_gone_from_expanded_activations(self):
+        module = importlib.import_module("dl_techniques.layers.activations.expanded_activations")
+        assert not hasattr(module, "get_activation")
+
+
+# The error contract: a wrong TYPE raises ``ActivationArgumentTypeError`` (a ``TypeError``
+# and a ``ValueError``), a wrong VALUE raises ``ActivationArgumentError`` (a ``ValueError``
+# only). One row per validation site that changed class in step 14.
+
+def _build(name):
+    from dl_techniques.layers import activations as package
+
+    return getattr(package, name)
+
+
+_WRONG_TYPE = [
+    pytest.param(lambda: _build("ReLUK")(k=2.5), id="relu_k-float"),
+    pytest.param(lambda: _build("ReLUK")(k=True), id="relu_k-bool"),
+    pytest.param(lambda: _build("ProbabilityOutput")(probability_type=3), id="probability_type-int"),
+    pytest.param(lambda: _build("ScalableSoftmax")(use_bias="x"), id="scalable_softmax-use_bias"),
+    pytest.param(lambda: _build("ScalableSoftmax")(trainable_scale=1), id="scalable_softmax-trainable_scale"),
+    pytest.param(lambda: _build("ScalableSoftmax")(axis=True), id="scalable_softmax-axis"),
+    pytest.param(lambda: _build("ScalableSoftmax")(head_axis=1.5), id="scalable_softmax-head_axis"),
+    pytest.param(
+        lambda: _build("RoutingProbabilitiesLayer")(output_dim=2.5, mode="trainable"),
+        id="routing-output_dim-float",
+    ),
+    pytest.param(lambda: _build("RoutingProbabilitiesLayer")(output_dim=True), id="routing-output_dim-bool"),
+    pytest.param(lambda: _build("RoutingProbabilitiesLayer")(output_dim=4, axis=True), id="routing-axis"),
+    pytest.param(
+        lambda: _build("RoutingProbabilitiesLayer")(output_dim=4, trainable_logit_scale="x"),
+        id="routing-trainable_logit_scale",
+    ),
+    pytest.param(lambda: _build("SoftValueRange")(min_value=0.0, relative_sharpness="x"), id="soft_value_range-relative_sharpness"),
+    pytest.param(lambda: _build("SoftValueRange")(min_value=0.0, sharpness="x"), id="soft_value_range-sharpness"),
+    pytest.param(lambda: _build("MonotonicityLayer")(clip_inputs="x"), id="monotonicity-clip_inputs"),
+    pytest.param(lambda: _build("SaturatedMish")(mode=3), id="saturated_mish-mode"),
+    pytest.param(lambda: _build("AdaptiveTemperatureSoftmax")(polynomial_coeffs=3), id="adaptive-polynomial_coeffs"),
+    pytest.param(lambda: _build("thresh_max")(keras.ops.ones((2, 3)), slope=None), id="thresh_max-slope-None"),
+    pytest.param(lambda: common.require_finite("x", "a"), id="require_finite-str"),
+    pytest.param(lambda: common.require_finite("x", True), id="require_finite-bool"),
+    pytest.param(lambda: _build("create_activation_layer")(["mish"]), id="factory-activation_type-list"),
+    pytest.param(lambda: _build("create_activation_from_config")(3), id="factory-config-int"),
+]
+
+_WRONG_VALUE = [
+    pytest.param(lambda: _build("ReLUK")(k=0), id="relu_k-zero"),
+    pytest.param(lambda: _build("ProbabilityOutput")(probability_type="bogus"), id="probability_type-unknown"),
+    pytest.param(
+        lambda: _build("ProbabilityOutput")(probability_type="softmax", type_config={"bogus": 1}),
+        id="probability_output-softmax-key",
+    ),
+    pytest.param(lambda: _build("ScalableSoftmax")(axis=0, head_axis=0), id="scalable_softmax-head_axis-equal"),
+    pytest.param(lambda: _build("ScalableSoftmax")(min_length=0.5), id="scalable_softmax-min_length"),
+    pytest.param(
+        lambda: _build("RoutingProbabilitiesLayer")(output_dim=1, mode="trainable"),
+        id="routing-output_dim-one",
+    ),
+    pytest.param(lambda: _build("RoutingProbabilitiesLayer")(mode="bogus"), id="routing-mode"),
+    pytest.param(lambda: _build("RoutingProbabilitiesLayer")(output="bogus"), id="routing-output"),
+    pytest.param(lambda: _build("SoftValueRange")(min_value=1.0, max_value=0.0), id="soft_value_range-empty"),
+    pytest.param(lambda: _build("SoftValueRange")(min_value=0.0, sharpness=-1.0), id="soft_value_range-sharpness-negative"),
+    pytest.param(lambda: _build("MonotonicityLayer")(method="bogus"), id="monotonicity-method"),
+    pytest.param(lambda: _build("SaturatedMish")(mode="bogus"), id="saturated_mish-mode-value"),
+    pytest.param(lambda: _build("AdaptiveTemperatureSoftmax")(epsilon=0.7), id="adaptive-epsilon"),
+    pytest.param(lambda: _build("AdaptiveTemperatureSoftmax")(polynomial_coeffs=[]), id="adaptive-polynomial_coeffs-empty"),
+    pytest.param(lambda: _build("thresh_max")(keras.ops.ones((2, 3)), slope=-1.0), id="thresh_max-slope-negative"),
+    pytest.param(lambda: common.require_finite("x", float("nan")), id="require_finite-nan"),
+    pytest.param(lambda: common.require_finite("x", 0.0, positive=True), id="require_finite-sign"),
+    pytest.param(lambda: common.resolve_activation(7), id="resolve_activation-garbage"),
+    pytest.param(lambda: _build("create_activation_layer")("no_such_type"), id="factory-unknown-type"),
+    pytest.param(lambda: _build("create_activation_layer")("relu_k", bogus=1), id="factory-unknown-key"),
+    pytest.param(lambda: _build("create_activation_from_config")({}), id="factory-config-no-type"),
+    pytest.param(lambda: _build("validate_activation_config")("no_such_type"), id="factory-validate-unknown"),
+]
+
+
+class TestTheErrorContract:
+    """N2: a wrong type is one class, a wrong value is the other, both are ``ValueError``."""
+
+    @pytest.mark.parametrize("build", _WRONG_TYPE)
+    def test_a_wrong_type_raises_the_type_error_class(self, build):
+        with pytest.raises(ActivationArgumentTypeError) as raised:
+            build()
+        assert isinstance(raised.value, TypeError)
+        assert isinstance(raised.value, ValueError)
+        assert isinstance(raised.value, ActivationArgumentError)
+
+    @pytest.mark.parametrize("build", _WRONG_VALUE)
+    def test_a_wrong_value_raises_the_value_error_class(self, build):
+        with pytest.raises(ActivationArgumentError) as raised:
+            build()
+        assert isinstance(raised.value, ValueError)
+        assert not isinstance(raised.value, TypeError)
+
+    @pytest.mark.parametrize(
+        "kwargs",
+        [{"k": 2.5}, {"k": 0}, {"bogus": 1}],
+        ids=["wrong-type", "wrong-value", "unknown-key"],
+    )
+    def test_the_factory_re_wraps_every_constructor_error_as_a_value_error(self, kwargs):
+        """The factory states every failure as ONE ``ValueError`` (the class is
+        ``ActivationArgumentError``) and keeps the constructor's own error as the cause."""
+        with pytest.raises(ActivationArgumentError) as raised:
+            _build("create_activation_layer")("relu_k", **kwargs)
+        assert not isinstance(raised.value, TypeError)
+        if "bogus" not in kwargs:
+            assert isinstance(raised.value.__cause__, ValueError)
+
+    def test_the_factory_cause_of_a_type_error_is_the_constructors_type_error(self):
+        with pytest.raises(ActivationArgumentError) as raised:
+            _build("create_activation_layer")("relu_k", k=2.5)
+        assert isinstance(raised.value.__cause__, ActivationArgumentTypeError)
+
+    def test_a_bool_axis_is_a_type_error_through_every_class_and_a_value_error_through_the_factory(self):
+        with pytest.raises(ActivationArgumentTypeError):
+            _build("ScalableSoftmax")(axis=True)
+        with pytest.raises(ActivationArgumentError) as raised:
+            _build("create_activation_layer")("scalable_softmax", axis=True)
+        assert not isinstance(raised.value, TypeError)
+
+    def test_no_module_of_the_package_raises_a_bare_value_error_or_type_error(self):
+        offenders = []
+        for path in sorted(_PACKAGE_DIR.glob("*.py")):
+            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+                if not isinstance(node, ast.Raise) or node.exc is None:
+                    continue
+                target = node.exc.func if isinstance(node.exc, ast.Call) else node.exc
+                if isinstance(target, ast.Name) and target.id in {"ValueError", "TypeError"}:
+                    offenders.append(f"{path.name}:{node.lineno} raises {target.id}")
+        assert offenders == []

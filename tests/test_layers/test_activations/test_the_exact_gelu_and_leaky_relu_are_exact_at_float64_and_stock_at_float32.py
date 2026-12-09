@@ -309,25 +309,30 @@ def test_the_exact_layer_round_trips_its_config():
 
 
 # ---------------------------------------------------------------------
-# the shared resolvers (step 2.2)
+# the shared resolver (step 2.2; one function since step 14)
 # ---------------------------------------------------------------------
 
 
-def test_both_shared_resolvers_return_the_exact_forms_for_the_stock_names():
+def test_the_one_shared_resolver_returns_the_exact_forms_for_the_stock_names():
     """``"gelu"`` and ``"leaky_relu"`` resolve to the repo forms; every other
-    name, and every callable, is resolved exactly as before."""
-    from dl_techniques.layers.activations.common import resolve_activation as common_resolve
+    name, and every callable, is resolved exactly as before. There is one resolver
+    (``common.resolve_activation``); the package exports that same function."""
+    import dl_techniques.layers.activations as package
+    from dl_techniques.layers.activations.common import resolve_activation
     from dl_techniques.layers.activations.gelu_tanh import gelu_tanh
-    from dl_techniques.layers.activations.gelu_tanh import resolve_activation as tanh_resolve
 
-    for resolve in (common_resolve, tanh_resolve):
-        assert resolve("gelu") is exact_gelu
-        assert resolve("leaky_relu") is exact_leaky_relu
-        assert resolve("relu") is keras.activations.relu
-        assert resolve("silu") is keras.activations.silu
-        assert resolve(keras.activations.gelu) is keras.activations.gelu
-    assert tanh_resolve("gelu_tanh") is gelu_tanh
-    assert common_resolve(None) is keras.activations.linear
+    assert package.resolve_activation is resolve_activation
+    for allow_layer in (False, True):
+        assert resolve_activation("gelu", allow_layer=allow_layer) is exact_gelu
+        assert resolve_activation("leaky_relu", allow_layer=allow_layer) is exact_leaky_relu
+        assert resolve_activation("relu", allow_layer=allow_layer) is keras.activations.relu
+        assert resolve_activation("silu", allow_layer=allow_layer) is keras.activations.silu
+        assert (
+            resolve_activation(keras.activations.gelu, allow_layer=allow_layer)
+            is keras.activations.gelu
+        )
+        assert resolve_activation("gelu_tanh", allow_layer=allow_layer) is gelu_tanh
+    assert resolve_activation(None) is keras.activations.linear
 
 
 def test_the_trio_serializes_an_exact_form_back_to_its_stock_name():

@@ -78,6 +78,7 @@ ROOTS = ("src", "tests")
 #: 395 / 376 after ``tests/test_layers/test_activations/test_probability_output.py`` was converted to ``import keras`` (plan-2026-12-09T143156-1f87a838, step 7).
 #: 394 / 375 after ``tests/test_layers/test_activations/test_sparsemax.py`` was converted to ``import keras`` (plan-2026-12-09T143156-1f87a838, step 9).
 #: 390 / 371 after ``tests/test_layers/test_activations/{test_golu,test_hard_activations,test_relu_k,test_squash}.py`` were converted to ``import keras`` (the same plan, step 10); the measured population is 393 / 374, the 3 more being the baseline-red new files.
+#: 389 / 370 after ``tests/test_layers/test_activations/test_gelu_tanh.py`` was converted to ``import keras`` (the same plan, step 14); the measured population is 392 / 373, the 3 more being the same baseline-red new files.
 #: Edit it in the commit that converts a file (delete its line) or, with a
 #: recorded reason, adds a statement.
 KERAS_SUBMODULE_IMPORTS: Dict[str, int] = {
@@ -269,7 +270,6 @@ KERAS_SUBMODULE_IMPORTS: Dict[str, int] = {
     "tests/test_initializers/test_linear_up_initializer.py": 1,
     "tests/test_initializers/test_orthonormal_initializer.py": 1,
     "tests/test_layers/test_acc_unet/test_mlfc_layers.py": 1,
-    "tests/test_layers/test_activations/test_gelu_tanh.py": 1,
     "tests/test_layers/test_attention/test_anchor_attention.py": 1,
     "tests/test_layers/test_attention/test_capsule_routing_attention.py": 1,
     "tests/test_layers/test_attention/test_channel_attention_layer.py": 1,
@@ -515,7 +515,7 @@ def test_the_census_is_exact(census):
 
 
 def test_the_census_totals(census):
-    assert (sum(KERAS_SUBMODULE_IMPORTS.values()), len(KERAS_SUBMODULE_IMPORTS)) == (390, 371), (
+    assert (sum(KERAS_SUBMODULE_IMPORTS.values()), len(KERAS_SUBMODULE_IMPORTS)) == (389, 370), (
         "the census's own totals moved; re-derive the module docstring's numbers")
     for path in KERAS_SUBMODULE_IMPORTS:
         assert (REPO_ROOT / path).is_file(), f"census file moved or deleted: {path}"

@@ -126,7 +126,15 @@ from typing import Optional, Tuple, Dict, Any, Union, Literal
 from dl_techniques.utils.logger import logger
 
 from .common import (
-    axis_is_in_range, dtype_name, normalize_axis, require_finite, widened_dtype,
+    ActivationArgumentError,
+    ActivationArgumentTypeError,
+    axis_is_in_range,
+    dtype_name,
+    normalize_axis,
+    require_bool,
+    require_finite,
+    validate_axis_arg,
+    widened_dtype,
 )
 from dl_techniques.utils.keras_registration import register_dl_technique
 
@@ -240,10 +248,10 @@ def _routing_tables(output_dim: int) -> Tuple[np.ndarray, np.ndarray]:
     :type output_dim: int
     :return: ``(pos, neg)``, each ``(d, output_dim)`` float32, read-only.
     :rtype: Tuple[np.ndarray, np.ndarray]
-    :raises ValueError: If ``output_dim`` is below 2.
+    :raises ActivationArgumentError: If ``output_dim`` is below 2.
     """
     if output_dim < 2:
-        raise ValueError(f"output_dim must be at least 2, got {output_dim}")
+        raise ActivationArgumentError(f"output_dim must be at least 2, got {output_dim}")
     depth = (output_dim - 1).bit_length()
     leaf = np.arange(output_dim)
     pos = np.zeros((depth, output_dim), dtype=np.float32)
@@ -260,6 +268,33 @@ def _routing_tables(output_dim: int) -> Tuple[np.ndarray, np.ndarray]:
     pos.setflags(write=False)
     neg.setflags(write=False)
     return pos, neg
+
+
+def _require_output_dim(output_dim: Any, label: str) -> int:
+    """Validate a routing ``output_dim`` argument and return it as a Python ``int``.
+
+    Interface contract: ``output_dim`` must be an integer greater than 1; a ``bool``
+    is refused (``isinstance(True, int)`` is true) and a ``numpy`` integer is
+    accepted. ``label`` is the start of the message (the quoted argument name, with
+    its mode if any), so the two constructor branches keep their own wording.
+
+    :param output_dim: The value to check.
+    :type output_dim: Any
+    :param label: Message prefix, for example ``"The 'output_dim'"``.
+    :type label: str
+    :return: ``int(output_dim)``.
+    :rtype: int
+    :raises ActivationArgumentTypeError: If ``output_dim`` is not an integer.
+    :raises ActivationArgumentError: If it is an integer of 1 or less.
+    """
+    message = (
+        f"{label} must be an integer greater than 1, but received: {output_dim!r}"
+    )
+    if isinstance(output_dim, bool) or not isinstance(output_dim, (int, np.integer)):
+        raise ActivationArgumentTypeError(message)
+    if output_dim <= 1:
+        raise ActivationArgumentError(message)
+    return int(output_dim)
 
 
 # ---------------------------------------------------------------------
@@ -392,14 +427,16 @@ class RoutingProbabilitiesLayer(keras.layers.Layer):
     :type trainable_logit_scale: bool
     :param kwargs: Passed to ``keras.layers.Layer``.
 
-    :raises ValueError: From ``__init__`` if ``mode``, ``output`` or
-        ``input_normalization`` is not one of the accepted values, if ``axis``
-        is not an integer, if ``output_dim`` is invalid for the chosen mode, if
-        ``logit_scale`` is not a positive finite number, or if
-        ``trainable_logit_scale`` is not a bool.
+    :raises ActivationArgumentError: From ``__init__`` if ``mode``, ``output`` or
+        ``input_normalization`` is not one of the accepted values, if
+        ``output_dim`` is an integer of 1 or less, or if ``logit_scale`` is not
+        a positive finite number.
         From ``build`` if ``axis`` is out of bounds for the input rank, if the
         dimension at ``axis`` is ``None``, or if deterministic mode gets an
         ``input_dim`` below ``num_decisions``.
+    :raises ActivationArgumentTypeError: From ``__init__`` if ``axis`` or
+        ``output_dim`` is not an integer, or ``trainable_logit_scale`` is not a
+        bool (a ``TypeError`` and a ``ValueError``).
 
     :ivar kernel: The projection, shape ``(input_dim, num_decisions)``. A
         non-trainable ``cosine_basis`` weight in deterministic mode, a
@@ -464,61 +501,39 @@ class RoutingProbabilitiesLayer(keras.layers.Layer):
         super().__init__(**kwargs)
 
         if mode not in self._VALID_MODES:
-            raise ValueError(
+            raise ActivationArgumentError(
                 f"'mode' must be one of {self._VALID_MODES}, got: {mode!r}"
             )
 
         if input_normalization not in self._VALID_INPUT_NORMS:
-            raise ValueError(
+            raise ActivationArgumentError(
                 f"'input_normalization' must be one of "
                 f"{self._VALID_INPUT_NORMS}, got: {input_normalization!r}"
             )
 
         if output not in self._VALID_OUTPUTS:
-            raise ValueError(
+            raise ActivationArgumentError(
                 f"'output' must be one of {self._VALID_OUTPUTS}, got: {output!r}"
             )
 
         # ``require_finite`` rejects bool, nan, inf and non-numbers.
         logit_scale = require_finite("logit_scale", logit_scale, positive=True)
-        if not isinstance(trainable_logit_scale, (bool, np.bool_)):
-            raise ValueError(
-                f"'trainable_logit_scale' must be a bool, got: "
-                f"{trainable_logit_scale!r}"
-            )
+        trainable_logit_scale = require_bool(
+            "'trainable_logit_scale'", trainable_logit_scale
+        )
 
-        # Accept both Python int and numpy integer types for axis.
-        if isinstance(axis, (int, np.integer)) and not isinstance(axis, bool):
-            axis = int(axis)
-        else:
-            raise ValueError(
-                f"The 'axis' must be an integer, but received: {axis}"
-            )
+        # A bool is rejected (``isinstance(True, int)`` is True) and a numpy
+        # integer is accepted and stored as a Python int.
+        axis = validate_axis_arg("'axis'", axis)
 
         if mode == "trainable":
-            # Reject bool. ``isinstance(True, int)`` is True in Python, so
-            # the int check alone would let ``output_dim=True`` through.
-            if (not isinstance(output_dim, (int, np.integer))
-                    or isinstance(output_dim, bool)
-                    or output_dim <= 1):
-                raise ValueError(
-                    f"In 'trainable' mode, 'output_dim' must be an integer "
-                    f"greater than 1, but received: {output_dim!r}"
-                )
-            output_dim = int(output_dim)
-        else:
+            output_dim = _require_output_dim(
+                output_dim, "In 'trainable' mode, 'output_dim'"
+            )
+        elif output_dim is not None:
             # Deterministic mode. output_dim may be None here; build() fills
             # it in from the input shape.
-            if output_dim is not None:
-                # Reject bool, same reason as the trainable branch above.
-                if (not isinstance(output_dim, (int, np.integer))
-                        or isinstance(output_dim, bool)
-                        or output_dim <= 1):
-                    raise ValueError(
-                        f"The 'output_dim' must be an integer greater than 1, "
-                        f"but received: {output_dim!r}"
-                    )
-                output_dim = int(output_dim)
+            output_dim = _require_output_dim(output_dim, "The 'output_dim'")
 
         # Track the user-provided value separately so get_config() preserves
         # the original ``None`` semantics in deterministic mode (H1).
@@ -618,7 +633,7 @@ class RoutingProbabilitiesLayer(keras.layers.Layer):
 
         :param input_shape: Shape of the input, including the batch axis.
         :type input_shape: Tuple[Optional[int], ...]
-        :raises ValueError: If ``axis`` is out of bounds for the rank, if
+        :raises ActivationArgumentError: If ``axis`` is out of bounds for the rank, if
             ``output_dim`` is ``None`` in trainable mode, if the dimension at
             ``axis`` is ``None``, if the resolved ``output_dim`` is 1 or less,
             or if deterministic mode gets ``input_dim < num_decisions``.
@@ -636,7 +651,7 @@ class RoutingProbabilitiesLayer(keras.layers.Layer):
         # TestRoutingProbabilitiesLayer::test_invalid_axis_out_of_bounds.
         input_rank = len(input_shape)
         if not axis_is_in_range(self.axis, input_rank):
-            raise ValueError(
+            raise ActivationArgumentError(
                 f"axis {self.axis} is out of bounds for input shape "
                 f"{input_shape}"
             )
@@ -648,11 +663,11 @@ class RoutingProbabilitiesLayer(keras.layers.Layer):
             if self.mode != "deterministic":
                 # __init__ rejects this, so reaching here means the layer
                 # was mutated after construction.
-                raise ValueError(
+                raise ActivationArgumentError(
                     "output_dim cannot be None in 'trainable' mode."
                 )
             if input_dim is None:
-                raise ValueError(
+                raise ActivationArgumentError(
                     f"Cannot infer output_dim when the dimension at axis "
                     f"{self.axis} of input_shape is None. Please provide "
                     f"output_dim explicitly."
@@ -664,7 +679,7 @@ class RoutingProbabilitiesLayer(keras.layers.Layer):
             )
 
         if self.output_dim <= 1:
-            raise ValueError(
+            raise ActivationArgumentError(
                 f"output_dim must be greater than 1, got {self.output_dim}"
             )
 
@@ -674,7 +689,7 @@ class RoutingProbabilitiesLayer(keras.layers.Layer):
         self.num_decisions = self.padded_output_dim.bit_length() - 1
 
         if input_dim is None:
-            raise ValueError(
+            raise ActivationArgumentError(
                 f"The dimension at axis {self.axis} of input_shape must "
                 f"be defined to build the projection kernel, got None."
             )
@@ -685,7 +700,7 @@ class RoutingProbabilitiesLayer(keras.layers.Layer):
         # (measured: max off-diagonal Gram entry exactly 1.0000), so warn.
         if self.mode == "deterministic":
             if input_dim < self.num_decisions:
-                raise ValueError(
+                raise ActivationArgumentError(
                     f"In deterministic mode the input dimension at axis "
                     f"{self.axis} ({input_dim}) must be at least "
                     f"num_decisions={self.num_decisions} (= log2 of next "
@@ -971,7 +986,7 @@ class RoutingProbabilitiesLayer(keras.layers.Layer):
         :return: Log-probabilities of shape ``labels.shape``; float32 under a
             float16 input, the input dtype otherwise.
         :rtype: keras.KerasTensor
-        :raises ValueError: If the static shape of ``labels`` differs from
+        :raises ActivationArgumentError: If the static shape of ``labels`` differs from
             ``inputs`` with ``axis`` removed.
         """
         z, tree_dtype = self._decision_logits(inputs)
@@ -981,7 +996,7 @@ class RoutingProbabilitiesLayer(keras.layers.Layer):
                 a is not None and b is not None and a != b
                 for a, b in zip(batch_shape, label_shape)
         ):
-            raise ValueError(
+            raise ActivationArgumentError(
                 f"labels must have shape {batch_shape} (the input shape with "
                 f"axis {self.axis} removed), got {label_shape}"
             )
@@ -1043,7 +1058,7 @@ class RoutingProbabilitiesLayer(keras.layers.Layer):
         :type input_shape: Tuple[Optional[int], ...]
         :return: The output shape.
         :rtype: Tuple[Optional[int], ...]
-        :raises ValueError: If ``axis`` is out of bounds for the rank of
+        :raises ActivationArgumentError: If ``axis`` is out of bounds for the rank of
             ``input_shape``, or if ``output_dim`` is ``None`` and the
             dimension at ``axis`` is also ``None``.
         """
@@ -1056,7 +1071,7 @@ class RoutingProbabilitiesLayer(keras.layers.Layer):
         # of truth. ``common.normalize_axis`` / ``axis_is_in_range`` are pure
         # functions of ``(axis, rank)`` and read no layer state.
         if not axis_is_in_range(self.axis, input_rank):
-            raise ValueError(
+            raise ActivationArgumentError(
                 f"axis {self.axis} is out of bounds for input shape "
                 f"{input_shape}"
             )
@@ -1070,7 +1085,7 @@ class RoutingProbabilitiesLayer(keras.layers.Layer):
             # infer from the input shape, matching what build() will do.
             inferred = input_shape[normalized_axis]
             if inferred is None:
-                raise ValueError(
+                raise ActivationArgumentError(
                     "Cannot compute output shape: output_dim is None and "
                     f"input shape at axis {self.axis} is also None. Pass "
                     "output_dim explicitly or call build() first."

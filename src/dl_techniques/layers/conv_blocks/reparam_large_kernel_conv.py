@@ -72,7 +72,7 @@ from typing import Optional, Union, Tuple, Dict, Any
 # ---------------------------------------------------------------------
 
 from dl_techniques.layers.activations.exact_activations import exact_name
-from dl_techniques.layers.activations.gelu_tanh import resolve_activation
+from dl_techniques.layers.activations.common import resolve_activation
 from ..norms.factory import create_normalization_layer
 from dl_techniques.initializers.clone import clone_initializer
 from .squeeze_excitation import SqueezeExcitation
@@ -272,7 +272,7 @@ class ReparamLargeKernelConv(keras.layers.Layer):
         self.padding_mode = padding_mode
         self.norm_epsilon = float(norm_epsilon)
         self.activation = (
-            None if activation is None else resolve_activation(activation)  # D-277: float64-exact, bit-identical to stock at float32
+            None if activation is None else resolve_activation(activation, allow_layer=True)  # D-277: float64-exact, bit-identical to stock at float32
         )
         # The large branch, the small branch and the SE gate each take
         # `clone_initializer(self.kernel_initializer)`: one shared seedless instance made
@@ -516,7 +516,7 @@ class ReparamLargeKernelConv(keras.layers.Layer):
         config = dict(config)
         if config.get('activation') is not None:
             # resolve, not keras.activations.deserialize: "gelu" must come back as exact_gelu (D-277)
-            config['activation'] = resolve_activation(config['activation'])
+            config['activation'] = resolve_activation(config['activation'], allow_layer=True)
         config['kernel_initializer'] = keras.initializers.deserialize(
             config['kernel_initializer'])
         config['kernel_regularizer'] = keras.regularizers.deserialize(

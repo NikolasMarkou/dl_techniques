@@ -38,7 +38,11 @@ from typing import Optional, Any, Dict
 # local imports
 # ---------------------------------------------------------------------
 
-from dl_techniques.layers.activations.common import ElementwiseActivationMixin
+from dl_techniques.layers.activations.common import (
+    ActivationArgumentError,
+    ActivationArgumentTypeError,
+    ElementwiseActivationMixin,
+)
 from dl_techniques.utils.logger import logger
 from dl_techniques.utils.keras_registration import register_dl_technique
 
@@ -89,8 +93,9 @@ class ReLUK(ElementwiseActivationMixin, keras.layers.Layer):
     :param kwargs: Arguments for the Layer base class (``name``, ``dtype``,
         ``trainable``, and so on).
 
-    :raises TypeError: If ``k`` is not an ``int`` (a ``bool`` is rejected too).
-    :raises ValueError: If ``k`` is an ``int`` but not positive.
+    :raises ActivationArgumentTypeError: If ``k`` is not an ``int`` (a ``bool`` is
+        rejected too); a ``TypeError`` and a ``ValueError``.
+    :raises ActivationArgumentError: If ``k`` is an ``int`` but not positive.
     """
 
     def __init__(
@@ -103,15 +108,18 @@ class ReLUK(ElementwiseActivationMixin, keras.layers.Layer):
         :param k: Power exponent. Must be a positive integer. Default is 3.
         :type k: int
         :param kwargs: Arguments for the Layer base class.
-        :raises TypeError: If ``k`` is not an ``int`` (a ``bool`` is rejected too).
-        :raises ValueError: If ``k`` is an ``int`` but not positive.
+        :raises ActivationArgumentTypeError: If ``k`` is not an ``int`` (a ``bool``
+            is rejected too); a ``TypeError`` and a ``ValueError``.
+        :raises ActivationArgumentError: If ``k`` is an ``int`` but not positive.
         """
         super().__init__(**kwargs)
 
         if isinstance(k, bool) or not isinstance(k, int):
-            raise TypeError(f"k must be an integer, got type {type(k).__name__}")
+            raise ActivationArgumentTypeError(
+                f"k must be an integer, got type {type(k).__name__}"
+            )
         if k <= 0:
-            raise ValueError(f"k must be a positive integer, got {k}")
+            raise ActivationArgumentError(f"k must be a positive integer, got {k}")
 
         self.k = k
 

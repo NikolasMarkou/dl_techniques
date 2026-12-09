@@ -31,6 +31,8 @@ from typing import Optional, Tuple, List, Dict, Any
 # ---------------------------------------------------------------------
 
 from dl_techniques.layers.activations.common import (
+    ActivationArgumentError,
+    ActivationArgumentTypeError,
     check_axis,
     dtype_name,
     require_bool,
@@ -163,13 +165,14 @@ class AdaptiveTemperatureSoftmax(keras.layers.Layer):
     :type stop_temperature_gradient: bool
     :param kwargs: Additional keyword arguments for the Layer base class.
 
-    :raises ValueError: If ``entropy_threshold`` is not a non-negative finite
-        number, ``epsilon`` is not in ``(0, 0.5)``, ``max_beta`` is below 1 or
-        not finite, or ``polynomial_coeffs`` is empty, not a sequence or
-        non-finite. Raised from ``__init__``. ``build`` raises ``ValueError``
-        separately for a rank-1 input or an axis out of range.
-    :raises TypeError: If ``axis`` is not an integer or
-        ``stop_temperature_gradient`` is not a bool.
+    :raises ActivationArgumentError: If ``entropy_threshold`` is not a non-negative
+        finite number, ``epsilon`` is not in ``(0, 0.5)``, ``max_beta`` is below 1
+        or not finite, or ``polynomial_coeffs`` is empty or non-finite. Raised from
+        ``__init__``. ``build`` raises it separately for a rank-1 input or an axis
+        out of range. A ``ValueError``.
+    :raises ActivationArgumentTypeError: If ``axis`` is not an integer,
+        ``polynomial_coeffs`` is not a sequence, or ``stop_temperature_gradient``
+        is not a bool. A ``TypeError`` and a ``ValueError``.
     """
 
     def __init__(
@@ -199,10 +202,10 @@ class AdaptiveTemperatureSoftmax(keras.layers.Layer):
         :param stop_temperature_gradient: Stop the gradient through ``beta``.
         :type stop_temperature_gradient: bool
         :param kwargs: Additional keyword arguments for the Layer base class.
-        :raises ValueError: If any argument is outside the ranges listed on
-            the class.
-        :raises TypeError: If ``axis`` or ``stop_temperature_gradient`` has
-            the wrong type.
+        :raises ActivationArgumentError: If any argument is outside the ranges
+            listed on the class.
+        :raises ActivationArgumentTypeError: If ``axis``, ``polynomial_coeffs`` or
+            ``stop_temperature_gradient`` has the wrong type.
         """
         super().__init__(**kwargs)
 
@@ -213,18 +216,18 @@ class AdaptiveTemperatureSoftmax(keras.layers.Layer):
         if epsilon >= 0.5:
             # The probability clip is [epsilon, 1 - epsilon]; at epsilon >= 0.5 the
             # lower bound passes the upper one and the clip is meaningless.
-            raise ValueError(f"epsilon must be below 0.5, got {epsilon}")
+            raise ActivationArgumentError(f"epsilon must be below 0.5, got {epsilon}")
         if polynomial_coeffs is None:
             polynomial_coeffs = list(_PAPER_COEFFS)
         else:
             if isinstance(polynomial_coeffs, (str, bytes)) or not hasattr(
                     polynomial_coeffs, "__len__"):
-                raise ValueError(
+                raise ActivationArgumentTypeError(
                     f"polynomial_coeffs must be a sequence of numbers, got "
                     f"{type(polynomial_coeffs).__name__}"
                 )
             if len(polynomial_coeffs) == 0:
-                raise ValueError(
+                raise ActivationArgumentError(
                     "polynomial_coeffs must not be empty; pass None for the "
                     "defaults, or a one-element list for a constant beta"
                 )
@@ -235,7 +238,7 @@ class AdaptiveTemperatureSoftmax(keras.layers.Layer):
         if max_beta is not None:
             max_beta = require_finite("max_beta", max_beta)
             if max_beta < 1.0:
-                raise ValueError(
+                raise ActivationArgumentError(
                     f"max_beta must be >= 1 (beta is floored at 1), got {max_beta}"
                 )
 
@@ -269,14 +272,14 @@ class AdaptiveTemperatureSoftmax(keras.layers.Layer):
 
         :param input_shape: Shape of the input tensor.
         :type input_shape: Tuple[Optional[int], ...]
-        :raises ValueError: If the input has fewer than 2 dimensions, or if
+        :raises ActivationArgumentError: If the input has fewer than 2 dimensions, or if
             ``axis`` is out of range for it.
         """
         if self.built:
             return
 
         if len(input_shape) < 2:
-            raise ValueError(
+            raise ActivationArgumentError(
                 f"AdaptiveTemperatureSoftmax expects at least 2D input, "
                 f"got shape {input_shape}"
             )
@@ -399,7 +402,7 @@ class AdaptiveTemperatureSoftmax(keras.layers.Layer):
         :return: Probabilities of the same shape as ``inputs``, summing to 1
             over ``axis``.
         :rtype: keras.KerasTensor
-        :raises ValueError: If ``inputs`` has fewer than 2 dimensions or
+        :raises ActivationArgumentError: If ``inputs`` has fewer than 2 dimensions or
             ``axis`` is out of range for it.
         """
         # The same rank contract build() enforces, restated here because
@@ -409,7 +412,7 @@ class AdaptiveTemperatureSoftmax(keras.layers.Layer):
         # evaluated once at trace time and is graph-safe.
         rank = len(inputs.shape)
         if rank < 2:
-            raise ValueError(
+            raise ActivationArgumentError(
                 f"AdaptiveTemperatureSoftmax expects at least 2D input, "
                 f"got shape {inputs.shape}"
             )
@@ -443,12 +446,12 @@ class AdaptiveTemperatureSoftmax(keras.layers.Layer):
         :type input_shape: Tuple[Optional[int], ...]
         :return: The same shape tuple, unchanged. Any extent may be ``None``.
         :rtype: Tuple[Optional[int], ...]
-        :raises ValueError: If ``input_shape`` has fewer than 2 dimensions or
+        :raises ActivationArgumentError: If ``input_shape`` has fewer than 2 dimensions or
             ``axis`` is out of range for it, the same contract :meth:`build`
             and :meth:`call` enforce.
         """
         if len(input_shape) < 2:
-            raise ValueError(
+            raise ActivationArgumentError(
                 f"AdaptiveTemperatureSoftmax expects at least 2D input, "
                 f"got shape {input_shape}"
             )

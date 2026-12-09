@@ -107,7 +107,7 @@ Per-class behaviour that differs (read before wrapping or swapping types):
 | --- | --- | --- | --- |
 | `MLPBlock` | `None` at rate 0, after activation | `activations.common.resolve_activation` | rank >= 2; `build()` has no None check |
 | `SwiGLUFFN` | `None` at rate 0, after `down_proj` | fixed `keras.ops.silu` | rank >= 2; `build()` has no None check |
-| `GLUFFN`, `GeGLUFFN`, `OrthoGLUFFN` | always present, after gating | `keras.activations.get`; GeGLU uses `activations.gelu_tanh.resolve_activation` | last axis static, checked in `build()` |
+| `GLUFFN`, `GeGLUFFN`, `OrthoGLUFFN` | always present, after gating | `keras.activations.get`; GeGLU uses `activations.common.resolve_activation(..., allow_layer=True)` | last axis static, checked in `build()` |
 | `ResidualBlock` | `None` at rate 0, between Denses | `common.resolve_activation` | rank >= 2; `build()` has no None check |
 | `SwinMLP` | `drop1` and `drop2`, always present | `common.resolve_activation` | rank >= 2 and last axis static, both checked in `build()` |
 | `GELUMLPFFN`, `MonarchFFN`, `DifferentialFFN` | always present | fixed / `keras.activations.get` (Monarch) / `common.resolve_activation` | last axis static, checked in `build()` |

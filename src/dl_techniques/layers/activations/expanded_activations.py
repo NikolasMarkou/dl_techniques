@@ -22,7 +22,8 @@ and 3.173e-02 for ``arctan``. The arctan gate decays polynomially rather than
 exponentially, so it never really saturates.
 
 All layers subclass ``BaseActivation``, are element-wise, and preserve input
-shape. ``get_activation`` builds one by name.
+shape. Build one by name with ``create_activation_layer`` (registry keys ``gelu``,
+``silu``, ``xatlu``, ``xgelu``, ``xsilu`` and ``elu_plus_one``).
 
 Reference:
     Huang, A. H. (2023). Expanded Gating Ranges Improve Activation Functions.
@@ -79,7 +80,7 @@ class BaseActivation(ElementwiseActivationMixin, keras.layers.Layer):
     :param name: Name of the layer. ``None`` lets Keras generate one.
     :type name: Optional[str]
     :param dtype: Dtype or dtype policy for the layer.
-    :type dtype: Optional[Union[str, keras.ops.dtype]]
+    :type dtype: Optional[Any]
     :param kwargs: Additional keyword arguments passed to the parent class.
     """
 
@@ -87,7 +88,7 @@ class BaseActivation(ElementwiseActivationMixin, keras.layers.Layer):
         self,
         trainable: bool = True,
         name: Optional[str] = None,
-        dtype: Optional[Union[str, keras.ops.dtype]] = None,
+        dtype: Optional[Any] = None,
         **kwargs: Any
     ) -> None:
         """Forward the standard Layer arguments to the base class.
@@ -97,7 +98,7 @@ class BaseActivation(ElementwiseActivationMixin, keras.layers.Layer):
         :param name: Name of the layer.
         :type name: Optional[str]
         :param dtype: Dtype or dtype policy for the layer.
-        :type dtype: Optional[Union[str, keras.ops.dtype]]
+        :type dtype: Optional[Any]
         :param kwargs: Additional keyword arguments passed to the parent
             class.
         """
@@ -667,47 +668,3 @@ class EluPlusOne(BaseActivation):
         config = super().get_config()
         config["epsilon"] = self.epsilon
         return config
-
-
-# ---------------------------------------------------------------------
-
-
-def get_activation(activation_name: str) -> BaseActivation:
-    """Build one of this module's activation layers by name.
-
-    The name is lowercased and stripped first, so ``'  xAtLu  '`` resolves to
-    ``xATLU``. The layer is constructed with its defaults; there is no way to
-    pass an initializer or a constraint through this function. This is a
-    module-local convenience, separate from the package-level
-    ``create_activation_layer`` factory.
-
-    Supported activation names: ``'gelu'``, ``'silu'``, ``'xatlu'``,
-    ``'xgelu'``, ``'xsilu'``, ``'elu_plus_one'``.
-
-    :param activation_name: Name of the desired activation function
-        (case-insensitive, surrounding whitespace ignored).
-    :type activation_name: str
-    :return: A new, default-constructed instance of the named class.
-    :rtype: BaseActivation
-    :raises ValueError: If ``activation_name`` is not one of the six names
-        above. The message lists them.
-    """
-    activations = {
-        'gelu': GELU,
-        'silu': SiLU,
-        'xatlu': xATLU,
-        'xgelu': xGELU,
-        'xsilu': xSiLU,
-        'elu_plus_one': EluPlusOne,
-    }
-
-    activation_class = activations.get(activation_name.lower().strip())
-    if activation_class is None:
-        raise ValueError(
-            f"Unknown activation: '{activation_name}'. "
-            f"Available activations: {list(activations.keys())}"
-        )
-
-    return activation_class()
-
-# ---------------------------------------------------------------------

@@ -47,6 +47,7 @@ from typing import Optional, Dict, Any, Literal, Tuple, get_args
 # local imports
 # ---------------------------------------------------------------------
 
+from .common import ActivationArgumentError, ActivationArgumentTypeError
 from .sparsemax import Sparsemax
 from .thresh_max import ThreshMax
 from .adaptive_softmax import AdaptiveTemperatureSoftmax
@@ -225,7 +226,8 @@ class ProbabilityOutput(keras.layers.Layer):
     :type type_config: Optional[Dict[str, Any]]
     :param kwargs: Additional keyword arguments for the Layer base class.
 
-    :raises ValueError: If ``probability_type`` is not a string or not an
+    :raises ActivationArgumentTypeError: If ``probability_type`` is not a string.
+    :raises ActivationArgumentError: If ``probability_type`` is not an
         accepted spelling, if it names ``hierarchical_routing`` and
         ``type_config`` has no ``"output_dim"``, if ``type_config`` sets a
         keyword the strategy fixes (``name``, and ``mode`` for
@@ -264,8 +266,10 @@ class ProbabilityOutput(keras.layers.Layer):
         :type type_config: Optional[Dict[str, Any]]
         :param kwargs: Additional keyword arguments for the Layer base class.
 
-        :raises ValueError: If ``probability_type`` is not a string or not
-            an accepted spelling, if ``hierarchical_routing`` is asked for
+        :raises ActivationArgumentTypeError: If ``probability_type`` is not a
+            string.
+        :raises ActivationArgumentError: If ``probability_type`` is not an
+            accepted spelling, if ``hierarchical_routing`` is asked for
             without ``"output_dim"`` in ``type_config``, if ``type_config``
             sets a keyword the strategy fixes, or if ``softmax`` is given a
             ``type_config`` key other than ``axis`` and ``dtype``. Note that
@@ -275,7 +279,7 @@ class ProbabilityOutput(keras.layers.Layer):
         super().__init__(**kwargs)
 
         if not isinstance(probability_type, str):
-            raise ValueError(
+            raise ActivationArgumentTypeError(
                 f"probability_type must be a string, got "
                 f"{type(probability_type).__name__}. Supported types: "
                 f"{list(self._SUPPORTED_TYPES)}"
@@ -284,7 +288,7 @@ class ProbabilityOutput(keras.layers.Layer):
         self._type_config = type_config if type_config is not None else {}
 
         if lowered not in self._SUPPORTED_TYPES:
-            raise ValueError(
+            raise ActivationArgumentError(
                 f"Unknown probability_type '{lowered}'. "
                 f"Supported types: {list(self._SUPPORTED_TYPES)}"
             )
@@ -292,7 +296,7 @@ class ProbabilityOutput(keras.layers.Layer):
 
         if self._probability_type == "hierarchical_routing":
             if "output_dim" not in self._type_config:
-                raise ValueError(
+                raise ActivationArgumentError(
                     "ProbabilityOutput with type='hierarchical' requires "
                     "'output_dim' in type_config."
                 )
@@ -321,7 +325,7 @@ class ProbabilityOutput(keras.layers.Layer):
 
         :return: The strategy layer.
         :rtype: keras.layers.Layer
-        :raises ValueError: If ``type_config`` sets a keyword the strategy
+        :raises ActivationArgumentError: If ``type_config`` sets a keyword the strategy
             fixes, or ``softmax`` gets a key it does not accept.
         """
         strategy_class, fixed = PROBABILITY_STRATEGIES[self._probability_type]
@@ -330,7 +334,7 @@ class ProbabilityOutput(keras.layers.Layer):
         # delegate; passing either would collide with the fixed keyword.
         clashing = sorted(set(fixed) & set(self._type_config))
         if clashing:
-            raise ValueError(
+            raise ActivationArgumentError(
                 f"type_config for '{self._probability_type}' may not set "
                 f"{clashing}: the strategy layer fixes them."
             )
@@ -343,7 +347,7 @@ class ProbabilityOutput(keras.layers.Layer):
         if self._probability_type == "softmax":
             unknown = sorted(set(self._type_config) - {"axis", "dtype"})
             if unknown:
-                raise ValueError(
+                raise ActivationArgumentError(
                     f"type_config for 'softmax' accepts only 'axis' and "
                     f"'dtype', got unsupported key(s) {unknown}"
                 )
@@ -351,11 +355,11 @@ class ProbabilityOutput(keras.layers.Layer):
 
         return strategy_class(**fixed, **config)
 
-    def build(self, input_shape: tuple) -> None:
+    def build(self, input_shape: Tuple[Optional[int], ...]) -> None:
         """Build the strategy layer against the same input shape.
 
         :param input_shape: Shape of the input tensor.
-        :type input_shape: tuple
+        :type input_shape: Tuple[Optional[int], ...]
         """
         if self.built:
             return
@@ -389,13 +393,13 @@ class ProbabilityOutput(keras.layers.Layer):
             shape as ``inputs``, except for the routing strategies, which
             return ``output_dim`` on the last axis.
         :rtype: keras.KerasTensor
-        :raises ValueError: If ``logit_mask`` is given for a strategy other
+        :raises ActivationArgumentError: If ``logit_mask`` is given for a strategy other
             than ``softmax``, ``scalable_softmax`` and ``harmax``.
         """
         if logit_mask is not None and (
                 self._probability_type not in self._LOGIT_MASK_TYPES
         ):
-            raise ValueError(
+            raise ActivationArgumentError(
                 f"probability_type '{self._probability_type}' cannot apply a "
                 f"logit_mask, and would silently ignore it. Mask the logits "
                 f"before this layer, or use one of {self._LOGIT_MASK_TYPES}."
@@ -444,16 +448,18 @@ class ProbabilityOutput(keras.layers.Layer):
         """
         return self.strategy_layer.compute_mask(inputs, previous_mask)
 
-    def compute_output_shape(self, input_shape: tuple) -> tuple:
+    def compute_output_shape(
+            self, input_shape: Tuple[Optional[int], ...]
+    ) -> Tuple[Optional[int], ...]:
         """Return the strategy layer's output shape.
 
         Delegated, because the routing strategies change the last dimension
         and the other six do not.
 
         :param input_shape: Shape of the input tensor.
-        :type input_shape: tuple
+        :type input_shape: Tuple[Optional[int], ...]
         :return: Shape of the output tensor.
-        :rtype: tuple
+        :rtype: Tuple[Optional[int], ...]
         """
         return self.strategy_layer.compute_output_shape(input_shape)
 

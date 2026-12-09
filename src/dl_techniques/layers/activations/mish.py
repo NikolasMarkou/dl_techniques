@@ -40,7 +40,10 @@ from typing import Any, Dict, Literal, Optional, get_args
 # ---------------------------------------------------------------------
 
 from dl_techniques.layers.activations.common import (
-    ElementwiseActivationMixin, require_finite,
+    ActivationArgumentError,
+    ActivationArgumentTypeError,
+    ElementwiseActivationMixin,
+    require_finite,
 )
 from dl_techniques.utils.keras_registration import register_dl_technique
 
@@ -75,16 +78,21 @@ _SATURATED_MISH_MODES = get_args(SaturatedMishMode)
 
 
 def _require_mode(mode: Any) -> str:
-    """Return ``mode`` if it is one of :data:`SaturatedMishMode`, else raise ``ValueError``.
+    """Return ``mode`` if it is one of :data:`SaturatedMishMode`, else raise.
 
     :param mode: The value to check.
     :type mode: Any
     :return: ``mode``.
     :rtype: str
-    :raises ValueError: If ``mode`` is not ``"blend"`` or ``"soft_cap"``.
+    :raises ActivationArgumentTypeError: If ``mode`` is not a string.
+    :raises ActivationArgumentError: If ``mode`` is not ``"blend"`` or ``"soft_cap"``.
     """
-    if not isinstance(mode, str) or mode not in _SATURATED_MISH_MODES:
-        raise ValueError(
+    if not isinstance(mode, str):
+        raise ActivationArgumentTypeError(
+            f"mode must be a string, one of {list(_SATURATED_MISH_MODES)}, got {mode!r}"
+        )
+    if mode not in _SATURATED_MISH_MODES:
+        raise ActivationArgumentError(
             f"mode must be one of {list(_SATURATED_MISH_MODES)}, got {mode!r}"
         )
     return mode
@@ -152,7 +160,7 @@ def saturated_mish(
     :type mode: str
     :return: Tensor of the same shape as ``inputs``.
     :rtype: keras.KerasTensor
-    :raises ValueError: If ``alpha`` or ``beta`` is not a positive finite number,
+    :raises ActivationArgumentError: If ``alpha`` or ``beta`` is not a positive finite number,
         or ``mode`` is not one of the two values.
     """
     alpha = require_finite("alpha", alpha, positive=True)
@@ -333,7 +341,7 @@ class SaturatedMish(ElementwiseActivationMixin, keras.layers.Layer):
     :param kwargs: Additional keyword arguments passed to the Layer base class,
         such as ``name``, ``dtype``, ``trainable``, etc.
 
-    :raises ValueError: If ``alpha`` or ``beta`` is not a positive finite
+    :raises ActivationArgumentError: If ``alpha`` or ``beta`` is not a positive finite
         number (``nan``, ``inf`` and ``bool`` are rejected), or ``mode`` is
         neither ``"blend"`` nor ``"soft_cap"``.
 
@@ -367,7 +375,7 @@ class SaturatedMish(ElementwiseActivationMixin, keras.layers.Layer):
         :param mode: ``"blend"`` or ``"soft_cap"``.
         :type mode: str
         :param kwargs: Additional keyword arguments for the Layer base class.
-        :raises ValueError: If ``alpha`` or ``beta`` is not a positive finite
+        :raises ActivationArgumentError: If ``alpha`` or ``beta`` is not a positive finite
             number (``nan``, ``inf`` and ``bool`` are rejected), or ``mode`` is
             not one of the two values.
         """

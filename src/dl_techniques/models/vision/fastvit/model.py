@@ -55,7 +55,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple, Union, Mapping
 # ---------------------------------------------------------------------
 
 from dl_techniques.layers.activations.exact_activations import exact_name
-from dl_techniques.layers.activations.gelu_tanh import resolve_activation
+from dl_techniques.layers.activations.common import resolve_activation
 from dl_techniques.utils.logger import logger
 from dl_techniques.utils.drop_path import linear_drop_path_rates
 from dl_techniques.initializers.clone import initializer_spec
@@ -433,7 +433,7 @@ class FastVitImageEncoder(keras.Model):
         self.down_patch_size = int(down_patch_size)
         self.down_stride = int(down_stride)
         self.repmixer_kernel_size = int(repmixer_kernel_size)
-        self.activation = resolve_activation(activation)  # D-277: float64-exact, bit-identical to stock at float32
+        self.activation = resolve_activation(activation, allow_layer=True)  # D-277: float64-exact, bit-identical to stock at float32
         # A spec (string or dict), never an instance: every site below resolves its
         # own instance from it, so no two kernels replay one draw. A seeded spec
         # still replays at every site, by contract (`initializers/clone.py`).
@@ -814,7 +814,7 @@ class FastVitImageEncoder(keras.Model):
         config = dict(config)
         config['input_shape'] = tuple(config['input_shape'])
         # resolve, not keras.activations.deserialize: "gelu" must come back as exact_gelu (D-277)
-        config['activation'] = resolve_activation(config['activation'])
+        config['activation'] = resolve_activation(config['activation'], allow_layer=True)
         config['kernel_regularizer'] = keras.regularizers.deserialize(
             config['kernel_regularizer'])
         return cls(**config)

@@ -33,8 +33,9 @@ which the backend converts in the input's dtype:
   ``LEAKY_RELU`` instead of GREATER, MUL and SELECT_V2.
 
 :data:`EXACT_ACTIVATIONS` maps the two stock names to these forms. The shared
-resolvers (``common.resolve_activation`` and ``gelu_tanh.resolve_activation``)
-consult it before ``keras.activations.get``, so a layer configured with the
+resolver (``common.resolve_activation``, through ``gelu_tanh.EXTENDED_ACTIVATIONS``,
+which holds these two entries)
+consults it before ``keras.activations.get``, so a layer configured with the
 string ``"gelu"`` or ``"leaky_relu"`` gets the exact form and keeps storing the
 string.
 
@@ -161,7 +162,7 @@ class ExactLeakyReLU(keras.layers.LeakyReLU):
 
 # ---------------------------------------------------------------------
 
-#: The repo table both shared resolvers consult before ``keras.activations.get``.
+#: The repo table the shared resolver consults before ``keras.activations.get``.
 #: Interface contract: keys are the stock Keras names whose TensorFlow kernels
 #: round a float64 constant to float32; values are the registered exact forms,
 #: each callable as ``f(tensor) -> tensor`` with stock's default arguments. Any

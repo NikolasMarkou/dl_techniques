@@ -39,7 +39,7 @@ References:
 """
 
 import keras
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, Tuple
 
 # ---------------------------------------------------------------------
 # local imports
@@ -230,14 +230,14 @@ class HarMax(keras.layers.Layer):
 
     def compute_output_shape(
             self,
-            input_shape: tuple
-    ) -> tuple:
+            input_shape: Tuple[Optional[int], ...]
+    ) -> Tuple[Optional[int], ...]:
         """Return the input shape unchanged, after the same axis check.
 
         :param input_shape: Shape tuple of input tensor.
-        :type input_shape: tuple
+        :type input_shape: Tuple[Optional[int], ...]
         :return: Output shape tuple, identical to input.
-        :rtype: tuple
+        :rtype: Tuple[Optional[int], ...]
         :raises ActivationArgumentError: If ``axis`` is out of range for
             ``input_shape``'s rank (a ``ValueError``). The range is the same one
             :meth:`call` enforces, because both call ``common.check_axis``.

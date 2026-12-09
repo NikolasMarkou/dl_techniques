@@ -21,11 +21,14 @@ Use all three or none. Storing the raw constructor argument instead of
 different kind of value than one built from scratch, and
 :func:`serialize_activation` can no longer round-trip it.
 
-There is a name clash inside this package. ``gelu_tanh.py`` also defines a
-``resolve_activation``, and that is the one ``__init__.py`` exports. The two
-are different functions: this one rejects ``keras.layers.Layer`` instances,
-the other extends ``keras.activations.get`` with the tanh-GELU spellings.
-Import this one explicitly, ``from .common import resolve_activation``.
+There is ONE resolver. :func:`resolve_activation` reads the package's single
+name-to-callable table, :data:`~dl_techniques.layers.activations.gelu_tanh.EXTENDED_ACTIVATIONS`
+(the exact ``"gelu"`` and ``"leaky_relu"`` and the three tanh-GELU spellings), and is what
+``dl_techniques.layers.activations`` exports. It rejects ``keras.layers.Layer`` instances
+unless the caller passes ``allow_layer=True``: the eight modules that always accepted a
+Layer (``HierarchicalMLPStem``, ``MobileOneBlock``, ``ReparamLargeKernelConv``,
+``GeGLUFFN``, the FastViT components and model, ``TopoLM``, ``BERT``) pass it, everyone
+else keeps the stricter default.
 
 Two further helpers, :func:`axis_is_in_range` and :func:`normalize_axis`,
 carry the ``axis``/rank arithmetic that ``build``, ``call`` and
@@ -61,7 +64,8 @@ from typing import (
     Union,
 )
 
-from dl_techniques.layers.activations.exact_activations import EXACT_ACTIVATIONS, exact_name
+from dl_techniques.layers.activations.exact_activations import exact_name
+from dl_techniques.layers.activations.gelu_tanh import EXTENDED_ACTIVATIONS
 from dl_techniques.utils.activation_serialization import (
     deserialize_activation as _deserialize_activation,
     serialize_activation as _serialize_activation,
@@ -108,7 +112,18 @@ def activation_spec(activation: Any) -> Any:
     return activation
 
 
-def resolve_activation(activation: Any) -> Callable[[Any], Any]:
+def _not_an_activation(identifier: Any) -> "ActivationArgumentError":
+    """The error for a value that resolves to no callable (Keras's own wording)."""
+    return ActivationArgumentError(
+        f"Could not interpret activation function identifier: {identifier!r}"
+    )
+
+
+def resolve_activation(
+        identifier: Any,
+        *,
+        allow_layer: bool = False,
+) -> Callable[[Any], Any]:
     """
     Resolve an activation spec to a callable.
 
@@ -116,16 +131,22 @@ def resolve_activation(activation: Any) -> Callable[[Any], Any]:
     ``None`` maps to ``keras.activations.linear``, which is the identity.
     The strings ``"gelu"`` and ``"leaky_relu"`` map to the repo's exact forms
     (``exact_activations.EXACT_ACTIVATIONS``: bit-identical to stock at
-    float32, exact at float64); every other string goes through
-    ``keras.activations.get``. Serialized dicts go through
+    float32, exact at float64) and ``"gelu_tanh"``, ``"gelu_approximate"`` and
+    ``"gelu_pytorch_tanh"`` to ``gelu_tanh``, all four through the one table
+    :data:`~dl_techniques.layers.activations.gelu_tanh.EXTENDED_ACTIVATIONS`;
+    every other string goes through ``keras.activations.get``. Serialized dicts go through
     ``keras.activations.deserialize``. Anything left over must be callable;
     a non-callable value raises ``ValueError``, matching
     ``keras.activations.get``'s contract.
 
-    A ``keras.layers.Layer`` is rejected. A layer can own weights, and those
-    weights would be created during ``call()`` rather than ``build()``, which
-    breaks ``.keras`` weight loading. Use ``'leaky_relu'`` or
-    ``keras.activations.silu`` instead.
+    A ``keras.layers.Layer`` is rejected unless ``allow_layer=True``. A layer
+    can own weights, and those weights would be created during ``call()``
+    rather than ``build()``, which breaks ``.keras`` weight loading. Use
+    ``'leaky_relu'`` or ``keras.activations.silu`` instead. The eight modules
+    that accepted a Layer before this function was unified pass
+    ``allow_layer=True`` and so keep their old contract; a Layer reaching the
+    resolver of a sub-layer they build (an ``MLPBlock`` inside ``FastVitConvMlp``)
+    is still rejected there.
 
     **Architecture Overview:**
 
@@ -135,8 +156,8 @@ def resolve_activation(activation: Any) -> Callable[[Any], Any]:
                       │
                       ▼
         ┌───────────────────────────┐
-        │ is a keras Layer?         │──── yes ──► ValueError
-        └─────────────┬─────────────┘
+        │ is a keras Layer?         │──── yes ──► ValueError, unless
+        └─────────────┬─────────────┘            allow_layer=True
                       │ no
                       ▼
         ┌───────────────────────────┐
@@ -145,7 +166,7 @@ def resolve_activation(activation: Any) -> Callable[[Any], Any]:
                       │ no
                       ▼
         ┌───────────────────────────┐
-        │ is a str?                 │──── yes ──► EXACT_ACTIVATIONS,
+        │ is a str?                 │──── yes ──► EXTENDED_ACTIVATIONS,
         └─────────────┬─────────────┘            else activations.get
                       │ no
                       ▼
@@ -166,12 +187,24 @@ def resolve_activation(activation: Any) -> Callable[[Any], Any]:
     here, rather than deferring to a confusing ``TypeError`` at the call
     site inside ``call()``.
 
-    :param activation: String name, ``None``, serialized dict, or callable.
-    :type activation: Any
+    Interface contract. Input: a string name, ``None``, a serialized dict or a
+    callable (a Layer only with ``allow_layer=True``); ``allow_layer`` is
+    keyword-only. Returns a callable ``f(tensor) -> tensor``; a string or
+    ``None`` never returns a string. Fails with ``ValueError`` and never falls
+    back to a different function: the message is Keras's ``Could not interpret
+    activation function identifier`` for an unknown or non-callable value, and
+    names ``keras Layer instance`` for a rejected Layer.
+
+    :param identifier: String name, ``None``, serialized dict, or callable.
+    :type identifier: Any
+    :param allow_layer: Accept a ``keras.layers.Layer`` instance (returned
+        unchanged) instead of raising. Default ``False``.
+    :type allow_layer: bool
     :return: A callable applying the activation.
     :rtype: Callable[[Any], Any]
-    :raises ValueError: If ``activation`` is a ``keras.layers.Layer``, or if
-        it is a non-callable value that is not ``None``, a string, or a dict.
+    :raises ValueError: If ``identifier`` is a ``keras.layers.Layer`` and
+        ``allow_layer`` is false, or if it is a non-callable value that is not
+        ``None``, a string, or a dict, or a string that names no activation.
     """
     # DECISION plan-2026-09-15T034909-a7edc8da/D-002
     # Partial delegation, not a full one -- see decisions.md D-002. The
@@ -192,20 +225,27 @@ def resolve_activation(activation: Any) -> Callable[[Any], Any]:
     # MEASURED, not assumed: delegating the str branch would return the bare
     # STRING unchanged instead of a callable, breaking this function's
     # documented "returns a callable" contract. See decisions.md D-003.
-    if activation is None:
+    if identifier is None:
         resolved = keras.activations.linear
-    elif isinstance(activation, str):
+    elif isinstance(identifier, str):
         # DECISION plan-2026-10-14T062616-81938e81/D-277
         # Do NOT send "gelu" / "leaky_relu" to keras.activations.get: the
         # TensorFlow kernels behind both build their constant in float32, so a
         # float64 layer was off by 5.0e-9 (gelu) or 2.2e-8 relative (slope).
         # The repo forms are bit-identical to stock at float32. See D-277.
-        if activation in EXACT_ACTIVATIONS:
-            resolved = EXACT_ACTIVATIONS[activation]
+        if identifier in EXTENDED_ACTIVATIONS:
+            resolved = EXTENDED_ACTIVATIONS[identifier]
         else:
-            resolved = keras.activations.get(activation)
-    elif isinstance(activation, dict):
-        resolved = keras.activations.deserialize(activation)
+            resolved = keras.activations.get(identifier)
+    elif isinstance(identifier, dict):
+        resolved = keras.activations.deserialize(identifier)
+        # A dict that deserializes to a non-callable (a stored Layer config read back as
+        # its class-name string, say) must fail HERE, as `keras.activations.get` did for
+        # the 8 callers that used to go through it: measured by the step-14 canary, a
+        # `ReparamLargeKernelConv` config holding a Layer-valued activation moved its
+        # failure from `from_config` to a later, less readable one without this check.
+        if not callable(resolved):
+            raise _not_an_activation(identifier)
     else:
         # DECISION plan-2026-09-15T034909-a7edc8da/D-014
         # Restore the callable() validation `keras.activations.get` provided
@@ -221,12 +261,10 @@ def resolve_activation(activation: Any) -> Callable[[Any], Any]:
         # `keras.layers.Layer` (which IS callable) still reaches that
         # function's own, more specific Layer-rejection message rather than
         # this generic one.
-        if not callable(activation):
-            raise ValueError(
-                f"Could not interpret activation function identifier: {activation!r}"
-            )
-        resolved = activation
-    return _deserialize_activation(resolved, allow_layer=False)
+        if not callable(identifier):
+            raise _not_an_activation(identifier)
+        resolved = identifier
+    return _deserialize_activation(resolved, allow_layer=allow_layer)
 
 
 def serialize_activation(activation: Any) -> Any:
@@ -439,23 +477,25 @@ def require_finite(
     :type non_negative: bool
     :return: ``float(value)``.
     :rtype: float
-    :raises ValueError: If ``value`` is not a finite real number, or breaks
-        the requested sign constraint.
+    :raises ActivationArgumentTypeError: If ``value`` is not a real number (a
+        ``bool``, a string, ``None``). It is a ``ValueError`` and a ``TypeError``.
+    :raises ActivationArgumentError: If ``value`` is ``nan`` or ``inf``, or
+        breaks the requested sign constraint. It is a ``ValueError``.
     """
     if isinstance(value, (bool, np.bool_)) or not isinstance(
             value, (int, float, np.integer, np.floating)
     ):
-        raise ValueError(
+        raise ActivationArgumentTypeError(
             f"{name} must be a real number, got "
             f"{type(value).__name__} ({value!r})"
         )
     number = float(value)
     if not math.isfinite(number):
-        raise ValueError(f"{name} must be finite, got {value}")
+        raise ActivationArgumentError(f"{name} must be finite, got {value}")
     if positive and number <= 0.0:
-        raise ValueError(f"{name} must be positive, got {value}")
+        raise ActivationArgumentError(f"{name} must be positive, got {value}")
     if non_negative and number < 0.0:
-        raise ValueError(f"{name} must be non-negative, got {value}")
+        raise ActivationArgumentError(f"{name} must be non-negative, got {value}")
     return number
 
 # ---------------------------------------------------------------------------

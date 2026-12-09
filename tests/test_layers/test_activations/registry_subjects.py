@@ -16,17 +16,14 @@
 * ``subject_class(subject_id)`` -- the class ``build_subject`` instantiates.
 * ``sample_input(subject_id, shape=(4, 8))`` -- a deterministic float32 array.
 * ``subject_params(test_name, ids=SUBJECT_IDS, variants=None)`` -- the ``pytest.param``
-  list for a parametrized test. A subject (or ``subject|variant`` pair) listed in
-  ``KNOWN_FAILURES[test_name]`` carries ``xfail(strict=True)``; a variant is a tuple
-  element or a scalar and is passed to the test as the second argument.
+  list for a parametrized test, one per subject; a variant is a tuple element or a scalar
+  and is passed to the test as the second argument. ``test_name`` is the calling test's
+  name, kept so every call site reads the same.
 
-**How the known-failure tables work.** Each entry is a subject that fails a test TODAY,
-read from running that test at the commit named in the reason, not from an audit. The
-reason ends in ``fixed in step <N>``, the step of ``plans/<plan>/plan.md`` that repairs
-it. ``strict=True`` turns the fix into an XPASS failure, so the fixing step must delete
-its entries in the same commit. ``test_every_known_failure_names_a_real_subject`` (in
-``test_the_layer_contract_holds_for_every_activation.py``) fails when an entry outlives
-its subject, since an xfail on a node that no longer exists is silent.
+**History.** Step 2 of plan-2026-12-09T143156-1f87a838 wrote the registry-wide tests
+first, with a table of strict ``xfail`` entries measured at that commit (71 of them), each
+deleted by the step that fixed its subject. Step 14 deleted the last six, so the table
+and its marks are gone: every subject passes every test below it.
 """
 
 from __future__ import annotations
@@ -148,65 +145,23 @@ def sample_input(subject_id: str, shape: Sequence[int] = (4, 8)) -> np.ndarray:
     return np.random.default_rng(0).normal(size=tuple(shape)).astype("float32")
 
 
-# ---------------------------------------------------------------------
-# Known failures, measured by running the tests at the commit in each reason
-# ---------------------------------------------------------------------
-
-#: Commit the tables were measured at: HEAD after step 1 of the plan, which adopts nothing
-#: in the package, so the behaviour is that of db8ba9c61.
-_MEASURED_AT = "586c48d73"
-
-_AXIS_BOOL = "a bool axis is rejected with ValueError, not TypeError (wrong class)"
-
-
-def _reason(kind: str, step: int) -> str:
-    return f"measured at {_MEASURED_AT}: {kind}; fixed in step {step}"
-
-
-#: ``{test function name: {subject id or "subject|variant": reason}}``. Entries are
-#: deleted by the step named in their reason. The ``prob:`` mask entries were all deleted
-#: by step 7: ``ProbabilityOutput`` carries the implicit Keras mask itself and hands its
-#: strategy a tensor without it, so a strategy that does not support masking yet
-#: does not warn through the wrapper. The ``registry:`` entries of those strategies stay
-#: until their own step; step 9 deleted the ``harmax``, ``sigsoftmax`` and ``sparsemax``
-#: ones (mask, ``np.int64`` axis, ``bool`` axis), 12 entries; step 11 deleted the five of
-#: ``thresh_max`` (mask, ``np.int64`` axis, two ``bool`` axis) and ``differentiable_step``
-#: (``np.int64`` axis); step 13 deleted the four of ``monotonicity`` (mask, ``np.int64``
-#: axis, two ``bool`` axis), so the mask and ``np.int64`` tables are empty and gone. What is
-#: left is the six ``bool`` axis entries of step 14.
-KNOWN_FAILURES: Dict[str, Dict[str, str]] = {
-    "test_a_bool_axis_is_rejected": {
-        "registry:hierarchical_routing|True": _reason(_AXIS_BOOL, 14),
-        "registry:hierarchical_routing|False": _reason(_AXIS_BOOL, 14),
-        "registry:routing_probabilities|True": _reason(_AXIS_BOOL, 14),
-        "registry:routing_probabilities|False": _reason(_AXIS_BOOL, 14),
-        "registry:scalable_softmax|True": _reason(_AXIS_BOOL, 14),
-        "registry:scalable_softmax|False": _reason(_AXIS_BOOL, 14),
-    },
-}
-
-
-def known_failure(test_name: str, key: str) -> Optional[str]:
-    """The reason ``key`` is a known failure of ``test_name``, or ``None``."""
-    return KNOWN_FAILURES.get(test_name, {}).get(key)
-
-
 def subject_params(
     test_name: str,
     ids: Iterable[str] = SUBJECT_IDS,
     variants: Optional[Iterable[Any]] = None,
 ) -> List[Any]:
-    """``pytest.param`` list for ``test_name``, known failures marked strict xfail."""
+    """``pytest.param`` list for ``test_name``: one per subject (and variant).
+
+    Every subject passes every cross-cutting test, so nothing is marked (see the module
+    docstring, History).
+    """
+    del test_name
     params = []
     for subject_id in ids:
         for variant in [None] if variants is None else list(variants):
             key = subject_id if variant is None else f"{subject_id}|{_variant_id(variant)}"
-            reason = known_failure(test_name, key)
-            marks = (
-                [pytest.mark.xfail(strict=True, reason=reason)] if reason else []
-            )
             values = (subject_id,) if variant is None else (subject_id, variant)
-            params.append(pytest.param(*values, id=key, marks=marks))
+            params.append(pytest.param(*values, id=key))
     return params
 
 

@@ -88,7 +88,7 @@ from dl_techniques.utils.activation_serialization import (
     deserialize_activation,
     serialize_activation,
 )
-from dl_techniques.layers.activations import resolve_activation
+from dl_techniques.layers.activations.common import resolve_activation
 from dl_techniques.layers.attention import create_attention_layer
 from dl_techniques.layers.ffn import create_ffn_from_config
 from dl_techniques.layers.ffn.factory import FFN_REGISTRY
@@ -506,7 +506,7 @@ class TopoLMBlock(keras.layers.Layer):
             # to the tanh form: the released code's nn.GELU() is the exact erf
             # GELU. Guarded by test_topolm_fidelity.py::
             # TestTheDefaultActivationIsTheExactGelu. See decisions.md.
-            activation=resolve_activation(self.activation),
+            activation=resolve_activation(self.activation, allow_layer=True),
             dropout_rate=0.0,
             kernel_initializer=clone_initializer(kernel_initializer),
             bias_initializer="zeros",

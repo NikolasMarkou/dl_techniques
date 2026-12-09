@@ -55,7 +55,7 @@ from dl_techniques.layers.transformers import (
     NormalizationType,
     NormalizationPositionType,
 )
-from dl_techniques.layers.activations import resolve_activation
+from dl_techniques.layers.activations.common import resolve_activation
 from dl_techniques.layers.embedding.bert_embeddings import BertEmbeddings
 from dl_techniques.layers.heads.nlp import (
     NLPTaskConfig,
@@ -622,7 +622,7 @@ class BERT(RecordedBuildShapeMixin, keras.Model):
                 attention_dropout_rate=self.attention_probs_dropout_rate,
                 use_stochastic_depth=self.use_stochastic_depth,
                 stochastic_depth_rate=self.stochastic_depth_rate,
-                activation=resolve_activation(self.hidden_act),
+                activation=resolve_activation(self.hidden_act, allow_layer=True),
                 use_bias=True,
                 kernel_initializer=keras.initializers.TruncatedNormal(
                     stddev=self.initializer_range

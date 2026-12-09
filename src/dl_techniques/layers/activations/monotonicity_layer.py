@@ -38,6 +38,7 @@ from typing import Any, Callable, Dict, Literal, Optional, Tuple, get_args
 
 from dl_techniques.layers.activations.common import (
     ActivationArgumentError,
+    ActivationArgumentTypeError,
     ElementwiseActivationMixin,
     check_axis,
     dtype_name,
@@ -228,8 +229,9 @@ class MonotonicityLayer(ElementwiseActivationMixin, keras.layers.Layer):
 
     :raises ActivationArgumentTypeError: If ``axis`` is not an integer (a
         ``bool`` is rejected, a NumPy integer is accepted and stored as an
-        ``int``). It is a ``TypeError`` and a ``ValueError``.
-    :raises ValueError: If ``method`` or ``anchor`` is unknown, a required
+        ``int``) or ``clip_inputs`` is neither a bool nor ``None``. It is a
+        ``TypeError`` and a ``ValueError``.
+    :raises ActivationArgumentError: If ``method`` or ``anchor`` is unknown, a required
         ``value_range`` is missing or not increasing, a spacing argument has
         the wrong sign, any float argument is ``nan`` or ``inf``,
         ``min_spacing > max_spacing``, or ``anchor="range_min"`` meets another
@@ -300,8 +302,9 @@ class MonotonicityLayer(ElementwiseActivationMixin, keras.layers.Layer):
         :type anchor: MonotonicityAnchor
         :param kwargs: Additional keyword arguments for the Layer base class.
         :raises ActivationArgumentTypeError: If ``axis`` is not an integer (a
-            ``bool`` is rejected, a NumPy integer is accepted).
-        :raises ValueError: If ``method`` or ``anchor`` is unknown, a required
+            ``bool`` is rejected, a NumPy integer is accepted) or ``clip_inputs``
+            is neither a bool nor ``None``.
+        :raises ActivationArgumentError: If ``method`` or ``anchor`` is unknown, a required
             ``value_range`` is missing or not increasing, a spacing argument
             has the wrong sign, a float argument is ``nan`` or ``inf``,
             ``min_spacing`` exceeds ``max_spacing``, or ``anchor`` is
@@ -314,7 +317,7 @@ class MonotonicityLayer(ElementwiseActivationMixin, keras.layers.Layer):
         epsilon = require_finite("epsilon", epsilon, positive=True)
 
         if method not in _METHODS:
-            raise ValueError(
+            raise ActivationArgumentError(
                 f"Unknown monotonicity method: {method}. "
                 f"Must be one of {list(_METHODS)}"
             )
@@ -330,11 +333,11 @@ class MonotonicityLayer(ElementwiseActivationMixin, keras.layers.Layer):
 
         if method in _RANGE_METHODS:
             if value_range is None:
-                raise ValueError(
+                raise ActivationArgumentError(
                     f"Method '{method}' requires 'value_range' to be specified as (min, max)"
                 )
             if len(value_range) != 2:
-                raise ValueError(
+                raise ActivationArgumentError(
                     f"value_range must be (min, max) with min < max, got {value_range}"
                 )
             value_range = (
@@ -342,7 +345,7 @@ class MonotonicityLayer(ElementwiseActivationMixin, keras.layers.Layer):
                 require_finite("value_range[1]", value_range[1]),
             )
             if value_range[0] >= value_range[1]:
-                raise ValueError(
+                raise ActivationArgumentError(
                     f"value_range must be (min, max) with min < max, got {value_range}"
                 )
 
@@ -352,7 +355,7 @@ class MonotonicityLayer(ElementwiseActivationMixin, keras.layers.Layer):
             max_spacing = require_finite("max_spacing", max_spacing, positive=True)
         if min_spacing is not None and max_spacing is not None:
             if min_spacing > max_spacing:
-                raise ValueError(
+                raise ActivationArgumentError(
                     f"min_spacing ({min_spacing}) cannot exceed max_spacing ({max_spacing})"
                 )
         if anchor == "range_min" and min_spacing:
@@ -363,7 +366,7 @@ class MonotonicityLayer(ElementwiseActivationMixin, keras.layers.Layer):
             )
 
         if len(input_clip_range) != 2:
-            raise ValueError(
+            raise ActivationArgumentError(
                 f"input_clip_range must be (min, max), got {input_clip_range}"
             )
         input_clip_range = (
@@ -371,12 +374,12 @@ class MonotonicityLayer(ElementwiseActivationMixin, keras.layers.Layer):
             require_finite("input_clip_range[1]", input_clip_range[1]),
         )
         if input_clip_range[0] >= input_clip_range[1]:
-            raise ValueError(
+            raise ActivationArgumentError(
                 f"input_clip_range must be (min, max) with min < max, "
                 f"got {input_clip_range}"
             )
         if clip_inputs is not None and not isinstance(clip_inputs, bool):
-            raise ValueError(
+            raise ActivationArgumentTypeError(
                 f"clip_inputs must be a bool or None, got "
                 f"{type(clip_inputs).__name__}"
             )

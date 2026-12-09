@@ -175,7 +175,9 @@ from typing import Any, Dict, Optional, Tuple
 
 from dl_techniques.utils.logger import logger
 from dl_techniques.layers.activations.common import (
+    ActivationArgumentError,
     dtype_name,
+    require_bool,
     require_finite,
     widened_dtype,
 )
@@ -208,14 +210,16 @@ def _validated_bounds(
     :return: ``(lo, hi)`` as Python floats, with ``hi`` left as ``None`` in
         one-sided mode.
     :rtype: Tuple[float, Optional[float]]
-    :raises ValueError: If ``sharpness`` is not a positive finite number, if
-        ``min_value`` or ``max_value`` is not finite, or if
-        ``max_value < min_value``. The message names the offending value(s).
+    :raises ActivationArgumentError: If ``sharpness`` is not a positive finite number,
+        if ``min_value`` or ``max_value`` is not finite, or if
+        ``max_value < min_value``. A wrong type raises its subclass
+        ``ActivationArgumentTypeError``. The message names the offending value(s).
     """
     try:
         sharpness = require_finite("sharpness", sharpness, positive=True)
-    except ValueError as exc:
-        raise ValueError(
+    except ActivationArgumentError as exc:
+        # Same class as the helper raised (a wrong type stays a TypeError), longer text.
+        raise type(exc)(
             f"{exc}. It is the knee steepness of softplus(beta * u) / beta; a "
             f"non-positive value inverts or annihilates the map, and nan or "
             f"inf turns the output into nan."
@@ -225,7 +229,7 @@ def _validated_bounds(
     hi = None if max_value is None else require_finite("max_value", max_value)
 
     if hi is not None and hi < lo:
-        raise ValueError(
+        raise ActivationArgumentError(
             f"max_value must be >= min_value, got min_value={lo} and max_value={hi}. "
             f"The interval [{lo}, {hi}] is empty."
         )
@@ -280,7 +284,7 @@ def soft_value_range(
     :type relative_sharpness: bool
     :return: Tensor of the same shape and dtype as ``x``.
     :rtype: keras.KerasTensor
-    :raises ValueError: If ``sharpness <= 0``, or if ``max_value < min_value``.
+    :raises ActivationArgumentError: If ``sharpness <= 0`` or ``max_value < min_value``.
     """
     lo, hi = _validated_bounds(min_value, max_value, sharpness)
 
@@ -468,7 +472,7 @@ class SoftValueRange(keras.layers.Layer):
     :param kwargs: Additional keyword arguments passed to the Layer base class, such
         as ``name``, ``dtype``, ``trainable``, etc.
 
-    :raises ValueError: If ``sharpness <= 0``, or if ``max_value < min_value``.
+    :raises ActivationArgumentError: If ``sharpness <= 0`` or ``max_value < min_value``.
 
     Example:
 
@@ -511,7 +515,7 @@ class SoftValueRange(keras.layers.Layer):
             widths.
         :type relative_sharpness: bool
         :param kwargs: Additional keyword arguments for the Layer base class.
-        :raises ValueError: If ``sharpness <= 0``, or if ``max_value < min_value``.
+        :raises ActivationArgumentError: If ``sharpness <= 0`` or ``max_value < min_value``.
         """
         super().__init__(**kwargs)
 
@@ -535,12 +539,7 @@ class SoftValueRange(keras.layers.Layer):
         self.min_value = lo
         self.max_value = hi
         self.sharpness = float(sharpness)
-        if not isinstance(relative_sharpness, bool):
-            raise ValueError(
-                f"relative_sharpness must be a bool, got "
-                f"{type(relative_sharpness).__name__}"
-            )
-        self.relative_sharpness = relative_sharpness
+        self.relative_sharpness = require_bool("relative_sharpness", relative_sharpness)
 
         # Elementwise and shape-preserving, so a mask passes straight through.
         self.supports_masking = True

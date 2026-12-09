@@ -38,7 +38,7 @@ are bit-exact.
 """
 
 import keras
-from typing import Any, Callable, Dict, Union
+from typing import Callable, Dict
 
 # ---------------------------------------------------------------------
 # local imports
@@ -85,13 +85,20 @@ def gelu_tanh(x: keras.KerasTensor) -> keras.KerasTensor:
 
 # ---------------------------------------------------------------------
 
-#: Extra activation identifiers understood by :func:`resolve_activation` on top
-#: of the stock Keras vocabulary. The three tanh keys map to the same function;
-#: they are the spellings the upstream references use, so a port can name its
-#: reference's activation verbatim. ``"gelu"`` and ``"leaky_relu"`` come from
-#: ``exact_activations.EXACT_ACTIVATIONS`` and shadow the stock names with forms
-#: that are exact at float64 and bit-identical to stock at float32 (D-277).
-_EXTENDED_ACTIVATIONS: Dict[str, Callable[[keras.KerasTensor], keras.KerasTensor]] = {
+#: The one name-to-callable table of the package, read by
+#: :func:`dl_techniques.layers.activations.common.resolve_activation` (and through it by
+#: ``resolve_activation_layer`` and every layer that resolves an ``activation`` argument).
+#: It holds the identifiers understood on top of the stock Keras vocabulary.
+#: The three tanh keys map to the same function; they are the spellings the upstream
+#: references use, so a port can name its reference's activation verbatim.
+#: ``"gelu"`` and ``"leaky_relu"`` come from ``exact_activations.EXACT_ACTIVATIONS`` and
+#: shadow the stock names with forms that are exact at float64 and bit-identical to stock
+#: at float32 (D-277).
+#:
+#: A public, read-only name: do not mutate it. A key added here is understood by every
+#: resolver entry point at once, so a new spelling needs a registered, serializable function
+#: (a lambda cannot round-trip a ``.keras`` file).
+EXTENDED_ACTIVATIONS: Dict[str, Callable[[keras.KerasTensor], keras.KerasTensor]] = {
     "gelu_tanh": gelu_tanh,
     "gelu_approximate": gelu_tanh,
     # "gelu_pytorch_tanh" is HuggingFace's spelling.
@@ -99,66 +106,22 @@ _EXTENDED_ACTIVATIONS: Dict[str, Callable[[keras.KerasTensor], keras.KerasTensor
     **EXACT_ACTIVATIONS,
 }
 
-
-def resolve_activation(
-    identifier: Union[str, Callable[[keras.KerasTensor], keras.KerasTensor], Dict[str, Any], None]
-) -> Callable[[keras.KerasTensor], keras.KerasTensor]:
-    """Resolve an activation identifier, extending ``keras.activations.get``.
-
-    There is a name clash with ``layers.activations.common.resolve_activation``.
-    That module's own docstring already documents it: "this one rejects
-    ``keras.layers.Layer`` instances, the other extends ``keras.activations.get``
-    with the tanh-GELU spellings." The two are intentionally distinct functions,
-    not a duplicate to unify — audited under
-    plan-2026-09-15T034909-a7edc8da/D-010 (step 5d). No functional change here.
-
-    Interface contract (this is a shared asset, called from model packages):
-
-    - **Accepts** anything ``keras.activations.get`` accepts (``str``, callable,
-      serialized ``dict``, ``None``), plus the extra string keys in
-      :data:`_EXTENDED_ACTIVATIONS`. Two of those keys, ``"gelu"`` and
-      ``"leaky_relu"``, shadow stock names: they return ``exact_gelu`` and
-      ``exact_leaky_relu`` instead of the TensorFlow-backed stock functions.
-    - **Returns** a callable ``f(tensor) -> tensor``. For the extended keys the
-      returned callable is a *registered serializable* function, so a layer that
-      stores it and emits ``keras.activations.serialize(...)`` from
-      ``get_config()`` round-trips through ``.keras`` unchanged.
-    - **Fails** exactly as ``keras.activations.get`` does — ``ValueError`` for an
-      unknown identifier. It never silently falls back to a different function.
-
-    **Architecture Overview:**
-
-    .. code-block:: text
-
-                   identifier
-                        │
-                        ▼
-        ┌───────────────────────────────┐
-        │ str in _EXTENDED_ACTIVATIONS? │
-        └───────────────┬───────────────┘
-                        │
-             ┌──────────┴──────────┐
-             │ yes                 │ no
-             ▼                     ▼
-         gelu_tanh,               keras.activations.get
-         exact_gelu or            (str, callable, dict
-         exact_leaky_relu         or None; ValueError
-         (registered,             on an unknown
-          serializes by name)     identifier)
-
-    Only a ``str`` can take the left branch. Everything else goes right,
-    including a callable that happens to be ``gelu_tanh`` itself, and the
-    stock ``keras.activations.gelu`` callable.
-
-    :param identifier: Activation name, callable, or serialized config.
-    :type identifier: Union[str, Callable, Dict[str, Any], None]
-    :return: The resolved activation callable.
-    :rtype: Callable[[keras.KerasTensor], keras.KerasTensor]
-    :raises ValueError: If the identifier names no known activation.
-    """
-    if isinstance(identifier, str) and identifier in _EXTENDED_ACTIVATIONS:
-        return _EXTENDED_ACTIVATIONS[identifier]
-    return keras.activations.get(identifier)
-
+# Prose of plan-2026-09-15T034909-a7edc8da/D-010 (step 5d), formerly the docstring of this
+# module's own ``resolve_activation``, kept verbatim: "There is a name clash with
+# ``layers.activations.common.resolve_activation``. That module's own docstring already
+# documents it: 'this one rejects ``keras.layers.Layer`` instances, the other extends
+# ``keras.activations.get`` with the tanh-GELU spellings.' The two are intentionally
+# distinct functions, not a duplicate to unify."
+#
+# SUPERSEDED 2026-12-09 (plan-2026-12-09T143156-1f87a838, step 14, D-036) -- the two are now
+# one. The ruling above is kept as it was written; only its premise is re-measured.
+#   measured 2026-12-09 at 80ffaff19: one name, two contracts. ``common.resolve_activation``
+#       rejected a Layer and refused ``"gelu_tanh"``; this module's function accepted both;
+#       8 modules imported this one for the tanh spellings or the Layer pass-through, and
+#       ``resolve_activation_layer("gelu_tanh")`` raised.
+#   now: ``common.resolve_activation(identifier, *, allow_layer=False)`` is the only
+#       resolver, reads :data:`EXTENDED_ACTIVATIONS`, and ``allow_layer=True`` keeps the
+#       old accept-a-Layer contract for the 8 modules that had it. Do NOT add a second
+#       resolver to this module.
 
 # ---------------------------------------------------------------------

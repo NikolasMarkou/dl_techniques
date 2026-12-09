@@ -87,7 +87,7 @@ from typing import Optional, Union, Tuple, List, Sequence, Dict, Any
 
 from dl_techniques.initializers.clone import clone_initializer
 from dl_techniques.layers.activations.exact_activations import exact_name
-from dl_techniques.layers.activations.gelu_tanh import resolve_activation
+from dl_techniques.layers.activations.common import resolve_activation
 from dl_techniques.layers.attention.factory import create_attention_layer
 from dl_techniques.layers.conv_blocks.mobile_one_block import MobileOneBlock
 from dl_techniques.layers.conv_blocks.reparam_large_kernel_conv import ReparamLargeKernelConv
@@ -289,7 +289,7 @@ class FastVitConvMlp(keras.layers.Layer):
         self.hidden_dim = dim if hidden_dim is None else hidden_dim
         self.out_dim = resolved_out_dim
         self.kernel_size = kernel_size
-        self.activation = resolve_activation(activation)  # D-277: float64-exact, bit-identical to stock at float32
+        self.activation = resolve_activation(activation, allow_layer=True)  # D-277: float64-exact, bit-identical to stock at float32
         self.dropout_rate = dropout_rate
         # CONSTRUCTED PER INSTANCE, never as a default argument. A default
         # argument is evaluated ONCE at import time, so every FastVitConvMlp in
@@ -427,7 +427,7 @@ class FastVitConvMlp(keras.layers.Layer):
         """
         config = dict(config)
         # resolve, not keras.activations.deserialize: "gelu" must come back as exact_gelu (D-277)
-        config['activation'] = resolve_activation(config['activation'])
+        config['activation'] = resolve_activation(config['activation'], allow_layer=True)
         config['kernel_initializer'] = keras.initializers.deserialize(
             config['kernel_initializer'])
         config['bias_initializer'] = keras.initializers.deserialize(

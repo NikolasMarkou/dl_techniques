@@ -140,7 +140,7 @@ For an exports-nothing package, import from the module: `from dl_techniques.laye
 - Factory registry entry: `{ 'class': ..., 'description': ..., 'required_params': [...], 'optional_params': {...} }` (shown for `ATTENTION_REGISTRY`; other registries are close to this shape). Key sets, `Literal` type aliases and `required_params` / `optional_params` are public API.
 - `TRANSFORMER_BLOCK_REGISTRY` is the exception. It maps key to class only, and accepted and required keys come from the class `__init__`.
 - Config dicts passed to a factory are plain Python dicts. Layer configs round-trip through `get_config()` / `from_config()`.
-- `activations/common.py` exposes `activation_spec`, `resolve_activation`, `serialize_activation` for a layer's `activation` argument: canonicalize in, resolve to a callable in `call()`, serialize in `get_config()`. It rejects `keras.layers.Layer` instances. `"gelu"` and `"leaky_relu"` resolve to `exact_gelu` / `exact_leaky_relu` (the `EXACT_ACTIVATIONS` table in `exact_activations.py`), which build constants in the input dtype instead of float32.
+- `activations/common.py` exposes `activation_spec`, `resolve_activation`, `serialize_activation` for a layer's `activation` argument: canonicalize in, resolve to a callable in `call()`, serialize in `get_config()`. It rejects `keras.layers.Layer` instances unless called with `allow_layer=True`. `"gelu"` and `"leaky_relu"` resolve to `exact_gelu` / `exact_leaky_relu` (the `EXACT_ACTIVATIONS` table in `exact_activations.py`), which build constants in the input dtype instead of float32.
 
 ## Invariants and constraints
 
@@ -164,7 +164,7 @@ Naming traps (the serialization registry is keyed by class name, so bare names m
 | `RepMixerBlock` | `conv_blocks/repmixer_block.py` (consumed by `models/vision_language/fastvlm/`). The FastViT one is `FastVitRepMixerBlock` in `models/vision/fastvit/components.py` |
 | `MLPBlock` | Belongs to `ffn/mlp.py` (the `mlp` key). `tabular/tabm_mlp_block.py` is `TabMMLPBlock` |
 | `Downsample` / `Upsample` | Belong to `models/vision_language/ideogram4/vae.py`. pw_fnet uses `PWFNetDownsample` / `PWFNetUpsample`. Not interchangeable |
-| `resolve_activation` | Two functions. `activations/gelu_tanh.py` is what `activations/__init__` exports. `activations/common.py` rejects Layers. Use `from dl_techniques.layers.activations.common import resolve_activation` when you mean the second |
+| `resolve_activation` | One function, `activations/common.py`, also exported by `activations/__init__`. It rejects Layers unless `allow_layer=True`; it knows `gelu_tanh`, `gelu_approximate`, `gelu_pytorch_tanh`. There is no resolver in `gelu_tanh.py` any more |
 
 When two classes would collide, prefix the narrower consumer's class name. Do not add a second bare name.
 

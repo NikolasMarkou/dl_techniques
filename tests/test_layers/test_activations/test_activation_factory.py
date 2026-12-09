@@ -373,3 +373,61 @@ def _module_level_literals(name):
                 literal = ast.literal_eval(value)
             found[path.relative_to(root).as_posix()] = literal
     return found
+
+
+# ---------------------------------------------------------------------
+# plan-2026-12-09T143156-1f87a838 step 14: B5, the fallback goes through the one resolver.
+# Each test below was run RED against the parent commit (80ffaff19).
+# ---------------------------------------------------------------------
+
+
+class TestTheFallbackResolvesThroughTheOneResolver:
+    """No raw ``"gelu"`` or ``"leaky_relu"`` string reaches ``keras.layers.Activation``."""
+
+    def test_leaky_relu_is_the_exact_form_not_the_stock_kernel(self):
+        from dl_techniques.layers.activations import exact_leaky_relu
+
+        layer = resolve_activation_layer("leaky_relu")
+        assert layer.activation is exact_leaky_relu
+        assert layer.activation is not keras.activations.leaky_relu
+
+    def test_the_result_is_still_a_plain_keras_activation_layer(self):
+        for name in ("linear", "sigmoid", "leaky_relu", "gelu_tanh", "tanh", "softmax"):
+            if name in ACTIVATION_REGISTRY:
+                continue
+            assert type(resolve_activation_layer(name)) is keras.layers.Activation, name
+        assert type(resolve_activation_layer("linear")) is keras.layers.Activation
+
+    def test_the_name_is_applied_on_the_fallback_path(self):
+        assert resolve_activation_layer("leaky_relu", name="act_x").name == "act_x"
+
+    def test_an_unknown_name_still_raises_a_value_error(self):
+        with pytest.raises(ValueError, match="Could not interpret activation function identifier"):
+            resolve_activation_layer("no_such_activation")
+
+    def test_kwargs_are_still_dropped_with_a_warning_on_the_fallback(self, caplog):
+        with caplog.at_level(logging.WARNING):
+            layer = resolve_activation_layer("leaky_relu", axis=3)
+        assert type(layer) is keras.layers.Activation
+        assert any("Ignoring" in record.getMessage() for record in caplog.records)
+
+    @pytest.mark.parametrize("name", ["leaky_relu", "gelu_tanh", "linear"])
+    def test_the_layer_survives_a_keras_round_trip_with_equal_output(self, name, tmp_path):
+        x = np.linspace(-3.0, 3.0, 24, dtype="float32").reshape(4, 6)
+        model = keras.Sequential([keras.layers.Input((6,)), resolve_activation_layer(name)])
+        path = tmp_path / f"{name}.keras"
+        model.save(path)
+        reloaded = keras.models.load_model(path)
+        assert type(reloaded.layers[-1]) is keras.layers.Activation
+        assert reloaded.layers[-1].activation is model.layers[-1].activation
+        np.testing.assert_array_equal(np.asarray(model(x)), np.asarray(reloaded(x)))
+
+    def test_the_stored_leaky_relu_applies_its_slope_in_float64(self):
+        """The reason for the exact form (D-277): stock builds its slope in float32, so
+        ``0.2`` applies as ``0.20000000298...`` at float64. The activation the layer holds
+        must equal the float64 formula. (The fallback drops ``dtype=``, so the callable is
+        what carries the claim, not the layer's compute dtype.)"""
+        x_np = np.array([-1.0, -2.5, 0.0, 3.0], dtype="float64")
+        activation = resolve_activation_layer("leaky_relu").activation
+        got = np.asarray(activation(keras.ops.convert_to_tensor(x_np, dtype="float64")))
+        np.testing.assert_array_equal(got, np.where(x_np > 0, x_np, 0.2 * x_np))
