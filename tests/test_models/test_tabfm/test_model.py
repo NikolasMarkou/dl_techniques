@@ -119,7 +119,12 @@ class TestConstruction:
         assert ExportedTabFM is TabFM
         assert exported_create_tabfm is create_tabfm
         import dl_techniques.models.tabular.tabfm as package
-        assert package.__all__ == ["TabFM", "create_tabfm"]
+        assert package.__all__ == [
+            "TabFM", "create_tabfm", "tabfm_weight_map", "load_tabfm_state_dict",
+            "load_tabfm_safetensors"]
+        from dl_techniques.models.tabular.tabfm import official_weights
+        for name in package.__all__[2:]:
+            assert getattr(package, name) is getattr(official_weights, name)
 
     @pytest.mark.parametrize("task", TASKS)
     def test_every_sublayer_has_the_explicit_name_of_its_weight_path(self, task):
