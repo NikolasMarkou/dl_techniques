@@ -1,10 +1,13 @@
 """
 Public surface of ``dl_techniques.layers.activations``.
 
-Re-exports every activation layer in the package, the eleven activation
-functions (ten registered, plus the plain ``resolve_activation`` helper), and
-the six factory helpers. Import from here rather
-than from the individual modules::
+Re-exports every activation layer in the package, the activation functions and the
+factory helpers. ``__all__`` below is the one list of what is exported, and
+``factory.ACTIVATION_REGISTRY`` is the one list of factory keys; the package docs
+name them as the source instead of repeating how many there are
+(``tests/test_layers/test_activations/test_the_public_surface_matches_the_docs.py``
+checks the counts that outside documents quote). Import from here rather than from
+the individual modules::
 
     from dl_techniques.layers.activations import GoLU, create_activation_layer
 
@@ -15,9 +18,9 @@ Three groups, matching the sections of ``__all__`` below:
   every valid key.
 - **Activation functions** (``exact_activations.py``, ``gelu_tanh.py``,
   ``scalable_softmax.py``, ``sigsoftmax.py``, ``soft_value_range.py``,
-  ``mish.py``, ``thresh_max.py``).
-  Plain callables, registered with Keras so they survive a ``.keras``
-  round-trip. Everything else exported here is a Layer.
+  ``mish.py``, ``thresh_max.py``). Plain callables, registered with Keras so they
+  survive a ``.keras`` round-trip. The one exception is ``resolve_activation``, a
+  plain helper. Everything else exported here is a Layer.
 - **Layer classes**. One entry per activation module.
 
 ``resolve_activation`` is ONE function, ``common.resolve_activation(identifier, *,
@@ -26,9 +29,9 @@ allow_layer=False)``, re-exported here. It reads the package's single name table
 three tanh-GELU spellings), then falls back to ``keras.activations.get``. It rejects a
 ``keras.layers.Layer`` unless ``allow_layer=True``.
 
-``__all__`` is a contract: 43 names. Every name in it must also appear in an
-import above, or ``from ... import *`` raises ``AttributeError`` on that
-name. Add the import and the ``__all__`` entry in the same change.
+``__all__`` is a contract. Every name in it must also appear in an import below, or
+``from ... import *`` raises ``AttributeError`` on that name. Add the import and the
+``__all__`` entry in the same change.
 """
 
 from .factory import (

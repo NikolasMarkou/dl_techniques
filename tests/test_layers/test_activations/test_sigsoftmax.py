@@ -788,14 +788,12 @@ class TestActivationFactory:
 
 
 class TestExportContract:
-    """The package's public surface after the four new names were added."""
+    """The package's public surface.
 
-    def test_all_declares_forty_three_names(self) -> None:
-        """``__all__`` grew from 31 to 35 (two functions and two layers), then
-        to 38 (``exact_gelu``, ``exact_leaky_relu``, ``ExactLeakyReLU``), then
-        to 40 (``scalable_softmax``, ``ScalableSoftmax``), then to 43
-        (``mish``, ``saturated_mish``, ``thresh_max``)."""
-        assert len(activations.__all__) == 43
+    The size of ``__all__`` is not pinned here: a pinned literal records a number, not
+    where it comes from. ``test_the_public_surface_matches_the_docs.py`` derives the
+    count from ``__all__`` and fails the documents that quote it.
+    """
 
     def test_every_exported_name_resolves(self) -> None:
         """Every name in ``__all__`` is actually importable from the package.
