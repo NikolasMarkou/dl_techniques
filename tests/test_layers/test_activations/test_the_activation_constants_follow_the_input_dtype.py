@@ -45,19 +45,13 @@ import pytest
 import tensorflow as tf
 from scipy.special import erf
 
-from dl_techniques.layers.activations.factory import (
-    ACTIVATION_REGISTRY,
-    create_activation_layer,
-)
 from dl_techniques.layers.activations.gelu_tanh import gelu_tanh
 from dl_techniques.layers.activations.mish import SaturatedMish
-from dl_techniques.layers.activations.probability_output import ProbabilityOutput
 from dl_techniques.layers.activations.sigsoftmax import log_sigsoftmax, sigsoftmax
 from dl_techniques.layers.activations.soft_value_range import soft_value_range
 from dl_techniques.layers.activations.thresh_max import thresh_max
 
-#: Required constructor arguments for the registry keys that have any.
-_REQUIRED = {"output_dim": 4, "min_value": -1.0}
+from .registry_subjects import SUBJECT_IDS, build_subject
 
 #: Above float64 noise for these magnitudes (|y| <= 6, a few ulps ~1e-15) and
 #: far below either measured defect (6.7e-8, 9.0e-10).
@@ -100,37 +94,18 @@ def _float32_constants(fn, shape=(4, 8)):
     return found
 
 
-def _registry_layer(key):
-    info = ACTIVATION_REGISTRY[key]
-    extra = {name: _REQUIRED[name] for name in info["required_params"]}
-    return create_activation_layer(key, dtype="float64", **extra)
-
-
-#: ``ProbabilityOutput`` strategies (one per delegate class) and the
-#: constructor arguments each needs.
-_PROBABILITY_TYPES = {
-    "softmax": {},
-    "sparsemax": {},
-    "threshmax": {},
-    "adaptive": {},
-    "harmax": {},
-    "routing": {},
-    "hierarchical": {"output_dim": 4},
-}
-
-
 def _subjects():
-    """Every activation the package exports, as ``name -> builder of fn(x)``."""
+    """Every activation the package exports, as ``name -> builder of fn(x)``.
+
+    The layers come from ``registry_subjects`` (registry keys, ``ProbabilityOutput`` types,
+    ``ExactLeakyReLU``), built at float64; the functions are listed here.
+    """
     subjects = {
-        f"registry:{key}": (lambda key=key: _registry_layer(key))
-        for key in ACTIVATION_REGISTRY
-    }
-    for kind, config in _PROBABILITY_TYPES.items():
-        subjects[f"ProbabilityOutput:{kind}"] = (
-            lambda kind=kind, config=config: ProbabilityOutput(
-                probability_type=kind, type_config=dict(config), dtype="float64"
-            )
+        subject_id: (
+            lambda subject_id=subject_id: build_subject(subject_id, dtype="float64")
         )
+        for subject_id in SUBJECT_IDS
+    }
     subjects["fn:gelu_tanh"] = lambda: gelu_tanh
     subjects["fn:sigsoftmax"] = lambda: sigsoftmax
     subjects["fn:log_sigsoftmax"] = lambda: log_sigsoftmax
