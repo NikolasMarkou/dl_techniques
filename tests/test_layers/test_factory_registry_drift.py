@@ -78,7 +78,7 @@ VALUE DRIFT (the third direction, added later)
 ----------------------------------------------
 Names matching is not enough. The `create_*` functions do::
 
-    params.update(info['optional_params'])   # activations/factory.py:503-504
+    params.update(info['optional_params'])   # activations/factory.py, create_activation_layer
 
 so a registry default is **injected**, not merely documented: if the registry says
 `mode='trainable'` and the constructor says `mode='deterministic'`, the factory caller gets
@@ -134,7 +134,9 @@ WHAT THIS GUARD DOES **NOT** SEE (stated, not hidden)
 2. **Whether a recorded `SENTINEL_RESOLUTIONS` value still matches its resolver.** If
    `adaptive_softmax.py:181` changed `1e-7` to `1e-9` while both the registry and the table below
    still said `1e-7`, this guard would stay green on real drift. The table is hand-maintained;
-   that is the price of not instantiating. It is bounded to the 3 entries listed -- but the same
+   that is the price of not instantiating. It is bounded to the entries listed (none since
+   2026-12-09, plan-2026-12-09T143156-1f87a838 step 3: the activations registry now derives
+   its defaults from the constructors, so no resolved value is typed into it) -- but the same
    silent-staleness mechanism applies, unbounded and unmonitored, to the ~54 in item 1.
 3. **Wrapper behavior on any path the probe does not take.** `_wrapper_probe` builds each
    wrapper ONCE, with `_PROBE_ARGS`. A wrapper that forces a different default for a different
@@ -541,13 +543,12 @@ _EMPTY = inspect.Parameter.empty
 # auditable instead of a silent skip. Each reason names the file:line that does the resolving,
 # which is the line to re-read if this entry ever reds.
 SENTINEL_RESOLUTIONS = {
-    ("activations", "adaptive_softmax", "eps"): (
-        1e-7,
-        "AdaptiveTemperatureSoftmax.__init__ takes eps: Optional[float] = None and resolves it "
-        "as `self.eps = eps if eps is not None else 1e-7` "
-        "(layers/activations/adaptive_softmax.py:181). The registry declares the resolved value "
-        "explicitly so `get_activation_info()` reports something useful; effect is identical.",
-    ),
+    # EMPTY since plan-2026-12-09T143156-1f87a838 step 3. The only member was
+    # ("activations", "adaptive_softmax", "eps"): the registry declared the resolved
+    # value 1e-7 against the constructor's `eps=None`. The activations registry now
+    # derives every `optional_params` default from the constructor signature
+    # (factory.py `_derive_optional_params`), so it reports the constructor's own `None`
+    # and the divergence is gone. The mechanism stays for the other factories.
 }
 
 # (factory, type_name, param) -> (expected_registry_value, reason)
@@ -573,7 +574,7 @@ INTENTIONAL_OVERRIDES = {
         "trainable",
         "activations:hierarchical_routing is the TRAINABLE door onto RoutingProbabilitiesLayer; "
         "the sibling key activations:routing_probabilities maps the SAME class with "
-        "mode='deterministic' (layers/activations/factory.py:214-235), which is where the bare "
+        "mode='deterministic' (layers/activations/factory.py, the `routing_probabilities` entry), which is where the bare "
         "ctor default 'deterministic' (layers/activations/routing_probabilities.py:329-334) "
         "belongs. layers/activations/README.md:23 documents the mapping in a table, and the only "
         "non-factory consumer, ProbabilityOutput._create_strategy_layer "
@@ -1006,7 +1007,7 @@ def test_required_optional_guard_detects_synthetic_misregistration():
 # `ValueError` when `output_dim is None` (layers/activations/routing_probabilities.py:378-388): the
 # `None` default is a mode-gated SENTINEL, so the param is genuinely required despite the default.
 # The sibling door `activations:routing_probabilities` pins `mode='deterministic'` and correctly
-# files `output_dim` as optional (layers/activations/factory.py:214-235). This check proves the
+# files `output_dim` as optional (layers/activations/factory.py, the `routing_probabilities` entry). This check proves the
 # required label by CONSTRUCTION, not by trusting it: build the class DIRECTLY under the entry's
 # pinned config, omit the member, and require the ctor to raise.
 
@@ -1092,7 +1093,7 @@ def test_registry_required_params_are_genuinely_required(
     sentinel, so the param is genuinely required and this check PASSES it -- proving the required
     label by construction, not asserting it. The sibling door `activations:routing_probabilities`
     pins `mode='deterministic'` and correctly files `output_dim` as optional
-    (layers/activations/factory.py:214-235); the two doors mirror the class's mode-gated contract
+    (layers/activations/factory.py, the `routing_probabilities` entry); the two doors mirror the class's mode-gated contract
     correctly, so there is no drift to fix.
 
     Required-ness is derived from the ctor SIGNATURE (`_effective_defaults`; `_EMPTY` is skipped as

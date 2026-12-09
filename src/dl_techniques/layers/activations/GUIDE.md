@@ -186,8 +186,8 @@ When adding a new layer, you must update `dl_techniques/layers/activations/facto
 1.  **Define Type Literal:** Add your layer string key to `ActivationType`.
 2.  **Update Registry:** Add an entry to `ACTIVATION_REGISTRY`.
 3.  **Parameter Definition:**
-    *   `required_params`: Params that **must** be passed (raising error if missing).
-    *   `optional_params`: Params with default values.
+    *   `required_params`: Params that **must** be passed (raising error if missing). List a constructor argument here when it has no default.
+    *   `optional_params`: do not write it. The module reads it from the signature of `MyNewActivation.__init__` at import, so every constructor argument with a default is reachable through the factory with its real default. A registry default that must differ from the constructor's goes in `_OPTIONAL_OVERRIDES`, with a comment saying why.
 
 **Example Registry Entry:**
 ```python
@@ -195,15 +195,11 @@ When adding a new layer, you must update `dl_techniques/layers/activations/facto
     'class': MyNewActivation,
     'description': 'Description of what it does.',
     'required_params': [],
-    'optional_params': {
-        'slope': 1.0,
-        'axis': -1
-    },
     'use_case': 'Brief note on when to use it.'
 }
 ```
 
-4.  **Validation Logic:** Update `validate_activation_config` if your layer has specific constraints (e.g., `slope` must be positive).
+4.  **Validation Logic:** None in the factory. `validate_activation_config` builds the class and discards it, so put every value check (e.g., `slope` must be positive) in the constructor, where it also guards direct construction.
 
 ---
 

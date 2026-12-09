@@ -111,6 +111,16 @@ def test_invalid_parameters() -> None:
         ThreshMax(slope=-1.0)
 
 
+@pytest.mark.parametrize("bad", ["x", 1, 0, None])
+def test_trainable_slope_must_be_a_bool(bad) -> None:
+    """The constructor owns this rule; the factory used to restate it (step 3, DN10)."""
+    with pytest.raises(ValueError, match="trainable_slope must be a bool"):
+        ThreshMax(trainable_slope=bad)
+    with pytest.raises(TypeError, match="trainable_slope must be a bool"):
+        ThreshMax(trainable_slope=bad)
+    assert ThreshMax(trainable_slope=np.bool_(True)).trainable_slope is True
+
+
 def test_build_fixed_slope(default_params: Dict[str, Any]) -> None:
     """Test build process when slope is fixed (not trainable)."""
     layer = ThreshMax(**default_params)

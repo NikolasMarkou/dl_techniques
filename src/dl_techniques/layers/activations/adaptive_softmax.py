@@ -168,7 +168,7 @@ class AdaptiveTemperatureSoftmax(keras.layers.Layer):
     :raises ValueError: If ``min_temp`` or ``max_temp`` is not a positive
         finite number, ``min_temp > max_temp``, ``entropy_threshold`` is not
         a non-negative finite number, ``eps`` is not in ``(0, 0.5)``, or
-        ``polynomial_coeffs`` is empty or non-finite. Raised from
+        ``polynomial_coeffs`` is empty, not a sequence or non-finite. Raised from
         ``__init__``. ``build`` raises ``ValueError`` separately for a rank-1
         input or an undefined last dimension.
     """
@@ -221,6 +221,12 @@ class AdaptiveTemperatureSoftmax(keras.layers.Layer):
         if polynomial_coeffs is None:
             polynomial_coeffs = [-1.791, 4.917, -2.3, 0.481, -0.037]
         else:
+            if isinstance(polynomial_coeffs, (str, bytes)) or not hasattr(
+                    polynomial_coeffs, "__len__"):
+                raise ValueError(
+                    f"polynomial_coeffs must be a sequence of numbers, got "
+                    f"{type(polynomial_coeffs).__name__}"
+                )
             if len(polynomial_coeffs) == 0:
                 raise ValueError(
                     "polynomial_coeffs must not be empty; pass None for the "

@@ -377,9 +377,13 @@ class TestFactoryHardening:
         assert isinstance(layer, keras.layers.Activation)
         assert any("Ignoring" in r.getMessage() for r in caplog.records)
 
+    # Every case below is refused by the CONSTRUCTOR now (step 3 of
+    # plan-2026-12-09T143156-1f87a838): `validate_activation_config` builds the class
+    # and states no rule of its own. One case left with that change: `relu` with
+    # `max_value=True`, which only a factory rule refused; the stock
+    # `keras.layers.ReLU` takes it as 1.0 and this package does not police a stock class.
     @pytest.mark.parametrize("activation_type, kwargs", [
         ("relu_k", {"k": True}),
-        ("relu", {"max_value": True}),
         ("differentiable_step", {"axis": True}),
         ("golu", {"alpha": NAN}),
         ("golu", {"alpha": "1.0"}),

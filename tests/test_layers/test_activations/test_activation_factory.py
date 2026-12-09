@@ -29,15 +29,24 @@ registry-drift door -- so the assertions below pin the message, not a
 before/after behavioural difference that does not exist. See decisions.md D-017.
 """
 
+import inspect
+import logging
+import typing
+
 import keras
+import numpy as np
 import pytest
 
 from dl_techniques.layers.activations.factory import (
     ACTIVATION_REGISTRY,
     STRICT_DROPPED_KEY_MARKER,
+    ActivationType,
     _KERAS_BASE_PARAMS,
+    _OPTIONAL_OVERRIDES,
+    _derive_optional_params,
     create_activation_layer,
     resolve_activation_layer,
+    validate_activation_config,
 )
 
 
@@ -158,6 +167,179 @@ class TestStrictDroppedKeys:
         assert set(copies.values()) == {_KERAS_BASE_PARAMS}, (
             f"the Keras base-parameter set has drifted between factories: {copies}"
         )
+
+
+class _InjectedProbe(keras.layers.Layer):
+    """A hand-built registry entry's class: one optional argument, identity forward."""
+
+    def __init__(self, scale=1.0, **kwargs):
+        super().__init__(**kwargs)
+        if scale <= 0:
+            raise ValueError(f"scale must be positive, got {scale}")
+        self.scale = scale
+
+    def call(self, inputs):
+        return inputs
+
+
+class TestTheFactoryValidatesByConstruction:
+    """Step 3 of plan-2026-12-09T143156-1f87a838 (DN6, DN10, C2, B8d).
+
+    ``validate_activation_config`` no longer restates each constructor's checks:
+    it builds the class with the merged parameters and discards it, so a
+    constructor rule is enforced by the factory without a second copy of it.
+    """
+
+    @pytest.mark.parametrize("bad", [["mish"], {"a": 1}, 3, None, ("mish",)])
+    def test_a_non_string_type_is_a_value_error(self, bad):
+        """B8d: an unhashable identifier used to escape as ``TypeError``."""
+        with pytest.raises(ValueError):
+            create_activation_layer(bad)
+        with pytest.raises(ValueError):
+            validate_activation_config(bad)
+
+    @pytest.mark.parametrize("activation_type, kwargs", [
+        # Each of these passed the old hand-written validation and was refused
+        # only later, by the constructor, inside create_activation_layer.
+        ("hierarchical_routing", {"output_dim": 4, "mode": "bogus"}),
+        ("scalable_softmax", {"min_length": 0.5}),
+        ("differentiable_step", {"shift_initializer": "bogus"}),
+    ])
+    def test_validate_refuses_what_the_constructor_refuses(
+            self, activation_type, kwargs):
+        with pytest.raises((ValueError, TypeError)):
+            validate_activation_config(activation_type, **kwargs)
+        with pytest.raises(ValueError):
+            create_activation_layer(activation_type, **kwargs)
+
+    def test_validate_accepts_what_the_constructor_accepts(self):
+        """The old copy refused a numpy integer axis the class takes."""
+        validate_activation_config("scalable_softmax", axis=np.int64(-1))
+        layer = create_activation_layer("scalable_softmax", axis=np.int64(-1))
+        assert layer.axis == -1
+
+    def test_validate_still_checks_the_two_generic_rules(self):
+        with pytest.raises(ValueError, match="Unknown activation type"):
+            validate_activation_config("not_a_real_activation")
+        with pytest.raises(ValueError, match="Missing required parameter 'min_value'"):
+            validate_activation_config("soft_value_range")
+        assert validate_activation_config("soft_value_range", min_value=0.0) is None
+
+    def test_a_hand_built_registry_entry_still_builds(self, monkeypatch):
+        """Two other test files install an entry like this one (plain dict, shape fixed)."""
+        monkeypatch.setitem(ACTIVATION_REGISTRY, "__injected_probe__", {
+            "class": _InjectedProbe,
+            "description": "test-only",
+            "required_params": [],
+            "optional_params": {"scale": 2.0},
+            "use_case": "test-only",
+        })
+        assert create_activation_layer("__injected_probe__").scale == 2.0
+        assert create_activation_layer("__injected_probe__", scale=3.0).scale == 3.0
+        with pytest.raises(ValueError, match="scale must be positive"):
+            create_activation_layer("__injected_probe__", scale=-1.0)
+        with pytest.raises(ValueError, match="scale must be positive"):
+            validate_activation_config("__injected_probe__", scale=-1.0)
+        with pytest.raises(ValueError) as exc:
+            create_activation_layer("__injected_probe__", bogus=1)
+        assert STRICT_DROPPED_KEY_MARKER in str(exc.value)
+
+    def test_the_constructor_error_is_re_raised_as_a_value_error(self):
+        """The contract of ``create_activation_layer`` is unchanged: ValueError only."""
+        with pytest.raises(ValueError, match="Failed to create differentiable_step layer") as exc:
+            create_activation_layer("differentiable_step", axis="x")
+        assert isinstance(exc.value.__cause__, TypeError)
+        with pytest.raises(TypeError):
+            validate_activation_config("differentiable_step", axis="x")
+
+    def test_a_failure_logs_no_error_record(self, caplog):
+        """The exception carries the message; logging it as well reported it twice."""
+        with caplog.at_level(logging.DEBUG, logger="dl"):
+            with pytest.raises(ValueError):
+                create_activation_layer("differentiable_step", axis="x")
+        assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
+
+    def test_construction_logs_at_debug_not_info(self, caplog):
+        with caplog.at_level(logging.INFO, logger="dl"):
+            create_activation_layer("mish")
+        assert not [r for r in caplog.records if "Creating" in r.getMessage()]
+        caplog.clear()
+        with caplog.at_level(logging.DEBUG, logger="dl"):
+            create_activation_layer("mish")
+        assert [r for r in caplog.records
+                if "Creating mish" in r.getMessage() and r.levelno == logging.DEBUG]
+
+
+class TestTheRegistryDerivesItsOptionalParams:
+    """C2: ``optional_params`` comes from each constructor's signature at import."""
+
+    def test_activation_type_is_exactly_the_registry_keys(self):
+        """N5, D-020: a test, not an import-time assert."""
+        assert set(typing.get_args(ActivationType)) == set(ACTIVATION_REGISTRY)
+
+    def test_the_derivation_reads_a_signature(self):
+        class Synthetic(keras.layers.Layer):
+            def __init__(self, needed, a=1, b=None, *, c="x", name=None,
+                         dtype=None, **kwargs):
+                super().__init__(name=name, dtype=dtype, **kwargs)
+
+        assert _derive_optional_params(Synthetic, ["needed"], {}) == {
+            "a": 1, "b": None, "c": "x",
+        }
+        assert _derive_optional_params(Synthetic, ["needed"], {"a": 2}) == {
+            "a": 2, "b": None, "c": "x",
+        }
+
+    def test_an_override_for_a_missing_parameter_fails_loudly(self):
+        """A typo in the override table must not become a silent no-op."""
+        with pytest.raises(ValueError, match="zzz"):
+            _derive_optional_params(_InjectedProbe, [], {"zzz": 1})
+
+    def test_a_required_parameter_is_never_optional(self):
+        derived = _derive_optional_params(_InjectedProbe, ["scale"], {})
+        assert "scale" not in derived
+
+    def test_every_registry_class_default_reaches_its_entry(self):
+        """Every named constructor argument with a default is in the entry, with that default.
+
+        The drift guard compares the two sides too, but it is blind to a
+        derivation that returned an empty dict; this reads the signature itself.
+        """
+        for key, info in ACTIVATION_REGISTRY.items():
+            signature = inspect.signature(info["class"].__init__)
+            for name, parameter in signature.parameters.items():
+                if (name == "self" or name in _KERAS_BASE_PARAMS
+                        or name in info["required_params"]
+                        or parameter.kind in (parameter.VAR_KEYWORD,
+                                              parameter.VAR_POSITIONAL)):
+                    continue
+                expected = _OPTIONAL_OVERRIDES.get(key, {}).get(name, parameter.default)
+                assert info["optional_params"][name] == expected, (key, name)
+
+    def test_each_override_is_live(self):
+        """An override equal to the constructor default is dead weight; one for a
+        key that is gone, or a parameter the class dropped, is a stale record."""
+        assert _OPTIONAL_OVERRIDES, "an empty table means this test checks nothing"
+        for key, overrides in _OPTIONAL_OVERRIDES.items():
+            info = ACTIVATION_REGISTRY[key]
+            defaults = {
+                name: parameter.default
+                for name, parameter in
+                inspect.signature(info["class"].__init__).parameters.items()
+            }
+            for name, value in overrides.items():
+                assert info["optional_params"][name] == value, (key, name)
+                assert defaults[name] != value, (
+                    f"{key}.{name}: the override equals the constructor default"
+                )
+
+    def test_the_trainable_door_keeps_output_dim_required_and_mode_trainable(self):
+        info = ACTIVATION_REGISTRY["hierarchical_routing"]
+        assert info["required_params"] == ["output_dim"]
+        assert "output_dim" not in info["optional_params"]
+        assert info["optional_params"]["mode"] == "trainable"
+        assert ACTIVATION_REGISTRY["routing_probabilities"][
+            "optional_params"]["mode"] == "deterministic"
 
 
 def _module_level_literals(name):

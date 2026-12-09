@@ -30,7 +30,9 @@ flowchart TD
 
 Import direction: `exact_activations.py` imports nothing local. `common.py` and `gelu_tanh.py` import `exact_activations`. `harmax`, `sigsoftmax`, `scalable_softmax`, `sparsemax`, `routing_probabilities` import `.common` for `axis_is_in_range` / `normalize_axis`. `probability_output.py` imports `Sparsemax`, `ScalableSoftmax`, `ThreshMax`, `AdaptiveTemperatureSoftmax`, `HarMax`, `RoutingProbabilitiesLayer`. `factory.py` imports every registry class (not `ProbabilityOutput`, `ExactLeakyReLU`). `__init__.py` imports everything.
 
-Factory control flow (`create_activation_layer`): registry lookup via `.get`; reject undeclared kwargs (before the `try`, so the marker survives); `validate_activation_config`; defaults then kwargs; keep declared names; apply `name=`; instantiate. Everything after the strict check is inside `try/except (TypeError, ValueError)` that re-raises one `ValueError("Failed to create <type> layer (<Class>). Provided keys: ... Error: ...")`.
+Factory control flow (`create_activation_layer`): `activation_type` must be a `str` (else `ValueError`); registry lookup via `.get`; reject undeclared kwargs (before the `try`, so the marker survives); then, inside the `try`, the two generic checks (key exists, required params present), defaults then kwargs, apply `name=`, instantiate once. The factory states no value rule: `validate_activation_config` builds the class and discards it, and `create_activation_layer` does not call it. Everything after the strict check is inside `try/except (TypeError, ValueError)` that re-raises one `ValueError("Failed to create <type> layer (<Class>). Provided keys: ... Error: ...")` with the constructor's text after `Error:`; nothing is logged at error level.
+
+Each entry's `optional_params` is derived from `inspect.signature(cls.__init__)` when `factory.py` is imported (`_derive_optional_params`); `_OPTIONAL_OVERRIDES` is the one place a registry default differs from the constructor (`hierarchical_routing`: `mode="trainable"`).
 
 `resolve_activation` (`common.py`) order: `None` to `keras.activations.linear`; `str` to `EXACT_ACTIVATIONS` else `keras.activations.get`; `dict` to `keras.activations.deserialize`; other must be callable else `ValueError`; then `_deserialize_activation(resolved, allow_layer=False)` rejects a `keras.layers.Layer` with `ValueError`.
 
@@ -78,7 +80,7 @@ get_activation_info() -> Dict[str, Dict[str, Any]]
 - `create_activation_layer`: raises only `ValueError`. Undeclared kwarg gives a message containing `STRICT_DROPPED_KEY_MARKER` (`"unsupported parameter(s)"`) and is not re-wrapped. Other failures start with `Failed to create`. `name=` wins over `kwargs['name']`.
 - `resolve_activation_layer`: registry key goes to the factory, anything else to `keras.layers.Activation(activation_type, name=name)`; kwargs are dropped on the fallback path, with a logged warning naming them.
 - `create_activation_from_config`: `ValueError` if not a dict or no `'type'`. Copies the dict.
-- `validate_activation_config`: called directly it raises `TypeError` for `axis` (`differentiable_step`) and `max_value` (`relu`); through the factory those become `ValueError`.
+- `validate_activation_config`: builds the class with the registry defaults overridden by `kwargs` and discards it; the constructor's own exception comes through unchanged (a `TypeError` for `differentiable_step` with `axis='x'`), and the factory re-wraps it as `ValueError`.
 - `get_activation_info`: deep copy; mutating the result leaves the registry alone.
 
 Helpers (`common.py`, not in `__all__`):
@@ -137,10 +139,10 @@ Consumers outside this package: attention, FFN and many other `layers/` modules 
 
 | Situation | Result |
 | --- | --- |
-| Unknown registry key | `ValueError` from `validate_activation_config`, re-wrapped as `Failed to create ...`; lists available types |
+| Unknown registry key | `ValueError` from the factory's key check, re-wrapped as `Failed to create ...`; lists available types. A non-string `activation_type` raises `ValueError` before the lookup |
 | Undeclared kwarg | `ValueError` with `unsupported parameter(s)` and the accepted names; not re-wrapped |
 | Missing required param (`output_dim`, `min_value`) | `ValueError` |
-| Wrong type, e.g. `relu` `max_value='big'` | `TypeError` inside validation, surfaces as `ValueError` via the factory |
+| Wrong type, e.g. `differentiable_step` `axis='x'` | the constructor's `TypeError`, surfaces as `ValueError` via the factory |
 | `resolve_activation(layer_instance)` | `ValueError` (weights would be created in `call`) |
 | `resolve_activation(7)` | `ValueError: Could not interpret activation function identifier` |
 | `axis` out of range for the rank | `ValueError` in `call` / `compute_output_shape` (`build` for `DifferentiableStep`, `MonotonicityLayer`, routing) |
@@ -152,7 +154,7 @@ Consumers outside this package: attention, FFN and many other `layers/` modules 
 | Routing deterministic with `input_dim < num_decisions` | `ValueError`; below `2 * num_decisions` only a warning |
 | `get_activation_info()` result mutated | no effect on the registry (deep copy) |
 | `AdaptiveTemperatureSoftmax` with `polynomial_coeffs=[]` | `ValueError`; `None` gives the defaults; `eps` must be in (0, 0.5) |
-| `bool`, `nan`, `inf` or a non-number for a float hyperparameter | `ValueError` from `common.require_finite` (`GoLU`, `HarMax`, `SquashLayer`, `SaturatedMish`, `ThreshMax`, `MonotonicityLayer`, `SoftValueRange`, `AdaptiveTemperatureSoftmax`, and the factory) |
+| `bool`, `nan`, `inf` or a non-number for a float hyperparameter | `ValueError` from `common.require_finite` (`GoLU`, `HarMax`, `SquashLayer`, `SaturatedMish`, `ThreshMax`, `MonotonicityLayer`, `SoftValueRange`, `AdaptiveTemperatureSoftmax`; the factory states none of these rules itself) |
 | `bool` for an integer `axis` or `k` | `ReLUK` / `DifferentiableStep`: `TypeError`; the rest: `ValueError` |
 | `ThreshMax(trainable_slope=True, slope=s)` with `s` outside `[1, 50]` and the default constraint | `ValueError` (a fixed slope may sit anywhere positive) |
 | `ThreshMax(slope=s, slope_initializer=<non-Ones>)` | `slope` ignored for the initial weight, still written to config |
@@ -162,7 +164,7 @@ Consumers outside this package: attention, FFN and many other `layers/` modules 
 Add a new activation layer:
 
 1. New module `<name>.py` with a `keras.layers.Layer` subclass, `@register_dl_technique("dl_techniques.layers.activations.<name>")`, `get_config` covering every constructor argument, `compute_output_shape`, `keras.ops` only. Create weights in `build`, not `__init__`. Validate in `__init__`.
-2. Factory: add the class import, the key to `ActivationType`, an `ACTIVATION_REGISTRY` entry (`class`, `description`, `required_params`, `optional_params` with the class's real defaults, `use_case`), and a branch in `validate_activation_config` if values need checks. An entry that is missing a constructor argument makes that argument unreachable through the factory.
+2. Factory: add the class import, the key to `ActivationType`, an `ACTIVATION_REGISTRY` entry (`class`, `description`, `required_params`, `use_case`; `optional_params` is derived from the constructor, and a value rule belongs in the constructor). An argument with no default must be listed in `required_params`.
 3. `__init__.py`: add the import and the `__all__` entry together, and update the "43 names" figure in its docstring.
 4. Tests in `tests/test_layers/test_activations/` (per-module files such as `test_golu.py`, `test_sparsemax.py`; `test_threshmax.py` has no underscore in the name; `test_hard_activations.py` covers `HardSigmoid` and `HardSwish` together; factory tests in `test_activation_factory.py`; `exact_activations.py` has no `test_exact_activations.py`; its exact forms are covered by `test_the_exact_gelu_and_leaky_relu_are_exact_at_float64_and_stock_at_float32.py`). Include the serialization round trip and a float64 check if the layer uses constants.
 5. If a registry key is added or renamed, update the "Registered keys" list and the key counts in this file (26 in the diagram, Key files and Data shapes).

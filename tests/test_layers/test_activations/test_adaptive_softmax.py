@@ -423,6 +423,20 @@ class TestAdaptiveTemperatureSoftmax:
 
 
 # Additional integration tests for the complete layer
+class TestPolynomialCoefficientsAreASequence:
+    """The constructor owns this rule; the factory used to restate it (step 3, DN10)."""
+
+    @pytest.mark.parametrize("bad", [5, 2.5, "abc", b"abc", object()])
+    def test_a_non_sequence_is_a_value_error_naming_the_argument(self, bad):
+        with pytest.raises(ValueError, match="polynomial_coeffs must be a sequence"):
+            AdaptiveTemperatureSoftmax(polynomial_coeffs=bad)
+
+    def test_a_tuple_and_a_numpy_array_are_sequences(self):
+        assert AdaptiveTemperatureSoftmax(polynomial_coeffs=(1.0, 2.0)).polynomial_coeffs == [1.0, 2.0]
+        layer = AdaptiveTemperatureSoftmax(polynomial_coeffs=np.array([1.0, 2.0]))
+        assert layer.polynomial_coeffs == [1.0, 2.0]
+
+
 class TestAdaptiveTemperatureSoftmaxIntegration:
     """Integration tests for AdaptiveTemperatureSoftmax in complete models."""
 

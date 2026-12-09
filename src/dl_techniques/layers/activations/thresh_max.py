@@ -55,7 +55,7 @@ from typing import Optional, Any, Tuple, Dict, Union
 # local imports
 # ---------------------------------------------------------------------
 
-from dl_techniques.layers.activations.common import axis_is_in_range, require_finite
+from dl_techniques.layers.activations.common import axis_is_in_range, require_bool, require_finite
 from dl_techniques.utils.logger import logger
 from dl_techniques.regularizers.l2_custom import L2_custom
 from dl_techniques.constraints.value_range_constraint import ValueRangeConstraint
@@ -213,7 +213,8 @@ class ThreshMax(keras.layers.Layer):
         :type slope_constraint: Optional[Union[str, keras.constraints.Constraint]]
         :param kwargs: Additional keyword arguments for the Layer base class.
         :raises ValueError: If ``epsilon`` or ``slope`` is not a positive
-            finite number, if ``axis`` is not an ``int`` or is a ``bool``, or
+            finite number, if ``axis`` is not an ``int`` or is a ``bool``, if
+            ``trainable_slope`` is not a ``bool``, or
             if ``trainable_slope`` is set with the default constraint and
             ``slope`` lies outside ``[1.0, 50.0]``.
         """
@@ -223,6 +224,7 @@ class ThreshMax(keras.layers.Layer):
             raise ValueError(f"axis must be an integer, got {type(axis).__name__}")
         epsilon = require_finite("epsilon", epsilon, positive=True)
         slope = require_finite("slope", slope, positive=True)
+        trainable_slope = require_bool("trainable_slope", trainable_slope)
 
         # Resolved here, not in the signature: see this method's docstring.
         if slope_regularizer is None:

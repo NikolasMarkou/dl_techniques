@@ -7,6 +7,14 @@ requires, and the optional parameters with their factory defaults. The
 registry is the source of truth for what exists; ``README.md`` keeps a
 derived table of the same keys.
 
+The optional parameters are not typed in by hand. Each entry's
+``optional_params`` is read from the signature of ``cls.__init__`` when this
+module is imported, so a constructor change reaches the registry without an
+edit here; the one deliberate difference is ``_OPTIONAL_OVERRIDES``. A
+``None`` default means "the class resolves its own default" (for example
+``DifferentiableStep`` reads ``shift_regularizer=None`` as "use mine"); the
+entry exists so the strict check below accepts the name.
+
 Three entry points:
 
 - :func:`create_activation_layer` -- the builder. String key plus kwargs.
@@ -22,10 +30,13 @@ first is the deterministic door, the second the trainable one.
 
 Unknown parameters are rejected, never ignored. Every failure inside
 :func:`create_activation_layer` surfaces as a ``ValueError`` naming the
-activation type, the class, and the keys you passed.
+activation type, the class, and the keys you passed. The factory states no
+value rule of its own: :func:`validate_activation_config` builds the class and
+discards it, so the constructor is the one place a rule lives.
 """
 
 import copy
+import inspect
 
 import keras
 from typing import Dict, Any, Literal, Optional
@@ -34,7 +45,6 @@ from typing import Dict, Any, Literal, Optional
 # local imports
 # ---------------------------------------------------------------------
 
-from dl_techniques.layers.activations.common import require_finite
 from dl_techniques.utils.logger import logger
 
 # DECISION plan-2026-08-27T103353-60745fe0/D-011
@@ -59,6 +69,18 @@ from dl_techniques.utils.logger import logger
 # reachable from this package resolve under BOTH keys to the IDENTICAL object
 # (`a is b`), measured 2026-08-29. What remains forbidden is a bare `package=` on
 # the stock decorator -- that moves the key WITHOUT minting the alias.
+#
+# SUPERSEDED 2026-12-09 (plan-2026-12-09T143156-1f87a838, step 3) -- the
+# 2026-08-29 count of "21 classes" is stale; the rulings above and in the
+# previous note are unchanged. Re-measured with the registry and the package
+# exports (`keras.saving.get_registered_name(c)` and
+# `get_registered_object('Custom>' + c.__name__)` for every class):
+#   measured 2026-12-09: 0 bare registrations across src/ (same grep),
+#                        908 `^@register_dl_technique` sites in `src/`
+#   measured 2026-12-09: 26 classes (the 24 registry classes of this package,
+#                        which excludes the stock `keras.layers.ReLU`, plus
+#                        `ProbabilityOutput` and `ExactLeakyReLU`) resolve under
+#                        BOTH keys to the IDENTICAL object, 0 do not
 
 from .adaptive_softmax import AdaptiveTemperatureSoftmax
 from .basis_function import BasisFunction
@@ -113,643 +135,6 @@ ActivationType = Literal[
     'xsilu'
 ]
 
-# ---------------------------------------------------------------------
-
-# Activation layer registry mapping types to classes and parameter info
-ACTIVATION_REGISTRY: Dict[str, Dict[str, Any]] = {
-    'adaptive_softmax': {
-        'class': AdaptiveTemperatureSoftmax,
-        'description': 'Softmax with dynamic temperature based on input entropy.',
-        'required_params': [],
-        'optional_params': {
-            'min_temp': 0.1,
-            'max_temp': 1.0,
-            'entropy_threshold': 0.5,
-            'eps': 1e-7,
-            'polynomial_coeffs': None
-        },
-        'use_case': (
-            'Maintains sharpness in softmax for large output spaces, '
-            'improving retrieval tasks.'
-        )
-    },
-    'basis_function': {
-        'class': BasisFunction,
-        'description': 'Implements b(x) = x * sigmoid(x), equivalent to Swish/SiLU.',
-        'required_params': [],
-        'optional_params': {},
-        'use_case': 'Used in PowerMLP architectures for smooth, non-linear transformations.'
-    },
-    'differentiable_step': {
-        'class': DifferentiableStep,
-        'description': 'Learnable, differentiable approximation of a step function (tanh-based).',
-        'required_params': [],
-        'optional_params': {
-            'shift_regularizer': None,
-            'shift_constraint': None,
-            'axis': -1,
-            'slope_initializer': 'ones',
-            'shift_initializer': 'zeros',
-            # shift_regularizer / shift_constraint are listed above with the
-            # value None so the strict kwarg check accepts them. None does NOT
-            # override the class defaults: DifferentiableStep reads None as
-            # "use mine". Measured -- a factory-built layer and a directly
-            # constructed one both end up with L2(1e-3) and
-            # ValueRangeConstraint(-1, +1).
-        },
-        'use_case': 'Learnable binary gates, soft thresholding, or feature selection.'
-    },
-    'elu_plus_one': {
-        'class': EluPlusOne,
-        'description': 'Enhanced ELU activation: ELU(x) + 1 + epsilon.',
-        'required_params': [],
-        'optional_params': {},
-        'use_case': 'Ensures outputs are strictly positive, useful for rate parameters in distributions.'
-    },
-    'gelu': {
-        'class': GELU,
-        'description': 'Gaussian Error Linear Unit, a smooth, non-monotonic activation.',
-        'required_params': [],
-        'optional_params': {},
-        'use_case': 'State-of-the-art activation for Transformer-based models.'
-    },
-    'golu': {
-        'class': GoLU,
-        'description': 'Gompertz Linear Unit, a self-gated activation using an asymmetrical Gompertz curve.',
-        'required_params': [],
-        'optional_params': {'alpha': 1.0, 'beta': 1.0, 'gamma': 1.0},
-        'use_case': (
-            'Asymmetrical self-gated activation intended to create smoother '
-            'loss landscapes and improve model generalization.'
-        )
-    },
-    'hard_sigmoid': {
-        'class': HardSigmoid,
-        'description': 'Hard-sigmoid activation, a computationally efficient approximation of sigmoid.',
-        'required_params': [],
-        'optional_params': {},
-        'use_case': 'Efficient gating in mobile networks and squeeze-and-excitation modules.'
-    },
-    'hard_swish': {
-        'class': HardSwish,
-        'description': 'Hard-swish activation, a computationally efficient variant of Swish/SiLU.',
-        'required_params': [],
-        'optional_params': {},
-        'use_case': 'High-performance activation for mobile-optimized models like MobileNetV3.'
-    },
-    'harmax': {
-        'class': HarMax,
-        'description': 'Harmonic-max normalization of distances: d_i^-n / sum_j d_j^-n.',
-        'required_params': [],
-        'optional_params': {'n': 1.0, 'epsilon': 1e-8, 'axis': -1},
-        'use_case': (
-            'Interpretable distance-based output layer trained with harmonic '
-            'loss, e.g. HarmonicDense(distances) + HarMax (Baek et al., 2025).'
-        )
-    },
-    'hierarchical_routing': {
-        # RoutingProbabilitiesLayer in trainable mode. This key replaced the
-        # standalone HierarchicalRoutingLayer.
-        'class': RoutingProbabilitiesLayer,
-        'description': 'Trainable hierarchical probability tree for O(log N) classification.',
-        'required_params': ['output_dim'],
-        'optional_params': {
-            'normalize': True,
-            'input_normalization': None,
-            'kernel_constraint': None,
-            'bias_regularizer': None,
-            'bias_constraint': None,
-            'axis': -1,
-            'epsilon': 1e-7,
-            # This diverges from RoutingProbabilitiesLayer's own constructor
-            # default ('deterministic') on purpose. This key is the trainable
-            # door onto that class; the sibling key 'routing_probabilities'
-            # below is the deterministic one. Do not "correct" it to match the
-            # constructor. INTENTIONAL_OVERRIDES in
-            # tests/test_layers/test_factory_registry_drift.py pins this value
-            # and fails if it is edited.
-            'mode': 'trainable',
-            'use_bias': True,
-            'kernel_initializer': 'glorot_uniform',
-            'bias_initializer': 'zeros',
-            'kernel_regularizer': None
-        },
-        'use_case': 'Efficient classification for very large output spaces (e.g., language modeling).'
-    },
-    'mish': {
-        'class': Mish,
-        'description': 'A self-regularized, non-monotonic activation: x * tanh(softplus(x)).',
-        'required_params': [],
-        'optional_params': {},
-        'use_case': (
-            'Smooth activation that can outperform ReLU and Swish in deep '
-            'vision and NLP models.'
-        )
-    },
-    'monotonicity': {
-        'class': MonotonicityLayer,
-        'description': 'Enforces monotonic (non-decreasing) constraints on predictions.',
-        'required_params': [],
-        'optional_params': {
-            'method': 'cumulative_softplus',
-            'axis': -1,
-            'min_spacing': None,
-            'max_spacing': None,
-            'value_range': None,
-            'clip_inputs': None,
-            'input_clip_range': (-20.0, 20.0),
-            'epsilon': 1e-7
-        },
-        'use_case': 'Quantile regression, survival analysis, dose-response modeling.'
-    },
-    'relu': {
-        'class': keras.layers.ReLU,
-        'description': 'Rectified Linear Unit, the most common activation function.',
-        'required_params': [],
-        'optional_params': {
-            'max_value': None,
-            'negative_slope': 0.0,
-            'threshold': 0.0
-        },
-        'use_case': (
-            'Default activation for hidden layers in many types of neural '
-            'networks due to its simplicity and effectiveness.'
-        )
-    },
-    'relu_k': {
-        'class': ReLUK,
-        'description': 'Powered ReLU activation: max(0, x)^k.',
-        'required_params': [],
-        'optional_params': {'k': 3},
-        'use_case': 'Creates more aggressive non-linearities than standard ReLU.'
-    },
-    'routing_probabilities': {
-        'class': RoutingProbabilitiesLayer,
-        'description': 'A non-trainable hierarchical routing layer using cosine basis patterns.',
-        'required_params': [],
-        'optional_params': {
-            'normalize': True,
-            'input_normalization': None,
-            'use_bias': True,
-            'kernel_initializer': 'glorot_uniform',
-            'kernel_regularizer': None,
-            'kernel_constraint': None,
-            'bias_initializer': 'zeros',
-            'bias_regularizer': None,
-            'bias_constraint': None,
-            'output_dim': None,
-            'axis': -1,
-            'epsilon': 1e-7,
-            'mode': 'deterministic',
-        },
-        'use_case': (
-            'Parameter-free alternative to softmax for multi-class '
-            'classification, introducing a structured, hierarchical bias.'
-        )
-    },
-    'saturated_mish': {
-        'class': SaturatedMish,
-        'description': 'Mish variant that smoothly saturates for large positive inputs.',
-        'required_params': [],
-        'optional_params': {'alpha': 3.0, 'beta': 0.5},
-        'use_case': (
-            'Prevents activation explosion in very deep networks by '
-            'saturating the Mish function.'
-        )
-    },
-    'scalable_softmax': {
-        'class': ScalableSoftmax,
-        'description': (
-            'Scalable-Softmax (SSMax), softmax((s * log(n) + b) * x) along an '
-            'axis, with n the number of valid positions and s, b learnable.'
-        ),
-        'required_params': [],
-        'optional_params': {
-            'axis': -1,
-            'head_axis': None,
-            'use_bias': False,
-            'min_length': 1.0,
-            'trainable_scale': True,
-            'scale_initializer': 'ones',
-            'scale_regularizer': None,
-            'scale_constraint': None,
-            'bias_initializer': 'zeros',
-            'bias_regularizer': None,
-            'bias_constraint': None
-        },
-        'use_case': (
-            'Attention softmax that stays sharp as the context grows beyond '
-            'the training length (Nakanishi, 2025).'
-        )
-    },
-    'sigsoftmax': {
-        'class': SigSoftmax,
-        'description': (
-            'Sigmoid-weighted softmax, exp(x) * sigmoid(x) normalized along '
-            'an axis, computed in log space.'
-        ),
-        'required_params': [],
-        'optional_params': {'axis': -1},
-        'use_case': (
-            'Output layer that escapes the rank-(d+1) softmax bottleneck '
-            'without adding parameters, e.g. language-model heads '
-            '(Kanai et al., 2018).'
-        )
-    },
-    'silu': {
-        'class': SiLU,
-        'description': 'Sigmoid Linear Unit (SiLU/Swish), defined as x * sigmoid(x).',
-        'required_params': [],
-        'optional_params': {},
-        'use_case': 'Self-gated activation that often outperforms ReLU in deep networks.'
-    },
-    'soft_value_range': {
-        'class': SoftValueRange,
-        'description': (
-            'Smooth, monotone softplus map into [min_value, max_value] whose '
-            'derivative is never structurally zero.'
-        ),
-        'required_params': ['min_value'],
-        'optional_params': {
-            'max_value': None,
-            'sharpness': 50.0,
-            'relative_sharpness': True
-        },
-        'use_case': (
-            'Differentiable stand-in for ops.clip when a hard clip would kill '
-            'the gradient outside the interval, e.g. bounded regression heads.'
-        )
-    },
-    'sparsemax': {
-        'class': Sparsemax,
-        'description': 'Projects logits onto the probability simplex using Euclidean projection (L2).',
-        'required_params': [],
-        'optional_params': {'axis': -1},
-        'use_case': (
-            'Produces sparse probability distributions (with exact zeros), '
-            'ideal for interpretable attention mechanisms.'
-        )
-    },
-    'squash': {
-        'class': SquashLayer,
-        'description': 'Squashing non-linearity for Capsule Networks.',
-        'required_params': [],
-        'optional_params': {'axis': -1, 'epsilon': None},
-        'use_case': (
-            'Core non-linearity for Capsule Networks, normalizing vector '
-            'outputs to represent probabilities.'
-        )
-    },
-    'thresh_max': {
-        'class': ThreshMax,
-        'description': 'Sparse softmax variant using a differentiable step function.',
-        'required_params': [],
-        'optional_params': {
-            'slope_regularizer': None,
-            'slope_constraint': None,
-            'axis': -1,
-            'slope': 10.0,
-            'epsilon': 1e-12,
-            'trainable_slope': False,
-            'slope_initializer': 'ones',
-            # slope_regularizer / slope_constraint are listed above with the
-            # value None so the strict kwarg check accepts them. None does NOT
-            # override the class defaults: ThreshMax reads None as "use mine".
-            # Measured -- a factory-built layer and a directly constructed one
-            # both end up with L2_custom and ValueRangeConstraint(1.0, 50.0).
-        },
-        'use_case': 'Creates sparse, confident probability distributions as an alternative to softmax.'
-    },
-    'xatlu': {
-        'class': xATLU,
-        'description': 'Expanded ArcTan Linear Unit with a trainable alpha parameter.',
-        'required_params': [],
-        'optional_params': {
-            'alpha_initializer': 'zeros',
-            'alpha_regularizer': None,
-            'alpha_constraint': None
-        },
-        'use_case': (
-            'Expanded activation with an arctan gate; provides adaptable '
-            'gating for specialized tasks.'
-        )
-    },
-    'xgelu': {
-        'class': xGELU,
-        'description': 'Expanded Gaussian Error Linear Unit with a trainable alpha parameter.',
-        'required_params': [],
-        'optional_params': {
-            'alpha_initializer': 'zeros',
-            'alpha_regularizer': None,
-            'alpha_constraint': None
-        },
-        'use_case': (
-            'Extends GELU with a trainable parameter to adapt the gating '
-            'range, enhancing flexibility.'
-        )
-    },
-    'xsilu': {
-        'class': xSiLU,
-        'description': 'Expanded Sigmoid Linear Unit with a trainable alpha parameter.',
-        'required_params': [],
-        'optional_params': {
-            'alpha_initializer': 'zeros',
-            'alpha_regularizer': None,
-            'alpha_constraint': None
-        },
-        'use_case': 'Extends SiLU/Swish with a trainable parameter to adapt the gating range.'
-    }
-}
-
-
-# Public API functions
-def get_activation_info() -> Dict[str, Dict[str, Any]]:
-    """
-    Return the registry contents, one entry per activation type.
-
-    Each entry carries ``description``, ``required_params``,
-    ``optional_params`` and ``use_case``.
-
-    The result is a deep copy: mutating a nested ``optional_params`` or
-    ``required_params`` leaves ``ACTIVATION_REGISTRY`` alone. (A one-level
-    copy used to share them, and after
-    ``get_activation_info()['relu_k']['optional_params']['k'] = 99`` the
-    factory built ``ReLUK(k=99)``.) The ``class`` entry is the registered
-    class itself, not a copy of it.
-
-    :return: One entry per activation type, keyed by type name.
-    :rtype: Dict[str, Dict[str, Any]]
-    """
-    return copy.deepcopy(ACTIVATION_REGISTRY)
-
-
-# Types whose ``axis`` is a plain integer. ``differentiable_step`` also takes
-# ``None`` and raises ``TypeError``, so it has its own branch above.
-_INT_AXIS_TYPES = frozenset({
-    'harmax', 'monotonicity', 'scalable_softmax', 'sigsoftmax', 'sparsemax',
-    'squash', 'thresh_max',
-})
-
-
-def validate_activation_config(activation_type: str, **kwargs: Any) -> None:
-    """
-    Check that ``activation_type`` exists and its parameters make sense.
-
-    Two checks run for every type: the key is in ``ACTIVATION_REGISTRY``, and
-    every name in that entry's ``required_params`` is present in ``kwargs``.
-    After that, fourteen types get a hand-written value check
-    (``adaptive_softmax``, ``differentiable_step``, ``golu``, ``harmax``,
-    ``hierarchical_routing``, ``monotonicity``, ``relu``, ``relu_k``,
-    ``routing_probabilities``, ``saturated_mish``, ``scalable_softmax``,
-    ``soft_value_range``, ``squash``, ``thresh_max``), and the three expanded
-    activations get their initializer / regularizer / constraint strings
-    resolved to catch typos. ``axis`` is checked as a non-bool ``int`` for
-    ``harmax``, ``monotonicity``, ``scalable_softmax``, ``sigsoftmax``,
-    ``sparsemax``, ``squash`` and ``thresh_max``. Every float goes through
-    ``common.require_finite``, so ``nan``, ``inf``, ``bool`` and non-numbers
-    are rejected with a ``ValueError`` rather than slipping through a
-    comparison or raising a raw ``TypeError``. Every other type passes
-    through on the two generic checks alone.
-
-    Returns ``None`` on success; it raises or it says nothing.
-
-    :func:`create_activation_layer` calls this. Called directly, it raises
-    ``TypeError`` for a wrong type; called through the factory, that
-    ``TypeError`` comes back re-wrapped as a ``ValueError``.
-
-    :param activation_type: Registry key to validate.
-    :type activation_type: str
-    :param kwargs: Parameters to validate against that key.
-    :raises ValueError: If ``activation_type`` is not a registry key, a
-        required parameter is missing, or a value is out of range.
-    :raises TypeError: If ``axis`` for ``differentiable_step`` or
-        ``max_value`` for ``relu`` has the wrong type (a ``bool`` counts as
-        the wrong type).
-    """
-    if activation_type not in ACTIVATION_REGISTRY:
-        available_types = sorted(list(ACTIVATION_REGISTRY.keys()))
-        raise ValueError(
-            f"Unknown activation type '{activation_type}'. "
-            f"Available types: {available_types}"
-        )
-
-    # Validate required parameters exist
-    required = ACTIVATION_REGISTRY[activation_type]['required_params']
-    for param in required:
-        if param not in kwargs:
-            raise ValueError(
-                f"Missing required parameter '{param}' for activation "
-                f"type '{activation_type}'."
-            )
-
-    # Specific parameter logic validation. Every number goes through
-    # `require_finite`, which rejects bool, non-numbers, nan and inf: a plain
-    # `<= 0` comparison is False for nan and for inf, and raises a raw
-    # TypeError for a string.
-    if activation_type == 'adaptive_softmax':
-        min_temp = require_finite('min_temp', kwargs.get('min_temp', 0.1), positive=True)
-        max_temp = require_finite('max_temp', kwargs.get('max_temp', 1.0), positive=True)
-        require_finite(
-            'entropy_threshold', kwargs.get('entropy_threshold', 0.5),
-            non_negative=True
-        )
-        if min_temp > max_temp:
-            raise ValueError(
-                f"min_temp ({min_temp}) must be <= max_temp ({max_temp})"
-            )
-        eps = kwargs.get('eps')
-        if eps is not None and not 0.0 < require_finite('eps', eps) < 0.5:
-            raise ValueError(f"eps must be in (0, 0.5), got {eps}")
-        coeffs = kwargs.get('polynomial_coeffs')
-        if coeffs is not None:
-            if isinstance(coeffs, (str, bytes)) or not hasattr(coeffs, '__len__'):
-                raise ValueError(
-                    f"polynomial_coeffs must be a sequence of numbers, "
-                    f"got {type(coeffs).__name__}"
-                )
-            if len(coeffs) == 0:
-                raise ValueError("polynomial_coeffs must not be empty")
-
-    elif activation_type == 'differentiable_step':
-        axis = kwargs.get('axis', -1)
-        if axis is not None and (isinstance(axis, bool) or not isinstance(axis, int)):
-            raise TypeError(f"axis must be int or None, got {type(axis)}")
-
-    elif activation_type == 'golu':
-        for param in ['alpha', 'beta', 'gamma']:
-            require_finite(param, kwargs.get(param, 1.0), positive=True)
-
-    elif activation_type == 'harmax':
-        require_finite('n', kwargs.get('n', 1.0), positive=True)
-        require_finite('epsilon', kwargs.get('epsilon', 1e-8), positive=True)
-
-    elif activation_type == 'hierarchical_routing':
-        output_dim = kwargs.get('output_dim')
-        if isinstance(output_dim, bool) or not isinstance(output_dim, int) or output_dim <= 1:
-            raise ValueError(
-                f"output_dim must be an integer > 1, got {output_dim}"
-            )
-
-    elif activation_type == 'monotonicity':
-        method = kwargs.get('method', 'cumulative_softplus')
-        valid_methods = [
-            "cumulative_softplus", "exponential", "sigmoid",
-            "normalized_softmax", "squared", "cumulative_exp"
-        ]
-        if method not in valid_methods:
-            raise ValueError(
-                f"Invalid monotonicity method '{method}'. "
-                f"Must be one of {valid_methods}"
-            )
-        if method in ["sigmoid", "normalized_softmax"]:
-            if "value_range" not in kwargs or kwargs["value_range"] is None:
-                raise ValueError(
-                    f"value_range (min, max) is required for method '{method}'"
-                )
-            if len(kwargs["value_range"]) != 2:
-                raise ValueError("value_range must be a tuple of (min, max)")
-            lo = require_finite('value_range[0]', kwargs["value_range"][0])
-            hi = require_finite('value_range[1]', kwargs["value_range"][1])
-            if lo >= hi:
-                raise ValueError(
-                    f"value_range must be (min, max) with min < max, got "
-                    f"{tuple(kwargs['value_range'])}"
-                )
-        min_spacing = kwargs.get('min_spacing')
-        max_spacing = kwargs.get('max_spacing')
-        if min_spacing is not None:
-            min_spacing = require_finite('min_spacing', min_spacing, non_negative=True)
-        if max_spacing is not None:
-            max_spacing = require_finite('max_spacing', max_spacing, positive=True)
-        if min_spacing is not None and max_spacing is not None and min_spacing > max_spacing:
-            raise ValueError(
-                f"min_spacing ({min_spacing}) cannot exceed max_spacing ({max_spacing})"
-            )
-        require_finite('epsilon', kwargs.get('epsilon', 1e-7), positive=True)
-        clip_range = kwargs.get('input_clip_range')
-        if clip_range is not None:
-            if len(clip_range) != 2:
-                raise ValueError(
-                    f"input_clip_range must be (min, max), got {clip_range}"
-                )
-            clip_lo = require_finite('input_clip_range[0]', clip_range[0])
-            clip_hi = require_finite('input_clip_range[1]', clip_range[1])
-            if clip_lo >= clip_hi:
-                raise ValueError(
-                    f"input_clip_range must be (min, max) with min < max, "
-                    f"got {tuple(clip_range)}"
-                )
-        clip_inputs = kwargs.get('clip_inputs')
-        if clip_inputs is not None and not isinstance(clip_inputs, bool):
-            raise ValueError(
-                f"clip_inputs must be a bool or None, got "
-                f"{type(clip_inputs).__name__}"
-            )
-
-    elif activation_type == 'relu':
-        max_val = kwargs.get('max_value')
-        if max_val is not None and (
-                isinstance(max_val, bool) or not isinstance(max_val, (int, float))
-        ):
-            raise TypeError("max_value must be a number or None")
-
-    elif activation_type == 'relu_k':
-        k = kwargs.get('k', 3)
-        if isinstance(k, bool) or not isinstance(k, int) or k <= 0:
-            raise ValueError(f"k must be a positive integer, got {k}")
-
-    elif activation_type == 'routing_probabilities':
-        output_dim = kwargs.get('output_dim')
-        if output_dim is not None:
-            if isinstance(output_dim, bool) or not isinstance(output_dim, int) or output_dim <= 1:
-                raise ValueError(
-                    f"output_dim must be integer > 1, got {output_dim}"
-                )
-
-    elif activation_type == 'saturated_mish':
-        require_finite('alpha', kwargs.get('alpha', 3.0), positive=True)
-        require_finite('beta', kwargs.get('beta', 0.5), positive=True)
-
-    elif activation_type == 'scalable_softmax':
-        require_finite('min_length', kwargs.get('min_length', 1.0), positive=True)
-        for param in ('use_bias', 'trainable_scale'):
-            if param in kwargs and not isinstance(kwargs[param], bool):
-                raise ValueError(
-                    f"{param} must be a bool, got {type(kwargs[param]).__name__}"
-                )
-        head_axis = kwargs.get('head_axis')
-        if head_axis is not None and (
-                isinstance(head_axis, bool) or not isinstance(head_axis, int)
-        ):
-            raise ValueError(
-                f"head_axis must be an int or None, got {type(head_axis).__name__}"
-            )
-
-    elif activation_type == 'soft_value_range':
-        min_value = require_finite('min_value', kwargs.get('min_value'))
-        max_value = kwargs.get('max_value')
-        require_finite('sharpness', kwargs.get('sharpness', 50.0), positive=True)
-        relative_sharpness = kwargs.get('relative_sharpness', True)
-        if not isinstance(relative_sharpness, bool):
-            raise ValueError(
-                f"relative_sharpness must be a bool, got "
-                f"{type(relative_sharpness).__name__}"
-            )
-        if max_value is not None:
-            max_value = require_finite('max_value', max_value)
-            if max_value < min_value:
-                raise ValueError(
-                    f"max_value ({max_value}) must be >= min_value ({min_value})"
-                )
-
-    elif activation_type == 'squash':
-        epsilon = kwargs.get('epsilon')
-        if epsilon is not None:
-            require_finite('epsilon', epsilon, positive=True)
-
-    elif activation_type == 'thresh_max':
-        slope = require_finite('slope', kwargs.get('slope', 10.0), positive=True)
-        require_finite('epsilon', kwargs.get('epsilon', 1e-12), positive=True)
-        trainable_slope = kwargs.get('trainable_slope', False)
-        if not isinstance(trainable_slope, bool):
-            raise ValueError(
-                f"trainable_slope must be a bool, got "
-                f"{type(trainable_slope).__name__}"
-            )
-        if (
-                kwargs.get('trainable_slope', False)
-                and kwargs.get('slope_constraint') is None
-                and not 1.0 <= slope <= 50.0
-        ):
-            raise ValueError(
-                f"slope must lie in [1.0, 50.0] when trainable_slope=True with "
-                f"the default constraint, got {slope}"
-            )
-
-    # Every type that normalises or orders along an axis takes an int, never
-    # a bool (isinstance(True, int) is true, and True would pass as axis 1).
-    if activation_type in _INT_AXIS_TYPES and 'axis' in kwargs:
-        axis = kwargs['axis']
-        if isinstance(axis, bool) or not isinstance(axis, int):
-            raise ValueError(
-                f"axis must be an integer, got {type(axis).__name__}"
-            )
-
-    # Validate generic object params for expanded activations
-    if activation_type in ['xatlu', 'xgelu', 'xsilu']:
-        for param in ['alpha_initializer', 'alpha_regularizer', 'alpha_constraint']:
-            if param in kwargs and isinstance(kwargs[param], str):
-                try:
-                    if 'initializer' in param:
-                        keras.initializers.get(kwargs[param])
-                    elif 'regularizer' in param:
-                        keras.regularizers.get(kwargs[param])
-                    elif 'constraint' in param:
-                        keras.constraints.get(kwargs[param])
-                except (ValueError, TypeError) as e:
-                    raise ValueError(f"Invalid {param}: {e}")
-
-
 STRICT_DROPPED_KEY_MARKER: str = "unsupported parameter(s)"
 """Substring every strict-drop rejection message carries.
 
@@ -774,6 +159,376 @@ _KERAS_BASE_PARAMS = frozenset(
 )
 
 
+# ---------------------------------------------------------------------
+
+# Activation layer registry mapping types to classes and parameter info
+ACTIVATION_REGISTRY: Dict[str, Dict[str, Any]] = {
+    'adaptive_softmax': {
+        'class': AdaptiveTemperatureSoftmax,
+        'description': 'Softmax with dynamic temperature based on input entropy.',
+        'required_params': [],
+        'use_case': (
+            'Maintains sharpness in softmax for large output spaces, '
+            'improving retrieval tasks.'
+        )
+    },
+    'basis_function': {
+        'class': BasisFunction,
+        'description': 'Implements b(x) = x * sigmoid(x), equivalent to Swish/SiLU.',
+        'required_params': [],
+        'use_case': 'Used in PowerMLP architectures for smooth, non-linear transformations.'
+    },
+    'differentiable_step': {
+        'class': DifferentiableStep,
+        'description': 'Learnable, differentiable approximation of a step function (tanh-based).',
+        'required_params': [],
+        'use_case': 'Learnable binary gates, soft thresholding, or feature selection.'
+    },
+    'elu_plus_one': {
+        'class': EluPlusOne,
+        'description': 'Enhanced ELU activation: ELU(x) + 1 + epsilon.',
+        'required_params': [],
+        'use_case': 'Ensures outputs are strictly positive, useful for rate parameters in distributions.'
+    },
+    'gelu': {
+        'class': GELU,
+        'description': 'Gaussian Error Linear Unit, a smooth, non-monotonic activation.',
+        'required_params': [],
+        'use_case': 'State-of-the-art activation for Transformer-based models.'
+    },
+    'golu': {
+        'class': GoLU,
+        'description': 'Gompertz Linear Unit, a self-gated activation using an asymmetrical Gompertz curve.',
+        'required_params': [],
+        'use_case': (
+            'Asymmetrical self-gated activation intended to create smoother '
+            'loss landscapes and improve model generalization.'
+        )
+    },
+    'hard_sigmoid': {
+        'class': HardSigmoid,
+        'description': 'Hard-sigmoid activation, a computationally efficient approximation of sigmoid.',
+        'required_params': [],
+        'use_case': 'Efficient gating in mobile networks and squeeze-and-excitation modules.'
+    },
+    'hard_swish': {
+        'class': HardSwish,
+        'description': 'Hard-swish activation, a computationally efficient variant of Swish/SiLU.',
+        'required_params': [],
+        'use_case': 'High-performance activation for mobile-optimized models like MobileNetV3.'
+    },
+    'harmax': {
+        'class': HarMax,
+        'description': 'Harmonic-max normalization of distances: d_i^-n / sum_j d_j^-n.',
+        'required_params': [],
+        'use_case': (
+            'Interpretable distance-based output layer trained with harmonic '
+            'loss, e.g. HarmonicDense(distances) + HarMax (Baek et al., 2025).'
+        )
+    },
+    'hierarchical_routing': {
+        # RoutingProbabilitiesLayer in trainable mode. This key replaced the
+        # standalone HierarchicalRoutingLayer.
+        'class': RoutingProbabilitiesLayer,
+        'description': 'Trainable hierarchical probability tree for O(log N) classification.',
+        'required_params': ['output_dim'],
+        'use_case': 'Efficient classification for very large output spaces (e.g., language modeling).'
+    },
+    'mish': {
+        'class': Mish,
+        'description': 'A self-regularized, non-monotonic activation: x * tanh(softplus(x)).',
+        'required_params': [],
+        'use_case': (
+            'Smooth activation that can outperform ReLU and Swish in deep '
+            'vision and NLP models.'
+        )
+    },
+    'monotonicity': {
+        'class': MonotonicityLayer,
+        'description': 'Enforces monotonic (non-decreasing) constraints on predictions.',
+        'required_params': [],
+        'use_case': 'Quantile regression, survival analysis, dose-response modeling.'
+    },
+    'relu': {
+        'class': keras.layers.ReLU,
+        'description': 'Rectified Linear Unit, the most common activation function.',
+        'required_params': [],
+        'use_case': (
+            'Default activation for hidden layers in many types of neural '
+            'networks due to its simplicity and effectiveness.'
+        )
+    },
+    'relu_k': {
+        'class': ReLUK,
+        'description': 'Powered ReLU activation: max(0, x)^k.',
+        'required_params': [],
+        'use_case': 'Creates more aggressive non-linearities than standard ReLU.'
+    },
+    'routing_probabilities': {
+        'class': RoutingProbabilitiesLayer,
+        'description': 'A non-trainable hierarchical routing layer using cosine basis patterns.',
+        'required_params': [],
+        'use_case': (
+            'Parameter-free alternative to softmax for multi-class '
+            'classification, introducing a structured, hierarchical bias.'
+        )
+    },
+    'saturated_mish': {
+        'class': SaturatedMish,
+        'description': 'Mish variant that smoothly saturates for large positive inputs.',
+        'required_params': [],
+        'use_case': (
+            'Prevents activation explosion in very deep networks by '
+            'saturating the Mish function.'
+        )
+    },
+    'scalable_softmax': {
+        'class': ScalableSoftmax,
+        'description': (
+            'Scalable-Softmax (SSMax), softmax((s * log(n) + b) * x) along an '
+            'axis, with n the number of valid positions and s, b learnable.'
+        ),
+        'required_params': [],
+        'use_case': (
+            'Attention softmax that stays sharp as the context grows beyond '
+            'the training length (Nakanishi, 2025).'
+        )
+    },
+    'sigsoftmax': {
+        'class': SigSoftmax,
+        'description': (
+            'Sigmoid-weighted softmax, exp(x) * sigmoid(x) normalized along '
+            'an axis, computed in log space.'
+        ),
+        'required_params': [],
+        'use_case': (
+            'Output layer that escapes the rank-(d+1) softmax bottleneck '
+            'without adding parameters, e.g. language-model heads '
+            '(Kanai et al., 2018).'
+        )
+    },
+    'silu': {
+        'class': SiLU,
+        'description': 'Sigmoid Linear Unit (SiLU/Swish), defined as x * sigmoid(x).',
+        'required_params': [],
+        'use_case': 'Self-gated activation that often outperforms ReLU in deep networks.'
+    },
+    'soft_value_range': {
+        'class': SoftValueRange,
+        'description': (
+            'Smooth, monotone softplus map into [min_value, max_value] whose '
+            'derivative is never structurally zero.'
+        ),
+        'required_params': ['min_value'],
+        'use_case': (
+            'Differentiable stand-in for ops.clip when a hard clip would kill '
+            'the gradient outside the interval, e.g. bounded regression heads.'
+        )
+    },
+    'sparsemax': {
+        'class': Sparsemax,
+        'description': 'Projects logits onto the probability simplex using Euclidean projection (L2).',
+        'required_params': [],
+        'use_case': (
+            'Produces sparse probability distributions (with exact zeros), '
+            'ideal for interpretable attention mechanisms.'
+        )
+    },
+    'squash': {
+        'class': SquashLayer,
+        'description': 'Squashing non-linearity for Capsule Networks.',
+        'required_params': [],
+        'use_case': (
+            'Core non-linearity for Capsule Networks, normalizing vector '
+            'outputs to represent probabilities.'
+        )
+    },
+    'thresh_max': {
+        'class': ThreshMax,
+        'description': 'Sparse softmax variant using a differentiable step function.',
+        'required_params': [],
+        'use_case': 'Creates sparse, confident probability distributions as an alternative to softmax.'
+    },
+    'xatlu': {
+        'class': xATLU,
+        'description': 'Expanded ArcTan Linear Unit with a trainable alpha parameter.',
+        'required_params': [],
+        'use_case': (
+            'Expanded activation with an arctan gate; provides adaptable '
+            'gating for specialized tasks.'
+        )
+    },
+    'xgelu': {
+        'class': xGELU,
+        'description': 'Expanded Gaussian Error Linear Unit with a trainable alpha parameter.',
+        'required_params': [],
+        'use_case': (
+            'Extends GELU with a trainable parameter to adapt the gating '
+            'range, enhancing flexibility.'
+        )
+    },
+    'xsilu': {
+        'class': xSiLU,
+        'description': 'Expanded Sigmoid Linear Unit with a trainable alpha parameter.',
+        'required_params': [],
+        'use_case': 'Extends SiLU/Swish with a trainable parameter to adapt the gating range.'
+    }
+}
+
+# The one place a registry default is allowed to differ from its constructor
+# default: ``{type: {param: value}}``, applied on top of the derived values.
+# 'hierarchical_routing' diverges from RoutingProbabilitiesLayer's own
+# constructor default ('deterministic') on purpose. This key is the trainable
+# door onto that class; the sibling key 'routing_probabilities' is the
+# deterministic one. Do not "correct" it to match the constructor.
+# INTENTIONAL_OVERRIDES in tests/test_layers/test_factory_registry_drift.py
+# pins this value and fails if it is edited.
+_OPTIONAL_OVERRIDES: Dict[str, Dict[str, Any]] = {
+    'hierarchical_routing': {'mode': 'trainable'},
+}
+
+
+def _derive_optional_params(
+    cls: type,
+    required_params: Any,
+    overrides: Dict[str, Any],
+) -> Dict[str, Any]:
+    """
+    Read a class's optional parameters and their defaults from its signature.
+
+    Interface contract (one caller: the loop below this function; the tests
+    call it on synthetic classes):
+
+    - ``cls``: a class. Its ``__init__`` signature is read; ``self``,
+      ``**kwargs``, ``*args``, the names in ``_KERAS_BASE_PARAMS`` and every
+      parameter without a default are skipped.
+    - ``required_params``: names to leave out because the entry declares them
+      required (a parameter with a constructor default may still be required
+      by the registry, as ``output_dim`` is for ``hierarchical_routing``).
+    - ``overrides``: ``{param: value}`` applied on top. A name that is not a
+      derived parameter raises ``ValueError`` so a typo or a stale override
+      fails at import instead of doing nothing.
+    - returns a new plain dict, parameter order as in the signature.
+    """
+    keyword_kinds = (
+        inspect.Parameter.POSITIONAL_OR_KEYWORD,
+        inspect.Parameter.KEYWORD_ONLY,
+    )
+    derived = {
+        name: parameter.default
+        for name, parameter in inspect.signature(cls.__init__).parameters.items()
+        if parameter.kind in keyword_kinds
+        and name != 'self'
+        and name not in _KERAS_BASE_PARAMS
+        and name not in required_params
+        and parameter.default is not inspect.Parameter.empty
+    }
+    unknown = sorted(set(overrides) - set(derived))
+    if unknown:
+        raise ValueError(
+            f"{cls.__name__}: override(s) {unknown} name no optional "
+            f"constructor parameter (found {sorted(derived)})."
+        )
+    derived.update(overrides)
+    return derived
+
+
+for _key, _info in ACTIVATION_REGISTRY.items():
+    _info['optional_params'] = _derive_optional_params(
+        _info['class'], _info['required_params'], _OPTIONAL_OVERRIDES.get(_key, {})
+    )
+
+
+# Public API functions
+def get_activation_info() -> Dict[str, Dict[str, Any]]:
+    """
+    Return the registry contents, one entry per activation type.
+
+    Each entry carries ``description``, ``required_params``,
+    ``optional_params`` and ``use_case``.
+
+    The result is a deep copy: mutating a nested ``optional_params`` or
+    ``required_params`` leaves ``ACTIVATION_REGISTRY`` alone. (A one-level
+    copy used to share them, and after
+    ``get_activation_info()['relu_k']['optional_params']['k'] = 99`` the
+    factory built ``ReLUK(k=99)``.) The ``class`` entry is the registered
+    class itself, not a copy of it.
+
+    :return: One entry per activation type, keyed by type name.
+    :rtype: Dict[str, Dict[str, Any]]
+    """
+    return copy.deepcopy(ACTIVATION_REGISTRY)
+
+
+def _require_string_type(activation_type: Any) -> None:
+    """Raise ``ValueError`` unless ``activation_type`` is a ``str`` (B8d).
+
+    Without it an unhashable identifier such as ``['mish']`` reaches the
+    registry lookup and escapes as ``TypeError: unhashable type``.
+    """
+    if not isinstance(activation_type, str):
+        raise ValueError(
+            f"activation_type must be a string registry key, got "
+            f"{type(activation_type).__name__}: {activation_type!r}"
+        )
+
+
+def _checked_entry(activation_type: str, kwargs: Dict[str, Any]) -> Dict[str, Any]:
+    """Return the registry entry after the two generic checks.
+
+    Interface contract: ``activation_type`` must be a ``str`` (the caller
+    ran :func:`_require_string_type`); raises ``ValueError`` when the key is
+    not in ``ACTIVATION_REGISTRY`` or a name in the entry's
+    ``required_params`` is absent from ``kwargs``.
+    """
+    if activation_type not in ACTIVATION_REGISTRY:
+        available_types = sorted(list(ACTIVATION_REGISTRY.keys()))
+        raise ValueError(
+            f"Unknown activation type '{activation_type}'. "
+            f"Available types: {available_types}"
+        )
+    entry = ACTIVATION_REGISTRY[activation_type]
+    for param in entry['required_params']:
+        if param not in kwargs:
+            raise ValueError(
+                f"Missing required parameter '{param}' for activation "
+                f"type '{activation_type}'."
+            )
+    return entry
+
+
+def validate_activation_config(activation_type: str, **kwargs: Any) -> None:
+    """
+    Check that ``activation_type`` exists and its parameters build a layer.
+
+    Two generic checks run first: the key is in ``ACTIVATION_REGISTRY`` and
+    every name in that entry's ``required_params`` is present in ``kwargs``.
+    Then the class is built with the registry defaults overridden by
+    ``kwargs`` and the layer is discarded, so every value rule is the
+    constructor's own and this function restates none of them.
+
+    Returns ``None`` on success; it raises or it says nothing.
+
+    :func:`create_activation_layer` does not call this (it would build the
+    class twice); it runs the same two checks and builds once. Called
+    directly, the constructor's own exception comes through unchanged, so a
+    wrong type can be a ``TypeError`` (for example ``differentiable_step``
+    with ``axis='x'``); called through the factory the same error comes
+    back re-wrapped as a ``ValueError``.
+
+    :param activation_type: Registry key to validate.
+    :type activation_type: str
+    :param kwargs: Parameters to validate against that key.
+    :raises ValueError: If ``activation_type`` is not a string, is not a
+        registry key, a required parameter is missing, or the constructor
+        refuses a value.
+    :raises TypeError: If the constructor raises one for a wrong type.
+    """
+    _require_string_type(activation_type)
+    entry = _checked_entry(activation_type, kwargs)
+    entry['class'](**{**entry['optional_params'], **kwargs})
+
+
 def create_activation_layer(
     activation_type: ActivationType,
     name: Optional[str] = None,
@@ -793,6 +548,10 @@ def create_activation_layer(
                        │
                        ▼
         ┌──────────────────────────────┐
+        │ activation_type is a str     │──► ValueError
+        └──────────────┬───────────────┘
+                       ▼
+        ┌──────────────────────────────┐
         │ registry lookup (.get)       │
         └──────────────┬───────────────┘
                        ▼  entry, or None if unknown
@@ -801,25 +560,23 @@ def create_activation_layer(
         └──────────────┬───────────────┘     (carries the marker)
                        ▼
         ┌──────────────────────────────┐
-        │ validate_activation_config   │
-        └──────────────┬───────────────┘
-                       ▼
-        ┌──────────────────────────────┐
+        │ key exists, required present │
         │ defaults, then kwargs        │
-        │ keep declared names only     │
         │ apply name=                  │
         └──────────────┬───────────────┘
-                       ▼  final_params
+                       ▼  params
         ┌──────────────────────────────┐
-        │ act_class(**final_params)    │
+        │ act_class(**params)          │  the constructor validates
         └──────────────┬───────────────┘
                        ▼
               keras.layers.Layer
 
-    Only the undeclared-kwarg rejection escapes as itself. Everything from
-    ``validate_activation_config`` down sits inside a ``try`` that catches
-    ``TypeError`` and ``ValueError`` and re-raises one ``ValueError`` naming
-    the type, the class and the keys you passed.
+    The non-string type check and the undeclared-kwarg rejection escape as
+    themselves. Everything from the key lookup down sits inside a ``try``
+    that catches ``TypeError`` and ``ValueError`` and re-raises one
+    ``ValueError`` naming the type, the class and the keys you passed (the
+    original exception stays as ``__cause__``). The factory states no value
+    rule of its own, so the message after ``Error:`` is the constructor's.
 
     :param activation_type: Registry key, e.g. ``'mish'`` or ``'sparsemax'``.
     :type activation_type: ActivationType
@@ -830,20 +587,23 @@ def create_activation_layer(
         ``autocast``.
     :return: A built activation layer.
     :rtype: keras.layers.Layer
-    :raises ValueError: Every failure path. An undeclared parameter gives a
-        message carrying :data:`STRICT_DROPPED_KEY_MARKER`; an unknown type,
-        a bad value or a constructor error gives a message beginning
-        ``Failed to create <type> layer``.
+    :raises ValueError: Every failure path. A non-string type or an
+        undeclared parameter gives a message that is not re-wrapped (the
+        latter carries :data:`STRICT_DROPPED_KEY_MARKER`); an unknown type,
+        a missing required parameter, a bad value or a constructor error
+        gives a message beginning ``Failed to create <type> layer``.
 
     Note:
-        ``TypeError`` never escapes this function, even though
-        :func:`validate_activation_config` raises one. Measured:
-        ``create_activation_layer('relu', max_value='big')`` and
-        ``create_activation_layer('differentiable_step', axis='x')`` both
+        ``TypeError`` never escapes this function, even though a constructor
+        may raise one. Measured:
+        ``create_activation_layer('differentiable_step', axis='x')`` and
+        ``create_activation_layer('relu_k', k=2.5)`` both
         come back as ``ValueError``, because the ``except`` clause below
         catches ``TypeError`` and re-raises it as ``ValueError``. Catch
         ``ValueError`` alone.
     """
+    _require_string_type(activation_type)
+
     # DECISION plan-2026-08-18T140459-7991552f/D-017
     # Reject undeclared kwargs HERE, before the try, so the re-wrapper below cannot bury the marker.
     # Do NOT restore the old `or k in kwargs` clause (it made the registry side of the filter below
@@ -868,65 +628,27 @@ def create_activation_layer(
             )
 
     try:
-        # Validate configuration first
-        validate_activation_config(activation_type, **kwargs)
+        entry = _checked_entry(activation_type, kwargs)
 
-        # Get activation info and class from registry
-        act_info = ACTIVATION_REGISTRY[activation_type]
-        act_class = act_info['class']
-
-        # Prepare parameters: start with defaults, override with user kwargs
-        params = {}
-        params.update(act_info['optional_params'])
-
-        # Add required parameters only if they are in kwargs
-        for req in act_info['required_params']:
-            if req in kwargs:
-                params[req] = kwargs[req]
-
-        # Update with remaining kwargs
-        params.update(kwargs)
-
-        # Names the class constructor accepts: the registry's own, plus the
-        # base Layer kwargs. The strict check at the top of this function has
-        # already rejected everything outside this set, so by here the filter
-        # below drops nothing. It stays as a second line of defence.
-        valid_param_names = (
-            set(act_info['required_params']) |
-            set(act_info['optional_params'].keys())
-        )
-
-        valid_param_names |= _KERAS_BASE_PARAMS
-
-        final_params = {
-            k: v for k, v in params.items()
-            if k in valid_param_names
-        }
-
+        # Registry defaults first, then the caller's values.
+        params = {**entry['optional_params'], **kwargs}
         if name is not None:
-            final_params['name'] = name
+            params['name'] = name
 
-        # Log creation
-        logger.info(f"Creating {activation_type} layer.")
-        logger.debug(f"Params: {final_params}")
-
-        # Instantiate
-        activation_layer = act_class(**final_params)
-
-        return activation_layer
+        logger.debug(f"Creating {activation_type} layer. Params: {params}")
+        return entry['class'](**params)
 
     except (TypeError, ValueError) as e:
-        # Provide enhanced error reporting
+        # The message carries the constructor's own text; it is raised, not
+        # logged as well, so a caller that catches it does not see it twice.
         act_info = ACTIVATION_REGISTRY.get(activation_type)
         class_name = act_info.get('class', type(None)).__name__ if act_info else "Unknown"
 
-        error_msg = (
+        raise ValueError(
             f"Failed to create {activation_type} layer ({class_name}). "
             f"Provided keys: {list(kwargs.keys())}. "
             f"Error: {e}"
-        )
-        logger.error(error_msg)
-        raise ValueError(error_msg) from e
+        ) from e
 
 
 # ---------------------------------------------------------------------
