@@ -27,7 +27,6 @@ import keras
 from enum import Enum
 from typing import Any, Dict, Optional, Sequence, Union
 
-
 # ---------------------------------------------------------------------
 # local imports
 # ---------------------------------------------------------------------

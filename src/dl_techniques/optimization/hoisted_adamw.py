@@ -29,9 +29,8 @@ backend's ``tf.distribute`` merge call: this optimizer is for single-device
 training, like ``LRMultiplierAdamW``.
 """
 
-from typing import Any, Dict, List, Tuple
-
 import keras
+from typing import Any, Dict, List, Tuple
 
 # ---------------------------------------------------------------------
 # local imports

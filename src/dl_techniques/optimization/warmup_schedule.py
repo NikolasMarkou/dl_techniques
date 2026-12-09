@@ -63,8 +63,6 @@ from dl_techniques.utils.logger import logger
 from dl_techniques.utils.keras_registration import register_dl_technique
 
 # ---------------------------------------------------------------------
-# main classes
-# ---------------------------------------------------------------------
 
 @register_dl_technique("dl_techniques.optimization.warmup_schedule")
 class WarmupSchedule(keras.optimizers.schedules.LearningRateSchedule):

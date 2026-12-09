@@ -29,11 +29,10 @@ Weight decay is applied per variable with a plain ``assign`` (the generic
 ``tf.distribute`` merge call: this optimizer is for single-device training.
 """
 
+import keras
 import math
 import numbers
 from typing import Any, Dict, List, Mapping, Optional
-
-import keras
 
 # ---------------------------------------------------------------------
 # local imports

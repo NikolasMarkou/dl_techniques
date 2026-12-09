@@ -62,9 +62,6 @@ class ScheduleType(str, Enum):
 
 
 # ---------------------------------------------------------------------
-# main functions
-# ---------------------------------------------------------------------
-
 
 def schedule_builder(
         config: Dict[str, Union[str, int, float]]
@@ -412,3 +409,5 @@ def _validate_required_params(
             f"Missing required parameters for {schedule_name}: {missing_params}. "
             f"Required parameters: {required_params}"
         )
+
+# ---------------------------------------------------------------------
