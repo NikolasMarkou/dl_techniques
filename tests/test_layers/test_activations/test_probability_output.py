@@ -998,7 +998,7 @@ class TestProbabilityOutputLogitMask:
         with pytest.raises(TypeError):
             ProbabilityOutput("softmax")(np.ones((2, 4), "float32"), mask=np.ones((2, 4), bool))
 
-    @pytest.mark.parametrize("spelling", ["sparsemax", "threshmax", "adaptive", "harmax", "sigsoftmax"])
+    @pytest.mark.parametrize("spelling", ["sparsemax", "threshmax", "adaptive", "sigsoftmax"])
     def test_a_strategy_that_cannot_apply_one_refuses_it(self, spelling) -> None:
         layer = ProbabilityOutput(spelling)
         x = np.ones((2, 4), "float32")
@@ -1010,6 +1010,29 @@ class TestProbabilityOutputLogitMask:
         layer = ProbabilityOutput(spelling, type_config={"output_dim": 4})
         with pytest.raises(ValueError, match="cannot apply a logit_mask"):
             layer(np.ones((2, 8), "float32"), logit_mask=np.ones((2, 8), bool))
+
+    def test_harmax_applies_it_like_the_layer_does(self) -> None:
+        d = np.abs(np.random.default_rng(2).standard_normal((3, 6))).astype("float32") + 0.05
+        keep = np.array([[1, 1, 1, 0, 0, 0], [1, 0, 1, 0, 1, 0], [0, 0, 0, 1, 1, 1]], bool)
+        wrapper = ProbabilityOutput("harmax", type_config={"n": 2.0})
+        got = keras.ops.convert_to_numpy(wrapper(d, logit_mask=keep))
+        direct = keras.ops.convert_to_numpy(wrapper.strategy_layer(d, logit_mask=keep))
+        np.testing.assert_array_equal(got, direct)
+        assert np.all(got[~keep] == 0.0)
+        np.testing.assert_allclose(got.sum(axis=-1), 1.0, atol=1e-6)
+        # and it differs from the unmasked call, so the mask reached the strategy
+        assert np.max(np.abs(got - keras.ops.convert_to_numpy(wrapper(d)))) > 1e-3
+
+    def test_harmax_logit_mask_parity_with_keras_softmax_on_the_log_distances(self) -> None:
+        d = np.abs(np.random.default_rng(4).standard_normal((3, 6))).astype("float32") + 0.05
+        keep = np.array([[1, 1, 1, 0, 0, 0]] * 3, bool)
+        got = keras.ops.convert_to_numpy(
+            ProbabilityOutput("harmax", type_config={"n": 2.0})(d, logit_mask=keep)
+        )
+        expected = keras.ops.convert_to_numpy(
+            keras.layers.Softmax()((-2.0 * np.log(d)).astype("float32"), mask=keep)
+        )
+        np.testing.assert_allclose(got, expected, atol=1e-6)
 
     @pytest.mark.parametrize("spelling", ["softmax", "ssmax", "scalable_softmax"])
     def test_softmax_and_ssmax_zero_the_masked_positions(self, spelling) -> None:

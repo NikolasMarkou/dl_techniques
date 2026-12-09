@@ -36,8 +36,9 @@ resolve an axis against the rank of the shape it was HANDED rather than
 against a rank cached at build time.
 
 The foundation helpers every layer in the package shares:
-:func:`dtype_name` and :func:`widened_dtype` (the one dtype rule, delegating to
-``utils.dtype_policy.accumulation_dtype``), :func:`validate_axis_arg` and
+:func:`dtype_name`, :func:`widened_dtype` (the one dtype rule, delegating to
+``utils.dtype_policy.accumulation_dtype``) and :func:`floating_dtype_name` (what a
+non-floating input is promoted to), :func:`validate_axis_arg` and
 :func:`check_axis` (the type check and the range check of an ``axis``),
 :func:`require_bool`, the two error classes :class:`ActivationArgumentError`
 and :class:`ActivationArgumentTypeError`, and
@@ -374,6 +375,37 @@ def widened_dtype(dtype: Any) -> str:
         return accumulation_dtype(name)
     except ValueError:
         return name
+
+
+_FLOATING_DTYPE_NAMES = frozenset({"float16", "bfloat16", "float32", "float64"})
+
+
+def floating_dtype_name(dtype: Any, default: str) -> str:
+    """
+    Return ``dtype``'s name when it is a floating dtype, else ``default``.
+
+    Keras autocasts a floating input to a layer's compute dtype and leaves an
+    integer or boolean one alone, so a layer that does arithmetic on its input
+    has to decide what an integer means. This is that decision in one place:
+    promote it to ``default`` (``keras.config.floatx()`` for a function,
+    ``self.compute_dtype`` for a layer). Without it an integer input reached
+    ``softplus`` (``InvalidArgumentError`` on TensorFlow) or a final cast that
+    truncated every probability to ``0``.
+
+    Contract: takes a dtype or a dtype name (anything :func:`dtype_name`
+    accepts); returns a ``str`` and raises nothing. ``default`` is returned as
+    given, never widened.
+
+    :param dtype: ``tensor.dtype``, or a dtype name.
+    :type dtype: Any
+    :param default: Name to return when ``dtype`` is not ``float16``,
+        ``bfloat16``, ``float32`` or ``float64``.
+    :type default: str
+    :return: The bare dtype name for a floating dtype, else ``default``.
+    :rtype: str
+    """
+    name = dtype_name(dtype)
+    return name if name in _FLOATING_DTYPE_NAMES else default
 
 
 def require_finite(

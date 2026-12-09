@@ -330,7 +330,7 @@ class TestStandaloneFunctions:
 
 
 class TestProbabilityOutputMisuse:
-    @pytest.mark.parametrize("ptype", ["sparsemax", "threshmax", "adaptive", "harmax"])
+    @pytest.mark.parametrize("ptype", ["sparsemax", "threshmax", "adaptive", "sigsoftmax"])
     def test_logit_mask_on_a_strategy_that_cannot_use_it_raises(self, ptype):
         layer = ProbabilityOutput(probability_type=ptype)
         x = tf.constant([[1.0, 2.0, 3.0, 4.0]])
@@ -339,8 +339,8 @@ class TestProbabilityOutputMisuse:
             layer(x, logit_mask=mask)
         assert layer(x).shape == (1, 4)
 
-    @pytest.mark.parametrize("ptype", ["softmax", "ssmax"])
-    def test_logit_mask_still_reaches_softmax_and_ssmax(self, ptype):
+    @pytest.mark.parametrize("ptype", ["softmax", "ssmax", "harmax"])
+    def test_logit_mask_still_reaches_softmax_ssmax_and_harmax(self, ptype):
         layer = ProbabilityOutput(probability_type=ptype)
         out = layer(
             tf.constant([[1.0, 2.0, 3.0, 4.0]]), logit_mask=tf.constant([[1, 1, 0, 0]])

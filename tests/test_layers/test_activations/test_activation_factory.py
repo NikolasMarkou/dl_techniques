@@ -37,6 +37,7 @@ import keras
 import numpy as np
 import pytest
 
+from tests.layer_naming import PublicAutoName
 from dl_techniques.layers.activations.factory import (
     ACTIVATION_REGISTRY,
     STRICT_DROPPED_KEY_MARKER,
@@ -169,7 +170,7 @@ class TestStrictDroppedKeys:
         )
 
 
-class _InjectedProbe(keras.layers.Layer):
+class _InjectedProbe(PublicAutoName, keras.layers.Layer):
     """A hand-built registry entry's class: one optional argument, identity forward."""
 
     def __init__(self, scale=1.0, **kwargs):

@@ -29,7 +29,6 @@ from typing import Any, Dict, List, Tuple
 import ml_dtypes
 import numpy as np
 import keras
-from keras import ops
 import pytest
 import tensorflow as tf
 
@@ -295,8 +294,10 @@ def _reduction_dtype(input_dtype: str) -> str:
     THE SINGLE SOURCE OF TRUTH IS the ``reduction_dtype = ...`` assignment
     inside ``Sparsemax.call``
     (``src/dl_techniques/layers/activations/sparsemax.py``).
-    This function is its ONE mirror on the test side. There are exactly two
-    statements of this rule in the repository: the source and this helper.
+    This function is its ONE mirror on the test side. Since step 9 of
+    ``plan-2026-12-09T143156-1f87a838`` that assignment reads
+    ``widened_dtype(inputs.dtype)``, so the rule itself lives in
+    ``common.widened_dtype``; this helper is the independent restatement.
 
     CITED BY SYMBOL, NEVER BY LINE NUMBER. This pointer used to read
     ``sparsemax.py:225-227``; step 9 of
@@ -316,9 +317,10 @@ def _reduction_dtype(input_dtype: str) -> str:
             src/dl_techniques/layers/activations/sparsemax.py \\
             tests/test_layers/test_activations/test_sparsemax.py
 
-    That command must return exactly TWO lines — one per site, and it does not
-    match itself. A third means the rule has been re-duplicated and the
-    duplicate must be routed through this helper instead
+    That command must return exactly ONE line — this helper, and it does not
+    match itself. A line in ``sparsemax.py`` means the rule has been
+    re-duplicated inline and the duplicate must be routed through
+    ``common.widened_dtype`` instead
     (`plans/LESSONS.md:20` — one home for the rule, every other statement
     DELETED, not corrected). ``test_reduction_dtype_mirror_agrees_with_the_
     source_rule`` executes both that count and a functional comparison against
@@ -1085,7 +1087,7 @@ class TestSparsemax:
             Sparsemax(axis=1.5)
 
     def test_forward_sums_to_one(self) -> None:
-        y = ops.convert_to_numpy(Sparsemax()(_x()))
+        y = keras.ops.convert_to_numpy(Sparsemax()(_x()))
         assert y.shape == (4, 8)
         np.testing.assert_allclose(y.sum(axis=-1), np.ones(4), atol=1e-5)
         assert np.all(y >= -1e-6)
@@ -1107,7 +1109,7 @@ class TestSparsemax:
             loaded = keras.models.load_model(path)
         y1 = loaded(x)
         np.testing.assert_allclose(
-            ops.convert_to_numpy(y0), ops.convert_to_numpy(y1), atol=1e-6
+            keras.ops.convert_to_numpy(y0), keras.ops.convert_to_numpy(y1), atol=1e-6
         )
 
     # -----------------------------------------------------------------
@@ -1135,7 +1137,7 @@ class TestSparsemax:
             z[:, 1] = 1.0
             z[:, 2] = 0.5
 
-            out = ops.convert_to_numpy(Sparsemax()(z))
+            out = keras.ops.convert_to_numpy(Sparsemax()(z))
 
             # (a) THE primary, intended-RED assertion. Must be first.
             nan_count = int(np.isnan(out).sum())
@@ -1189,7 +1191,7 @@ class TestSparsemax:
             for frac in fractions:
                 for seed in seeds:
                     z = _partially_masked_row_batch(width, frac, seed)
-                    out = ops.convert_to_numpy(Sparsemax()(z))
+                    out = keras.ops.convert_to_numpy(Sparsemax()(z))
                     label = (
                         f"policy={dtype_policy} width={width} "
                         f"masked_fraction={frac} seed={seed}"
@@ -1236,7 +1238,7 @@ class TestSparsemax:
             layer = MultiHeadCrossAttention(
                 dim=16, num_heads=2, probability_type="sparsemax"
             )
-            out = ops.convert_to_numpy(layer(x, attention_mask=mask))
+            out = keras.ops.convert_to_numpy(layer(x, attention_mask=mask))
 
             nan_count = int(np.isnan(out).sum())
             assert not np.isnan(out).any(), (
@@ -1283,7 +1285,7 @@ class TestSparsemax:
             z = builder(k)
             assert np.isfinite(z).all(), "premise: the INPUT is entirely finite"
 
-            out = ops.convert_to_numpy(Sparsemax()(z)).astype(np.float64)
+            out = keras.ops.convert_to_numpy(Sparsemax()(z)).astype(np.float64)
 
             expected = np.zeros((1, k), dtype=np.float64)
             expected[0, 0] = 1.0  # float64 oracle: the strict argmax takes all
@@ -1462,7 +1464,7 @@ class TestSparsemax:
                 # And when both accept, the declared shape must be the truth.
                 if not call_raised:
                     declared = tuple(layer.compute_output_shape(shape))
-                    produced = tuple(ops.convert_to_numpy(layer(z)).shape)
+                    produced = tuple(keras.ops.convert_to_numpy(layer(z)).shape)
                     if declared != produced:
                         disagreements.append(
                             f"shape={shape} axis={axis}: declared {declared} "
@@ -1517,7 +1519,7 @@ class TestSparsemax:
         for ndim, shape in shapes.items():
             z = rng.standard_normal(shape).astype("float32")
             for axis in range(-ndim, ndim):
-                out = ops.convert_to_numpy(Sparsemax(axis=axis)(z))
+                out = keras.ops.convert_to_numpy(Sparsemax(axis=axis)(z))
                 points += 1
 
                 assert out.shape == shape, (
@@ -1592,7 +1594,7 @@ class TestSparsemax:
             x = np.random.default_rng(4).standard_normal((2, 5, 32)).astype(
                 "float32"
             )
-            out = ops.convert_to_numpy(layer(x))
+            out = keras.ops.convert_to_numpy(layer(x))
 
             # PREMISE (anti-vacuity): a site really is configured at axis=-2.
             # Without this the test would still pass on a build that had
@@ -1861,16 +1863,29 @@ class TestSparsemaxClosedDefects:
         )
         expr = exprs[0]
 
-        # The expression's single free variable is the dtype it switches on.
+        # Since step 9 of plan-2026-12-09T143156-1f87a838 the source rule is
+        # `widened_dtype(inputs.dtype)`: the rule itself lives in
+        # `common.widened_dtype` (-> `utils.dtype_policy.accumulation_dtype`). The
+        # expression is still EVALUATED, with that one helper and a stub input
+        # carrying the dtype name, so a re-narrowing inside the helper (or a source
+        # that stops calling it) still turns this red.
+        from types import SimpleNamespace
+
+        from dl_techniques.layers.activations.common import widened_dtype
+
         free = sorted({n.id for n in ast.walk(expr) if isinstance(n, ast.Name)})
-        assert len(free) == 1, (
+        assert set(free) <= {"inputs", "widened_dtype"}, (
             f"the source rule reads {free!r}; this guard can only evaluate a "
             "rule that is a pure function of the input dtype name"
         )
         code = compile(ast.Expression(expr), "<sparsemax reduction rule>", "eval")
 
         for dtype in ("float16", "bfloat16", "float32", "float64"):
-            source_answer = eval(code, {"__builtins__": {}}, {free[0]: dtype})
+            source_answer = eval(
+                code,
+                {"__builtins__": {}},
+                {"widened_dtype": widened_dtype, "inputs": SimpleNamespace(dtype=dtype)},
+            )
             assert source_answer == _reduction_dtype(dtype), (
                 f"D-007 LOCKSTEP BROKEN for {dtype!r}: "
                 f"{source_path}:{expr.lineno} computes {source_answer!r} but "
@@ -1878,21 +1893,23 @@ class TestSparsemaxClosedDefects:
                 "Move the mirror, or revert the source."
             )
 
-        # No third statement of the rule: this is the grep printed in
+        # No second inline statement of the rule: this is the grep printed in
         # `_reduction_dtype`'s docstring, executed. The pattern is anchored so
         # that it matches neither the docstring line that prints it nor this
-        # line — the two hits are the two real homes and nothing else.
+        # line — the one hit is this mirror, and the source states no inline
+        # copy of the rule any more (it calls `common.widened_dtype`).
         pattern = re.compile(r'^ *"float32" if', re.MULTILINE)
         test_path = os.path.abspath(__file__)
         counts = {
             path: len(pattern.findall(open(path, "r", encoding="utf-8").read()))
             for path in (source_path, test_path)
         }
-        assert counts == {source_path: 1, test_path: 1}, (
-            f"the D-007 rule is stated {counts} times (expected exactly one "
-            "home per file: `sparsemax.py`'s rule and `_reduction_dtype`). A "
-            "further copy must be routed through `_reduction_dtype` instead; "
-            "see D-008 of plan-2026-07-29T110112-09832856."
+        assert counts == {source_path: 0, test_path: 1}, (
+            f"the D-007 rule is stated {counts} times (expected none in "
+            "`sparsemax.py`, which calls `common.widened_dtype`, and exactly one "
+            "in this file, `_reduction_dtype`). A further inline copy must be "
+            "routed through the helper instead; see D-008 of "
+            "plan-2026-07-29T110112-09832856."
         )
 
     # DECISION plan-2026-07-29T110112-09832856/D-003
@@ -1985,7 +2002,7 @@ class TestSparsemaxClosedDefects:
                 f"layer returned {raw.dtype} under a float64 policy (I-1)"
             )
 
-            out64 = ops.convert_to_numpy(raw).astype(np.float64)
+            out64 = keras.ops.convert_to_numpy(raw).astype(np.float64)
             exact64 = _exact_rows_as_float64(z_compute)
             err = float(np.max(np.abs(out64 - exact64)))
 
@@ -2042,7 +2059,7 @@ class TestSparsemaxClosedDefects:
             z = np.full((1, k), -16.95, dtype=np.float32)
             z[:, 0] = 0.0
 
-            out = ops.convert_to_numpy(Sparsemax()(z)).astype(np.float64)
+            out = keras.ops.convert_to_numpy(Sparsemax()(z)).astype(np.float64)
 
             assert np.isfinite(out).all(), (
                 "Defect B: sparsemax output is not finite "
@@ -2086,7 +2103,7 @@ class TestSparsemaxClosedDefects:
             z[:, 0] = 0.0
             assert np.isfinite(z).all(), "premise: the INPUT is entirely finite"
 
-            out = ops.convert_to_numpy(Sparsemax()(z)).astype(np.float64)
+            out = keras.ops.convert_to_numpy(Sparsemax()(z)).astype(np.float64)
 
             assert np.isfinite(out).all(), (
                 "the row is not finite "
@@ -2135,7 +2152,7 @@ class TestSparsemaxClosedDefects:
 
             # The assertion IS that this call completes. Any exception is the
             # defect; it must not be swallowed into a softer claim.
-            out = ops.convert_to_numpy(Sparsemax()(z))
+            out = keras.ops.convert_to_numpy(Sparsemax()(z))
             assert out.shape == (2, 256)
         finally:
             keras.mixed_precision.set_global_policy(previous)
@@ -2159,7 +2176,7 @@ class TestSparsemaxClosedDefects:
         try:
             z = np.full((1, 4), 1.68e7, dtype=np.float32)
 
-            out = ops.convert_to_numpy(Sparsemax()(z)).astype(np.float64)
+            out = keras.ops.convert_to_numpy(Sparsemax()(z)).astype(np.float64)
 
             assert np.isfinite(out).all(), (
                 "Defect D: sparsemax output is not finite "
@@ -2204,7 +2221,7 @@ class TestSparsemaxClosedDefects:
             z[:, :m] = -31.921875  # exactly representable in float16
             masked = ~np.isfinite(z)
 
-            out = ops.convert_to_numpy(Sparsemax()(z)).astype(np.float64)
+            out = keras.ops.convert_to_numpy(Sparsemax()(z)).astype(np.float64)
 
             assert np.isfinite(out).all(), (
                 "Defect E: sparsemax output is not finite "
@@ -2292,7 +2309,7 @@ class TestSparsemaxXLACapability:
             masked = ~np.isfinite(z_compute)
 
             layer = Sparsemax()
-            eager = ops.convert_to_numpy(layer(z_compute))
+            eager = keras.ops.convert_to_numpy(layer(z_compute))
 
             @tf.function(jit_compile=True)
             def _compiled(t):
@@ -2301,7 +2318,7 @@ class TestSparsemaxXLACapability:
             # `jit_compile=True` RAISES if XLA cannot lower the graph, so the
             # call itself is the compilation assertion. Do not wrap it.
             compiled_out = _compiled(tf.convert_to_tensor(z_compute))
-            xla = ops.convert_to_numpy(compiled_out)
+            xla = keras.ops.convert_to_numpy(compiled_out)
 
             assert keras.backend.standardize_dtype(compiled_out.dtype) == (
                 _output_dtype()
@@ -3176,7 +3193,7 @@ class TestSparsemaxAgainstExactOracle:
                 f"compute dtype is {_output_dtype()} (I-1)"
             )
 
-            out64 = ops.convert_to_numpy(raw).astype(np.float64)
+            out64 = keras.ops.convert_to_numpy(raw).astype(np.float64)
             exact64 = _exact_rows_as_float64(z_compute)
 
             masked = ~np.isfinite(z64)
@@ -3392,7 +3409,7 @@ class TestSparsemaxAgainstExactOracle:
             f"compute dtype is {_output_dtype()} (I-1)"
         )
 
-        out64 = ops.convert_to_numpy(out).astype(np.float64)
+        out64 = keras.ops.convert_to_numpy(out).astype(np.float64)
         assert out64.shape == z_compute.shape, (
             f"{what}: output shape {out64.shape} != input shape "
             f"{z_compute.shape} — the axis permutation did not round-trip"
@@ -3588,7 +3605,7 @@ class TestSparsemaxAgainstExactOracle:
 
         inp = keras.Input(shape=(257, 3))
         model = keras.Model(inp, Sparsemax(axis=axis)(inp))
-        y0 = ops.convert_to_numpy(model(z_compute))
+        y0 = keras.ops.convert_to_numpy(model(z_compute))
 
         with tempfile.TemporaryDirectory() as d:
             path = os.path.join(d, "sparsemax_axis1.keras")
@@ -3605,7 +3622,7 @@ class TestSparsemaxAgainstExactOracle:
 
         reloaded_out = loaded(z_compute)
         np.testing.assert_array_equal(
-            ops.convert_to_numpy(reloaded_out),
+            keras.ops.convert_to_numpy(reloaded_out),
             y0,
             err_msg="reloaded model is not bit-identical to the original",
         )
@@ -3840,7 +3857,7 @@ class TestSparsemaxLossDtypePolicy:
             y[:, 0] = 1.0
 
             out = loss(
-                ops.convert_to_tensor(y), ops.convert_to_tensor(z_compute)
+                keras.ops.convert_to_tensor(y), keras.ops.convert_to_tensor(z_compute)
             )
             assert keras.backend.standardize_dtype(out.dtype) == (
                 keras.backend.floatx()
@@ -3899,7 +3916,7 @@ class TestSparsemaxLossDtypePolicy:
             atol = _loss_accum_atol(z_outer, p64, y64) + eps * float(
                 np.max(np.sum(np.abs(z_outer - p64), axis=-1))
             )
-            actual = float(ops.convert_to_numpy(out))
+            actual = float(keras.ops.convert_to_numpy(out))
             assert abs(actual - expected) <= atol, (
                 f"loss {actual} != Fenchel-Young reference {expected} "
                 f"(construct={construct_policy}, call={call_policy}, "
@@ -3940,7 +3957,7 @@ class TestSparsemaxLossDtypePolicy:
             y[:, 0] = 1.0
 
             out = loss(
-                ops.convert_to_tensor(y), ops.convert_to_tensor(z_compute)
+                keras.ops.convert_to_tensor(y), keras.ops.convert_to_tensor(z_compute)
             )
             assert keras.backend.standardize_dtype(out.dtype) == (
                 keras.backend.floatx()
@@ -3987,7 +4004,7 @@ class TestSparsemaxLossDtypePolicy:
             atol = _loss_accum_atol(z64, p64, y64) + eps * float(
                 np.max(np.sum(np.abs(z64 - p64), axis=-1))
             )
-            actual = float(ops.convert_to_numpy(out))
+            actual = float(keras.ops.convert_to_numpy(out))
             assert abs(actual - expected) <= atol, (
                 f"loss {actual} != Fenchel-Young reference {expected} "
                 f"(derived atol={atol})"
@@ -4051,7 +4068,7 @@ class TestSparsemaxLossDtypePolicy:
             y = np.zeros_like(z_compute)
             y[:, 0] = 1.0
             out = loss(
-                ops.convert_to_tensor(y), ops.convert_to_tensor(z_compute)
+                keras.ops.convert_to_tensor(y), keras.ops.convert_to_tensor(z_compute)
             )
 
             # Restore the CONSTRUCTION policy before touching the oracle:
@@ -4075,7 +4092,7 @@ class TestSparsemaxLossDtypePolicy:
             atol = accum + eps * float(
                 np.max(np.sum(np.abs(z64 - p64), axis=-1))
             )
-            actual = float(ops.convert_to_numpy(out))
+            actual = float(keras.ops.convert_to_numpy(out))
             err = abs(actual - expected)
 
             assert err <= atol, (
@@ -4118,3 +4135,153 @@ class TestSparsemaxLossDtypePolicy:
                 )
         finally:
             keras.mixed_precision.set_global_policy(previous)
+
+
+# ---------------------------------------------------------------------
+# plan-2026-12-09T143156-1f87a838, step 9: the support-sum selection, the mask
+# contract, the axis arguments and the no-finite-entry row.
+# ---------------------------------------------------------------------
+
+
+def _selection_corpus() -> np.ndarray:
+    """6000 float32 rows of width 40: K in [2, 40) padded with ``-inf``, ties, ``-inf`` entries.
+
+    Every third row is rounded to integers (ties), every fifth has about 40% of its
+    entries set to ``-inf``; a row always keeps one finite entry.
+    """
+    rs = np.random.RandomState(0)
+    rows = []
+    for i in range(6000):
+        k = rs.randint(2, 40)
+        r = rs.randn(k).astype("float32") * rs.choice([0.1, 1, 5])
+        if i % 3 == 0:
+            r = np.round(r)
+        if i % 5 == 0:
+            r[rs.rand(k) < 0.4] = -np.inf
+            r[0] = r[0] if np.isfinite(r).any() else 0.0
+        rows.append(np.pad(r, (0, 40 - k), constant_values=-np.inf))
+    return np.stack(rows).astype("float32")
+
+
+def _one_hot_selection_mirror(rows: np.ndarray) -> np.ndarray:
+    """The selection the layer used before step 9: ``cumsum`` read at ``k_z - 1`` through a one-hot.
+
+    A mirror of the replaced lines, kept so the new selection is compared with the old one
+    on the same rows. Float32 throughout, like the layer.
+    """
+    x = keras.ops.convert_to_tensor(rows)
+    shifted = x - keras.ops.max(x, axis=-1, keepdims=True)
+    width = rows.shape[-1]
+    sorted_desc = keras.ops.flip(keras.ops.sort(shifted, axis=-1), axis=-1)
+    cumulative = keras.ops.cumsum(sorted_desc, axis=-1)
+    ramp = keras.ops.reshape(keras.ops.arange(1, width + 1, dtype="float32"), (1, width))
+    support = 1.0 + ramp * sorted_desc - cumulative
+    size = keras.ops.sum(keras.ops.cast(support > 0, "float32"), axis=-1, keepdims=True)
+    index = keras.ops.reshape(keras.ops.cast(size - 1, "int32"), (-1,))
+    pick = keras.ops.one_hot(index, width, dtype="float32")
+    at_k = keras.ops.sum(
+        keras.ops.where(pick > 0, cumulative, keras.ops.zeros_like(cumulative)),
+        axis=-1, keepdims=True,
+    )
+    tau = (at_k - 1.0) / size
+    return keras.ops.convert_to_numpy(keras.ops.maximum(shifted - tau, 0.0))
+
+
+class TestSparsemaxSupportSumSelection:
+    """``tau`` comes from a sum over the support (C6), not from a one-hot gather."""
+
+    def test_the_selection_equals_the_replaced_one_hot_selection(self) -> None:
+        rows = _selection_corpus()
+        got = keras.ops.convert_to_numpy(Sparsemax()(rows))
+        old = _one_hot_selection_mirror(rows)
+        assert np.isnan(got).sum() == 0 and np.isnan(old).sum() == 0
+        assert np.max(np.abs(got - old)) <= 1e-6, (
+            "the support-sum selection moved the output beyond 1e-6 of the one-hot one"
+        )
+
+    def test_the_selection_matches_the_float64_oracle_on_the_corpus(self) -> None:
+        rows = _selection_corpus()
+        got = keras.ops.convert_to_numpy(Sparsemax()(rows)).astype(np.float64)
+        expected = _sparsemax_reference(rows)
+        # float32 cancellation in `shifted - tau` at row spreads up to ~20 sets the bound
+        assert np.max(np.abs(got - expected)) <= 5e-6
+        np.testing.assert_allclose(got.sum(axis=-1), 1.0, atol=5e-6)
+        assert np.all(got[~np.isfinite(rows)] == 0.0)
+
+
+class TestSparsemaxRowWithNoFiniteEntry:
+    """A row with no finite entry is NaN, like stock softmax; other rows are untouched (D-014)."""
+
+    def test_an_all_minus_inf_row_is_nan_and_its_neighbours_are_not(self) -> None:
+        rows = np.array(
+            [[-np.inf] * 4, [3.0, 1.0, 2.0, 0.5], [-np.inf, 1.0, -np.inf, 0.5]],
+            dtype="float32",
+        )
+        got = keras.ops.convert_to_numpy(Sparsemax()(rows))
+        assert np.all(np.isnan(got[0]))
+        np.testing.assert_allclose(got[1], _sparsemax_reference(rows[1:2])[0], atol=1e-6)
+        np.testing.assert_allclose(got[2], _sparsemax_reference(rows[2:3])[0], atol=1e-6)
+        assert not np.isnan(got[1:]).any()
+
+    def test_stock_softmax_is_nan_on_the_same_row(self) -> None:
+        row = np.full((1, 4), -np.inf, dtype="float32")
+        assert np.all(np.isnan(keras.ops.convert_to_numpy(keras.ops.softmax(row, axis=-1))))
+        assert np.all(np.isnan(keras.ops.convert_to_numpy(Sparsemax()(row))))
+
+
+class TestSparsemaxMaskAndAxisArguments:
+    def test_the_layer_supports_masking_and_carries_the_mask(self) -> None:
+        layer = Sparsemax()
+        assert layer.supports_masking is True
+        mask = np.array([[True, True, False]])
+        assert layer.compute_mask(np.zeros((1, 3, 4), "float32"), mask) is mask
+
+    def test_an_implicit_keras_mask_is_carried_without_a_warning(self) -> None:
+        import warnings
+
+        embedded = keras.layers.Embedding(10, 6, mask_zero=True)(
+            np.array([[3, 2, 0, 0], [1, 4, 5, 0]])
+        )
+        assert embedded._keras_mask is not None
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            out = Sparsemax()(embedded)
+        assert out._keras_mask is not None
+        np.testing.assert_array_equal(
+            keras.ops.convert_to_numpy(out._keras_mask),
+            keras.ops.convert_to_numpy(embedded._keras_mask),
+        )
+        np.testing.assert_allclose(
+            keras.ops.convert_to_numpy(out).sum(axis=-1), 1.0, atol=1e-6
+        )
+
+    def test_a_numpy_integer_axis_is_stored_as_a_python_int(self) -> None:
+        layer = Sparsemax(axis=np.int64(1))
+        assert type(layer.axis) is int and layer.axis == 1
+        assert type(layer.get_config()["axis"]) is int
+        x = np.random.default_rng(0).standard_normal((2, 5, 3)).astype("float32")
+        np.testing.assert_array_equal(
+            keras.ops.convert_to_numpy(layer(x)),
+            keras.ops.convert_to_numpy(Sparsemax(axis=1)(x)),
+        )
+
+    @pytest.mark.parametrize("bad", [True, False, 1.0, "1", None, (1,)])
+    def test_a_non_integer_axis_is_rejected_as_value_and_type_error(self, bad) -> None:
+        with pytest.raises(ValueError):
+            Sparsemax(axis=bad)
+        with pytest.raises(TypeError):
+            Sparsemax(axis=bad)
+
+    @pytest.mark.parametrize("axis", [0, 1, 2, -2, -4])
+    def test_a_non_last_axis_is_the_last_axis_after_moveaxis(self, axis) -> None:
+        x = np.random.default_rng(1).standard_normal((3, 4, 5, 6)).astype("float32")
+        got = keras.ops.convert_to_numpy(Sparsemax(axis=axis)(x))
+        moved = np.moveaxis(x, axis, -1)
+        flat = keras.ops.convert_to_numpy(Sparsemax()(moved))
+        np.testing.assert_array_equal(got, np.moveaxis(flat, -1, axis))
+        assert got.shape == x.shape
+
+    @pytest.mark.parametrize("axis", [1, -3])
+    def test_a_non_last_axis_compiles_under_xla(self, assert_xla_matches_eager, axis) -> None:
+        x = np.random.default_rng(2).standard_normal((2, 5, 3, 4)).astype("float32")
+        assert_xla_matches_eager(Sparsemax(axis=axis), x, 1e-6, f"sparsemax axis={axis}")

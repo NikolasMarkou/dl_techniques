@@ -166,7 +166,7 @@ def test_a_mid_scale_all_negative_row_matches_the_float64_oracle() -> None:
 
     The arm above compares against ``2 * (z - max z)``, which is what a wrong
     body would return, so it separates NaN from non-NaN and nothing else.
-    Measured: mutating ``_log_sigsoftmax_widened`` to return
+    Measured: mutating ``_sigsoftmax_logits_widened`` to return
     ``2 * (z - max z)`` verbatim leaves it PASSING, and so does dropping the
     softplus term (``w = 2z``).
 
@@ -360,17 +360,20 @@ class TestSigSoftmax:
 # ---------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("dtype", ["float32", "float64"])
-def test_sigsoftmax_is_exp_of_log_sigsoftmax(dtype: str) -> None:
-    """``sigsoftmax`` equals ``exp(log_sigsoftmax)`` to exactly 0.0.
+@pytest.mark.parametrize("dtype, bound", [("float32", 1e-6), ("float64", 1e-14)])
+def test_sigsoftmax_is_exp_of_log_sigsoftmax(dtype: str, bound: float) -> None:
+    """``sigsoftmax`` equals ``exp(log_sigsoftmax)`` to a few ulps.
 
-    Both functions share ``_log_sigsoftmax_widened``, and for float32 and
-    float64 the reduction dtype equals the input dtype, so the two paths
-    differ only in the position of an ``exp`` that runs on identical bits.
-    Measured max absolute difference on a ``(16, 7)`` fixture: 0.0 in
-    float32 and 0.0 in float64. The bound is exact equality rather than a
-    tolerance, so a future edit that re-derives one function from the other
-    by a different route reddens here.
+    Both functions share ``_sigsoftmax_logits_widened``, so they normalise the
+    same ``w``; ``sigsoftmax`` is ``softmax(w)`` and ``log_sigsoftmax`` is
+    ``log_softmax(w)``. Until step 9 of plan-2026-12-09T143156-1f87a838 the
+    first was literally ``exp`` of the second and this test asserted exact
+    equality; now ``softmax`` is its own backend kernel, which keeps the
+    relative accuracy of a tiny probability that ``exp`` of a rounded
+    log-probability loses, so the two differ in the last bits. Measured max
+    absolute difference on a ``(16, 7)`` fixture: 8.9e-08 in float32 and
+    1.1e-16 in float64. The bounds sit one order and two orders above those, so
+    a second derivation by a different formula still reddens here.
     """
     x = np.random.default_rng(4).standard_normal((16, 7)).astype(dtype)
 
@@ -378,7 +381,7 @@ def test_sigsoftmax_is_exp_of_log_sigsoftmax(dtype: str) -> None:
     via_log = keras.ops.convert_to_numpy(keras.ops.exp(log_sigsoftmax(x)))
 
     assert direct.dtype == np.dtype(dtype)
-    assert np.abs(direct.astype(np.float64) - via_log.astype(np.float64)).max() == 0.0
+    assert np.abs(direct.astype(np.float64) - via_log.astype(np.float64)).max() < bound
 
 
 def test_the_exp_log_identity_is_approximate_in_float16() -> None:
@@ -499,7 +502,7 @@ def test_a_float64_caller_is_not_narrowed_to_float32(float64_policy) -> None:
     """Under a genuine float64 policy the reduction stays float64.
 
     The mutation this is RED against is an unconditional
-    ``reduction_dtype = "float32"`` in ``_log_sigsoftmax_widened``. Measured
+    ``reduction_dtype = "float32"`` in ``_sigsoftmax_logits_widened``. Measured
     on this fixture: the shipped path agrees with the float64 NumPy oracle at
     1.665e-16, roughly one float64 ulp; the mutated path reads 8.810e-08,
     float32's own floor. The two readings are five orders apart, so the
@@ -726,24 +729,27 @@ def test_xla_matches_eager(assert_xla_matches_eager) -> None:
     fixture's call itself asserts that XLA can lower the graph at all.
 
     The exact deviation is host-dependent; the bound is not. Measured
-    max|eager - xla| on this fixture: 0.0 with the GPU visible, and
-    8.940696716308594e-08 under ``CUDA_VISIBLE_DEVICES=""``, which is one
-    float32 ulp near 1. The bound is therefore 1e-6, an order above the
-    larger reading, and is asserted as a bound rather than as equality with
-    either of them -- an earlier revision pinned it to the GPU's 0.0 and
-    failed on every CPU-only host.
+    max|eager - xla| on this fixture under ``CUDA_VISIBLE_DEVICES=""``,
+    after step 9 of plan-2026-12-09T143156-1f87a838 put ``softmax(w)`` in
+    place of the exponential of a log-softmax: 1.1920928955078125e-07, one
+    float32 ulp at 1.0 (the previous formulation read 8.94e-08 on CPU and
+    0.0 with the GPU visible; the GPU was not used for the new reading). The
+    fixture bound is 1e-6, an order above that, and the assertion below is
+    twice the CPU reading; both are bounds, not equality with either host's
+    number -- an earlier revision pinned the GPU's 0.0 and failed on every
+    CPU-only host.
     """
     x = np.random.default_rng(5).standard_normal((4, 3, 6)).astype("float32")
 
     # The fixture already asserts `deviation < atol`, so the bound below is
-    # tighter than it, not a restatement of it: both hosts measure under 1e-7.
-    # The layer carries no matmul, so it has no TF32-sensitive stage and the
-    # CPU/GPU gap above is ordinary float32 reassociation, not TF32.
+    # tighter than it, not a restatement of it. The layer carries no matmul,
+    # so it has no TF32-sensitive stage and the CPU/GPU gap above is ordinary
+    # float32 reassociation, not TF32.
     deviation = assert_xla_matches_eager(
         SigSoftmax(axis=-2), x, 1e-6, "SigSoftmax(axis=-2)"
     )
 
-    assert deviation <= 1e-7
+    assert deviation <= 2.5e-7
 
 
 # ---------------------------------------------------------------------
@@ -802,3 +808,220 @@ class TestExportContract:
         missing = [n for n in activations.__all__ if not hasattr(activations, n)]
 
         assert missing == [], f"names in __all__ that do not resolve: {missing}"
+
+
+# ---------------------------------------------------------------------
+# plan-2026-12-09T143156-1f87a838, step 9: the shift applies to ``w``, integer
+# input is promoted, the mask contract, the docstring claims measured.
+# ---------------------------------------------------------------------
+
+
+def _log_space_reference(z: np.ndarray) -> np.ndarray:
+    """``log_sigsoftmax`` along the last axis in float64 NumPy, valid at any offset.
+
+    ``w = z - log(1 + exp(-z))`` through ``logaddexp`` and a ``logsumexp`` that shifts by the
+    maximum, so a logit of +-1e6 does not overflow. It is a different route from the naive
+    oracle above, which cannot leave ``|z| < 300``; the test below pins the two together on the
+    range both cover before this one is trusted on offset rows.
+    """
+    from scipy.special import logsumexp
+
+    v = np.asarray(z, dtype=np.float64)
+    w = v - np.logaddexp(0.0, -v)
+    return w - logsumexp(w, axis=-1, keepdims=True)
+
+
+def test_the_log_space_reference_agrees_with_the_naive_oracle_where_both_apply() -> None:
+    z = _moderate_logits()
+    np.testing.assert_allclose(
+        _log_space_reference(z), _reference_log_sigsoftmax(z), atol=1e-12, rtol=0.0
+    )
+
+
+def _offset_rows(offset: float) -> np.ndarray:
+    base = np.random.default_rng(7).standard_normal((256, 50))
+    return (base + offset).astype("float32")
+
+
+class TestSigsoftmaxShiftsWBeforeNormalising:
+    """``log_softmax(w)`` and ``softmax(w)``: a large common offset no longer costs digits."""
+
+    @pytest.mark.parametrize("offset", [0.0, 1e3, -1e3, 1e4, -1e4, 1e6, -1e6])
+    def test_log_probabilities_stay_within_a_float32_ulp_of_the_float64_reference(
+        self, offset: float
+    ) -> None:
+        z = _offset_rows(offset)
+        got = keras.ops.convert_to_numpy(log_sigsoftmax(z)).astype(np.float64)
+        expected = _log_space_reference(z.astype(np.float64))
+        # the measured floor at offset 0 is 8.9e-7 (float32 `log_sigmoid` and `log_softmax`);
+        # before the change the error was 3.1e-2 at +-1e6 and 4.9e-4 at +-1e4
+        assert np.max(np.abs(got - expected)) < 1e-6 * (2.0 if offset == 0.0 else 1.0)
+
+    @pytest.mark.parametrize("offset", [1e4, -1e4, 1e6, -1e6])
+    def test_probabilities_sum_to_one_at_a_large_offset(self, offset: float) -> None:
+        got = keras.ops.convert_to_numpy(sigsoftmax(_offset_rows(offset))).astype(np.float64)
+        np.testing.assert_allclose(got.sum(axis=-1), 1.0, atol=1e-6, rtol=0.0)
+
+    def test_a_row_of_minus_a_billion_is_uniform(self) -> None:
+        got = keras.ops.convert_to_numpy(sigsoftmax(np.full((1, 3), -1e9, "float32")))
+        np.testing.assert_allclose(got, np.full((1, 3), 1 / 3), atol=1e-6)
+        log_got = keras.ops.convert_to_numpy(log_sigsoftmax(np.full((1, 3), -1e9, "float32")))
+        np.testing.assert_allclose(log_got, np.full((1, 3), -np.log(3.0)), atol=1e-6)
+
+    def test_two_logits_at_3e38_split_evenly_in_log_space(self) -> None:
+        got = keras.ops.convert_to_numpy(log_sigsoftmax(np.array([[3e38, 3e38]], "float32")))
+        np.testing.assert_allclose(got, np.full((1, 2), -np.log(2.0)), atol=1e-6)
+
+    def test_a_logit_of_3e38_next_to_zero_is_finite(self) -> None:
+        # one-sided: for a positive z, `w` is about z, so only the negative side overflows `2z`
+        got = keras.ops.convert_to_numpy(log_sigsoftmax(np.array([[3e38, 0.0]], "float32")))
+        assert np.all(np.isfinite(got))
+        assert got[0, 0] == 0.0 and got[0, 1] < -1e38
+        p = keras.ops.convert_to_numpy(sigsoftmax(np.array([[3e38, 0.0]], "float32")))
+        np.testing.assert_array_equal(p, np.array([[1.0, 0.0]], "float32"))
+
+    def test_a_negative_logit_past_the_limit_saturates_to_minus_inf_beside_a_finite_one(self) -> None:
+        got = keras.ops.convert_to_numpy(log_sigsoftmax(np.array([[-3e38, 0.0]], "float32")))
+        assert got[0, 0] == -np.inf and np.isfinite(got[0, 1])
+
+    def test_the_layer_gives_the_same_values_as_the_function(self) -> None:
+        z = _offset_rows(-1e4)
+        np.testing.assert_array_equal(
+            keras.ops.convert_to_numpy(SigSoftmax()(z)),
+            keras.ops.convert_to_numpy(sigsoftmax(z)),
+        )
+
+
+class TestSigsoftmaxIntegerInput:
+    """A non-float input is promoted to ``keras.config.floatx()``; it used to raise on TF."""
+
+    @pytest.mark.parametrize("dtype", ["int32", "int64", "uint8"])
+    def test_the_function_returns_floats_equal_to_the_float_input(self, dtype: str) -> None:
+        z_int = np.array([[1, 2, 4], [0, -3, 2]]).astype(dtype) if dtype != "uint8" else (
+            np.array([[1, 2, 4], [0, 3, 2]], dtype="uint8")
+        )
+        got = keras.ops.convert_to_numpy(sigsoftmax(keras.ops.convert_to_tensor(z_int)))
+        assert got.dtype == np.dtype(keras.config.floatx())
+        np.testing.assert_allclose(
+            got, keras.ops.convert_to_numpy(sigsoftmax(z_int.astype("float32"))), atol=0.0
+        )
+        assert got.max() > 0.0
+
+    def test_log_sigsoftmax_and_the_layer_promote_too(self) -> None:
+        z_int = np.array([[1, 2, 4]], dtype="int32")
+        z_float = z_int.astype("float32")
+        log_got = keras.ops.convert_to_numpy(log_sigsoftmax(keras.ops.convert_to_tensor(z_int)))
+        assert log_got.dtype == np.dtype(keras.config.floatx())
+        np.testing.assert_allclose(
+            log_got, keras.ops.convert_to_numpy(log_sigsoftmax(z_float)), atol=0.0
+        )
+        layer_got = keras.ops.convert_to_numpy(SigSoftmax()(keras.ops.convert_to_tensor(z_int)))
+        np.testing.assert_allclose(
+            layer_got, keras.ops.convert_to_numpy(sigsoftmax(z_float)), atol=0.0
+        )
+
+
+class TestSigsoftmaxMaskAndAxisArguments:
+    def test_the_layer_supports_masking_and_carries_the_mask(self) -> None:
+        layer = SigSoftmax()
+        assert layer.supports_masking is True
+        mask = np.array([[True, False]])
+        assert layer.compute_mask(np.zeros((1, 2, 3), "float32"), mask) is mask
+
+    def test_an_implicit_keras_mask_is_carried_without_a_warning(self) -> None:
+        import warnings
+
+        embedded = keras.layers.Embedding(10, 6, mask_zero=True)(
+            np.array([[3, 2, 0, 0], [1, 4, 5, 0]])
+        )
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            out = SigSoftmax()(embedded)
+        assert out._keras_mask is not None
+        np.testing.assert_allclose(
+            keras.ops.convert_to_numpy(out).sum(axis=-1), 1.0, atol=1e-6
+        )
+
+    def test_a_numpy_integer_axis_is_stored_as_a_python_int(self) -> None:
+        layer = SigSoftmax(axis=np.int64(1))
+        assert type(layer.axis) is int and layer.axis == 1
+        assert type(layer.get_config()["axis"]) is int
+        z = np.random.default_rng(0).standard_normal((2, 5, 3)).astype("float32")
+        np.testing.assert_array_equal(
+            keras.ops.convert_to_numpy(layer(z)),
+            keras.ops.convert_to_numpy(SigSoftmax(axis=1)(z)),
+        )
+
+    @pytest.mark.parametrize("bad", [True, False, 1.0, "1", None])
+    def test_a_non_integer_axis_is_rejected_as_value_and_type_error(self, bad) -> None:
+        with pytest.raises(ValueError):
+            SigSoftmax(axis=bad)
+        with pytest.raises(TypeError):
+            SigSoftmax(axis=bad)
+
+
+class TestSigsoftmaxDocstringClaims:
+    """Each number the module docstring states is reproduced here."""
+
+    def test_float16_far_lane_saturates_only_for_a_negative_row(self) -> None:
+        near = keras.ops.convert_to_numpy(
+            log_sigsoftmax(np.array([[0.0, 40000.0]], "float16"))
+        )
+        np.testing.assert_array_equal(near, np.array([[-40000.0, 0.0]], "float16"))
+        far = keras.ops.convert_to_numpy(
+            log_sigsoftmax(np.array([[-30000.0, 30000.0]], "float16"))
+        )
+        assert far[0, 0] == -np.inf and far[0, 1] == 0.0
+
+    def test_float16_close_large_logits_stay_finite(self) -> None:
+        got = keras.ops.convert_to_numpy(
+            log_sigsoftmax(np.array([[-40000.0, -35000.0, -33000.0]], "float16"))
+        ).astype(np.float64)
+        assert np.all(np.isfinite(got))
+        np.testing.assert_allclose(got, [[-14000.0, -4000.0, 0.0]], atol=32.0)
+
+    @pytest.mark.parametrize("row", [[np.inf, 1.0], [-np.inf, -np.inf]])
+    def test_a_float16_row_with_an_infinite_entry_can_be_nan(self, row) -> None:
+        got = keras.ops.convert_to_numpy(log_sigsoftmax(np.array([row], "float16")))
+        assert np.isnan(got).any()
+
+    def test_the_layer_returns_the_compute_dtype_not_the_array_dtype(self) -> None:
+        z = np.random.default_rng(0).standard_normal((2, 4))
+        assert z.dtype == np.float64
+        assert keras.ops.convert_to_numpy(SigSoftmax()(z)).dtype == np.float32
+        assert keras.ops.convert_to_numpy(SigSoftmax(dtype="float64")(z)).dtype == np.float64
+
+    def test_the_function_keeps_the_dtype_of_a_float_array(self) -> None:
+        z = np.random.default_rng(0).standard_normal((2, 4))
+        assert keras.ops.convert_to_numpy(sigsoftmax(keras.ops.convert_to_tensor(z))).dtype == (
+            np.float64
+        )
+
+    def test_it_is_not_shift_invariant(self) -> None:
+        z = np.array([1.0, 2.0, 3.0])
+        softmax = lambda v: np.exp(v - v.max()) / np.exp(v - v.max()).sum()
+        up = keras.ops.convert_to_numpy(sigsoftmax(keras.ops.convert_to_tensor(z + 20.0)))
+        down = keras.ops.convert_to_numpy(sigsoftmax(keras.ops.convert_to_tensor(z - 20.0)))
+        # a large positive offset: sigmoid saturates to 1, so it is softmax(z)
+        np.testing.assert_allclose(up, softmax(z), atol=1e-8)
+        # a large negative offset: sigmoid(z) ~ exp(z), so it is softmax(2z)
+        np.testing.assert_allclose(down, softmax(2.0 * z), atol=1e-7)
+        plain = keras.ops.convert_to_numpy(sigsoftmax(keras.ops.convert_to_tensor(z)))
+        assert np.max(np.abs(plain - up)) > 1e-2
+
+    def test_the_documented_cross_entropy_usage_matches_the_log_of_the_probabilities(self) -> None:
+        """The snippet in the module docstring: ``log_sigsoftmax`` inside a cross-entropy."""
+        logits = tf.constant(_moderate_logits()[:8])
+        labels = tf.constant(np.arange(8) % 20)
+        with tf.GradientTape() as tape:
+            tape.watch(logits)
+            log_p = log_sigsoftmax(logits)
+            loss = -keras.ops.mean(
+                keras.ops.sum(keras.ops.one_hot(labels, 20) * log_p, axis=-1)
+            )
+        gradient = tape.gradient(loss, logits)
+        probabilities = keras.ops.convert_to_numpy(sigsoftmax(logits)).astype(np.float64)
+        picked = probabilities[np.arange(8), np.arange(8) % 20]
+        np.testing.assert_allclose(float(loss), -np.log(picked).mean(), atol=1e-5)
+        assert np.all(np.isfinite(keras.ops.convert_to_numpy(gradient)))
+        assert np.max(np.abs(keras.ops.convert_to_numpy(gradient))) > 0.0

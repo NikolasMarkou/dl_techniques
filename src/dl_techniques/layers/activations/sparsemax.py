@@ -18,10 +18,18 @@ near-uniform answer.
 The implementation is shaped by XLA, which TensorFlow and JAX both compile
 through. Three habits carry the weight, and each is marked in ``call``:
 flatten to rank 2 before doing anything, because XLA fails to infer broadcast
-shapes when a rank-1 support vector meets a rank-5 tensor; select with a
-one-hot product rather than ``take_along_axis``, because a dynamic index
-blocks graph fusion; and reshape support vectors explicitly to ``(1, K)``
-rather than leaning on NumPy-style broadcasting.
+shapes when a rank-1 support vector meets a rank-5 tensor; sum the sorted
+logits over the support with ``where`` rather than gathering the cumulative
+sum with ``take_along_axis``, because a dynamic index blocks graph fusion;
+and reshape support vectors explicitly to ``(1, K)`` rather than leaning on
+NumPy-style broadcasting.
+
+A row with no finite entry (all ``-inf``) comes back all ``NaN``, like
+``keras.ops.softmax``: the row maximum is ``-inf`` and ``-inf - -inf`` is
+``NaN``. That is deliberate and tested (``plan-2026-12-09T143156-1f87a838``
+D-014), because a zeros row would hide an upstream bug. A row with some
+``-inf`` entries and at least one finite one is fine: the ``-inf`` entries
+come out as exact zeros, which is how a caller masks.
 
 References:
     - Martins & Astudillo, 2016. "From Softmax to Sparsemax: A Sparse
@@ -36,7 +44,7 @@ from typing import Optional, Dict, Any
 # local imports
 # ---------------------------------------------------------------------
 
-from .common import axis_is_in_range, normalize_axis
+from .common import check_axis, validate_axis_arg, widened_dtype
 from dl_techniques.utils.keras_registration import register_dl_technique
 
 # ---------------------------------------------------------------------
@@ -50,10 +58,10 @@ class Sparsemax(keras.layers.Layer):
     outside the support come out as exactly 0.0. Output shape and dtype equal
     the input's. The layer owns no weights.
 
-    Internally it is a flatten-mask-restore pipeline: move ``axis`` to the
-    end, collapse everything else into one batch dimension, do the projection
-    on a rank-2 tensor, then undo both moves. That shape discipline is what
-    keeps the layer XLA-compilable.
+    Internally it is a flatten-restore pipeline: ``moveaxis`` puts ``axis`` at
+    the end, everything else collapses into one batch dimension, the
+    projection runs on a rank-2 tensor, then both moves are undone. That shape
+    discipline is what keeps the layer XLA-compilable.
 
     **Architecture Overview:**
 
@@ -62,7 +70,7 @@ class Sparsemax(keras.layers.Layer):
         z  logits  [..., K]   `axis` selects the K dimension
                       ▼
         ┌───────────────────────────┐
-        │ transpose axis -> last    │  (optional)
+        │ moveaxis: axis -> last    │  (optional)
         └─────────────┬─────────────┘
                       ▼  [..., K]
         ┌───────────────────────────┐
@@ -77,7 +85,8 @@ class Sparsemax(keras.layers.Layer):
         ┌───────────────────────────┐
         │ sort desc, cumsum         │
         │ k_z = support size        │
-        │ tau = (cum[k_z] - 1)/k_z  │
+        │ tau = (sum over the       │
+        │   support - 1) / k_z      │
         └─────────────┬─────────────┘
                       ▼  s [N, K], tau [N, 1]
         ┌───────────────────────────┐
@@ -86,36 +95,45 @@ class Sparsemax(keras.layers.Layer):
                       ▼  [N, K]
         ┌───────────────────────────┐
         │ reshape back              │
-        │ inverse transpose (opt.)  │
+        │ inverse moveaxis (opt.)   │
         └─────────────┬─────────────┘
                       ▼
         p  [..., K]   sums to 1, zeros outside the support
 
     ``K`` is the size of ``axis`` and ``N`` is the product of every other
-    dimension. The transpose pair only runs when ``axis`` is not already the
+    dimension. The ``moveaxis`` pair only runs when ``axis`` is not already the
     last dimension. Subtracting the row max is exact, because sparsemax is
     shift-invariant, and it moves the cancellation in ``s - tau`` down from
     the scale of ``max|z|`` to the scale of the row's spread.
 
-    :param axis: Axis to project along. Defaults to -1. The valid range,
-        ``[-ndim, ndim - 1]``, depends on the rank of the tensor the layer is
-        called on, so it can only be checked at call time. ``__init__``
-        checks the type; ``call`` and ``compute_output_shape`` check the
-        range, with identical predicates.
+    :param axis: Axis to project along. Defaults to -1. Any integer,
+        including a NumPy integer (stored as a Python ``int``). The valid
+        range, ``[-ndim, ndim - 1]``, depends on the rank of the tensor the
+        layer is called on, so it can only be checked at call time.
+        ``__init__`` checks the type; ``call`` and ``compute_output_shape``
+        check the range through the same ``common.check_axis``.
     :type axis: int
     :param kwargs: Additional keyword arguments passed to the Layer base
         class.
 
-    :raises ValueError: If ``axis`` is not an ``int``, or is a ``bool``.
+    :raises ActivationArgumentTypeError: If ``axis`` is not an integer (a
+        ``bool`` included). It is both a ``ValueError`` and a ``TypeError``.
         Raised from ``__init__``.
+
+    Masking: ``supports_masking`` is ``True``. An implicit Keras mask
+    (``Embedding(mask_zero=True)``, ``Masking``) is carried to the output
+    unchanged and never applied. The layer has no ``logit_mask``; to exclude
+    positions, set their logits to ``-inf`` before the layer, which projects
+    over the finite entries and returns exact zeros at the others. A row with
+    no finite entry is all ``NaN`` (see the module docstring).
 
     Note:
         The output dtype follows the layer's compute dtype, not the dtype of
         the array you pass in, because Keras autocasts inputs first. Measured
         on the same float32 array: ``Sparsemax(dtype="float64")`` returns
         float64, ``Sparsemax(dtype="mixed_float16")`` returns float16. The
-        reduction that finds the support runs wider than float16 either way;
-        see the D-007 anchor in ``call``.
+        reduction that finds the support runs wider than float16 either way
+        (``common.widened_dtype``); see the D-007 anchor in ``call``.
     """
 
     def __init__(
@@ -128,17 +146,15 @@ class Sparsemax(keras.layers.Layer):
         :param axis: Axis to project along.
         :type axis: int
         :param kwargs: Additional keyword arguments for the Layer base class.
-        :raises ValueError: If ``axis`` is not an integer, or is a bool. The
-            RANGE of ``axis`` depends on the input rank and is therefore
-            validated in :meth:`call`, not here.
+        :raises ActivationArgumentTypeError: If ``axis`` is not an integer, or
+            is a bool. The RANGE of ``axis`` depends on the input rank and is
+            therefore validated in :meth:`call`, not here.
         """
         super().__init__(**kwargs)
-        # `bool` is a subclass of `int`, so `isinstance(True, int)` is True and
-        # `Sparsemax(axis=True)` used to be accepted and silently behave as
-        # `axis=1`. Reject it: a bool is never a meaningful axis.
-        if isinstance(axis, bool) or not isinstance(axis, int):
-            raise ValueError(f"axis must be an integer, got {type(axis).__name__}")
-        self.axis = axis
+        # A bool is never a meaningful axis (`Sparsemax(axis=True)` once behaved
+        # as `axis=1`); `validate_axis_arg` rejects it and accepts a NumPy integer.
+        self.axis = validate_axis_arg("axis", axis)
+        self.supports_masking = True
 
     def call(
             self,
@@ -155,12 +171,12 @@ class Sparsemax(keras.layers.Layer):
         :return: Non-negative tensor of the same shape as ``inputs``, summing
             to 1 along ``axis``, with exact zeros outside the support.
         :rtype: keras.KerasTensor
-        :raises ValueError: If ``axis`` is out of range for the rank of
-            ``inputs``, i.e. outside ``[-ndim, ndim - 1]``.
+        :raises ActivationArgumentError: If ``axis`` is out of range for the
+            rank of ``inputs``, i.e. outside ``[-ndim, ndim - 1]``. It is a
+            ``ValueError``.
         """
         # Store original shape for restoration
         input_shape = inputs.shape
-        ndim = len(input_shape)
 
         # DECISION plan-2026-07-29T110112-09832856/D-014
         # Range-check `axis` before any list.pop / ops.transpose. Do NOT move it to
@@ -170,34 +186,16 @@ class Sparsemax(keras.layers.Layer):
         # out) and `norm in [-ndim, -2]` aborted the process (SIGABRT, exit 134,
         # uncatchable). Predicate = `common.axis_is_in_range`, SHARED with D-022.
         # Guard: TestSparsemax::test_out_of_range_axis_raises_value_error. See D-014.
-        if not axis_is_in_range(self.axis, ndim):
-            raise ValueError(
-                f"axis={self.axis} is out of range for an input of rank "
-                f"{ndim} (shape {tuple(input_shape)}); axis must be in "
-                f"[{-ndim}, {ndim - 1}]"
-            )
-
-        # Normalize axis to positive index (e.g., -1 -> 2 for rank 3)
-        axis = normalize_axis(self.axis, ndim)
+        # NOTE 2026-12-09 (plan-2026-12-09T143156-1f87a838/D-031): the check is now
+        # `common.check_axis`, which wraps that same predicate, and the permutation
+        # below is `keras.ops.moveaxis`; the ordering rule above is unchanged and still
+        # binds (range check first, then the move).
+        axis = check_axis(self.axis, input_shape)
 
         # Step 1: move the target axis to the end.
-        # `sort` and `cumsum` want the last, contiguous axis. If `axis` is not
-        # already last, transpose it there and keep the inverse permutation so
-        # step 4 can undo it.
-        if axis != ndim - 1:
-            # Create permutation: [0, ..., axis-1, axis+1, ..., axis]
-            perm_order = list(range(ndim))
-            perm_order.pop(axis)
-            perm_order.append(axis)
-
-            inputs_permuted = keras.ops.transpose(inputs, perm_order)
-
-            # Prepare inverse permutation to restore later
-            inv_perm_order = list(range(ndim - 1))
-            inv_perm_order.insert(axis, ndim - 1)
-        else:
-            inputs_permuted = inputs
-            inv_perm_order = None
+        # `sort` and `cumsum` want the last, contiguous axis. `moveaxis` is the
+        # identity when `axis` is already last; step 4 moves it back.
+        inputs_permuted = keras.ops.moveaxis(inputs, axis, -1)
 
         # Step 2: flatten to 2D.
         # XLA cannot reliably broadcast a computed 1-D support vector against a
@@ -237,14 +235,16 @@ class Sparsemax(keras.layers.Layer):
         # `getattr(d, "name", None) or str(d)`, not `keras.backend.standardize_dtype`:
         # a Keras-2 residue banned across all of `src/`. Do NOT reduce it to a bare
         # `str(d)` -- a `tf.DType` stringifies as "<dtype: 'float32'>". D-007.
-        input_dtype = getattr(inputs.dtype, "name", None) or str(inputs.dtype)
-        reduction_dtype = (
-            "float32" if input_dtype in ("float16", "bfloat16") else input_dtype
-        )
-        shifted_f32 = keras.ops.cast(shifted, reduction_dtype)
+        # SUPERSEDED 2026-12-09 (plan-2026-12-09T143156-1f87a838/D-031) for the IDIOM only:
+        # `common.widened_dtype(inputs.dtype)` now does the name extraction (it also strips
+        # a backend prefix, which `str(torch.float16) == "torch.float16"` defeated) and the
+        # widening through `utils.dtype_policy.accumulation_dtype`; the widening rule above
+        # and "read off `inputs.dtype`" stand unchanged.
+        reduction_dtype = widened_dtype(inputs.dtype)
+        shifted_wide = keras.ops.cast(shifted, reduction_dtype)
 
         # 1. Sort descending, to find the elbow where the tail drops to zero.
-        sorted_logits = keras.ops.sort(shifted_f32, axis=-1)
+        sorted_logits = keras.ops.sort(shifted_wide, axis=-1)
         sorted_logits = keras.ops.flip(sorted_logits, axis=-1)
 
         # 2. Running total, for the support test 1 + k*z_k > sum(z_1..z_k).
@@ -259,32 +259,30 @@ class Sparsemax(keras.layers.Layer):
         # 4. Support test, elementwise. A positive value means the element is
         # in the active set.
         support = 1.0 + k_values * sorted_logits - z_cumsum
-        support_mask = keras.ops.cast(support > 0, reduction_dtype)
+        in_support = support > 0
 
         # k_z is the support size, one value per flattened row: (N, 1).
-        k_z = keras.ops.sum(support_mask, axis=-1, keepdims=True)
+        k_z = keras.ops.sum(
+            keras.ops.cast(in_support, reduction_dtype), axis=-1, keepdims=True
+        )
 
-        # Step 3: pick cumsum[k_z] with a one-hot, not a gather.
+        # DECISION plan-2026-12-09T143156-1f87a838/D-031
+        # Step 3: the sum of the sorted logits over the support, which is
+        # `cumsum[k_z - 1]` without ever indexing by `k_z`. It replaced a one-hot gather
+        # of the cumulative sum (equal to 6e-8 on 6000 rows with ties and `-inf`).
+        # A row with no finite entry stays NaN (stock softmax does the same); do NOT add a
+        # zeros branch here: it would hide an upstream bug and put a `where` on the row
+        # max that XLA has to fuse. D-014 of this plan.
         # Do NOT use ops.take_along_axis: `k_z - 1` is a dynamic index, and
-        # slicing with one defeats XLA graph fusion. Do NOT use the
-        # `z_cumsum * gather_mask` product either: `-inf * 0.0` is NaN at every
-        # masked position and the reduction spreads it across the whole row.
-        # `ops.where` never evaluates the operand it does not select.
-
-        # Cast k_z to int32 for indexing/one-hot operations
-        support_indices = keras.ops.cast(k_z - 1, "int32")
-
-        # Reshape to 1D to satisfy one_hot requirements
-        support_indices = keras.ops.reshape(support_indices, (-1,))
-
-        # One-hot mask (N, K): 1.0 only at the threshold index k(z).
-        gather_mask = keras.ops.one_hot(support_indices, k, dtype=reduction_dtype)
-
-        # Select the cumulative sum at the threshold boundary: keep `z_cumsum`
-        # where the one-hot is set, substitute an exact zero everywhere else,
-        # then collapse the row to that single value.
+        # slicing with one defeats XLA graph fusion. Do NOT multiply by the
+        # support mask either: `-inf * 0.0` is NaN at every masked position and
+        # the reduction spreads it across the whole row. `ops.where` never
+        # evaluates the operand it does not select. (A `-inf` entry has a NaN
+        # `support`, and `NaN > 0` is False, so it is outside the support.)
         z_cumsum_at_k = keras.ops.sum(
-            keras.ops.where(gather_mask > 0, z_cumsum, keras.ops.zeros_like(z_cumsum)),
+            keras.ops.where(
+                in_support, sorted_logits, keras.ops.zeros_like(sorted_logits)
+            ),
             axis=-1, keepdims=True,
         )
 
@@ -310,13 +308,8 @@ class Sparsemax(keras.layers.Layer):
         # Reshape back to permuted shape (e.g., [Batch, Seq, Heads, K])
         output_permuted = keras.ops.reshape(output_2d, permuted_shape)
 
-        # Transpose back if we changed the axis order
-        if inv_perm_order is not None:
-            output = keras.ops.transpose(output_permuted, inv_perm_order)
-        else:
-            output = output_permuted
-
-        return output
+        # Move the class axis back to where it came from
+        return keras.ops.moveaxis(output_permuted, -1, axis)
 
     def compute_output_shape(
             self,
@@ -328,9 +321,10 @@ class Sparsemax(keras.layers.Layer):
         :type input_shape: tuple
         :return: Output shape tuple, identical to input.
         :rtype: tuple
-        :raises ValueError: If ``axis`` is out of range for ``input_shape``'s
-            rank. The range is the same one :meth:`call` enforces, because both
-            call ``common.axis_is_in_range`` -- see the DECISION anchor below.
+        :raises ActivationArgumentError: If ``axis`` is out of range for
+            ``input_shape``'s rank (a ``ValueError``). The range is the same one
+            :meth:`call` enforces, because both call ``common.check_axis``, which
+            wraps ``common.axis_is_in_range`` -- see the DECISION anchor below.
         """
         # DECISION plan-2026-07-29T110112-09832856/D-022
         # Predicate = `common.axis_is_in_range`, the SAME function `call` uses
@@ -338,13 +332,8 @@ class Sparsemax(keras.layers.Layer):
         # as defensive: without it a symbolic build was told the output shape was
         # the input shape, a lie for axis == -(ndim+1) ((2,4,5) declared, (2,5,4)
         # produced). D-022; TestSparsemax::test_compute_output_shape_rejects_*.
-        ndim = len(input_shape)
-        if not axis_is_in_range(self.axis, ndim):
-            raise ValueError(
-                f"axis={self.axis} is out of range for an input of rank "
-                f"{ndim} (shape {tuple(input_shape)}); axis must be in "
-                f"[{-ndim}, {ndim - 1}]"
-            )
+        # NOTE 2026-12-09 (D-031): `common.check_axis` wraps that predicate; the rule stands.
+        check_axis(self.axis, input_shape)
         return input_shape
 
     def get_config(self) -> Dict[str, Any]:

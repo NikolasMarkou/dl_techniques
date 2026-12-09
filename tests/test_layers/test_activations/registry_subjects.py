@@ -152,9 +152,10 @@ def _reason(kind: str, step: int) -> str:
 #: ``{test function name: {subject id or "subject|variant": reason}}``. Entries are
 #: deleted by the step named in their reason. The ``prob:`` mask entries were all deleted
 #: by step 7: ``ProbabilityOutput`` carries the implicit Keras mask itself and hands its
-#: strategy a tensor without it, so a strategy that does not support masking yet (steps
-#: 9, 11) does not warn through the wrapper. The ``registry:`` entries of those strategies
-#: stay until their own step.
+#: strategy a tensor without it, so a strategy that does not support masking yet (step 11)
+#: does not warn through the wrapper. The ``registry:`` entries of those strategies stay
+#: until their own step; step 9 deleted the ``harmax``, ``sigsoftmax`` and ``sparsemax``
+#: ones (mask, ``np.int64`` axis, ``bool`` axis), 12 entries.
 KNOWN_FAILURES: Dict[str, Dict[str, str]] = {
     "test_an_implicit_keras_mask_is_kept_without_a_warning": {
         "registry:basis_function": _reason(_MASK_DROPPED, 10),
@@ -164,14 +165,11 @@ KNOWN_FAILURES: Dict[str, Dict[str, str]] = {
         "registry:golu": _reason(_MASK_DROPPED, 10),
         "registry:hard_sigmoid": _reason(_MASK_DROPPED, 10),
         "registry:hard_swish": _reason(_MASK_DROPPED, 10),
-        "registry:harmax": _reason(_MASK_DROPPED, 9),
         "registry:mish": _reason(_MASK_DROPPED, 10),
         "registry:monotonicity": _reason(_MASK_DROPPED, 13),
         "registry:relu_k": _reason(_MASK_DROPPED, 10),
         "registry:saturated_mish": _reason(_MASK_DROPPED, 10),
-        "registry:sigsoftmax": _reason(_MASK_DROPPED, 9),
         "registry:silu": _reason(_MASK_DROPPED, 10),
-        "registry:sparsemax": _reason(_MASK_DROPPED, 9),
         "registry:squash": _reason(_MASK_DROPPED, 10),
         "registry:thresh_max": _reason(_MASK_DROPPED, 11),
         "registry:xatlu": _reason(_MASK_DROPPED, 10),
@@ -180,16 +178,11 @@ KNOWN_FAILURES: Dict[str, Dict[str, str]] = {
     },
     "test_a_numpy_integer_axis_is_accepted": {
         "registry:differentiable_step": _reason(_AXIS_NUMPY, 11),
-        "registry:harmax": _reason(_AXIS_NUMPY, 9),
         "registry:monotonicity": _reason(_AXIS_NUMPY, 13),
-        "registry:sigsoftmax": _reason(_AXIS_NUMPY, 9),
-        "registry:sparsemax": _reason(_AXIS_NUMPY, 9),
         "registry:squash": _reason(_AXIS_NUMPY, 10),
         "registry:thresh_max": _reason(_AXIS_NUMPY, 11),
     },
     "test_a_bool_axis_is_rejected": {
-        "registry:harmax|True": _reason(_AXIS_BOOL, 9),
-        "registry:harmax|False": _reason(_AXIS_BOOL, 9),
         "registry:hierarchical_routing|True": _reason(_AXIS_BOOL, 14),
         "registry:hierarchical_routing|False": _reason(_AXIS_BOOL, 14),
         "registry:monotonicity|True": _reason(_AXIS_BOOL, 13),
@@ -198,10 +191,6 @@ KNOWN_FAILURES: Dict[str, Dict[str, str]] = {
         "registry:routing_probabilities|False": _reason(_AXIS_BOOL, 14),
         "registry:scalable_softmax|True": _reason(_AXIS_BOOL, 14),
         "registry:scalable_softmax|False": _reason(_AXIS_BOOL, 14),
-        "registry:sigsoftmax|True": _reason(_AXIS_BOOL, 9),
-        "registry:sigsoftmax|False": _reason(_AXIS_BOOL, 9),
-        "registry:sparsemax|True": _reason(_AXIS_BOOL, 9),
-        "registry:sparsemax|False": _reason(_AXIS_BOOL, 9),
         "registry:squash|True": _reason(_AXIS_BOOL, 10),
         "registry:squash|False": _reason(_AXIS_BOOL, 10),
         "registry:thresh_max|True": _reason(_AXIS_BOOL, 11),

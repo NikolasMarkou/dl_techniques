@@ -53,6 +53,7 @@ import warnings
 import numpy as np
 import tensorflow as tf
 
+from tests.layer_naming import PublicAutoName
 from dl_techniques.layers.activations import common
 from dl_techniques.utils.dtype_policy import accumulation_dtype
 
@@ -138,6 +139,36 @@ class TestWidenedDtype:
     @pytest.mark.parametrize("name", ["float16", "bfloat16", "float32", "float64"])
     def test_agrees_with_the_repo_wide_accumulation_rule(self, name):
         assert common.widened_dtype(name) == accumulation_dtype(name)
+
+
+class TestFloatingDtypeName:
+    """A floating dtype keeps its own name; anything else becomes the default."""
+
+    @pytest.mark.parametrize(
+        "spelling, expected",
+        [
+            (tf.float16, "float16"),
+            ("bfloat16", "bfloat16"),
+            (tf.float32, "float32"),
+            (np.dtype("float64"), "float64"),
+            (_TorchStyleDtype("torch.float16"), "float16"),
+        ],
+    )
+    def test_a_floating_dtype_is_returned_by_name(self, spelling, expected):
+        assert common.floating_dtype_name(spelling, "float32") == expected
+
+    @pytest.mark.parametrize(
+        "spelling", [tf.int32, "int64", "uint8", "bool", np.dtype("int16"), tf.bool]
+    )
+    def test_anything_else_becomes_the_default(self, spelling):
+        assert common.floating_dtype_name(spelling, "float32") == "float32"
+        assert common.floating_dtype_name(spelling, "float16") == "float16"
+
+    def test_the_default_is_returned_as_given_and_not_widened(self):
+        assert common.floating_dtype_name("int32", "float16") == "float16"
+
+    def test_returns_a_plain_str(self):
+        assert type(common.floating_dtype_name(tf.float32, "float32")) is str
 
 
 class TestValidateAxisArg:
@@ -257,7 +288,7 @@ def _Doubler():
     return Doubler()
 
 
-class _PlainDoubler(keras.layers.Layer):
+class _PlainDoubler(PublicAutoName, keras.layers.Layer):
     """The control: the same layer without the mixin."""
 
     def call(self, inputs):
@@ -338,10 +369,7 @@ _DTYPE_NAMES = frozenset({"float16", "bfloat16", "float32", "float64"})
 INLINE_DTYPE_IDIOM_ALLOWLIST = frozenset({
     "exact_activations",
     "golu",
-    "harmax",
-    "sigsoftmax",
     "soft_value_range",
-    "sparsemax",
     "squash",
 })
 

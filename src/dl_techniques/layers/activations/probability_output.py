@@ -12,8 +12,8 @@ one place that lists them, with the class each builds), and what they eat:
   normalization. Takes logits.
 - **scalable_softmax** -- Scalable-Softmax, ``softmax((s * log(n) + b) * z)``.
   Keeps the distribution sharp as the number of valid positions ``n`` grows.
-  Takes logits, and with ``softmax`` the only strategy that uses
-  ``logit_mask``.
+  Takes logits, and with ``softmax`` and ``harmax`` the only strategies that
+  use ``logit_mask``.
 - **sparsemax** -- Euclidean projection onto the simplex. Produces exact
   zeros. Takes logits.
 - **thresh_max** -- confidence gating against ``1/N``, then renormalization.
@@ -21,7 +21,8 @@ one place that lists them, with the class each builds), and what they eat:
 - **adaptive_temperature_softmax** -- entropy-driven inverse temperature.
   Takes logits.
 - **harmax** -- harmonic normalization of distances,
-  ``d_i^-n / sum_j d_j^-n``. Takes **distances**, not logits.
+  ``d_i^-n / sum_j d_j^-n``. Takes **distances**, not logits, and applies
+  ``logit_mask`` like ``softmax`` does.
 - **sigsoftmax** -- sigmoid-weighted softmax. Takes logits.
 - **routing_probabilities** -- deterministic, parameter-free factorized
   bit-code head (``d = ceil(log2 N)`` logits for ``N`` classes). Takes
@@ -187,9 +188,9 @@ class ProbabilityOutput(keras.layers.Layer):
 
     Behaviours to know before you rely on them, all measured:
 
-    - **``logit_mask`` reaches the softmax and scalable_softmax strategies
-      only.** For every other type ``call`` raises ``ValueError`` when one is
-      passed. It used to drop the mask silently, and a ``sparsemax`` instance
+    - **``logit_mask`` reaches the softmax, scalable_softmax and harmax
+      strategies only.** For every other type ``call`` raises ``ValueError``
+      when one is passed. It used to drop the mask silently, and a ``sparsemax`` instance
       returned bit-identical output with and without one, which hides a
       padded or causal head that is not actually masked. The word ``mask`` is
       reserved for Keras: ``call`` has no parameter of that name, so Keras
@@ -241,7 +242,7 @@ class ProbabilityOutput(keras.layers.Layer):
     _SUPPORTED_TYPES: Tuple[str, ...] = get_args(ProbabilityType)
 
     #: The strategies that can apply a per-logit mask (``logit_mask``).
-    _LOGIT_MASK_TYPES: Tuple[str, ...] = ("softmax", "scalable_softmax")
+    _LOGIT_MASK_TYPES: Tuple[str, ...] = ("softmax", "scalable_softmax", "harmax")
 
     def __init__(
             self,
@@ -378,9 +379,9 @@ class ProbabilityOutput(keras.layers.Layer):
             strategy except ``softmax``.
         :type training: Optional[bool]
         :param logit_mask: Per-logit mask, ``True`` / 1 for a kept position.
-            Forwarded to ``softmax`` and ``scalable_softmax`` only; for
-            ``scalable_softmax`` it also defines ``n``. Any other strategy
-            cannot use it, so passing one raises. Not the Keras mask: an
+            Forwarded to ``softmax``, ``scalable_softmax`` and ``harmax``
+            only; for ``scalable_softmax`` it also defines ``n``. Any other
+            strategy cannot use it, so passing one raises. Not the Keras mask: an
             implicit mask attached to ``inputs`` is carried to the output by
             :meth:`compute_mask` and never applied here.
         :type logit_mask: Optional[keras.KerasTensor]
@@ -389,7 +390,7 @@ class ProbabilityOutput(keras.layers.Layer):
             return ``output_dim`` on the last axis.
         :rtype: keras.KerasTensor
         :raises ValueError: If ``logit_mask`` is given for a strategy other
-            than ``softmax`` and ``scalable_softmax``.
+            than ``softmax``, ``scalable_softmax`` and ``harmax``.
         """
         if logit_mask is not None and (
                 self._probability_type not in self._LOGIT_MASK_TYPES
@@ -397,7 +398,7 @@ class ProbabilityOutput(keras.layers.Layer):
             raise ValueError(
                 f"probability_type '{self._probability_type}' cannot apply a "
                 f"logit_mask, and would silently ignore it. Mask the logits "
-                f"before this layer, or use 'softmax' or 'ssmax'."
+                f"before this layer, or use one of {self._LOGIT_MASK_TYPES}."
             )
 
         # DECISION plan-2026-12-09T143156-1f87a838/D-029: the delegates see `inputs` WITHOUT
@@ -415,7 +416,7 @@ class ProbabilityOutput(keras.layers.Layer):
         if self._probability_type == "softmax":
             return self.strategy_layer(inputs, mask=logit_mask)
 
-        if self._probability_type == "scalable_softmax":
+        if self._probability_type in ("scalable_softmax", "harmax"):
             return self.strategy_layer(
                 inputs, training=training, logit_mask=logit_mask
             )

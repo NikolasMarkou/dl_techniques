@@ -19,13 +19,33 @@ are added.
 
 The computation runs entirely in log space:
 
-    log_sigsoftmax(z) = w - logsumexp(w),  where w = z + log_sigmoid(z)
+    log_sigsoftmax(z) = log_softmax(w),  where w = z + log_sigmoid(z)
 
-``sigsoftmax`` is ``exp(log_sigsoftmax)`` and the ``SigSoftmax`` layer wraps
-it. Use ``log_sigsoftmax`` directly in a cross-entropy loss. The reduction
-widens float16 and bfloat16 to float32 and casts back, which keeps a float16
-row of large logits off ``nan``; see :func:`log_sigsoftmax` for the two range
-limits.
+``sigsoftmax`` is ``softmax(w)`` and the ``SigSoftmax`` layer wraps it. Both
+normalise ``w``, not ``z``: ``log_softmax`` and ``softmax`` subtract the row
+maximum of ``w`` first, so a large common offset in the logits costs no digits
+(the earlier ``w - logsumexp(w)`` lost them: at an offset of 1e6 the float32
+log-probabilities were off by 3e-2, they now agree with a float64 reference to
+1e-6). The reduction widens float16 and bfloat16 to float32 and casts back,
+which keeps a float16 row of large logits off ``nan``; see
+:func:`log_sigsoftmax` for the range limits. A non-floating input is promoted
+to ``keras.config.floatx()``.
+
+The function is not shift invariant, unlike softmax, because the sigmoid is
+not. For ``z = [1, 2, 3]``, ``sigsoftmax(z + 20)`` is ``softmax(z)`` (the
+sigmoid saturates to 1) and ``sigsoftmax(z - 20)`` is ``softmax(2 * z)`` (the
+sigmoid is ``exp(z)``), so the effective temperature depends on where the
+logits sit.
+
+Use ``log_sigsoftmax`` directly in a cross-entropy loss. There is no loss class
+for it; the one line is::
+
+    log_p = log_sigsoftmax(logits)
+    loss = -keras.ops.mean(keras.ops.sum(keras.ops.one_hot(labels, classes) * log_p, axis=-1))
+
+which is finite where ``log(sigsoftmax(logits))`` is ``-inf`` for an underflowed
+probability (reproduced by
+``test_the_documented_cross_entropy_usage_matches_the_log_of_the_probabilities``).
 
 References:
     - Kanai et al., 2018. Sigsoftmax: Reanalysis of the Softmax Bottleneck.
@@ -39,42 +59,54 @@ from typing import Any, Dict, Optional, Tuple
 # local imports
 # ---------------------------------------------------------------------
 
-from .common import axis_is_in_range
+from .common import (
+    check_axis,
+    floating_dtype_name,
+    validate_axis_arg,
+    widened_dtype,
+)
 from dl_techniques.utils.keras_registration import register_dl_technique
 
 # ---------------------------------------------------------------------
 
 
-def _log_sigsoftmax_widened(
-        inputs: Any,
-        axis: int
+def _sigsoftmax_logits_widened(
+        inputs: Any
 ) -> Tuple[Any, str]:
-    """Compute log-sigsoftmax in a dtype at least as wide as the input's.
+    """Compute ``w = z + log_sigmoid(z)`` in a dtype at least as wide as the input's.
 
-    Returns the log-probabilities still in the widened dtype together with the
-    dtype the caller should cast back to.
+    Returns ``w`` still in the widened dtype together with the dtype the caller
+    should cast back to. A non-floating input is promoted to
+    ``keras.config.floatx()`` first.
 
     :param inputs: Logits, any shape and rank.
     :type inputs: Any
-    :param axis: Axis to normalise along. Not range-checked here.
-    :type axis: int
-    :return: Log-probabilities in the reduction dtype, and the input dtype name.
+    :return: ``w`` in the reduction dtype, and the dtype name of the result.
     :rtype: Tuple[Any, str]
     """
-    input_dtype = getattr(inputs.dtype, "name", None) or str(inputs.dtype)
-    reduction_dtype = (
-        "float32" if input_dtype in ("float16", "bfloat16") else input_dtype
-    )
-    z = keras.ops.cast(inputs, reduction_dtype)
+    output_dtype = floating_dtype_name(inputs.dtype, keras.config.floatx())
+    z = keras.ops.cast(inputs, widened_dtype(output_dtype))
 
     # DECISION plan-2026-09-03T085145-3384c4dc/D-008: the widen above is not a precision tweak.
     # Deleting it returns nan on a float16 row past |z| ~ 32752, since w = 2z. See decisions.md.
+    # SUPERSEDED 2026-12-09 (plan-2026-12-09T143156-1f87a838/D-031) for the IDIOM and one
+    # claim: `common.widened_dtype` does the widening (a torch dtype string no longer skips
+    # it), and the overflow is one-sided: w = 2z only for a NEGATIVE z (log_sigmoid(z) ~ z),
+    # while for a positive z w ~ z, so `[3e38, 0]` is finite and only the negative side has
+    # the 1.7e38 limit. The widening itself stays.
 
     # DECISION plan-2026-09-03T085145-3384c4dc/D-001: log space, not sparsemax's max shift.
     # sigmoid(z) does not shift with the max, so an all-negative row is 0/0 = NaN. See decisions.md.
+    # NOTE 2026-12-09 (D-031): the max shift is applied to `w`, never to `z`, by the callers'
+    # `log_softmax(w)` / `softmax(w)`; that is consistent with this anchor (the sigmoid still
+    # sees the unshifted `z`) and removes the `w - logsumexp(w)` cancellation.
+    # DECISION plan-2026-12-09T143156-1f87a838/D-031
+    # The callers normalise `w` with `keras.ops.log_softmax(w)` / `keras.ops.softmax(w)`, which
+    # subtract max(w) first. Do NOT go back to `w - logsumexp(w)`: that cancels `log K` into
+    # large `w` and was off by 3.1e-2 at an offset of 1e6 (`[-1e9]*3` came back `[1, 1, 1]`).
+    # Do NOT shift `z`: the sigmoid is not shift invariant. D-031.
     w = z + keras.ops.log_sigmoid(z)
-    log_probabilities = w - keras.ops.logsumexp(w, axis=axis, keepdims=True)
-    return log_probabilities, input_dtype
+    return w, output_dtype
 
 # ---------------------------------------------------------------------
 
@@ -89,35 +121,41 @@ def log_sigsoftmax(
     logarithm of an underflowed probability is ``-inf``, while this stays
     finite over the range described below.
 
-    Two separate limits bound the range, and they are not the same limit.
+    The range limits are one-sided and are not the same in every dtype.
 
-    In float32 and float64 the reduction runs in the input dtype, so the
-    intermediate ``2z`` overflows once ``|z|`` passes half the dtype's
-    maximum, 1.7e38 in float32. One lane past it saturates to ``-inf``, the
-    correct limit while another lane is in range; a row whose entries all pass
-    it returns ``nan``.
+    The overflow is on the NEGATIVE side only. For a negative ``z``,
+    ``log_sigmoid(z)`` is about ``z``, so ``w`` is about ``2z`` and passes the
+    dtype's maximum once ``z`` passes half of it, 1.7e38 in float32; one lane
+    past it saturates to ``-inf``, the correct limit while another lane is in
+    range, and a row whose entries ALL pass it returns ``nan``. For a positive
+    ``z``, ``w`` is about ``z``: ``[3e38, 0]`` gives ``[0, -3e38]``, finite.
 
-    In float16 and bfloat16 the reduction is widened to float32, so ``2z``
-    never overflows and the result is never ``nan``. What saturates is the
-    cast back: an output entry is about ``2 * (z_i - max z)``, so the limit
-    falls on the row's SPREAD, not on ``|z|``. A float16 row spanning more
-    than about 32752 loses its far lane to ``-inf`` while a row of large but
-    close logits, such as ``[-40000, -35000, -33000]``, comes back finite.
+    In float16 and bfloat16 the reduction is widened to float32, so ``w``
+    never overflows for a finite input. What saturates is the cast back: an
+    output entry is about ``2 * (z_i - max z)`` for the lanes below the row
+    maximum, so the limit falls on the row's SPREAD, not on ``|z|``, and only
+    for a lane whose ``z`` is negative (slope 2): ``[0, 40000]`` gives
+    ``[-40000, 0]``, finite, while ``[-30000, 30000]`` loses its far lane to
+    ``-inf``. A row of large but close logits, such as ``[-40000, -35000,
+    -33000]``, comes back finite. An infinite input is not covered: ``[inf, 1]``
+    and ``[-inf, -inf]`` return ``nan``.
 
-    Takes a tensor and returns a tensor. It does not validate ``axis`` or
-    coerce its input: an out-of-range ``axis`` surfaces as the backend's own
-    reduction error, and a Python list has no ``dtype``. Use
+    Takes a tensor and returns a tensor. It does not validate ``axis``: an
+    out-of-range ``axis`` surfaces as the backend's own reduction error, and a
+    Python list has no ``dtype``. A non-floating input is promoted to
+    ``keras.config.floatx()`` and the result has that dtype. Use
     :class:`SigSoftmax` for the validated form.
 
     :param x: Logits, any shape and rank.
     :type x: Any
     :param axis: Axis to normalise along. Defaults to ``-1``. Not range-checked.
     :type axis: int
-    :return: Log-probabilities, same shape and dtype as ``x``.
+    :return: Log-probabilities, same shape as ``x``; the dtype of ``x``, or
+        ``keras.config.floatx()`` when ``x`` is not floating.
     :rtype: Any
     """
-    log_probabilities, input_dtype = _log_sigsoftmax_widened(x, axis)
-    return keras.ops.cast(log_probabilities, input_dtype)
+    w, output_dtype = _sigsoftmax_logits_widened(x)
+    return keras.ops.cast(keras.ops.log_softmax(w, axis=axis), output_dtype)
 
 # ---------------------------------------------------------------------
 
@@ -134,19 +172,20 @@ def sigsoftmax(
     backends and exactly 0.0 on others. Use :func:`log_sigsoftmax` where the
     small end matters.
 
-    Takes a tensor and returns a tensor. It does not validate ``axis`` or
-    coerce its input; see :func:`log_sigsoftmax`. Use :class:`SigSoftmax` for
-    the validated form.
+    Takes a tensor and returns a tensor. It does not validate ``axis``; see
+    :func:`log_sigsoftmax`, which also states the dtype and range rules. Use
+    :class:`SigSoftmax` for the validated form.
 
     :param x: Logits, any shape and rank.
     :type x: Any
     :param axis: Axis to normalise along. Defaults to ``-1``. Not range-checked.
     :type axis: int
-    :return: Probabilities, same shape and dtype as ``x``.
+    :return: Probabilities, same shape as ``x``; the dtype of ``x``, or
+        ``keras.config.floatx()`` when ``x`` is not floating.
     :rtype: Any
     """
-    log_probabilities, input_dtype = _log_sigsoftmax_widened(x, axis)
-    return keras.ops.cast(keras.ops.exp(log_probabilities), input_dtype)
+    w, output_dtype = _sigsoftmax_logits_widened(x)
+    return keras.ops.cast(keras.ops.softmax(w, axis=axis), output_dtype)
 
 # ---------------------------------------------------------------------
 
@@ -156,8 +195,12 @@ class SigSoftmax(keras.layers.Layer):
     """Normalise ``exp(z) * sigmoid(z)`` along one axis.
 
     A stateless wrapper over :func:`sigsoftmax`. Outputs are non-negative and
-    sum to 1 along ``axis``. Output shape and dtype equal the input's, and the
-    layer owns no weights. The sigmoid factor makes the logarithm of the
+    sum to 1 along ``axis``. The output has the input's shape and the layer's
+    COMPUTE dtype: Keras autocasts a floating input to the compute dtype
+    before ``call``, so a float64 array through a default layer comes back
+    float32 (``SigSoftmax(dtype="float64")`` returns float64); a non-floating
+    input is promoted to ``keras.config.floatx()``. The layer owns no
+    weights. The sigmoid factor makes the logarithm of the
     output non-linear in ``z``, which is what separates it from softmax.
 
     Architecture:
@@ -172,18 +215,10 @@ class SigSoftmax(keras.layers.Layer):
                       ▼  [..., K]
         ┌───────────────────────────┐
         │ w = z + log_sigmoid(z)    │
-        └──────┬─────────────┬──────┘
-               │             ▼  [..., K]
-               │  ┌─────────────────────┐
-               │  │ logsumexp on axis   │
-               │  └──────────┬──────────┘
-               ▼             ▼  [..., 1]
-        ┌───────────────────────────┐
-        │ subtract                  │
         └─────────────┬─────────────┘
-                      ▼  [..., K]  log probabilities
+                      ▼  [..., K]
         ┌───────────────────────────┐
-        │ exp                       │
+        │ softmax(w, axis)          │  shifts by max(w) first
         └─────────────┬─────────────┘
                       ▼  [..., K]
         ┌───────────────────────────┐
@@ -197,23 +232,25 @@ class SigSoftmax(keras.layers.Layer):
     float64 pass through unchanged, and the cast back restores the input
     dtype.
 
-    :param axis: Axis to normalise along. Defaults to -1. The valid range,
-        ``[-ndim, ndim - 1]``, depends on the rank of the tensor the layer is
-        called on, so it can only be checked at call time. ``__init__``
-        checks the type; ``call`` and ``compute_output_shape`` check the
-        range, with identical predicates.
+    :param axis: Axis to normalise along. Defaults to -1. Any integer,
+        including a NumPy integer (stored as a Python ``int``). The valid
+        range, ``[-ndim, ndim - 1]``, depends on the rank of the tensor the
+        layer is called on, so it can only be checked at call time.
+        ``__init__`` checks the type; ``call`` and ``compute_output_shape``
+        check the range through the same ``common.check_axis``.
     :type axis: int
     :param kwargs: Additional keyword arguments passed to the Layer base
         class.
 
-    :raises ValueError: If ``axis`` is not an ``int``, or is a ``bool``.
+    :raises ActivationArgumentTypeError: If ``axis`` is not an integer (a
+        ``bool`` included). It is both a ``ValueError`` and a ``TypeError``.
         Raised from ``__init__``.
 
-    ``supports_masking`` is left at ``False``, matching :class:`Sparsemax`.
-    Propagating a mask unchanged would be right only when ``axis`` is not the
-    masked axis; when it is, masked positions still enter the reduction and
-    the mask would have to zero them first. Applying a mask is the caller's
-    job, before the layer.
+    ``supports_masking`` is ``True``, matching ``keras.layers.Softmax`` and
+    :class:`Sparsemax`: an implicit Keras mask (``Embedding(mask_zero=True)``)
+    is a ``(batch, time)`` mask over timesteps and is carried to the output
+    unchanged, never applied. The layer has no ``logit_mask``; applying a
+    per-logit mask is the caller's job, before the layer.
 
     Input shape:
         Arbitrary, rank 1 or higher. ``axis`` must address one of its
@@ -233,16 +270,15 @@ class SigSoftmax(keras.layers.Layer):
         :param axis: Axis to normalise along.
         :type axis: int
         :param kwargs: Additional keyword arguments for the Layer base class.
-        :raises ValueError: If ``axis`` is not an integer, or is a bool. The
-            range of ``axis`` depends on the input rank and is therefore
-            validated in :meth:`call`, not here.
+        :raises ActivationArgumentTypeError: If ``axis`` is not an integer, or
+            is a bool. The range of ``axis`` depends on the input rank and is
+            therefore validated in :meth:`call`, not here.
         """
         super().__init__(**kwargs)
-        # `bool` is a subclass of `int`, so `isinstance(True, int)` is True and
-        # an unguarded `SigSoftmax(axis=True)` would behave as `axis=1`.
-        if isinstance(axis, bool) or not isinstance(axis, int):
-            raise ValueError(f"axis must be an integer, got {type(axis).__name__}")
-        self.axis = axis
+        # A bool is never a meaningful axis (`SigSoftmax(axis=True)` would act as
+        # `axis=1`); `validate_axis_arg` rejects it and accepts a NumPy integer.
+        self.axis = validate_axis_arg("axis", axis)
+        self.supports_masking = True
 
     def call(
             self,
@@ -256,20 +292,15 @@ class SigSoftmax(keras.layers.Layer):
         :param training: Training or inference mode. Unused; the layer
             behaves the same either way. Kept for API consistency.
         :type training: Optional[bool]
-        :return: Non-negative tensor of the same shape and dtype as
-            ``inputs``, summing to 1 along ``axis``.
+        :return: Non-negative tensor of the same shape as ``inputs`` and the
+            layer's compute dtype, summing to 1 along ``axis``.
         :rtype: keras.KerasTensor
-        :raises ValueError: If ``axis`` is out of range for the rank of
-            ``inputs``, i.e. outside ``[-ndim, ndim - 1]``.
+        :raises ActivationArgumentError: If ``axis`` is out of range for the
+            rank of ``inputs``, i.e. outside ``[-ndim, ndim - 1]`` (a
+            ``ValueError``).
         """
-        ndim = len(inputs.shape)
-        if not axis_is_in_range(self.axis, ndim):
-            raise ValueError(
-                f"axis={self.axis} is out of range for an input of rank "
-                f"{ndim} (shape {tuple(inputs.shape)}); axis must be in "
-                f"[{-ndim}, {ndim - 1}]"
-            )
-        return sigsoftmax(inputs, self.axis)
+        axis = check_axis(self.axis, inputs.shape)
+        return sigsoftmax(inputs, axis)
 
     def compute_output_shape(
             self,
@@ -283,17 +314,11 @@ class SigSoftmax(keras.layers.Layer):
         :type input_shape: tuple
         :return: Output shape tuple, identical to the input.
         :rtype: tuple
-        :raises ValueError: If ``axis`` is out of range for ``input_shape``'s
-            rank. The range is the one :meth:`call` enforces, because both
-            read the same ``common.axis_is_in_range`` predicate.
+        :raises ActivationArgumentError: If ``axis`` is out of range for
+            ``input_shape``'s rank (a ``ValueError``). The range is the one
+            :meth:`call` enforces, because both call ``common.check_axis``.
         """
-        ndim = len(input_shape)
-        if not axis_is_in_range(self.axis, ndim):
-            raise ValueError(
-                f"axis={self.axis} is out of range for an input of rank "
-                f"{ndim} (shape {tuple(input_shape)}); axis must be in "
-                f"[{-ndim}, {ndim - 1}]"
-            )
+        check_axis(self.axis, input_shape)
         return input_shape
 
     def get_config(self) -> Dict[str, Any]:
