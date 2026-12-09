@@ -1538,7 +1538,7 @@ class TestSplitAndMergeHeads:
             assert not private, (name, private)
 
 
-# The 14 layers that refuse the four score-level routing types. ``formerly_lowercased`` marks
+# The 14 layers that refuse the five score-level routing types. ``formerly_lowercased`` marks
 # the three that already lowered the type before the helper existed; the other ten compared
 # case-sensitively, so a mixed-case type slipped past them (the behaviour D-035 fixes).
 _VALIDATING_LAYERS = (
@@ -1576,13 +1576,37 @@ class TestValidateLogitProbabilityType:
     ``"Routing"`` used to get past ten layers) and keeps every valid configuration as it was.
     """
 
-    def test_the_constant_is_the_four_score_level_types(self):
+    def test_the_constant_is_the_five_score_level_types(self):
         assert NON_LOGIT_PROBABILITY_TYPES == (
             "routing",
             "deterministic_routing",
+            "routing_probabilities",
             "hierarchical",
             "hierarchical_routing",
         )
+
+    def test_every_probability_output_spelling_that_builds_a_routing_layer_is_in_the_set(self):
+        """Drift guard (D-012): ``ProbabilityOutput`` stores the registry key, so the
+        spelling ``routing_probabilities`` reaches an attention layer as readily as
+        ``routing``; a new alias for a routing class must not slip past the refusal."""
+        from dl_techniques.layers.activations.probability_output import ProbabilityOutput
+        from dl_techniques.layers.activations.routing_probabilities import (
+            RoutingProbabilitiesLayer,
+        )
+
+        def build(spelling):
+            try:
+                return ProbabilityOutput(spelling)
+            except ValueError:  # the hierarchical key refuses a missing output_dim
+                return ProbabilityOutput(spelling, type_config={"output_dim": 4})
+
+        routing_spellings = {
+            spelling
+            for spelling in ProbabilityOutput._SUPPORTED_TYPES
+            if isinstance(build(spelling).strategy_layer, RoutingProbabilitiesLayer)
+        }
+        assert routing_spellings, "no spelling resolves to a routing class: the probe is vacuous"
+        assert routing_spellings == set(NON_LOGIT_PROBABILITY_TYPES)
 
     @pytest.mark.parametrize("name", NON_LOGIT_PROBABILITY_TYPES)
     @pytest.mark.parametrize("spelling", [str.lower, str.upper, str.title])

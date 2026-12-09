@@ -53,7 +53,7 @@ The factory rejects any keyword the key does not declare, checks values (for exa
 - `soft_value_range.py` - `SoftValueRange` and function `soft_value_range`, a smooth stand-in for `clip`.
 - `monotonicity_layer.py` - `MonotonicityLayer`, turns raw scores into a non-decreasing sequence (6 methods).
 - `routing_probabilities.py` - `RoutingProbabilitiesLayer`, a factorized bit-code output head (`d = ceil(log2 N)` logits for `N` classes), deterministic or trainable.
-- `probability_output.py` - `ProbabilityOutput`, one wrapper over 7 probability strategies chosen by string.
+- `probability_output.py` - `ProbabilityOutput`, one wrapper over the probability strategies in `PROBABILITY_STRATEGIES`, chosen by string (the stored key is the registry key; `PROBABILITY_ALIASES` maps the short spellings).
 - `GUIDE.md` - authoring guide for new activation layers in this package.
 
 ## How to use it
@@ -131,7 +131,7 @@ Registry keys: `adaptive_temperature_softmax`, `basis_function`, `differentiable
 - **The factory is strict.** An unknown keyword raises `ValueError` and names the accepted ones. Only `name`, `dtype`, `trainable`, `activity_regularizer` and `autocast` are accepted on top of the key's own parameters. Callers only need to catch `ValueError`, even for type errors.
 - **`'relu'` builds `keras.layers.ReLU`**, not a class from this package. `'gelu'` and `'silu'` build the `GELU` and `SiLU` layers from `expanded_activations.py`.
 - **`'routing_probabilities'` and `'hierarchical_routing'` build the same class.** The first defaults to `mode='deterministic'` (cosine basis, no trainable weights), the second to `mode='trainable'` and requires `output_dim`.
-- **`ProbabilityOutput` is not a factory key.** Import it directly. Its `mask` argument reaches the `softmax` and `ssmax` strategies; any other type raises `ValueError` when a mask is passed.
+- **`ProbabilityOutput` is not a factory key.** Import it directly. Its `logit_mask` argument reaches the `softmax` and `scalable_softmax` strategies; any other type raises `ValueError` when one is passed. The word `mask` is reserved for Keras: an implicit `(batch, time)` mask from `Embedding(mask_zero=True)` is carried to the output and never applied to the logits.
 - **`AdaptiveTemperatureSoftmax` is the form of the paper, not a monotone schedule**: `beta = max(polyval(coeffs, H), 1)` multiplies the logits where `H > entropy_threshold`; at the default coefficients `beta` peaks at 2.42 at `H = 4.41` (at least 83 classes) and is back to 1 by `H = 6`. Passing `polynomial_coeffs=[]` raises; `None` gives the paper's coefficients; `min_temp`/`max_temp`/`eps` no longer exist.
 - **`ThreshMax` suppresses, it does not zero.** Use `Sparsemax` for exact zeros. `slope` is ignored for the initial weight value if you pass a non-default `slope_initializer`.
 - **`DifferentiableStep` and `ThreshMax` use a negative L2 coefficient on purpose** (`L2_custom(-1e-3)` and `L2_custom(-1e-4)`) so the slope drifts steeper. Slope is clipped to `[1, 10]` and `[1, 50]` respectively. Do not flip the sign.

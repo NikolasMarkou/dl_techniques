@@ -57,6 +57,7 @@ PROBABILITY_TYPES: Dict[str, Dict[str, Any]] = {
     "threshmax": {},
     "adaptive": {},
     "harmax": {},
+    "sigsoftmax": {},
     "routing": {},
     "hierarchical": {"output_dim": 4},
 }
@@ -140,12 +141,6 @@ def sample_input(subject_id: str, shape: Sequence[int] = (4, 8)) -> np.ndarray:
 _MEASURED_AT = "586c48d73"
 
 _MASK_DROPPED = "Keras drops the implicit mask and emits a UserWarning (no supports_masking)"
-_MASK_DROPPED_SILENT = (
-    "Keras mask-drop UserWarning raised as error; behind it (warning ignored) the (B, T) "
-    "mask zeroes class entries of real rows when B == T == C, rows still sum to 1"
-)
-_MASK_AS_LOGITS = "InvalidArgumentError: the (B, T) timestep mask is read as a per-logit mask"
-_MASK_RAISES = "ProbabilityOutput raises ValueError: probability_type cannot apply a mask"
 _AXIS_NUMPY = "a numpy integer axis is rejected at construction"
 _AXIS_BOOL = "a bool axis is rejected with ValueError, not TypeError (wrong class)"
 
@@ -155,10 +150,11 @@ def _reason(kind: str, step: int) -> str:
 
 
 #: ``{test function name: {subject id or "subject|variant": reason}}``. Entries are
-#: deleted by the step named in their reason. A ``prob:`` mask entry names step 7
-#: (``ProbabilityOutput``), but the inner strategy layers also need their own
-#: ``supports_masking`` (steps 6, 9, 11), so the entry goes with the LAST of them; the
-#: strict xfail reports the first step where the subject really passes.
+#: deleted by the step named in their reason. The ``prob:`` mask entries were all deleted
+#: by step 7: ``ProbabilityOutput`` carries the implicit Keras mask itself and hands its
+#: strategy a tensor without it, so a strategy that does not support masking yet (steps
+#: 9, 11) does not warn through the wrapper. The ``registry:`` entries of those strategies
+#: stay until their own step.
 KNOWN_FAILURES: Dict[str, Dict[str, str]] = {
     "test_an_implicit_keras_mask_is_kept_without_a_warning": {
         "registry:basis_function": _reason(_MASK_DROPPED, 10),
@@ -173,7 +169,6 @@ KNOWN_FAILURES: Dict[str, Dict[str, str]] = {
         "registry:monotonicity": _reason(_MASK_DROPPED, 13),
         "registry:relu_k": _reason(_MASK_DROPPED, 10),
         "registry:saturated_mish": _reason(_MASK_DROPPED, 10),
-        "registry:scalable_softmax": _reason(_MASK_AS_LOGITS, 7),
         "registry:sigsoftmax": _reason(_MASK_DROPPED, 9),
         "registry:silu": _reason(_MASK_DROPPED, 10),
         "registry:sparsemax": _reason(_MASK_DROPPED, 9),
@@ -182,32 +177,6 @@ KNOWN_FAILURES: Dict[str, Dict[str, str]] = {
         "registry:xatlu": _reason(_MASK_DROPPED, 10),
         "registry:xgelu": _reason(_MASK_DROPPED, 10),
         "registry:xsilu": _reason(_MASK_DROPPED, 10),
-        "prob:softmax": _reason(_MASK_AS_LOGITS, 7),
-        "prob:ssmax": _reason(_MASK_AS_LOGITS, 7),
-        "prob:sparsemax": _reason(_MASK_RAISES, 7),
-        "prob:threshmax": _reason(_MASK_RAISES, 7),
-        "prob:adaptive": _reason(_MASK_RAISES, 7),
-        "prob:harmax": _reason(_MASK_RAISES, 7),
-        "prob:routing": _reason(_MASK_RAISES, 7),
-        "prob:hierarchical": _reason(_MASK_RAISES, 7),
-    },
-    "test_probability_output_rows_sum_to_one_on_a_masked_input": {
-        "prob:softmax|2x6x8": _reason(_MASK_AS_LOGITS, 7),
-        "prob:softmax|8x8x8": _reason(_MASK_DROPPED_SILENT, 7),
-        "prob:ssmax|2x6x8": _reason(_MASK_AS_LOGITS, 7),
-        "prob:ssmax|8x8x8": _reason(_MASK_DROPPED_SILENT, 7),
-        "prob:sparsemax|2x6x8": _reason(_MASK_RAISES, 7),
-        "prob:sparsemax|8x8x8": _reason(_MASK_RAISES, 7),
-        "prob:threshmax|2x6x8": _reason(_MASK_RAISES, 7),
-        "prob:threshmax|8x8x8": _reason(_MASK_RAISES, 7),
-        "prob:adaptive|2x6x8": _reason(_MASK_RAISES, 7),
-        "prob:adaptive|8x8x8": _reason(_MASK_RAISES, 7),
-        "prob:harmax|2x6x8": _reason(_MASK_RAISES, 7),
-        "prob:harmax|8x8x8": _reason(_MASK_RAISES, 7),
-        "prob:routing|2x6x8": _reason(_MASK_RAISES, 7),
-        "prob:routing|8x8x8": _reason(_MASK_RAISES, 7),
-        "prob:hierarchical|2x6x8": _reason(_MASK_RAISES, 7),
-        "prob:hierarchical|8x8x8": _reason(_MASK_RAISES, 7),
     },
     "test_a_numpy_integer_axis_is_accepted": {
         "registry:differentiable_step": _reason(_AXIS_NUMPY, 11),

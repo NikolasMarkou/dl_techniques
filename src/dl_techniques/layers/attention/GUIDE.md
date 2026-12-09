@@ -114,7 +114,7 @@ attn_weights = self.score_activation(scores)
 | **`adaptive`** | Entropy-driven inverse temperature, `softmax(z * max(polyval(c, H), 1))` where `H > 0.5` (arXiv 2410.01104). | `{'axis': -1, 'entropy_threshold': 0.5, 'max_beta': None}` | Keeping scores sharp over many keys. |
 | **`ssmax`** | Scalable-Softmax, `softmax((s*log(n)+b)*z)`, learnable `s`, `b`. | `{'axis': -1, 'head_axis': 1, 'use_bias': False}` | Long context, sharpness that does not decay with the key length. |
 
-*(Note: `ssmax` takes `n` from the `mask` passed to `ProbabilityOutput`, otherwise from the size of the score axis. Attention layers mask their scores before calling it, so inside them `n` is the padded key length. `head_axis=1` gives one scale per head for `(B, H, Q, K)` scores.)*
+*(Note: `ssmax` takes `n` from the `logit_mask` passed to `ProbabilityOutput`, otherwise from the size of the score axis. Attention layers mask their scores before calling it, so inside them `n` is the padded key length. `head_axis=1` gives one scale per head for `(B, H, Q, K)` scores.)*
 
 *(Note: `routing` and `hierarchical` types exist but are generally used for Mixture-of-Experts gating or classification heads, not internal attention scores).*
 
@@ -269,8 +269,8 @@ distinct unbuilt layers from `create_normalization_layer`, query first, named `q
 
 #### `validate_logit_probability_type(probability_type, layer_name)` and `NON_LOGIT_PROBABILITY_TYPES`
 
-Refuses the four `ProbabilityOutput` types that consume features rather than score logits
-(`routing`, `deterministic_routing`, `hierarchical`, `hierarchical_routing`; the tuple is
+Refuses the `ProbabilityOutput` types that consume features rather than score logits
+(`routing`, `deterministic_routing`, `routing_probabilities`, `hierarchical`, `hierarchical_routing`; the tuple is
 `NON_LOGIT_PROBABILITY_TYPES`). The value is lowered once, so `"Routing"` is refused too, for
 consistency with the lowercase spelling that was already refused; the message
 is `Invalid probability_type '<x>': not supported by <layer_name> ...`, and the phrases

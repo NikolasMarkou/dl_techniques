@@ -531,6 +531,7 @@ def create_qk_norms(
 NON_LOGIT_PROBABILITY_TYPES: Tuple[str, ...] = (
     "routing",
     "deterministic_routing",
+    "routing_probabilities",
     "hierarchical",
     "hierarchical_routing",
 )
@@ -539,6 +540,9 @@ NON_LOGIT_PROBABILITY_TYPES: Tuple[str, ...] = (
 They need a fixed ``output_dim`` and replace a ``Dense`` layer, so they cannot
 normalise attention scores whose last axis is the (dynamic) key length. Lower case,
 as :func:`validate_logit_probability_type` compares after lowering the caller's value.
+Every ``ProbabilityOutput`` spelling that builds a routing class is listed, including
+the canonical registry key ``routing_probabilities`` that ``ProbabilityOutput`` stores;
+``test_common.py::TestValidateLogitProbabilityType`` fails when a spelling is missing.
 """
 
 
@@ -547,7 +551,7 @@ def validate_logit_probability_type(probability_type: str, layer_name: str) -> N
 
     The check every attention layer that builds its softmax through
     :class:`~dl_techniques.layers.activations.probability_output.ProbabilityOutput`
-    runs in ``__init__``: the four types in :data:`NON_LOGIT_PROBABILITY_TYPES` are
+    runs in ``__init__``: the routing types in :data:`NON_LOGIT_PROBABILITY_TYPES` are
     refused up front, before any sub-layer is built, with a message that names the
     offending value and the layer. The comparison is case-insensitive because
     ``ProbabilityOutput`` itself lowercases the type, and so that every spelling is

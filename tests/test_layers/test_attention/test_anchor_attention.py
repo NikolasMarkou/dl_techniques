@@ -294,7 +294,7 @@ class TestProbabilityConfiguration:
             probability_type="adaptive",
             probability_config=config
         )
-        assert layer.score_activation.probability_type == "adaptive"
+        assert layer.score_activation.probability_type == "adaptive_temperature_softmax"
         assert layer.score_activation.type_config == config
         
         # Ensure it runs

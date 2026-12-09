@@ -55,14 +55,14 @@ Each entry's `optional_params` is derived from `inspect.signature(cls.__init__)`
 | `squash.py` | `SquashLayer` | `epsilon=None` resolves to `keras.config.epsilon()`, stored resolved |
 | `sparsemax.py` | `Sparsemax` | Flatten to rank 2, one-hot select, no gather. XLA-driven; see Invariants |
 | `thresh_max.py` | `ThreshMax`, `thresh_max`, `_threshmax` | `thresh_max` function builds no layer, registered and exported; `slope` weight always created; `axis` validated (type in `__init__`, range in `call` / `compute_output_shape`) |
-| `scalable_softmax.py` | `ScalableSoftmax`, `scalable_softmax` | SSMax, `softmax((s*log(n)+b)*z)`; `n` is the count of kept positions from `mask`, else the axis size. Masked entries use `mask_sentinel`, fully masked rows return zeros. Optional per-head `s`/`b` via `head_axis` |
+| `scalable_softmax.py` | `ScalableSoftmax`, `scalable_softmax` | SSMax, `softmax((s*log(n)+b)*z)`; `n` is the count of kept positions from the explicit argument `logit_mask`, else the axis size; `call` has no `mask` parameter (Keras would fill it with the implicit timestep mask), `supports_masking=True` carries that mask to the output. Masked entries use `mask_sentinel`, fully masked rows return zeros. Optional per-head `s`/`b` via `head_axis`, `trainable_bias` (defaults to `trainable_scale`) |
 | `sigsoftmax.py` | `SigSoftmax`, `sigsoftmax`, `log_sigsoftmax` | Log-space; float16/bfloat16 widened to float32 |
 | `adaptive_softmax.py` | `AdaptiveTemperatureSoftmax` | arXiv 2410.01104 Figure 4: `softmax(x * max(polyval(coeffs, H), 1))` where `H > entropy_threshold`, coefficients highest degree first; registry key `adaptive_temperature_softmax`; `axis`, dynamic class extent, rank >= 2 |
 | `harmax.py` | `HarMax` | `softmax(-n * log(max(d, eps)))` |
 | `soft_value_range.py` | `SoftValueRange`, `soft_value_range` | One shared validator `_validated_bounds`; no hard-clip option on purpose |
 | `monotonicity_layer.py` | `MonotonicityLayer`, `MonotonicityMethod` | 6 methods; `axis` resolved against each call's rank (no cached attribute) |
 | `routing_probabilities.py` | `RoutingProbabilitiesLayer` | Factorized bit-code head (`d` logits for `N` classes, `d` degrees of freedom), two modes; log-space leaf log-probabilities from static read-only `(pos, neg)` tables, no clip; `output="probs"\|"log_probs"`, `log_prob`, `label_log_prob` (O(d) per row); custom `compute_output_spec`, `get_build_config`, `build_from_config` |
-| `probability_output.py` | `ProbabilityOutput`, `ProbabilityType` | Builds strategy in `__init__`; custom `from_config` |
+| `probability_output.py` | `ProbabilityOutput`, `ProbabilityType`, `PROBABILITY_STRATEGIES`, `PROBABILITY_ALIASES` | One table `canonical key -> (class, fixed kwargs)` plus one alias dict; stores and serializes the canonical registry key (`ssmax` -> `scalable_softmax`, `threshmax` -> `thresh_max`, `adaptive` -> `adaptive_temperature_softmax`, `routing` -> `routing_probabilities`, `hierarchical` -> `hierarchical_routing`; `adaptive_softmax` is not a spelling); builds strategy in `__init__`; custom `from_config`; `logit_mask` argument, `needs_length_mask` property, `compute_mask` delegated to the strategy |
 | `GUIDE.md` | Authoring guide for new activation layers | Its code samples use `keras.ops` qualified at the call site, like the code in this package |
 
 ## Public interface
@@ -105,7 +105,7 @@ Registry entry (`ACTIVATION_REGISTRY[key]`): `{'class': type, 'description': str
 
 Registered keys (26): `adaptive_temperature_softmax`, `basis_function`, `differentiable_step`, `elu_plus_one`, `gelu`, `golu`, `hard_sigmoid`, `hard_swish`, `harmax`, `hierarchical_routing`, `mish`, `monotonicity`, `relu`, `relu_k`, `routing_probabilities`, `saturated_mish`, `scalable_softmax`, `sigsoftmax`, `silu`, `soft_value_range`, `sparsemax`, `squash`, `thresh_max`, `xatlu`, `xgelu`, `xsilu`. `ActivationType` lists the same 26.
 
-Shapes: every layer preserves input shape except `RoutingProbabilitiesLayer` (axis replaced by `output_dim`) and `ProbabilityOutput` with `routing` / `hierarchical` types. Weight shapes: `DifferentiableStep` `slope`/`shift` are `()` for `axis=None` else 1 everywhere except `axis`; `ThreshMax` `slope` `()`; `xGELU`/`xSiLU`/`xATLU` `alpha` `()`; routing `kernel` `(input_dim, num_decisions)` and `bias` `(num_decisions,)` (trainable only). Routing `logit_scale` `()` exists only with `trainable_logit_scale=True`. `num_decisions = log2(next_pow2(output_dim))`.
+Shapes: every layer preserves input shape except `RoutingProbabilitiesLayer` (axis replaced by `output_dim`) and `ProbabilityOutput` with the `routing_probabilities` / `hierarchical_routing` keys. Weight shapes: `DifferentiableStep` `slope`/`shift` are `()` for `axis=None` else 1 everywhere except `axis`; `ThreshMax` `slope` `()`; `xGELU`/`xSiLU`/`xATLU` `alpha` `()`; routing `kernel` `(input_dim, num_decisions)` and `bias` `(num_decisions,)` (trainable only). Routing `logit_scale` `()` exists only with `trainable_logit_scale=True`. `num_decisions = log2(next_pow2(output_dim))`.
 
 ## Invariants and constraints
 
@@ -148,8 +148,8 @@ Consumers outside this package: attention, FFN and many other `layers/` modules 
 | `axis` out of range for the rank | `ValueError` in `call` / `compute_output_shape` (`build` for `DifferentiableStep`, `MonotonicityLayer`, routing) |
 | `MonotonicityLayer` `sigmoid` or `normalized_softmax` without `value_range` | `ValueError` in `__init__` |
 | `MonotonicityLayer` `exponential` with `clip_inputs=False` | `UserWarning`, can overflow to `inf` |
-| `ProbabilityOutput` unknown type, or hierarchical without `type_config['output_dim']` | `ValueError`; `routing` without `output_dim` does not raise and keeps the input width |
-| `ProbabilityOutput` `mask` with a type other than `softmax` / `ssmax` | `ValueError` in `call` |
+| `ProbabilityOutput` unknown type, or hierarchical without `type_config['output_dim']` | `ValueError`; `routing` without `output_dim` does not raise, logs one warning and keeps the input width |
+| `ProbabilityOutput` `logit_mask` with a type other than `softmax` / `scalable_softmax` | `ValueError` in `call`; an implicit Keras mask never raises |
 | `ProbabilityOutput` non-string `probability_type`, or `softmax` with a `type_config` key other than `axis` / `dtype` | `ValueError` |
 | Routing deterministic with `input_dim < num_decisions` | `ValueError`; below `2 * num_decisions` only a warning |
 | `get_activation_info()` result mutated | no effect on the registry (deep copy) |

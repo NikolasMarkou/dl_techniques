@@ -117,7 +117,7 @@ class TestScalableSoftmaxMaskedGradients:
         mask = tf.constant([[1] * valid + [0] * (4 - valid)])
         scale, bias = tf.Variable(0.5), tf.Variable(0.5)
         with tf.GradientTape() as tape:
-            y = scalable_softmax(x, scale, mask=mask, bias=bias)
+            y = scalable_softmax(x, scale, logit_mask=mask, bias=bias)
             loss = tf.reduce_sum(y * tf.constant([[1.0, 2.0, 3.0, 4.0]]))
         grads = tape.gradient(loss, [scale, bias])
         assert np.all(np.isfinite(y.numpy()))
@@ -331,18 +331,20 @@ class TestStandaloneFunctions:
 
 class TestProbabilityOutputMisuse:
     @pytest.mark.parametrize("ptype", ["sparsemax", "threshmax", "adaptive", "harmax"])
-    def test_mask_on_a_strategy_that_cannot_use_it_raises(self, ptype):
+    def test_logit_mask_on_a_strategy_that_cannot_use_it_raises(self, ptype):
         layer = ProbabilityOutput(probability_type=ptype)
         x = tf.constant([[1.0, 2.0, 3.0, 4.0]])
         mask = tf.constant([[1, 1, 0, 0]])
-        with pytest.raises(ValueError, match="cannot apply a mask"):
-            layer(x, mask=mask)
+        with pytest.raises(ValueError, match="cannot apply a logit_mask"):
+            layer(x, logit_mask=mask)
         assert layer(x).shape == (1, 4)
 
     @pytest.mark.parametrize("ptype", ["softmax", "ssmax"])
-    def test_mask_still_reaches_softmax_and_ssmax(self, ptype):
+    def test_logit_mask_still_reaches_softmax_and_ssmax(self, ptype):
         layer = ProbabilityOutput(probability_type=ptype)
-        out = layer(tf.constant([[1.0, 2.0, 3.0, 4.0]]), mask=tf.constant([[1, 1, 0, 0]]))
+        out = layer(
+            tf.constant([[1.0, 2.0, 3.0, 4.0]]), logit_mask=tf.constant([[1, 1, 0, 0]])
+        )
         np.testing.assert_allclose(out.numpy()[0, 2:], 0.0, atol=1e-6)
 
     @pytest.mark.parametrize("bad", [None, 3, ["softmax"]])

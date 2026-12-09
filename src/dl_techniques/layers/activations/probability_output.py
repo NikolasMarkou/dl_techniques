@@ -1,37 +1,46 @@
 """
-One wrapper over eight ways to turn a tensor into a probability distribution.
+One wrapper over the ways this package turns a tensor into a probability distribution.
 
 ``ProbabilityOutput`` picks a strategy from a string and delegates to it, so
 swapping softmax for sparsemax is a config change rather than a model edit.
 Every strategy returns rows that sum to 1 over the chosen axis.
 
-The eight strategies, and what they eat:
+The strategies are the keys of :data:`PROBABILITY_STRATEGIES` (the table is the
+one place that lists them, with the class each builds), and what they eat:
 
 - **softmax** -- ``keras.layers.Softmax``. Standard exponential
   normalization. Takes logits.
-- **ssmax** -- Scalable-Softmax, ``softmax((s * log(n) + b) * z)``. Keeps
-  the distribution sharp as the number of valid positions ``n`` grows.
-  Takes logits, and the only strategy besides softmax that uses ``mask``.
+- **scalable_softmax** -- Scalable-Softmax, ``softmax((s * log(n) + b) * z)``.
+  Keeps the distribution sharp as the number of valid positions ``n`` grows.
+  Takes logits, and with ``softmax`` the only strategy that uses
+  ``logit_mask``.
 - **sparsemax** -- Euclidean projection onto the simplex. Produces exact
   zeros. Takes logits.
-- **threshmax** -- confidence gating against ``1/N``, then renormalization.
+- **thresh_max** -- confidence gating against ``1/N``, then renormalization.
   Suppresses low-confidence classes but does not zero them. Takes logits.
-- **adaptive** -- entropy-driven temperature. Takes logits.
+- **adaptive_temperature_softmax** -- entropy-driven inverse temperature.
+  Takes logits.
 - **harmax** -- harmonic normalization of distances,
   ``d_i^-n / sum_j d_j^-n``. Takes **distances**, not logits.
-- **routing** -- deterministic, parameter-free factorized bit-code head
-  (``d = ceil(log2 N)`` logits for ``N`` classes). Takes **features**, not
-  logits, and does its own projection.
-- **hierarchical** -- the same head with a learned projection. Takes
+- **sigsoftmax** -- sigmoid-weighted softmax. Takes logits.
+- **routing_probabilities** -- deterministic, parameter-free factorized
+  bit-code head (``d = ceil(log2 N)`` logits for ``N`` classes). Takes
+  **features**, not logits, and does its own projection.
+- **hierarchical_routing** -- the same head with a learned projection. Takes
   **features**.
 
-``routing`` and ``hierarchical`` replace your final Dense layer, so the last
-dimension of the output is ``output_dim``, not the input width. The other
-six preserve the input shape.
+The two routing strategies replace your final Dense layer, so the last
+dimension of the output is ``output_dim``, not the input width. The others
+preserve the input shape. Every key above is also a registry key of
+:data:`~dl_techniques.layers.activations.factory.ACTIVATION_REGISTRY` (except
+``softmax``, which is Keras's own layer), and the stored ``probability_type``
+is always one of them; shorter spellings (``ssmax``, ``threshmax``,
+``adaptive``, ``routing``, ``hierarchical``) are accepted and normalized by
+:data:`PROBABILITY_ALIASES`.
 """
 
 import keras
-from typing import Optional, Dict, Any, Literal
+from typing import Optional, Dict, Any, Literal, Tuple, get_args
 
 # ---------------------------------------------------------------------
 # local imports
@@ -41,27 +50,70 @@ from .sparsemax import Sparsemax
 from .thresh_max import ThreshMax
 from .adaptive_softmax import AdaptiveTemperatureSoftmax
 from .harmax import HarMax
+from .sigsoftmax import SigSoftmax
 from .scalable_softmax import ScalableSoftmax
 from .routing_probabilities import RoutingProbabilitiesLayer
 from dl_techniques.utils.keras_registration import register_dl_technique
+from dl_techniques.utils.logger import logger
 
 
-# Type alias for supported probability types
+# Every accepted spelling: the canonical keys of PROBABILITY_STRATEGIES and the
+# aliases of PROBABILITY_ALIASES. `ProbabilityOutput._SUPPORTED_TYPES` reads this
+# list with `typing.get_args`; a test asserts it equals the two tables' keys.
 ProbabilityType = Literal[
     "softmax",
-    "ssmax",
     "scalable_softmax",
+    "ssmax",
     "sparsemax",
-    "threshmax",
     "thresh_max",
+    "threshmax",
+    "adaptive_temperature_softmax",
     "adaptive",
-    "adaptive_softmax",
     "harmax",
+    "sigsoftmax",
+    "routing_probabilities",
     "routing",
     "deterministic_routing",
-    "hierarchical",
     "hierarchical_routing",
+    "hierarchical",
 ]
+
+# ---------------------------------------------------------------------
+
+#: ``canonical key -> (class, fixed constructor keywords)``. The key is the
+#: ``ACTIVATION_REGISTRY`` key (``softmax`` has none: it is Keras's own layer) and
+#: is what ``ProbabilityOutput`` stores and serializes. The fixed keywords always
+#: include ``name``: the inner sub-layer name is part of every saved weight path
+#: and does not follow the key (``adaptive_temperature_softmax`` builds a layer
+#: named ``adaptive_softmax``). ``type_config`` may not set a fixed keyword.
+PROBABILITY_STRATEGIES: Dict[str, Tuple[type, Dict[str, Any]]] = {
+    "softmax": (keras.layers.Softmax, {"name": "softmax"}),
+    "scalable_softmax": (ScalableSoftmax, {"name": "scalable_softmax"}),
+    "sparsemax": (Sparsemax, {"name": "sparsemax"}),
+    "thresh_max": (ThreshMax, {"name": "threshmax"}),
+    "adaptive_temperature_softmax": (
+        AdaptiveTemperatureSoftmax, {"name": "adaptive_softmax"}
+    ),
+    "harmax": (HarMax, {"name": "harmax"}),
+    "sigsoftmax": (SigSoftmax, {"name": "sigsoftmax"}),
+    "routing_probabilities": (RoutingProbabilitiesLayer, {"name": "routing_probs"}),
+    "hierarchical_routing": (
+        RoutingProbabilitiesLayer,
+        {"name": "hierarchical_routing", "mode": "trainable"},
+    ),
+}
+
+#: ``alias -> canonical key``: the one table of spellings that are not a key.
+#: ``adaptive_softmax`` is deliberately absent: it was the old registry key of
+#: the adaptive layer and a second spelling for it (D-012 of the activations plan).
+PROBABILITY_ALIASES: Dict[str, str] = {
+    "ssmax": "scalable_softmax",
+    "threshmax": "thresh_max",
+    "adaptive": "adaptive_temperature_softmax",
+    "routing": "routing_probabilities",
+    "deterministic_routing": "routing_probabilities",
+    "hierarchical": "hierarchical_routing",
+}
 
 # ---------------------------------------------------------------------
 
@@ -72,7 +124,7 @@ class ProbabilityOutput(keras.layers.Layer):
     Instantiates the strategy named by ``probability_type`` in ``__init__``
     and stores it as ``self.strategy_layer``. ``call`` forwards to it and
     nothing else. The wrapper owns no weights of its own; the strategy layer
-    may own some (``hierarchical`` does, the rest do not).
+    may own some (``hierarchical_routing`` does, the rest do not).
 
     **Architecture Overview:**
 
@@ -91,8 +143,8 @@ class ProbabilityOutput(keras.layers.Layer):
                    ▼                         ▼
         ┌─────────────────────┐   ┌─────────────────────┐
         │ Softmax, SSMax      │   │ RoutingProbabili-   │
-        │ Sparsemax           │   │ tiesLayer, mode     │
-        │ ThreshMax           │   │ deterministic or    │
+        │ Sparsemax, SigSoft- │   │ tiesLayer, mode     │
+        │ max, ThreshMax      │   │ deterministic or    │
         │ AdaptiveTempSoftmax │   │ trainable           │
         │ HarMax              │   │                     │
         └──────────┬──────────┘   └──────────┬──────────┘
@@ -108,54 +160,61 @@ class ProbabilityOutput(keras.layers.Layer):
 
     .. code-block:: text
 
-        key                     builds
-        softmax                 keras.layers.Softmax
-        ssmax                   ScalableSoftmax
-        scalable_softmax        ScalableSoftmax
-        sparsemax               Sparsemax
-        threshmax               ThreshMax
-        thresh_max              ThreshMax
-        adaptive                AdaptiveTemperatureSoftmax
-        adaptive_softmax        AdaptiveTemperatureSoftmax
-        harmax                  HarMax
-        routing                 RoutingProbabilitiesLayer
-        deterministic_routing   RoutingProbabilitiesLayer
-        hierarchical            RoutingProbabilitiesLayer(mode="trainable")
-        hierarchical_routing    RoutingProbabilitiesLayer(mode="trainable")
+        spelling                        stored key                      builds
+        softmax                         softmax                         keras.layers.Softmax
+        scalable_softmax, ssmax         scalable_softmax                ScalableSoftmax
+        sparsemax                       sparsemax                       Sparsemax
+        thresh_max, threshmax           thresh_max                      ThreshMax
+        adaptive_temperature_softmax,
+          adaptive                      adaptive_temperature_softmax    AdaptiveTemperatureSoftmax
+        harmax                          harmax                          HarMax
+        sigsoftmax                      sigsoftmax                      SigSoftmax
+        routing_probabilities, routing,
+          deterministic_routing         routing_probabilities           RoutingProbabilitiesLayer
+        hierarchical_routing,
+          hierarchical                  hierarchical_routing            RoutingProbabilitiesLayer(mode="trainable")
 
-    The value is lowercased before the lookup, so ``"SOFTMAX"`` is accepted
-    and ``get_config`` writes back the lowercase spelling.
+    The value is lowercased and looked up in :data:`PROBABILITY_ALIASES`, and
+    ``get_config`` writes back the stored key (the registry key), not the
+    spelling the caller used. The tables :data:`PROBABILITY_STRATEGIES` and
+    :data:`PROBABILITY_ALIASES` are the single source of this list.
 
     Everything in ``type_config`` is forwarded to the strategy's constructor
     unchanged, except for ``softmax``, where only ``axis`` is read and any
-    other key is dropped. For ``ssmax`` that means ``head_axis`` (one scale
-    per attention head, ``1`` for ``(B, H, Q, K)`` scores), ``use_bias`` and
-    the rest of :class:`ScalableSoftmax` are passed through.
+    other key is dropped. For ``scalable_softmax`` that means ``head_axis``
+    (one scale per attention head, ``1`` for ``(B, H, Q, K)`` scores),
+    ``use_bias`` and the rest of :class:`ScalableSoftmax` are passed through.
 
-    Four behaviours to know before you rely on them, all measured:
+    Behaviours to know before you rely on them, all measured:
 
-    - **``mask`` reaches the softmax and ssmax strategies only.** For every
-      other type ``call`` raises ``ValueError`` when a mask is passed. It used
-      to drop the mask silently, and a ``sparsemax`` instance returned
-      bit-identical output with and without one, which hides a padded or
-      causal head that is not actually masked.
-    - **``ssmax`` counts ``n`` from the mask, and only from the mask.** With
-      ``mask`` the scale is ``log`` of the number of kept positions per row.
-      Without it, ``n`` is the size of the axis, padding included. The
-      attention layers mask their score logits themselves and call this
-      layer without ``mask``, so inside them ``n`` is the key length of the
-      (padded) score tensor.
-    - **Only ``hierarchical`` validates ``output_dim``.** Constructing
-      ``routing`` without it raises nothing; ``RoutingProbabilitiesLayer``
-      defaults ``output_dim`` to the input width, so a ``(4, 16)`` input
-      gives a ``(4, 16)`` output instead of the class count you meant.
+    - **``logit_mask`` reaches the softmax and scalable_softmax strategies
+      only.** For every other type ``call`` raises ``ValueError`` when one is
+      passed. It used to drop the mask silently, and a ``sparsemax`` instance
+      returned bit-identical output with and without one, which hides a
+      padded or causal head that is not actually masked. The word ``mask`` is
+      reserved for Keras: ``call`` has no parameter of that name, so Keras
+      never fills it from the implicit ``(batch, time)`` mask of
+      ``Embedding(mask_zero=True)`` or ``Masking``. That mask is carried to
+      the output (:meth:`compute_mask`, delegated to the strategy) and is
+      never applied to the logits and never raises.
+    - **``scalable_softmax`` counts ``n`` from ``logit_mask``, and only from
+      it.** With ``logit_mask`` the scale is ``log`` of the number of kept
+      positions per row. Without it, ``n`` is the size of the axis, padding
+      included. :attr:`needs_length_mask` is ``True`` for exactly this
+      strategy, so a caller that owns a keep tensor can ask whether to hand
+      it over.
+    - **Only ``hierarchical_routing`` validates ``output_dim``.**
+      Constructing ``routing_probabilities`` without it raises nothing and
+      logs one warning; ``RoutingProbabilitiesLayer`` defaults ``output_dim``
+      to the input width, so a ``(4, 16)`` input gives a ``(4, 16)`` output
+      instead of the class count you meant.
     - **Routing strategies change the last dimension.** Measured with
       ``type_config={"output_dim": 5}``, a ``(4, 16)`` input gives ``(4, 5)``
-      for both ``routing`` and ``hierarchical``, while all six
-      logit/distance strategies give ``(4, 16)``.
+      for both routing keys, while every logit/distance strategy gives
+      ``(4, 16)``.
 
-    :param probability_type: Which strategy to build. One of the thirteen keys in
-        the table above. Defaults to ``"softmax"``.
+    :param probability_type: Which strategy to build; any spelling in the
+        table above. Defaults to ``"softmax"``.
     :type probability_type: ProbabilityType
     :param type_config: Constructor arguments for the chosen strategy.
         ``None`` means an empty dict. The valid keys are the chosen layer's
@@ -163,33 +222,24 @@ class ProbabilityOutput(keras.layers.Layer):
     :type type_config: Optional[Dict[str, Any]]
     :param kwargs: Additional keyword arguments for the Layer base class.
 
-    :raises ValueError: If ``probability_type`` is not a string or not one of
-        the thirteen keys, if it is ``"hierarchical"`` /
-        ``"hierarchical_routing"`` and ``type_config`` has no ``"output_dim"``,
-        or if it is ``"softmax"`` and ``type_config`` holds a key other than
-        ``axis`` and ``dtype``. ``call`` raises it too when a ``mask`` reaches
-        a strategy that cannot use one.
+    :raises ValueError: If ``probability_type`` is not a string or not an
+        accepted spelling, if it names ``hierarchical_routing`` and
+        ``type_config`` has no ``"output_dim"``, if ``type_config`` sets a
+        keyword the strategy fixes (``name``, and ``mode`` for
+        ``hierarchical_routing``), or if it is ``"softmax"`` and
+        ``type_config`` holds a key other than ``axis`` and ``dtype``.
+        ``call`` raises it too when a ``logit_mask`` reaches a strategy that
+        cannot use one.
 
     :ivar strategy_layer: The delegate, created in ``__init__``.
     :vartype strategy_layer: keras.layers.Layer
     """
 
     #: Every accepted ``probability_type`` spelling, checked in ``__init__``.
-    _SUPPORTED_TYPES: tuple[str, ...] = (
-        "softmax",
-        "ssmax",
-        "scalable_softmax",
-        "sparsemax",
-        "threshmax",
-        "thresh_max",
-        "adaptive",
-        "adaptive_softmax",
-        "harmax",
-        "routing",
-        "deterministic_routing",
-        "hierarchical",
-        "hierarchical_routing",
-    )
+    _SUPPORTED_TYPES: Tuple[str, ...] = get_args(ProbabilityType)
+
+    #: The strategies that can apply a per-logit mask (``logit_mask``).
+    _LOGIT_MASK_TYPES: Tuple[str, ...] = ("softmax", "scalable_softmax")
 
     def __init__(
             self,
@@ -202,8 +252,9 @@ class ProbabilityOutput(keras.layers.Layer):
         The strategy layer is created here rather than in ``build`` so that
         Keras 3 sees it as a sublayer from the start and tracks its weights.
 
-        :param probability_type: Which strategy to build. Lowercased before
-            the lookup. Defaults to ``"softmax"``.
+        :param probability_type: Which strategy to build. Lowercased, then
+            normalized through :data:`PROBABILITY_ALIASES`. Defaults to
+            ``"softmax"``.
         :type probability_type: ProbabilityType
         :param type_config: Constructor arguments for the chosen strategy.
             ``None`` means an empty dict.
@@ -211,11 +262,12 @@ class ProbabilityOutput(keras.layers.Layer):
         :param kwargs: Additional keyword arguments for the Layer base class.
 
         :raises ValueError: If ``probability_type`` is not a string or not
-            one of the thirteen accepted keys, if a hierarchical type is
-            asked for without ``"output_dim"`` in ``type_config``, or if
-            ``softmax`` is given a ``type_config`` key other than ``axis``
-            and ``dtype``. Note that ``routing`` is **not** checked for
-            ``output_dim``.
+            an accepted spelling, if ``hierarchical_routing`` is asked for
+            without ``"output_dim"`` in ``type_config``, if ``type_config``
+            sets a keyword the strategy fixes, or if ``softmax`` is given a
+            ``type_config`` key other than ``axis`` and ``dtype``. Note that
+            ``routing_probabilities`` is **not** refused for a missing
+            ``output_dim``; it logs one warning.
         """
         super().__init__(**kwargs)
 
@@ -225,55 +277,64 @@ class ProbabilityOutput(keras.layers.Layer):
                 f"{type(probability_type).__name__}. Supported types: "
                 f"{list(self._SUPPORTED_TYPES)}"
             )
-        self._probability_type = probability_type.lower()
+        lowered = probability_type.lower()
         self._type_config = type_config if type_config is not None else {}
 
-        if self._probability_type not in self._SUPPORTED_TYPES:
+        if lowered not in self._SUPPORTED_TYPES:
             raise ValueError(
-                f"Unknown probability_type '{self._probability_type}'. "
+                f"Unknown probability_type '{lowered}'. "
                 f"Supported types: {list(self._SUPPORTED_TYPES)}"
             )
+        self._probability_type = PROBABILITY_ALIASES.get(lowered, lowered)
 
-        if self._probability_type in ("hierarchical", "hierarchical_routing"):
+        if self._probability_type == "hierarchical_routing":
             if "output_dim" not in self._type_config:
                 raise ValueError(
                     "ProbabilityOutput with type='hierarchical' requires "
                     "'output_dim' in type_config."
                 )
+        elif (
+                self._probability_type == "routing_probabilities"
+                and "output_dim" not in self._type_config
+        ):
+            logger.warning(
+                "ProbabilityOutput 'routing_probabilities' has no 'output_dim' in "
+                "type_config: the output keeps the input width, which is rarely "
+                "the class count. Pass type_config={'output_dim': <classes>}."
+            )
 
         self.strategy_layer: keras.layers.Layer = self._create_strategy_layer()
 
     def _create_strategy_layer(self) -> keras.layers.Layer:
         """Build the delegate named by ``self._probability_type``.
 
-        Every branch forwards ``self._type_config`` verbatim, so an unknown
-        key raises from the strategy's own constructor, not from here, and
-        adds this layer's dtype policy unless the config names a ``dtype``.
-        The ``softmax`` branch checks the keys itself: it accepts only
-        ``axis`` and ``dtype`` and raises ``ValueError`` on any other.
+        The class and its fixed keywords come from
+        :data:`PROBABILITY_STRATEGIES`. ``self._type_config`` is forwarded
+        verbatim, so an unknown key raises from the strategy's own
+        constructor, not from here, and this layer's dtype policy is added
+        unless the config names a ``dtype``. The ``softmax`` strategy checks
+        the keys itself: it accepts only ``axis`` and ``dtype`` and raises
+        ``ValueError`` on any other.
 
         :return: The strategy layer.
         :rtype: keras.layers.Layer
-        :raises ValueError: Never in practice -- the trailing raise is
-            unreachable because ``__init__`` validates the type first. It is
-            kept so a new key added to ``_SUPPORTED_TYPES`` without a branch
-            here fails loudly instead of returning ``None``.
+        :raises ValueError: If ``type_config`` sets a keyword the strategy
+            fixes, or ``softmax`` gets a key it does not accept.
         """
-        # The strategy runs on this layer's dtype policy unless type_config
-        # names one: on the default float32 policy it narrowed a float64 input
-        # to float32 (D-218 of plan-2026-10-14T062616-81938e81).
+        strategy_class, fixed = PROBABILITY_STRATEGIES[self._probability_type]
+
         # `name` is fixed per strategy, and `mode` is fixed for the hierarchical
-        # delegate; passing either would collide with the hardcoded keyword.
-        reserved = {"name"}
-        if self._probability_type in ("hierarchical", "hierarchical_routing"):
-            reserved.add("mode")
-        clashing = sorted(reserved & set(self._type_config))
+        # delegate; passing either would collide with the fixed keyword.
+        clashing = sorted(set(fixed) & set(self._type_config))
         if clashing:
             raise ValueError(
                 f"type_config for '{self._probability_type}' may not set "
                 f"{clashing}: the strategy layer fixes them."
             )
 
+        # The strategy runs on this layer's dtype policy unless type_config
+        # names one: on the default float32 policy it narrowed a float64 input
+        # to float32 (D-218 of plan-2026-10-14T062616-81938e81).
         config = {"dtype": self.dtype_policy, **self._type_config}
 
         if self._probability_type == "softmax":
@@ -283,41 +344,9 @@ class ProbabilityOutput(keras.layers.Layer):
                     f"type_config for 'softmax' accepts only 'axis' and "
                     f"'dtype', got unsupported key(s) {unknown}"
                 )
-            axis = self._type_config.get("axis", -1)
-            return keras.layers.Softmax(axis=axis, name="softmax", dtype=config["dtype"])
+            config = {"axis": config.get("axis", -1), "dtype": config["dtype"]}
 
-        elif self._probability_type in ("ssmax", "scalable_softmax"):
-            return ScalableSoftmax(name="scalable_softmax", **config)
-
-        elif self._probability_type == "sparsemax":
-            return Sparsemax(name="sparsemax", **config)
-
-        elif self._probability_type in ("threshmax", "thresh_max"):
-            return ThreshMax(name="threshmax", **config)
-
-        elif self._probability_type in ("adaptive", "adaptive_softmax"):
-            return AdaptiveTemperatureSoftmax(
-                name="adaptive_softmax",
-                **config
-            )
-
-        elif self._probability_type == "harmax":
-            return HarMax(name="harmax", **config)
-
-        elif self._probability_type in ("routing", "deterministic_routing"):
-            return RoutingProbabilitiesLayer(
-                name="routing_probs",
-                **config
-            )
-
-        elif self._probability_type in ("hierarchical", "hierarchical_routing"):
-            return RoutingProbabilitiesLayer(
-                name="hierarchical_routing",
-                mode="trainable",
-                **config
-            )
-
-        raise ValueError(f"Unhandled probability_type: {self._probability_type}")
+        return strategy_class(**fixed, **config)
 
     def build(self, input_shape: tuple) -> None:
         """Build the strategy layer against the same input shape.
@@ -335,45 +364,82 @@ class ProbabilityOutput(keras.layers.Layer):
             self,
             inputs: keras.KerasTensor,
             training: Optional[bool] = None,
-            mask: Optional[keras.KerasTensor] = None,
+            logit_mask: Optional[keras.KerasTensor] = None,
     ) -> keras.KerasTensor:
         """Forward to the strategy layer.
 
-        :param inputs: Logits shaped ``(B, ..., C)`` for the four logit
+        :param inputs: Logits shaped ``(B, ..., C)`` for the logit
             strategies, distances shaped ``(B, ..., C)`` for ``harmax``,
-            or features shaped ``(B, ..., D)`` for ``routing``
-            and ``hierarchical``.
+            or features shaped ``(B, ..., D)`` for the routing strategies.
         :type inputs: keras.KerasTensor
         :param training: Training or inference mode. Forwarded to every
             strategy except ``softmax``.
         :type training: Optional[bool]
-        :param mask: Mask tensor, ``True`` / 1 for a kept position. Forwarded
-            to ``softmax`` and ``ssmax`` only; for ``ssmax`` it also defines
-            ``n``. Any other strategy cannot use it, so passing one raises.
-        :type mask: Optional[keras.KerasTensor]
+        :param logit_mask: Per-logit mask, ``True`` / 1 for a kept position.
+            Forwarded to ``softmax`` and ``scalable_softmax`` only; for
+            ``scalable_softmax`` it also defines ``n``. Any other strategy
+            cannot use it, so passing one raises. Not the Keras mask: an
+            implicit mask attached to ``inputs`` is carried to the output by
+            :meth:`compute_mask` and never applied here.
+        :type logit_mask: Optional[keras.KerasTensor]
         :return: Probabilities summing to 1 over the strategy's axis. Same
             shape as ``inputs``, except for the routing strategies, which
             return ``output_dim`` on the last axis.
         :rtype: keras.KerasTensor
-        :raises ValueError: If ``mask`` is given for a strategy other than
-            ``softmax`` and ``ssmax``.
+        :raises ValueError: If ``logit_mask`` is given for a strategy other
+            than ``softmax`` and ``scalable_softmax``.
         """
-        if mask is not None and self._probability_type not in (
-                "softmax", "ssmax", "scalable_softmax"
+        if logit_mask is not None and (
+                self._probability_type not in self._LOGIT_MASK_TYPES
         ):
             raise ValueError(
                 f"probability_type '{self._probability_type}' cannot apply a "
-                f"mask, and would silently ignore it. Mask the logits before "
-                f"this layer, or use 'softmax' or 'ssmax'."
+                f"logit_mask, and would silently ignore it. Mask the logits "
+                f"before this layer, or use 'softmax' or 'ssmax'."
             )
 
-        if self._probability_type == "softmax":
-            return self.strategy_layer(inputs, mask=mask)
+        # DECISION plan-2026-12-09T143156-1f87a838/D-029: the delegates see `inputs` WITHOUT
+        # the implicit Keras mask. `keras.layers.Softmax.call(inputs, mask=None)` has a
+        # `mask` parameter, and Keras fills it from `inputs._keras_mask`: the (batch, time)
+        # timestep mask of an Embedding(mask_zero=True) was applied as a per-logit mask
+        # (InvalidArgumentError when T != C, whole class columns zeroed when B == T == C,
+        # measured on Keras 3.8). A delegate that does not support masking would also warn.
+        # This wrapper carries the mask itself (compute_mask). `copy` makes a tensor with
+        # no `_keras_mask` and keeps the gradient. Do NOT forward `inputs` as it came, and
+        # do NOT pass the implicit mask as `logit_mask`.
+        if getattr(inputs, "_keras_mask", None) is not None:
+            inputs = keras.ops.copy(inputs)
 
-        if self._probability_type in ("ssmax", "scalable_softmax"):
-            return self.strategy_layer(inputs, training=training, mask=mask)
+        if self._probability_type == "softmax":
+            return self.strategy_layer(inputs, mask=logit_mask)
+
+        if self._probability_type == "scalable_softmax":
+            return self.strategy_layer(
+                inputs, training=training, logit_mask=logit_mask
+            )
 
         return self.strategy_layer(inputs, training=training)
+
+    def compute_mask(
+            self,
+            inputs: keras.KerasTensor,
+            previous_mask: Optional[keras.KerasTensor] = None
+    ) -> Optional[keras.KerasTensor]:
+        """Carry the implicit Keras mask the way the strategy layer does.
+
+        Defining this method is what makes Keras set ``supports_masking`` to
+        ``True``. The answer is the strategy's: the shape-preserving strategies
+        return ``previous_mask`` unchanged, and the routing strategies drop a
+        mask that covers the routed axis.
+
+        :param inputs: The layer input.
+        :type inputs: keras.KerasTensor
+        :param previous_mask: The mask Keras attached to ``inputs``, or ``None``.
+        :type previous_mask: Optional[keras.KerasTensor]
+        :return: The output mask, or ``None``.
+        :rtype: Optional[keras.KerasTensor]
+        """
+        return self.strategy_layer.compute_mask(inputs, previous_mask)
 
     def compute_output_shape(self, input_shape: tuple) -> tuple:
         """Return the strategy layer's output shape.
@@ -391,8 +457,8 @@ class ProbabilityOutput(keras.layers.Layer):
     def get_config(self) -> Dict[str, Any]:
         """Return the config needed to rebuild the layer.
 
-        ``probability_type`` is written back lowercased, which is what
-        ``__init__`` stored, not necessarily what the caller passed.
+        ``probability_type`` is written back as the canonical registry key
+        (``__init__`` normalized it), not necessarily what the caller passed.
 
         :return: The base Layer config plus ``probability_type`` and
             ``type_config``.
@@ -430,12 +496,27 @@ class ProbabilityOutput(keras.layers.Layer):
 
     @property
     def probability_type(self) -> str:
-        """Return the strategy name, lowercased.
+        """Return the canonical key of the strategy (the registry key).
 
-        :return: The resolved ``probability_type``.
+        :return: The resolved ``probability_type``, a key of
+            :data:`PROBABILITY_STRATEGIES`.
         :rtype: str
         """
         return self._probability_type
+
+    @property
+    def needs_length_mask(self) -> bool:
+        """Whether the strategy's output depends on how many positions are kept.
+
+        ``True`` only for ``scalable_softmax``: its scale is ``log n`` where
+        ``n`` is the number of kept positions, so a caller that owns a keep
+        tensor (an attention layer padding a batch) must hand it over as
+        ``logit_mask`` or ``n`` counts the padding. Read-only.
+
+        :return: ``True`` for ``scalable_softmax``, else ``False``.
+        :rtype: bool
+        """
+        return self._probability_type == "scalable_softmax"
 
     @property
     def type_config(self) -> Dict[str, Any]:

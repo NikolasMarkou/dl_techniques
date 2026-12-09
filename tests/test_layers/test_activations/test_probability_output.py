@@ -5,15 +5,29 @@ This module provides comprehensive pytest-based tests for the ProbabilityOutput
 layer, covering instantiation, forward pass, serialization, and edge cases.
 """
 
-import tempfile
+import inspect
+import logging
 import os
+import tempfile
+import typing
 
 import pytest
 import numpy as np
 import keras
-from keras import ops
 
-from dl_techniques.layers.activations.probability_output import ProbabilityOutput
+from dl_techniques.layers.activations.factory import ACTIVATION_REGISTRY
+from dl_techniques.layers.activations.harmax import HarMax
+from dl_techniques.layers.activations.probability_output import (
+    PROBABILITY_ALIASES,
+    PROBABILITY_STRATEGIES,
+    ProbabilityOutput,
+    ProbabilityType,
+)
+from dl_techniques.layers.activations.routing_probabilities import (
+    RoutingProbabilitiesLayer,
+)
+from dl_techniques.layers.activations.scalable_softmax import ScalableSoftmax
+from dl_techniques.layers.activations.sigsoftmax import SigSoftmax
 
 
 # R-038 closure -- plan-2026-08-22T035419-a11304c8 / D-251.
@@ -38,31 +52,34 @@ class TestProbabilityOutputInstantiation:
         assert layer.probability_type == "softmax"
         assert layer.type_config == {}
 
-    @pytest.mark.parametrize("prob_type", [
-        "softmax",
-        "sparsemax",
-        "threshmax",
-        "thresh_max",
-        "adaptive",
-        "adaptive_softmax",
+    @pytest.mark.parametrize("prob_type, canonical", [
+        ("softmax", "softmax"),
+        ("sparsemax", "sparsemax"),
+        ("threshmax", "thresh_max"),
+        ("thresh_max", "thresh_max"),
+        ("adaptive", "adaptive_temperature_softmax"),
+        ("adaptive_temperature_softmax", "adaptive_temperature_softmax"),
+        ("harmax", "harmax"),
+        ("sigsoftmax", "sigsoftmax"),
     ])
-    def test_logit_based_types_instantiation(self, prob_type: str):
-        """Test instantiation of logit-based probability types."""
+    def test_logit_based_types_instantiation(self, prob_type: str, canonical: str):
+        """Every spelling builds its strategy and stores the canonical registry key."""
         layer = ProbabilityOutput(probability_type=prob_type)
-        assert layer.probability_type == prob_type.lower()
+        assert layer.probability_type == canonical
         assert layer.strategy_layer is not None
 
-    @pytest.mark.parametrize("prob_type", [
-        "routing",
-        "deterministic_routing",
+    @pytest.mark.parametrize("prob_type, canonical", [
+        ("routing", "routing_probabilities"),
+        ("deterministic_routing", "routing_probabilities"),
+        ("routing_probabilities", "routing_probabilities"),
     ])
-    def test_routing_types_instantiation(self, prob_type: str):
+    def test_routing_types_instantiation(self, prob_type: str, canonical: str):
         """Test instantiation of routing-based probability types."""
         layer = ProbabilityOutput(
             probability_type=prob_type,
             type_config={"output_dim": 10}
         )
-        assert layer.probability_type == prob_type.lower()
+        assert layer.probability_type == canonical
         assert layer.strategy_layer is not None
 
     @pytest.mark.parametrize("prob_type", [
@@ -75,7 +92,7 @@ class TestProbabilityOutputInstantiation:
             probability_type=prob_type,
             type_config={"output_dim": 10}
         )
-        assert layer.probability_type == prob_type.lower()
+        assert layer.probability_type == "hierarchical_routing"
         assert layer.strategy_layer is not None
 
     def test_hierarchical_requires_output_dim(self):
@@ -120,6 +137,9 @@ class TestProbabilityOutputInstantiation:
 
         layer2 = ProbabilityOutput(probability_type="SpArSeMaX")
         assert layer2.probability_type == "sparsemax"
+
+        layer3 = ProbabilityOutput(probability_type="SSMax")
+        assert layer3.probability_type == "scalable_softmax"
 
 
 class TestProbabilityOutputForwardPass:
@@ -246,14 +266,16 @@ class TestProbabilityOutputForwardPass:
         assert output_train.shape == sample_logits.shape
         assert output_eval.shape == sample_logits.shape
 
-    def test_softmax_with_mask(self, sample_logits: np.ndarray):
-        """Test softmax forward pass with mask."""
+    def test_softmax_with_logit_mask(self, sample_logits: np.ndarray):
+        """Softmax with an explicit per-logit mask: masked positions get probability 0."""
         layer = ProbabilityOutput(probability_type="softmax")
         mask = np.ones((8, 10), dtype=np.float32)
         mask[:, -2:] = 0  # Mask last 2 positions
 
-        output = layer(sample_logits, mask=mask)
+        output = keras.ops.convert_to_numpy(layer(sample_logits, logit_mask=mask))
         assert output.shape == sample_logits.shape
+        np.testing.assert_allclose(output[:, -2:], 0.0, atol=1e-6)
+        np.testing.assert_allclose(output.sum(axis=-1), 1.0, atol=1e-5)
 
 
 class TestProbabilityOutputBuild:
@@ -349,7 +371,7 @@ class TestProbabilityOutputSerialization:
         )
         config = layer.get_config()
 
-        assert config["probability_type"] == "threshmax"
+        assert config["probability_type"] == "thresh_max"
         assert config["type_config"] == type_config
 
     def test_from_config_reconstruction(self):
@@ -637,7 +659,7 @@ if __name__ == "__main__":
 # Two oracles below, neither of which needs a reference implementation of
 # ProbabilityOutput itself:
 #
-#   1. Input-dependence, across all ten accepted `probability_type` spellings.
+#   1. Input-dependence, across all eleven accepted `probability_type` spellings.
 #      A dispatcher's output MUST depend on the input through the selected
 #      strategy. This is the cheapest oracle in the probe's ranked list and it
 #      kills the zeroed-input mutation on its own.
@@ -660,14 +682,15 @@ from dl_techniques.layers.activations.thresh_max import ThreshMax
 #: strategies goes inside `type_config`, never as a direct kwarg.
 _ALL_TYPES = [
     "softmax", "sparsemax", "threshmax", "thresh_max",
-    "adaptive", "adaptive_softmax",
-    "routing", "deterministic_routing",
+    "adaptive", "adaptive_temperature_softmax",
+    "routing", "deterministic_routing", "routing_probabilities",
     "hierarchical", "hierarchical_routing",
 ]
 
-_ROUTING_TYPES = frozenset(
-    {"routing", "deterministic_routing", "hierarchical", "hierarchical_routing"}
-)
+_ROUTING_TYPES = frozenset({
+    "routing", "deterministic_routing", "routing_probabilities",
+    "hierarchical", "hierarchical_routing",
+})
 
 
 def _type_config_for(probability_type: str) -> dict:
@@ -706,7 +729,7 @@ class TestProbabilityOutputDependsOnItsInput:
 
         Threshold 0.05. Derivation: the measured `max|f(a) - f(b)|` on this
         pair is 0.573528 for the flattest strategy (`softmax`) and up to
-        1.000000 (`sparsemax`); across all ten spellings the minimum is
+        1.000000 (`sparsemax`); across all eleven spellings the minimum is
         0.573528. 0.05 is >11x below that minimum and ~6 orders of magnitude
         above float32 noise. The step-8 mutation drives this quantity to
         exactly 0.0 for every strategy.
@@ -716,8 +739,8 @@ class TestProbabilityOutputDependsOnItsInput:
             type_config=_type_config_for(probability_type),
         )
         a, b = _two_different_inputs()
-        ya = ops.convert_to_numpy(layer(a))
-        yb = ops.convert_to_numpy(layer(b))
+        ya = keras.ops.convert_to_numpy(layer(a))
+        yb = keras.ops.convert_to_numpy(layer(b))
 
         assert np.abs(ya - yb).max() > 0.05
 
@@ -733,13 +756,13 @@ class TestProbabilityOutputDispatchesToTheNamedStrategy:
             "threshmax": ThreshMax,
             "thresh_max": ThreshMax,
             "adaptive": AdaptiveTemperatureSoftmax,
-            "adaptive_softmax": AdaptiveTemperatureSoftmax,
+            "adaptive_temperature_softmax": AdaptiveTemperatureSoftmax,
         }[probability_type]()
 
     @pytest.mark.parametrize(
         "probability_type",
         ["softmax", "sparsemax", "threshmax", "thresh_max",
-         "adaptive", "adaptive_softmax"],
+         "adaptive", "adaptive_temperature_softmax"],
     )
     def test_output_equals_the_named_strategy_computed_standalone(
             self, probability_type: str
@@ -759,22 +782,22 @@ class TestProbabilityOutputDispatchesToTheNamedStrategy:
         standalone instance a valid oracle for them.
         """
         a, _ = _two_different_inputs()
-        dispatched = ops.convert_to_numpy(
+        dispatched = keras.ops.convert_to_numpy(
             ProbabilityOutput(probability_type=probability_type)(a)
         )
 
         if probability_type == "softmax":
-            expected = ops.convert_to_numpy(
-                ops.softmax(ops.convert_to_tensor(a), axis=-1)
+            expected = keras.ops.convert_to_numpy(
+                keras.ops.softmax(keras.ops.convert_to_tensor(a), axis=-1)
             )
         else:
-            expected = ops.convert_to_numpy(self._standalone(probability_type)(a))
+            expected = keras.ops.convert_to_numpy(self._standalone(probability_type)(a))
 
         np.testing.assert_array_equal(dispatched, expected)
 
     @pytest.mark.parametrize(
         "probability_type",
-        ["sparsemax", "threshmax", "thresh_max", "adaptive", "adaptive_softmax"],
+        ["sparsemax", "threshmax", "thresh_max", "adaptive", "adaptive_temperature_softmax"],
     )
     def test_a_non_softmax_strategy_is_not_a_plain_softmax(
             self, probability_type: str
@@ -793,10 +816,10 @@ class TestProbabilityOutputDispatchesToTheNamedStrategy:
         construction, since it is a softmax with a confidence gate.
         """
         a, _ = _two_different_inputs()
-        dispatched = ops.convert_to_numpy(
+        dispatched = keras.ops.convert_to_numpy(
             ProbabilityOutput(probability_type=probability_type)(a)
         )
-        plain = ops.convert_to_numpy(ops.softmax(ops.convert_to_tensor(a), axis=-1))
+        plain = keras.ops.convert_to_numpy(keras.ops.softmax(keras.ops.convert_to_tensor(a), axis=-1))
 
         assert np.abs(dispatched - plain).max() > 0.05
 
@@ -813,12 +836,216 @@ class TestProbabilityOutputDispatchesToTheNamedStrategy:
         peaked = np.zeros((4, 16), dtype="float32")
         peaked[:, 0] = 8.0
 
-        sparse = ops.convert_to_numpy(
+        sparse = keras.ops.convert_to_numpy(
             ProbabilityOutput(probability_type="sparsemax")(peaked)
         )
-        dense = ops.convert_to_numpy(
+        dense = keras.ops.convert_to_numpy(
             ProbabilityOutput(probability_type="softmax")(peaked)
         )
 
         assert (sparse == 0.0).sum(axis=-1).min() >= 14
         assert not np.any(dense == 0.0)
+
+
+# ---------------------------------------------------------------------
+# One table, one alias dict, canonical keys (D-012), `logit_mask` (D-029).
+# ---------------------------------------------------------------------
+
+#: spelling -> (canonical registry key, strategy class, inner sub-layer name). The inner
+#: name is part of every saved weight path, so it must not change with the key.
+_EXPECTED = {
+    "softmax": ("softmax", keras.layers.Softmax, "softmax"),
+    "ssmax": ("scalable_softmax", ScalableSoftmax, "scalable_softmax"),
+    "scalable_softmax": ("scalable_softmax", ScalableSoftmax, "scalable_softmax"),
+    "sparsemax": ("sparsemax", Sparsemax, "sparsemax"),
+    "threshmax": ("thresh_max", ThreshMax, "threshmax"),
+    "thresh_max": ("thresh_max", ThreshMax, "threshmax"),
+    "adaptive": ("adaptive_temperature_softmax", AdaptiveTemperatureSoftmax, "adaptive_softmax"),
+    "adaptive_temperature_softmax": (
+        "adaptive_temperature_softmax", AdaptiveTemperatureSoftmax, "adaptive_softmax"
+    ),
+    "harmax": ("harmax", HarMax, "harmax"),
+    "sigsoftmax": ("sigsoftmax", SigSoftmax, "sigsoftmax"),
+    "routing": ("routing_probabilities", RoutingProbabilitiesLayer, "routing_probs"),
+    "deterministic_routing": (
+        "routing_probabilities", RoutingProbabilitiesLayer, "routing_probs"
+    ),
+    "routing_probabilities": (
+        "routing_probabilities", RoutingProbabilitiesLayer, "routing_probs"
+    ),
+    "hierarchical": ("hierarchical_routing", RoutingProbabilitiesLayer, "hierarchical_routing"),
+    "hierarchical_routing": (
+        "hierarchical_routing", RoutingProbabilitiesLayer, "hierarchical_routing"
+    ),
+}
+
+_ROUTING_SPELLINGS = tuple(k for k, v in _EXPECTED.items() if v[1] is RoutingProbabilitiesLayer)
+
+
+def _config_for(spelling: str) -> dict:
+    return {"output_dim": 5} if spelling in _ROUTING_SPELLINGS else {}
+
+
+class TestProbabilityOutputCanonicalKeys:
+    """The stored key is the registry key; one alias dict maps every other spelling to it."""
+
+    def test_the_literal_and_the_supported_types_are_one_list(self) -> None:
+        assert ProbabilityOutput._SUPPORTED_TYPES == typing.get_args(ProbabilityType)
+
+    def test_the_literal_is_exactly_the_keys_of_the_two_tables(self) -> None:
+        keys, aliases = set(PROBABILITY_STRATEGIES), set(PROBABILITY_ALIASES)
+        assert set(typing.get_args(ProbabilityType)) == keys | aliases
+        assert not keys & aliases, "an alias that is also a key can never be reached"
+        assert set(PROBABILITY_ALIASES.values()) <= keys
+
+    def test_the_expected_table_covers_exactly_the_supported_spellings(self) -> None:
+        assert set(_EXPECTED) == set(ProbabilityOutput._SUPPORTED_TYPES)
+
+    @pytest.mark.parametrize("spelling", sorted(_EXPECTED))
+    def test_every_spelling_stores_its_canonical_key_and_builds_its_strategy(
+            self, spelling: str
+    ) -> None:
+        canonical, cls, inner_name = _EXPECTED[spelling]
+        layer = ProbabilityOutput(spelling, type_config=_config_for(spelling))
+
+        assert layer.probability_type == canonical
+        assert layer.get_config()["probability_type"] == canonical
+        assert layer.strategy_layer.name == inner_name
+        assert type(layer.strategy_layer) is cls
+
+    @pytest.mark.parametrize("spelling", sorted(_EXPECTED))
+    def test_the_canonical_key_is_a_registry_key_or_softmax(self, spelling: str) -> None:
+        canonical = _EXPECTED[spelling][0]
+        assert canonical == "softmax" or canonical in ACTIVATION_REGISTRY
+
+    @pytest.mark.parametrize("spelling", sorted(_EXPECTED))
+    def test_the_config_round_trip_is_a_fixed_point(self, spelling: str) -> None:
+        layer = ProbabilityOutput(spelling, type_config=_config_for(spelling))
+        clone = ProbabilityOutput.from_config(layer.get_config())
+
+        assert clone.get_config() == layer.get_config()
+        assert type(clone.strategy_layer) is type(layer.strategy_layer)
+        assert clone.strategy_layer.name == layer.strategy_layer.name
+
+    def test_the_adaptive_softmax_spelling_is_gone(self) -> None:
+        """It collided with the old registry key (D-012); ``adaptive`` stays."""
+        with pytest.raises(ValueError, match="Unknown probability_type"):
+            ProbabilityOutput("adaptive_softmax")
+
+    def test_sigsoftmax_is_a_strategy(self) -> None:
+        x = np.random.default_rng(0).standard_normal((4, 8)).astype("float32")
+        out = keras.ops.convert_to_numpy(ProbabilityOutput("sigsoftmax")(x))
+        np.testing.assert_allclose(out, keras.ops.convert_to_numpy(SigSoftmax()(x)), atol=0, rtol=0)
+
+    def test_the_hierarchical_weights_keep_their_path(self) -> None:
+        layer = ProbabilityOutput("hierarchical", type_config={"output_dim": 5})
+        layer(np.ones((2, 16), "float32"))
+        assert layer.strategy_layer.kernel.path.split("/")[-2:] == [
+            "hierarchical_routing", "kernel"
+        ]
+
+    def test_a_reserved_key_in_type_config_is_refused_for_every_strategy(self) -> None:
+        for spelling in _EXPECTED:
+            config = {**_config_for(spelling), "name": "mine"}
+            with pytest.raises(ValueError, match="may not set"):
+                ProbabilityOutput(spelling, type_config=config)
+        with pytest.raises(ValueError, match="may not set"):
+            ProbabilityOutput("hierarchical", type_config={"output_dim": 5, "mode": "x"})
+
+
+class TestProbabilityOutputRoutingWithoutOutputDim:
+    """``routing`` keeps the input width when ``output_dim`` is missing: say so (B8g)."""
+
+    @pytest.mark.parametrize("spelling", ["routing", "deterministic_routing", "routing_probabilities"])
+    def test_a_missing_output_dim_logs_one_warning(self, spelling, caplog) -> None:
+        with caplog.at_level(logging.WARNING, logger="dl"):
+            ProbabilityOutput(spelling)
+        warnings_logged = [r for r in caplog.records if r.levelno == logging.WARNING]
+        assert len(warnings_logged) == 1
+        assert "output_dim" in warnings_logged[0].getMessage()
+
+    def test_a_given_output_dim_logs_nothing(self, caplog) -> None:
+        with caplog.at_level(logging.DEBUG, logger="dl"):
+            ProbabilityOutput("routing", type_config={"output_dim": 5})
+            ProbabilityOutput("hierarchical", type_config={"output_dim": 5})
+            ProbabilityOutput("softmax")
+        assert [r for r in caplog.records if r.levelno >= logging.WARNING] == []
+
+
+class TestProbabilityOutputNeedsLengthMask:
+    """``needs_length_mask`` is True only for the SSMax strategy (D-013)."""
+
+    @pytest.mark.parametrize("spelling", sorted(_EXPECTED))
+    def test_only_the_ssmax_strategy_needs_one(self, spelling) -> None:
+        layer = ProbabilityOutput(spelling, type_config=_config_for(spelling))
+        assert layer.needs_length_mask is (_EXPECTED[spelling][0] == "scalable_softmax")
+
+    def test_the_attribute_is_read_only(self) -> None:
+        layer = ProbabilityOutput("ssmax")
+        with pytest.raises(AttributeError):
+            layer.needs_length_mask = False
+
+
+class TestProbabilityOutputLogitMask:
+    """The explicit per-logit argument is ``logit_mask``; ``mask`` is Keras's (B4)."""
+
+    def test_no_call_signature_has_a_parameter_named_mask(self) -> None:
+        parameters = inspect.signature(ProbabilityOutput.call).parameters
+        assert "mask" not in parameters
+        assert list(parameters)[:4] == ["self", "inputs", "training", "logit_mask"]
+
+    def test_the_old_keyword_is_refused(self) -> None:
+        with pytest.raises(TypeError):
+            ProbabilityOutput("softmax")(np.ones((2, 4), "float32"), mask=np.ones((2, 4), bool))
+
+    @pytest.mark.parametrize("spelling", ["sparsemax", "threshmax", "adaptive", "harmax", "sigsoftmax"])
+    def test_a_strategy_that_cannot_apply_one_refuses_it(self, spelling) -> None:
+        layer = ProbabilityOutput(spelling)
+        x = np.ones((2, 4), "float32")
+        with pytest.raises(ValueError, match="cannot apply a logit_mask"):
+            layer(x, logit_mask=np.array([[1, 1, 0, 0]] * 2, bool))
+
+    @pytest.mark.parametrize("spelling", ["routing", "hierarchical"])
+    def test_a_routing_strategy_refuses_it(self, spelling) -> None:
+        layer = ProbabilityOutput(spelling, type_config={"output_dim": 4})
+        with pytest.raises(ValueError, match="cannot apply a logit_mask"):
+            layer(np.ones((2, 8), "float32"), logit_mask=np.ones((2, 8), bool))
+
+    @pytest.mark.parametrize("spelling", ["softmax", "ssmax", "scalable_softmax"])
+    def test_softmax_and_ssmax_zero_the_masked_positions(self, spelling) -> None:
+        layer = ProbabilityOutput(spelling)
+        x = np.random.default_rng(1).standard_normal((3, 6)).astype("float32")
+        keep = np.array([[1, 1, 1, 0, 0, 0]] * 3, bool)
+        out = keras.ops.convert_to_numpy(layer(x, logit_mask=keep))
+        assert np.all(out[:, 3:] == 0.0)
+        np.testing.assert_allclose(out.sum(axis=-1), 1.0, atol=1e-6)
+
+
+class TestProbabilityOutputKerasMask:
+    """An implicit Keras mask is carried to the output and never read as a per-logit mask."""
+
+    @staticmethod
+    def _masked(batch: int = 2, steps: int = 6, features: int = 8):
+        ids = np.random.default_rng(3).integers(1, 40, size=(batch, steps))
+        ids[::2, steps // 2:] = 0
+        embedding = keras.layers.Embedding(
+            40, features, mask_zero=True,
+            embeddings_initializer=keras.initializers.RandomNormal(0.0, 1.0, seed=5),
+        )
+        return ids, embedding(ids)
+
+    @pytest.mark.parametrize("spelling", ["softmax", "ssmax", "sparsemax", "threshmax", "adaptive",
+                                          "harmax", "sigsoftmax"])
+    def test_the_mask_is_carried_unchanged(self, spelling) -> None:
+        ids, masked = self._masked()
+        out = ProbabilityOutput(spelling)(masked)
+        np.testing.assert_array_equal(keras.ops.convert_to_numpy(out._keras_mask), ids != 0)
+
+    def test_a_mask_over_the_routed_axis_is_dropped_like_the_routing_layer_does(self) -> None:
+        """The routing delegate decides: ``axis=1`` on ``(B, T, C)`` reaches the mask's axes."""
+        _, masked = self._masked()
+        layer = ProbabilityOutput("routing", type_config={"output_dim": 4, "axis": 1})
+        assert getattr(layer(masked), "_keras_mask", None) is None
+        inside = ProbabilityOutput("routing", type_config={"output_dim": 4})
+        assert getattr(inside(masked), "_keras_mask", None) is not None
+

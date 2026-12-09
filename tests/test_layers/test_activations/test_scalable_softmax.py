@@ -147,7 +147,7 @@ class TestScalableSoftmaxMath:
         """
         z = np.array([[3.0, -2.0, 1.0, 0.5]], dtype="float32")
         keep = np.array([[0, 1, 0, 0]], dtype=bool)
-        y = _np(ScalableSoftmax()(z, mask=keep))
+        y = _np(ScalableSoftmax()(z, logit_mask=keep))
         np.testing.assert_allclose(y, [[0.0, 1.0, 0.0, 0.0]], atol=1e-7, rtol=0.0)
 
     def test_the_entropy_invariant_special_case_is_identity_at_train_length(self) -> None:
@@ -171,7 +171,7 @@ class TestScalableSoftmaxMask:
         """Row ``i`` of a causal mask scales by ``log(i + 1)``."""
         z = np.random.default_rng(2).standard_normal((2, 5, 5)).astype("float32")
         keep = np.tril(np.ones((5, 5), dtype=bool))[None]
-        y = _np(ScalableSoftmax()(z, mask=keep))
+        y = _np(ScalableSoftmax()(z, logit_mask=keep))
         expected = _reference_ssmax(z, 1.0, 0.0, keep=keep)
         np.testing.assert_allclose(y, expected, atol=1e-6, rtol=0.0)
         assert np.all(y[:, np.triu_indices(5, 1)[0], np.triu_indices(5, 1)[1]] == 0.0)
@@ -180,7 +180,7 @@ class TestScalableSoftmaxMask:
         """Anti-vacuity: masking differs from scaling by the padded length."""
         z = np.random.default_rng(3).standard_normal((1, 8)).astype("float32")
         keep = np.array([[1, 1, 1, 0, 0, 0, 0, 0]], dtype=bool)
-        masked = _np(ScalableSoftmax()(z, mask=keep))
+        masked = _np(ScalableSoftmax()(z, logit_mask=keep))
         padded_n = _reference_ssmax(z[:, :3], np.log(8.0) / np.log(3.0), 0.0)
         np.testing.assert_allclose(masked[:, :3], _reference_ssmax(z[:, :3], 1.0), atol=1e-6, rtol=0.0)
         assert np.abs(masked[:, :3] - padded_n).max() > 1e-3
@@ -189,7 +189,7 @@ class TestScalableSoftmaxMask:
         """No valid position gives zeros, not a uniform row and not NaN."""
         z = np.random.default_rng(4).standard_normal((3, 4)).astype("float32")
         keep = np.array([[1, 1, 0, 0], [0, 0, 0, 0], [1, 1, 1, 1]], dtype=bool)
-        y = _np(ScalableSoftmax()(z, mask=keep))
+        y = _np(ScalableSoftmax()(z, logit_mask=keep))
         assert np.all(np.isfinite(y))
         assert np.all(y[1] == 0.0)
         np.testing.assert_allclose(y[[0, 2]].sum(axis=-1), 1.0, atol=1e-6, rtol=0.0)
@@ -199,9 +199,123 @@ class TestScalableSoftmaxMask:
         z = np.random.default_rng(5).standard_normal((2, 4)).astype("float32")
         keep = np.array([[1, 1, 0, 1], [1, 0, 0, 0]], dtype=bool)
         np.testing.assert_array_equal(
-            _np(ScalableSoftmax()(z, mask=keep.astype("float32"))),
-            _np(ScalableSoftmax()(z, mask=keep)),
+            _np(ScalableSoftmax()(z, logit_mask=keep.astype("float32"))),
+            _np(ScalableSoftmax()(z, logit_mask=keep)),
         )
+
+
+def _embedding_masked(batch: int, steps: int, features: int):
+    """An ``Embedding(mask_zero=True)`` output (batch, steps, features) with real padding."""
+    rng = np.random.default_rng(3)
+    ids = rng.integers(1, 40, size=(batch, steps))
+    ids[::2, steps // 2:] = 0
+    embedding = keras.layers.Embedding(
+        40,
+        features,
+        mask_zero=True,
+        embeddings_initializer=keras.initializers.RandomNormal(0.0, 1.0, seed=5),
+    )
+    return ids, embedding(ids)
+
+
+class TestScalableSoftmaxKerasMask:
+    """``mask`` belongs to Keras; the explicit per-logit argument is ``logit_mask`` (B4)."""
+
+    def test_no_call_signature_has_a_parameter_named_mask(self) -> None:
+        """Keras fills a ``mask`` parameter from the input's ``_keras_mask``."""
+        import inspect
+
+        assert "mask" not in inspect.signature(ScalableSoftmax.call).parameters
+        assert "mask" not in inspect.signature(scalable_softmax).parameters
+        assert "logit_mask" in inspect.signature(ScalableSoftmax.call).parameters
+        assert "logit_mask" in inspect.signature(scalable_softmax).parameters
+
+    def test_the_function_refuses_the_old_keyword(self) -> None:
+        with pytest.raises(TypeError):
+            scalable_softmax(np.ones((1, 4), "float32"), 1.0, mask=np.ones((1, 4), bool))
+
+    def test_the_layer_declares_that_it_supports_masking(self) -> None:
+        assert ScalableSoftmax().supports_masking is True
+
+    @pytest.mark.parametrize("shape", [(2, 6, 8), (8, 8, 8)])
+    def test_an_implicit_timestep_mask_is_carried_and_never_applied(self, shape) -> None:
+        """T != C raised InvalidArgumentError; B == T == C zeroed whole class columns."""
+        ids, masked = _embedding_masked(*shape)
+        layer = ScalableSoftmax()
+
+        out = layer(masked)
+
+        np.testing.assert_array_equal(_np(out._keras_mask), ids != 0)
+        unmasked = layer(keras.ops.convert_to_tensor(_np(masked)))
+        np.testing.assert_array_equal(_np(out), _np(unmasked))
+        np.testing.assert_allclose(_np(out).sum(axis=-1), 1.0, atol=1e-5, rtol=0.0)
+
+    def test_an_explicit_logit_mask_wins_over_an_implicit_mask(self) -> None:
+        """Both present: ``n`` and the zeros come from ``logit_mask`` only."""
+        _, masked = _embedding_masked(2, 6, 8)
+        keep = np.zeros((2, 6, 8), dtype=bool)
+        keep[..., :3] = True
+
+        out = _np(ScalableSoftmax()(masked, logit_mask=keep))
+
+        expected = _reference_ssmax(_np(masked), 1.0, keep=keep)
+        np.testing.assert_allclose(out, expected, atol=1e-6, rtol=0.0)
+        assert np.all(out[..., 3:] == 0.0)
+
+
+class TestScalableSoftmaxTrainableBias:
+    """``trainable_bias`` defaults to ``trainable_scale`` and can differ from it (B8h)."""
+
+    def test_the_default_follows_trainable_scale(self, scores) -> None:
+        for trainable_scale in (True, False):
+            layer = ScalableSoftmax(use_bias=True, trainable_scale=trainable_scale)
+            layer(scores)
+            assert layer.trainable_bias is trainable_scale
+            assert layer.bias.trainable is trainable_scale
+
+    def test_a_frozen_scale_with_a_trainable_bias(self, scores) -> None:
+        layer = ScalableSoftmax(use_bias=True, trainable_scale=False, trainable_bias=True)
+        layer(scores)
+        assert layer.scale.trainable is False
+        assert layer.bias.trainable is True
+        assert [w.path for w in layer.trainable_weights] == [layer.bias.path]
+
+    def test_a_trainable_scale_with_a_frozen_bias(self, scores) -> None:
+        layer = ScalableSoftmax(use_bias=True, trainable_scale=True, trainable_bias=False)
+        layer(scores)
+        assert layer.scale.trainable is True
+        assert layer.bias.trainable is False
+
+    def test_the_resolved_flag_is_serialized_and_round_trips(self, scores) -> None:
+        layer = ScalableSoftmax(use_bias=True, trainable_scale=False, trainable_bias=True)
+        config = layer.get_config()
+        assert config["trainable_bias"] is True
+        assert ScalableSoftmax.from_config(config).trainable_bias is True
+        assert ScalableSoftmax(trainable_scale=False).get_config()["trainable_bias"] is False
+
+    def test_a_regularizer_on_a_frozen_weight_adds_no_loss(self, scores) -> None:
+        """The docstring claim of B9: a regularizer does nothing on a non-trainable weight."""
+        frozen = ScalableSoftmax(
+            use_bias=True,
+            trainable_scale=False,
+            scale_regularizer=keras.regularizers.L2(1.0),
+            bias_regularizer=keras.regularizers.L2(1.0),
+        )
+        frozen(scores)
+        assert frozen.losses == []
+
+        trainable = ScalableSoftmax(
+            use_bias=True,
+            scale_regularizer=keras.regularizers.L2(1.0),
+            bias_regularizer=keras.regularizers.L2(1.0),
+        )
+        trainable(scores)
+        assert len(trainable.losses) == 2
+
+    @pytest.mark.parametrize("bad", ["yes", 1, 0.0])
+    def test_a_non_bool_flag_is_rejected(self, bad) -> None:
+        with pytest.raises(ValueError, match="trainable_bias"):
+            ScalableSoftmax(trainable_bias=bad)
 
 
 # ---------------------------------------------------------------------
@@ -329,6 +443,7 @@ class TestScalableSoftmaxLayer:
             use_bias=True,
             min_length=2.0,
             trainable_scale=False,
+            trainable_bias=True,
             scale_initializer=keras.initializers.Constant(0.3),
             scale_regularizer=keras.regularizers.L2(1e-3),
             scale_constraint=keras.constraints.NonNeg(),
@@ -484,9 +599,11 @@ class TestActivationFactory:
             use_bias=True,
             min_length=2.0,
             trainable_scale=False,
+            trainable_bias=True,
         )
         assert (layer.axis, layer.head_axis, layer.use_bias) == (-2, 1, True)
         assert layer.min_length == 2.0 and layer.trainable_scale is False
+        assert layer.trainable_bias is True
         assert layer.name == "ss"
 
     def test_an_undeclared_keyword_is_refused(self) -> None:
@@ -500,7 +617,7 @@ class TestActivationFactory:
 
 
 class TestProbabilityOutput:
-    """``probability_type='ssmax'`` delegates to ``ScalableSoftmax`` and forwards the mask."""
+    """``probability_type='ssmax'`` delegates to ``ScalableSoftmax`` and forwards ``logit_mask``."""
 
     @pytest.mark.parametrize("key", ["ssmax", "scalable_softmax", "SSMax"])
     def test_the_keys_build_the_layer(self, key) -> None:
@@ -513,10 +630,10 @@ class TestProbabilityOutput:
         )
         assert layer.strategy_layer.head_axis == 1 and layer.strategy_layer.use_bias
 
-    def test_the_mask_is_forwarded_and_defines_n(self) -> None:
+    def test_the_logit_mask_is_forwarded_and_defines_n(self) -> None:
         z = np.random.default_rng(11).standard_normal((2, 6)).astype("float32")
         keep = np.array([[1, 1, 1, 0, 0, 0], [1, 1, 1, 1, 1, 1]], dtype=bool)
-        y = _np(ProbabilityOutput(probability_type="ssmax")(z, mask=keep))
+        y = _np(ProbabilityOutput(probability_type="ssmax")(z, logit_mask=keep))
         np.testing.assert_allclose(y, _reference_ssmax(z, 1.0, keep=keep), atol=1e-6, rtol=0.0)
 
     def test_the_output_shape_and_serialization(self, scores) -> None:

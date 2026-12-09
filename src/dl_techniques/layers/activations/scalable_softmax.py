@@ -16,6 +16,13 @@ the logits by a factor that grows with ``log n``, which cancels that decay:
 ``s`` is a learnable scale and ``b`` is an optional learnable bias. ``b = 0``
 is the original formulation.
 
+The only way to say which elements are valid is the explicit argument
+``logit_mask``. The word ``mask`` is reserved for Keras: a ``call`` with a
+parameter of that name is filled with the implicit ``(batch, time)`` mask of
+``Embedding(mask_zero=True)`` or ``Masking``, which is a mask over timesteps and
+not over the logits of a row. This layer has no such parameter, carries the
+implicit mask to its output unchanged and never reads it.
+
 Two special cases come from freezing ``s`` (``trainable_scale=False``):
 
 * ``scale_initializer="ones"``: fixed ``log n`` scaling.
@@ -33,14 +40,21 @@ References:
 """
 
 import keras
+import numpy as np
 from typing import Any, Dict, Optional, Tuple, Union
 
 # ---------------------------------------------------------------------
 # local imports
 # ---------------------------------------------------------------------
 
-import numpy as np
-from .common import axis_is_in_range, normalize_axis, require_finite
+from .common import (
+    axis_is_in_range,
+    dtype_name,
+    normalize_axis,
+    require_bool,
+    require_finite,
+    widened_dtype,
+)
 from dl_techniques.utils.dtype_policy import mask_sentinel
 from dl_techniques.utils.keras_registration import register_dl_technique
 
@@ -52,7 +66,7 @@ def scalable_softmax(
         logits: Any,
         scale: Union[float, Any],
         axis: int = -1,
-        mask: Optional[Any] = None,
+        logit_mask: Optional[Any] = None,
         bias: Optional[Union[float, Any]] = None,
         min_length: float = 1.0
 ) -> Any:
@@ -72,12 +86,12 @@ def scalable_softmax(
     :type scale: Union[float, Any]
     :param axis: Axis to normalise along. Defaults to ``-1``. Not range-checked.
     :type axis: int
-    :param mask: Optional boolean (or 0/1) mask broadcastable to ``logits``,
-        ``True`` / 1 marking a valid position. When given, ``n`` is the per-row
-        count of valid positions (``i + 1`` for causal attention) and masked
-        positions get probability exactly 0. Without it ``n`` is the size of
-        ``axis``.
-    :type mask: Optional[Any]
+    :param logit_mask: Optional boolean (or 0/1) mask broadcastable to
+        ``logits``, ``True`` / 1 marking a valid position. When given, ``n`` is
+        the per-row count of valid positions (``i + 1`` for causal attention)
+        and masked positions get probability exactly 0. Without it ``n`` is
+        the size of ``axis``.
+    :type logit_mask: Optional[Any]
     :param bias: Optional additive bias ``b`` on the multiplier
         ``s * log(n)``. A float, or a tensor broadcastable to ``logits``.
     :type bias: Optional[Union[float, Any]]
@@ -89,19 +103,17 @@ def scalable_softmax(
         masked row is returned as zeros.
     :rtype: Any
     """
-    input_dtype = getattr(logits.dtype, "name", None) or str(logits.dtype)
-    reduction_dtype = (
-        "float32" if input_dtype in ("float16", "bfloat16") else input_dtype
-    )
+    input_dtype = dtype_name(logits.dtype)
+    reduction_dtype = widened_dtype(logits.dtype)
     x = keras.ops.cast(logits, reduction_dtype)
 
     keep = None
     keep_float = None
-    if mask is not None:
+    if logit_mask is not None:
         # Multiplying by ones_like(x) broadcasts the mask to the logits' shape
         # without building a shape tuple, so it works with unknown dimensions.
         keep_float = (
-                keras.ops.cast(keras.ops.cast(mask, "bool"), reduction_dtype)
+                keras.ops.cast(keras.ops.cast(logit_mask, "bool"), reduction_dtype)
                 * keras.ops.ones_like(x)
         )
         keep = keep_float > 0.5
@@ -160,12 +172,12 @@ class ScalableSoftmax(keras.layers.Layer):
 
     .. code-block:: text
 
-        z  logits  [..., K]                       mask  (optional, 1 = keep)
+        z  logits  [..., K]                  logit_mask  (optional, 1 = keep)
                       │                                 │
                       ▼                                 ▼
         ┌───────────────────────────┐     ┌───────────────────────────┐
-        │ cast to reduction dtype   │     │ n = sum(mask, axis)       │
-        └─────────────┬─────────────┘     │ (no mask: n = K)          │
+        │ cast to reduction dtype   │     │ n = sum(logit_mask, axis) │
+        └─────────────┬─────────────┘     │ (no logit_mask: n = K)    │
                       │                   └─────────────┬─────────────┘
                       │                                 ▼  [..., 1]
                       │                   ┌───────────────────────────┐
@@ -177,9 +189,9 @@ class ScalableSoftmax(keras.layers.Layer):
         └─────────────┬─────────────┘
                       ▼
         ┌───────────────────────────┐
-        │ masked -> sentinel        │  only with a mask
+        │ masked -> sentinel        │  only with a logit_mask
         │ softmax along axis        │
-        │ * mask                    │  fully masked rows -> 0
+        │ * logit_mask              │  fully masked rows -> 0
         └─────────────┬─────────────┘
                       ▼
         ┌───────────────────────────┐
@@ -203,10 +215,20 @@ class ScalableSoftmax(keras.layers.Layer):
     :param min_length: Lower clamp on ``n`` before the logarithm. Must be at
         least 1. Defaults to 1.0.
     :type min_length: float
-    :param trainable_scale: Whether ``s`` and ``b`` are trainable. The weights
-        are created either way, and the regularizers and constraints apply
-        either way. Defaults to True.
+    :param trainable_scale: Whether ``s`` is trainable, and the default for
+        ``trainable_bias``. The weight is created either way. A non-trainable
+        weight is never updated by the optimizer, contributes nothing to
+        ``layer.losses`` (its regularizer is not collected) and its constraint
+        is only applied after an optimizer step, so with ``False`` the
+        regularizer and the constraint do nothing. Defaults to True.
     :type trainable_scale: bool
+    :param trainable_bias: Whether ``b`` is trainable. ``None`` (the default)
+        follows ``trainable_scale``; the resolved bool is stored and serialized.
+        Set it to learn the bias with a frozen scale (the entropy-invariant
+        special case plus a learned offset) or the other way round. The same
+        remark about the regularizer and the constraint applies. Defaults to
+        ``None``.
+    :type trainable_bias: Optional[bool]
     :param scale_initializer: Initializer for ``s``. Defaults to ``"ones"``.
         ``Constant(1 / log(L_train))`` with ``trainable_scale=False`` gives
         the entropy-invariant ``log_{L_train} n`` scaling.
@@ -224,14 +246,18 @@ class ScalableSoftmax(keras.layers.Layer):
     :param kwargs: Additional keyword arguments passed to the Layer base class.
 
     :raises ValueError: If ``axis`` or ``head_axis`` is not an ``int`` (or is a
-        ``bool``), if ``head_axis == axis``, if ``use_bias`` or
-        ``trainable_scale`` is not a bool, or if ``min_length`` is not a
-        finite number >= 1. Raised from ``__init__``.
+        ``bool``), if ``head_axis == axis``, if ``use_bias``,
+        ``trainable_scale`` or ``trainable_bias`` is not a bool, or if
+        ``min_length`` is not a finite number >= 1. Raised from ``__init__``.
 
-    ``supports_masking`` is left at ``False``. The mask is an explicit
-    argument of :meth:`call`, which is how
+    Masking: ``supports_masking`` is ``True``. An implicit Keras mask
+    (``Embedding(mask_zero=True)``, ``Masking``) is a ``(batch, time)`` mask
+    over timesteps; it is carried to the output unchanged and never applied as
+    a per-logit mask. The per-logit mask is the explicit argument
+    ``logit_mask`` of :meth:`call`, which is how
     :class:`~dl_techniques.layers.activations.probability_output.ProbabilityOutput`
-    passes it, and the layer returns an unmasked tensor.
+    passes it. Inside an attention layer the caller supplies the keep tensor
+    as ``logit_mask``; without it ``n`` is the padded length of the axis.
 
     Input shape:
         Arbitrary, rank 1 or higher. ``axis`` (and ``head_axis``) must address
@@ -245,7 +271,7 @@ class ScalableSoftmax(keras.layers.Layer):
         ssmax = ScalableSoftmax(axis=-1, head_axis=1)
         scores = keras.ops.matmul(q, keras.ops.transpose(k, (0, 1, 3, 2)))
         scores = scores / keras.ops.sqrt(keras.ops.cast(head_dim, scores.dtype))
-        weights = ssmax(scores, mask=causal_keep_mask)
+        weights = ssmax(scores, logit_mask=causal_keep_mask)
     """
 
     def __init__(
@@ -255,6 +281,7 @@ class ScalableSoftmax(keras.layers.Layer):
             use_bias: bool = False,
             min_length: float = 1.0,
             trainable_scale: bool = True,
+            trainable_bias: Optional[bool] = None,
             scale_initializer: Union[str, keras.initializers.Initializer] = "ones",
             scale_regularizer: Optional[Union[str, keras.regularizers.Regularizer]] = None,
             scale_constraint: Optional[Union[str, keras.constraints.Constraint]] = None,
@@ -274,8 +301,11 @@ class ScalableSoftmax(keras.layers.Layer):
         :type use_bias: bool
         :param min_length: Lower clamp on ``n``, at least 1.
         :type min_length: float
-        :param trainable_scale: Whether ``s`` and ``b`` are trainable.
+        :param trainable_scale: Whether ``s`` is trainable.
         :type trainable_scale: bool
+        :param trainable_bias: Whether ``b`` is trainable; ``None`` follows
+            ``trainable_scale``.
+        :type trainable_bias: Optional[bool]
         :param scale_initializer: Initializer for ``s``.
         :type scale_initializer: Union[str, keras.initializers.Initializer]
         :param scale_regularizer: Regularizer for ``s``.
@@ -318,15 +348,27 @@ class ScalableSoftmax(keras.layers.Layer):
             raise ValueError(
                 f"trainable_scale must be a bool, got {type(trainable_scale).__name__}"
             )
+        if trainable_bias is not None:
+            trainable_bias = require_bool("trainable_bias", trainable_bias)
         min_length = require_finite("min_length", min_length)
         if min_length < 1.0:
             raise ValueError(f"min_length must be a finite number >= 1, got {min_length}")
+
+        # DECISION plan-2026-12-09T143156-1f87a838/D-029: the per-logit mask is the argument
+        # `logit_mask`; `call` has NO parameter named `mask`. Keras fills a `mask` parameter
+        # from the input's implicit `_keras_mask`, a (batch, time) timestep mask, which this
+        # layer read as a per-logit mask: InvalidArgumentError when T != C, whole class
+        # columns silently zeroed when B == T == C (measured on Keras 3.8). Do NOT restore a
+        # `mask` parameter and do NOT read `_keras_mask` here; the implicit mask is only
+        # carried to the output (supports_masking).
+        self.supports_masking = True
 
         self.axis = axis
         self.head_axis = head_axis
         self.use_bias = use_bias
         self.min_length = float(min_length)
         self.trainable_scale = trainable_scale
+        self.trainable_bias = trainable_scale if trainable_bias is None else trainable_bias
 
         self.scale_initializer = keras.initializers.get(scale_initializer)
         self.scale_regularizer = keras.regularizers.get(scale_regularizer)
@@ -376,8 +418,8 @@ class ScalableSoftmax(keras.layers.Layer):
         """Create the ``scale`` weight and, with ``use_bias``, the ``bias`` weight.
 
         Both are scalars, or have shape ``(num_heads,)`` when ``head_axis`` is
-        set. They are created whether or not ``trainable_scale`` is set; the
-        flag only decides whether the optimizer may move them.
+        set. They are created whether or not they are trainable; ``trainable_scale``
+        and ``trainable_bias`` only decide whether the optimizer may move each.
 
         :param input_shape: Shape of the logits.
         :type input_shape: Tuple[Optional[int], ...]
@@ -418,7 +460,7 @@ class ScalableSoftmax(keras.layers.Layer):
                 initializer=self.bias_initializer,
                 regularizer=self.bias_regularizer,
                 constraint=self.bias_constraint,
-                trainable=self.trainable_scale
+                trainable=self.trainable_bias
             )
 
         super().build(input_shape)
@@ -427,7 +469,7 @@ class ScalableSoftmax(keras.layers.Layer):
             self,
             inputs: keras.KerasTensor,
             training: Optional[bool] = None,
-            mask: Optional[keras.KerasTensor] = None
+            logit_mask: Optional[keras.KerasTensor] = None
     ) -> keras.KerasTensor:
         """Apply Scalable-Softmax to the logits.
 
@@ -436,10 +478,12 @@ class ScalableSoftmax(keras.layers.Layer):
         :param training: Training or inference mode. Unused; the layer
             behaves the same either way. Kept for API consistency.
         :type training: Optional[bool]
-        :param mask: Optional boolean (or 0/1) mask broadcastable to
+        :param logit_mask: Optional boolean (or 0/1) mask broadcastable to
             ``inputs``, ``True`` / 1 for a valid position. Defines ``n`` per
-            row, and masked positions get probability 0.
-        :type mask: Optional[keras.KerasTensor]
+            row, and masked positions get probability 0. Not the Keras mask:
+            an implicit mask attached to ``inputs`` is carried to the output
+            and never read here.
+        :type logit_mask: Optional[keras.KerasTensor]
         :return: Probabilities of the same shape and dtype as ``inputs``.
             A fully masked row is all zeros.
         :rtype: keras.KerasTensor
@@ -471,7 +515,7 @@ class ScalableSoftmax(keras.layers.Layer):
             inputs,
             scale,
             axis=self.axis,
-            mask=mask,
+            logit_mask=logit_mask,
             bias=bias,
             min_length=self.min_length
         )
@@ -509,6 +553,7 @@ class ScalableSoftmax(keras.layers.Layer):
             "use_bias": self.use_bias,
             "min_length": self.min_length,
             "trainable_scale": self.trainable_scale,
+            "trainable_bias": self.trainable_bias,
             "scale_initializer": keras.initializers.serialize(self.scale_initializer),
             "scale_regularizer": keras.regularizers.serialize(self.scale_regularizer),
             "scale_constraint": keras.constraints.serialize(self.scale_constraint),

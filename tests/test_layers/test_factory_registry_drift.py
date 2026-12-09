@@ -578,8 +578,8 @@ INTENTIONAL_OVERRIDES = {
         "mode='deterministic' (layers/activations/factory.py, the `routing_probabilities` entry), which is where the bare "
         "ctor default 'deterministic' (RoutingProbabilitiesLayer.__init__ in layers/activations/routing_probabilities.py) "
         "belongs. layers/activations/README.md:23 documents the mapping in a table, and the only "
-        "non-factory consumer, ProbabilityOutput._create_strategy_layer "
-        "(layers/activations/probability_output.py:201-204), independently constructs "
+        "non-factory consumer, ProbabilityOutput (the `hierarchical_routing` row of "
+        "layers/activations/probability_output.py PROBABILITY_STRATEGIES), independently constructs "
         "RoutingProbabilitiesLayer(mode='trainable') for this probability_type. Same alias-family "
         "pattern as the two GLUFFN entries above.",
     ),
