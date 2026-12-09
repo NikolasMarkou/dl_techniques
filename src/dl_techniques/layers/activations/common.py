@@ -34,6 +34,14 @@ two arguments -- they read no layer state -- so a
 ``compute_output_shape`` on an UNBUILT layer can call them, and a method can
 resolve an axis against the rank of the shape it was HANDED rather than
 against a rank cached at build time.
+
+The foundation helpers every layer in the package shares:
+:func:`dtype_name` and :func:`widened_dtype` (the one dtype rule, delegating to
+``utils.dtype_policy.accumulation_dtype``), :func:`validate_axis_arg` and
+:func:`check_axis` (the type check and the range check of an ``axis``),
+:func:`require_bool`, the two error classes :class:`ActivationArgumentError`
+and :class:`ActivationArgumentTypeError`, and
+:class:`ElementwiseActivationMixin` (mask propagation for element-wise layers).
 """
 
 import math
@@ -43,6 +51,9 @@ import numpy as np
 from typing import (
     Any,
     Callable,
+    Optional,
+    Sequence,
+    Union,
 )
 
 from dl_techniques.layers.activations.exact_activations import EXACT_ACTIVATIONS, exact_name
@@ -50,6 +61,10 @@ from dl_techniques.utils.activation_serialization import (
     deserialize_activation as _deserialize_activation,
     serialize_activation as _serialize_activation,
 )
+# `utils/dtype_policy.py` imports only math, keras, numpy and typing, so this
+# import cannot cycle back into `layers/` (checked in a fresh process, both
+# import orders, by `test_common.py::TestNoImportCycle`).
+from dl_techniques.utils.dtype_policy import accumulation_dtype
 
 # ---------------------------------------------------------------------------
 
@@ -308,25 +323,57 @@ def normalize_axis(axis: int, rank: int) -> int:
 # ---------------------------------------------------------------------------
 
 
+def dtype_name(dtype: Any) -> str:
+    """
+    Return the bare name of a dtype, whichever backend produced it.
+
+    Reads ``.name`` when the object has one (``tf.DType``, ``numpy.dtype``),
+    else ``str(dtype)``, then drops a backend prefix: ``str(torch.float16)`` is
+    ``"torch.float16"``, which matches none of the dtype names this package
+    compares against, so an inline ``getattr(d, "name", None) or str(d)`` never
+    widened a torch tensor. Use this instead of that idiom, and instead of
+    ``keras.backend.standardize_dtype`` (banned in ``src/``).
+
+    Contract: takes a dtype (not a tensor), a dtype name or a ``DTypePolicy``;
+    returns a ``str``; raises nothing. A ``DTypePolicy`` comes back as its own
+    name (``"mixed_float16"``), which :func:`widened_dtype` also accepts.
+    Unrelated to ``layers/attention/common.py::dtype_name``, which takes a
+    tensor and cannot be imported here without an import cycle.
+
+    :param dtype: ``tensor.dtype``, a dtype name or any backend dtype object.
+    :type dtype: Any
+    :return: The dtype name without a backend prefix, e.g. ``"float16"``.
+    :rtype: str
+    """
+    name = getattr(dtype, "name", None) or str(dtype)
+    return name.rsplit(".", 1)[-1]
+
+
 def widened_dtype(dtype: Any) -> str:
     """
     Return the dtype a reduction or an exponential should run in.
 
-    ``float16`` and ``bfloat16`` widen to ``"float32"``; every other dtype is
-    returned unchanged, so a ``float64`` input stays ``float64``. The result
-    only widens, never narrows. Read it off the tensor's own dtype, not off
-    ``self.compute_dtype``.
+    ``float16`` and ``bfloat16`` widen to ``"float32"``; every other floating
+    dtype is returned unchanged, so a ``float64`` input stays ``float64``. The
+    result only widens, never narrows. The rule is the repo's one widening
+    policy, ``utils.dtype_policy.accumulation_dtype``; a non-floating dtype
+    name (``"int32"``, ``"bool"``) is passed through unchanged, which is this
+    function's contract and is not what ``accumulation_dtype`` does (it raises).
+    Read it off the tensor's own dtype, not off ``self.compute_dtype``.
 
-    Accepts a string, a NumPy dtype or a ``tf.DType`` (whose ``str`` is
-    ``"<dtype: 'float32'>"``, hence the ``name`` lookup first).
+    Accepts anything :func:`dtype_name` accepts: a string, a NumPy dtype, a
+    ``tf.DType`` or a torch dtype.
 
     :param dtype: ``tensor.dtype``, or a dtype name.
     :type dtype: Any
     :return: ``"float32"`` for ``float16`` / ``bfloat16``, else the dtype name.
     :rtype: str
     """
-    name = getattr(dtype, "name", None) or str(dtype)
-    return "float32" if name in ("float16", "bfloat16") else name
+    name = dtype_name(dtype)
+    try:
+        return accumulation_dtype(name)
+    except ValueError:
+        return name
 
 
 def require_finite(
@@ -373,5 +420,158 @@ def require_finite(
     if non_negative and number < 0.0:
         raise ValueError(f"{name} must be non-negative, got {value}")
     return number
+
+# ---------------------------------------------------------------------------
+
+
+class ActivationArgumentError(ValueError):
+    """
+    A constructor or call argument of an activation layer is invalid.
+
+    One base class for every argument-validation failure in this package, so a
+    caller can catch it without knowing which layer raised. It is a
+    ``ValueError`` and not a ``TypeError``: an out-of-range value, a wrong
+    length, an unknown name. For a wrong *kind* of value use
+    :class:`ActivationArgumentTypeError`.
+    """
+
+
+class ActivationArgumentTypeError(ActivationArgumentError, TypeError):
+    """
+    An argument has the wrong type (a ``bool`` axis, a ``float`` where an
+    ``int`` is required).
+
+    Inherits both ``ValueError`` (through :class:`ActivationArgumentError`) and
+    ``TypeError``, so ``except ValueError`` and ``except TypeError`` both
+    catch it. Layers that raised ``ValueError`` for a wrong type and layers
+    that raised ``TypeError`` for it stay catchable by the same handlers.
+    """
+
+
+def validate_axis_arg(
+        name: str,
+        axis: Any,
+        *,
+        allow_none: bool = False,
+) -> Optional[int]:
+    """
+    Validate an ``axis`` constructor argument and return it as a Python ``int``.
+
+    Rejects ``bool`` (``isinstance(True, int)`` is true, and ``True`` would
+    otherwise act as axis 1), floats, strings, sequences and, unless
+    ``allow_none``, ``None``. Accepts any ``numpy`` integer (what
+    ``np.argmax`` and a shape array yield) and converts it, so the stored
+    attribute is always a Python ``int`` that ``get_config`` can serialize.
+
+    This is the type check only. The range check needs a rank and belongs in
+    ``call`` / ``compute_output_shape``: use :func:`check_axis` there.
+
+    :param name: Argument name for the message (``"axis"``, ``"head_axis"``).
+    :type name: str
+    :param axis: The value to check.
+    :type axis: Any
+    :param allow_none: Whether ``None`` is a valid value, returned as ``None``.
+    :type allow_none: bool
+    :return: ``int(axis)``, or ``None`` when ``axis is None`` and ``allow_none``.
+    :rtype: Optional[int]
+    :raises ActivationArgumentTypeError: If ``axis`` is not an integer.
+    """
+    if axis is None and allow_none:
+        return None
+    if isinstance(axis, (bool, np.bool_)) or not isinstance(axis, (int, np.integer)):
+        expected = "an integer or None" if allow_none else "an integer"
+        raise ActivationArgumentTypeError(
+            f"{name} must be {expected}, got {type(axis).__name__}"
+        )
+    return int(axis)
+
+
+def check_axis(
+        axis: int,
+        shape_or_rank: Union[int, Sequence[Optional[int]]],
+        *,
+        name: str = "axis",
+) -> int:
+    """
+    Check ``axis`` against a rank and return its non-negative equivalent.
+
+    Wraps :func:`axis_is_in_range` and :func:`normalize_axis`, so every layer
+    that calls it shares one predicate and one message. Pure function of its
+    arguments; safe to call from ``compute_output_shape`` on an unbuilt layer.
+    ``axis`` must already be an integer (:func:`validate_axis_arg`).
+
+    :param axis: The configured axis, negative or non-negative.
+    :type axis: int
+    :param shape_or_rank: The rank of the tensor in hand, or its shape (the
+        rank is its length and the shape is added to the message).
+    :type shape_or_rank: Union[int, Sequence[Optional[int]]]
+    :param name: Argument name for the message.
+    :type name: str
+    :return: ``axis`` normalized to ``[0, rank - 1]``.
+    :rtype: int
+    :raises ActivationArgumentError: If ``axis`` is outside ``[-rank, rank - 1]``.
+    """
+    if isinstance(shape_or_rank, (int, np.integer)):
+        rank = int(shape_or_rank)
+        shape_text = ""
+    else:
+        shape = tuple(shape_or_rank)
+        rank = len(shape)
+        shape_text = f" (shape {shape})"
+    if not axis_is_in_range(axis, rank):
+        raise ActivationArgumentError(
+            f"{name}={axis} is out of range for an input of rank {rank}"
+            f"{shape_text}; {name} must be in [{-rank}, {rank - 1}]"
+        )
+    return normalize_axis(axis, rank)
+
+
+def require_bool(name: str, value: Any) -> bool:
+    """
+    Validate a boolean constructor flag and return it as a Python ``bool``.
+
+    Accepts ``bool`` and ``numpy.bool_`` only; ``1``, ``0``, ``"True"`` and
+    ``None`` are rejected, because a truthy non-bool stored on a layer
+    serializes as something other than what the caller meant.
+
+    :param name: Argument name for the message.
+    :type name: str
+    :param value: The value to check.
+    :type value: Any
+    :return: ``bool(value)``.
+    :rtype: bool
+    :raises ActivationArgumentTypeError: If ``value`` is not a bool.
+    """
+    if not isinstance(value, (bool, np.bool_)):
+        raise ActivationArgumentTypeError(
+            f"{name} must be a bool, got {type(value).__name__} ({value!r})"
+        )
+    return bool(value)
+
+
+class ElementwiseActivationMixin:
+    """
+    Mixin for shape-preserving, element-wise layers: carry the Keras mask and
+    keep the shape.
+
+    Put it BEFORE ``keras.layers.Layer`` in the bases. It defines
+    ``compute_mask`` (returns the incoming mask unchanged), which makes Keras
+    set ``supports_masking`` to ``True`` for the layer, so an implicit mask from
+    ``Embedding(mask_zero=True)`` or ``Masking`` flows through with no warning;
+    and ``compute_output_shape`` (identity), which works on an unbuilt layer.
+
+    It defines no ``__repr__`` and no ``__init__``, and does not touch
+    ``get_config``. Contract for a user: ``call`` must preserve the shape of its
+    first argument and must not read the mask. A layer that changes the shape
+    or reduces an axis must not use it.
+    """
+
+    def compute_mask(self, inputs: Any, mask: Any = None) -> Any:
+        """Return ``mask`` unchanged (an element-wise map keeps every position)."""
+        return mask
+
+    def compute_output_shape(self, input_shape: Any) -> Any:
+        """Return ``input_shape`` unchanged."""
+        return input_shape
 
 # ---------------------------------------------------------------------------
