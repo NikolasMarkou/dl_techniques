@@ -5,7 +5,7 @@ import keras
 import os
 import tempfile
 
-from dl_techniques.layers.activations.mish import Mish, SaturatedMish
+from dl_techniques.layers.activations.mish import Mish, SaturatedMish, saturated_mish
 
 
 class TestMish:
@@ -634,6 +634,182 @@ class TestSaturatedMish:
         distance_to_saturation3 = abs(output3[0, 4] - layer3.mish_at_alpha)
         distance_to_saturation4 = abs(output4[0, 4] - layer4.mish_at_alpha)
         assert distance_to_saturation3 < distance_to_saturation4
+
+
+# ---------------------------------------------------------------------
+# Step 10 of plan-2026-12-09T143156-1f87a838 (D5): ``SaturatedMish(mode=...)``.
+# The default ``"blend"`` is the layer above, with its measured overshoot
+# (pinned in test_the_numerical_and_validation_contracts.py); ``"soft_cap"``
+# is ``mish(alpha - beta * softplus((alpha - x) / beta))``: a smooth minimum of
+# ``x`` and ``alpha`` fed to Mish, so its maximum is ``mish(alpha)`` exactly
+# and it is monotone wherever Mish is.
+# ---------------------------------------------------------------------
+
+#: Argument at which Mish is smallest (``f(-1.19243) = -0.30884``).
+_MISH_MINIMUM_AT = -1.19243  # used by the blend control below
+
+
+def _mish_f64(x):
+    return x * np.tanh(np.logaddexp(0.0, x))
+
+
+def _soft_cap(layer_kwargs, x, dtype="float64"):
+    layer = SaturatedMish(mode="soft_cap", dtype=dtype, **layer_kwargs)
+    return keras.ops.convert_to_numpy(layer(np.asarray(x, dtype=dtype)))
+
+
+class TestSaturatedMishSoftCapMode:
+    """D5: opt-in monotone saturation; the default stays the blend."""
+
+    def test_the_default_mode_is_blend_and_is_in_the_config(self) -> None:
+        layer = SaturatedMish()
+        assert layer.mode == "blend"
+        assert layer.get_config()["mode"] == "blend"
+
+    def test_the_mode_round_trips_through_the_config(self) -> None:
+        layer = SaturatedMish(alpha=2.5, beta=0.4, mode="soft_cap")
+        clone = SaturatedMish.from_config(layer.get_config())
+        assert (clone.mode, clone.alpha, clone.beta) == ("soft_cap", 2.5, 0.4)
+        x = np.linspace(-6.0, 12.0, 91, dtype="float32")
+        np.testing.assert_array_equal(
+            keras.ops.convert_to_numpy(layer(x)), keras.ops.convert_to_numpy(clone(x))
+        )
+
+    @pytest.mark.parametrize("bad", ["Blend", "soft-cap", "", None, 1, ("blend",)])
+    def test_an_unknown_mode_is_refused_with_the_accepted_values(self, bad) -> None:
+        with pytest.raises(ValueError, match="blend.*soft_cap|soft_cap.*blend"):
+            SaturatedMish(mode=bad)
+
+    def test_the_function_form_refuses_an_unknown_mode_too(self) -> None:
+        with pytest.raises(ValueError, match="mode"):
+            saturated_mish(keras.ops.ones((2,)), mode="nope")
+
+    def test_the_blend_default_is_unchanged_by_the_new_argument(self) -> None:
+        x = np.linspace(-6.0, 12.0, 181, dtype="float32")
+        np.testing.assert_array_equal(
+            keras.ops.convert_to_numpy(SaturatedMish()(x)),
+            keras.ops.convert_to_numpy(SaturatedMish(mode="blend")(x)),
+        )
+        np.testing.assert_array_equal(
+            keras.ops.convert_to_numpy(SaturatedMish()(x)),
+            keras.ops.convert_to_numpy(saturated_mish(keras.ops.convert_to_tensor(x))),
+        )
+
+    @pytest.mark.parametrize("alpha,beta", [(3.0, 0.5), (1.0, 0.25), (6.0, 2.0)])
+    def test_the_maximum_is_mish_at_alpha_and_is_never_exceeded(self, alpha, beta) -> None:
+        # float64 layer and grid out to 40 * beta past alpha: softplus((alpha-x)/beta)
+        # is 0.0 there, so the plateau is exactly mish(alpha).
+        x = np.linspace(-8.0, alpha + 60.0 * beta, 20001)
+        y = _soft_cap({"alpha": alpha, "beta": beta}, x)
+        plateau = _mish_f64(np.float64(alpha))
+        assert y.max() <= plateau + 1e-12
+        assert abs(y[-1] - plateau) < 1e-12
+
+    def test_the_default_alpha_plateau_is_2_986535(self) -> None:
+        y = _soft_cap({}, np.array([60.0]))
+        np.testing.assert_allclose(y, [2.986535005], atol=1e-9)
+
+    @pytest.mark.parametrize("alpha,beta", [(3.0, 0.5), (1.0, 0.25), (6.0, 2.0)])
+    def test_it_is_monotone_above_the_mish_minimum(self, alpha, beta) -> None:
+        # Mish's argument is the soft minimum, which sits below x by
+        # beta * log(1 + exp(-(alpha - x) / beta)) (0.06 at x = -1 for the widest
+        # case here), so the output is monotone once THAT is above -1.19243: from
+        # x = -1 on for every configuration below (from -1.1923 at the defaults).
+        x = np.linspace(-1.0, alpha + 30.0 * beta, 40001)
+        y = _soft_cap({"alpha": alpha, "beta": beta}, x)
+        assert np.all(np.diff(y) >= -1e-14), np.diff(y).min()
+
+    @pytest.mark.parametrize("alpha,beta", [(3.0, 0.5), (1.0, 0.25)])
+    def test_it_is_strictly_increasing_through_and_past_alpha(self, alpha, beta) -> None:
+        # A hard minimum `mish(minimum(x, alpha))` is flat from alpha on and kinked
+        # at it; the smooth minimum keeps a positive slope everywhere (it only tends
+        # to 0 as x grows), so the output still moves 8 * beta past alpha.
+        x = np.linspace(alpha - 2.0 * beta, alpha + 8.0 * beta, 2001)
+        y = _soft_cap({"alpha": alpha, "beta": beta}, x)
+        assert np.all(np.diff(y) > 0.0)
+        # ... and no kink: the slope just below and just above alpha agree.
+        eps = 1e-4
+        around = _soft_cap({"alpha": alpha, "beta": beta}, np.array([
+            alpha - 2 * eps, alpha - eps, alpha, alpha + eps, alpha + 2 * eps]))
+        below, above = (around[2] - around[0]) / (2 * eps), (around[4] - around[2]) / (2 * eps)
+        assert abs(above - below) < 0.05 * below
+
+    def test_the_blend_overshoot_is_what_soft_cap_removes(self) -> None:
+        # Control: the same grid is NOT monotone for the blend (peak 3.1277 against 2.9865).
+        x = np.linspace(_MISH_MINIMUM_AT, 12.0, 40001)
+        blend = keras.ops.convert_to_numpy(
+            SaturatedMish(dtype="float64")(x.astype("float64"))
+        )
+        assert np.diff(blend).min() < -1e-5  # decays from the 3.1277 peak: 3e-5 per grid step
+        assert blend.max() > 3.12
+        soft = _soft_cap({}, x)
+        assert soft.max() <= 2.986535006
+
+    def test_far_below_alpha_it_is_plain_mish(self) -> None:
+        # the soft minimum of x and alpha is x - beta * softplus(-(alpha - x) / beta):
+        # 1.7e-4 at x = -1 (times Mish's slope there), below 1e-9 at x = -6 and under
+        x = np.array([-6.0, -3.0, -1.0])
+        np.testing.assert_allclose(
+            _soft_cap({}, x), _mish_f64(x), rtol=0.0, atol=2e-4
+        )
+        # ... and exactly mish at the negative end, where softplus(t) = t
+        deep = np.array([-20.0, -12.0])
+        np.testing.assert_allclose(_soft_cap({}, deep), _mish_f64(deep), atol=1e-9)
+
+    def test_the_function_form_and_the_layer_agree(self) -> None:
+        x = np.linspace(-6.0, 12.0, 181, dtype="float32")
+        layer = SaturatedMish(alpha=2.0, beta=0.3, mode="soft_cap")
+        np.testing.assert_array_equal(
+            keras.ops.convert_to_numpy(layer(x)),
+            keras.ops.convert_to_numpy(
+                saturated_mish(
+                    keras.ops.convert_to_tensor(x), alpha=2.0, beta=0.3, mode="soft_cap"
+                )
+            ),
+        )
+
+    def test_the_gradient_is_finite_and_non_negative_above_the_minimum(self) -> None:
+        x = tf.constant(np.linspace(-1.0, 40.0, 411, dtype="float32"))
+        layer = SaturatedMish(mode="soft_cap")
+        with tf.GradientTape() as tape:
+            tape.watch(x)
+            y = layer(x)
+        grad = tape.gradient(y, x).numpy()
+        assert np.all(np.isfinite(grad)) and grad.min() >= -1e-6
+
+    @pytest.mark.parametrize("dtype", ["float16", "bfloat16"])
+    def test_a_low_precision_input_stays_finite_in_its_own_dtype(self, dtype) -> None:
+        layer = SaturatedMish(mode="soft_cap", dtype=dtype)
+        y = layer(np.linspace(-9.0, 9.0, 37).astype("float32"))
+        assert keras.ops.convert_to_numpy(y).dtype.name == dtype
+        assert np.all(np.isfinite(keras.ops.convert_to_numpy(y).astype("float32")))
+
+    def test_the_registry_door_takes_mode(self) -> None:
+        from dl_techniques.layers.activations.factory import (
+            create_activation_layer, get_activation_info,
+        )
+        optional = get_activation_info()["saturated_mish"]["optional_params"]
+        assert optional["mode"] == "blend"
+        assert create_activation_layer("saturated_mish", mode="soft_cap").mode == "soft_cap"
+
+    def test_mish_at_alpha_is_still_computed_once_in_float64(self) -> None:
+        # D-218 of plan-2026-10-14T062616-81938e81 stays for BOTH modes.
+        for mode in ("blend", "soft_cap"):
+            layer = SaturatedMish(mode=mode)
+            assert layer.mish_at_alpha == pytest.approx(2.986535005, abs=1e-9)
+
+class TestMishDocumentation:
+
+    def test_the_stale_default_mismatch_sentence_is_gone(self) -> None:
+        import importlib
+        mish_module = importlib.import_module("dl_techniques.layers.activations.mish")
+        doc = " ".join(mish_module.__doc__.split())
+        assert "does not match the layer" not in doc
+        assert "soft_cap" in doc
+
+    def test_the_unasserted_reprs_are_gone_and_the_default_is_keras(self) -> None:
+        assert "__repr__" not in vars(Mish)
+        assert "__repr__" not in vars(SaturatedMish)
 
 if __name__ == "__main__":
     pytest.main([__file__, "-v", "--tb=short"])

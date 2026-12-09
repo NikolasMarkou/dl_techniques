@@ -24,12 +24,13 @@ References:
 """
 
 import keras
-from typing import Optional, Any, Dict, Tuple
+from typing import Optional, Any, Dict
 
 # ---------------------------------------------------------------------
 # local imports
 # ---------------------------------------------------------------------
 
+from dl_techniques.layers.activations.common import ElementwiseActivationMixin
 from dl_techniques.utils.logger import logger
 from dl_techniques.utils.keras_registration import register_dl_technique
 
@@ -37,12 +38,14 @@ from dl_techniques.utils.keras_registration import register_dl_technique
 
 
 @register_dl_technique("dl_techniques.layers.activations.basis_function")
-class BasisFunction(keras.layers.Layer):
+class BasisFunction(ElementwiseActivationMixin, keras.layers.Layer):
     """Swish activation, ``b(x) = x / (1 + exp(-x)) = x * sigmoid(x)``.
 
-    This is the basis-function branch of PowerMLP. ``call()`` computes the
-    ``x * sigmoid(x)`` form, so ``exp(-x)`` is never formed and the gradient
-    stays finite at very negative inputs. Output shape equals input shape.
+    This is the basis-function branch of PowerMLP. ``call()`` is
+    ``keras.ops.silu``, the same function the ``SiLU`` layer calls, which is
+    ``x * sigmoid(x)``: ``exp(-x)`` is never formed and the gradient stays
+    finite at very negative inputs. Output shape equals input shape. It carries
+    an implicit Keras mask through.
 
     The output is smooth everywhere, non-monotonic, unbounded above, and never
     below ``-0.2785`` (its minimum, at ``x = -1.2785``).
@@ -75,7 +78,7 @@ class BasisFunction(keras.layers.Layer):
     The left branch is the tensor itself, not a weight or a sub-layer.
 
     Note:
-        The layer computes ``x * sigmoid(x)``, which equals
+        The layer computes ``keras.ops.silu(x)``, that is ``x * sigmoid(x)``, which equals
         ``x / (1 + exp(-x))`` but never forms ``exp(-x)``. The written-out
         quotient overflows ``exp(-x)`` to ``inf`` at ``x <= -88.7`` in float32
         (``x <= -11.1`` in float16). Its forward value is still ``-0.0``, but
@@ -94,7 +97,7 @@ class BasisFunction(keras.layers.Layer):
             ``dtype``, ``trainable``, and so on).
         """
         super().__init__(**kwargs)
-        logger.info(f"Initialized BasisFunction layer: {self.name}")
+        logger.debug(f"Initialized BasisFunction layer: {self.name}")
 
     def call(
         self,
@@ -111,20 +114,7 @@ class BasisFunction(keras.layers.Layer):
         :return: Tensor of the same shape as ``inputs``.
         :rtype: keras.KerasTensor
         """
-        return inputs * keras.ops.sigmoid(inputs)
-
-    def compute_output_shape(
-        self,
-        input_shape: Tuple[Optional[int], ...]
-    ) -> Tuple[Optional[int], ...]:
-        """Return the output shape, which equals the input shape.
-
-        :param input_shape: Shape of the input tensor.
-        :type input_shape: Tuple[Optional[int], ...]
-        :return: The same shape tuple, unchanged.
-        :rtype: Tuple[Optional[int], ...]
-        """
-        return input_shape
+        return keras.ops.silu(inputs)
 
     def get_config(self) -> Dict[str, Any]:
         """Return the config needed to rebuild the layer.

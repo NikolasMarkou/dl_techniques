@@ -5,7 +5,6 @@ import tempfile
 
 import numpy as np
 import keras
-from keras import ops
 import pytest
 
 from dl_techniques.layers.activations.relu_k import ReLUK
@@ -30,7 +29,7 @@ class TestReLUK:
             ReLUK(k=0)
 
     def test_forward_pass(self) -> None:
-        y = ops.convert_to_numpy(ReLUK(k=3)(_x()))
+        y = keras.ops.convert_to_numpy(ReLUK(k=3)(_x()))
         assert y.shape == (4, 8)
         assert np.all(y >= 0.0)
 
@@ -51,7 +50,7 @@ class TestReLUK:
             loaded = keras.models.load_model(path)
         y1 = loaded(x)
         np.testing.assert_allclose(
-            ops.convert_to_numpy(y0), ops.convert_to_numpy(y1), atol=1e-6
+            keras.ops.convert_to_numpy(y0), keras.ops.convert_to_numpy(y1), atol=1e-6
         )
 
 
@@ -110,3 +109,92 @@ class TestReLUKMechanismOracle:
         y = keras.ops.convert_to_numpy(ReLUK(k=k)(x))
         y_scaled = keras.ops.convert_to_numpy(ReLUK(k=k)((c * x).astype("float32")))
         np.testing.assert_allclose(y_scaled, (c ** k) * y, rtol=2e-6, atol=0.0)
+
+
+# ---------------------------------------------------------------------
+# Step 10 of plan-2026-12-09T143156-1f87a838 (C3): repeated multiplication for
+# k <= 4, `power` above. `keras.ops.power(r, 3.0)` is not `r * r * r`: on
+# TensorFlow it differs on 14.9% of float64 points and on 13% of float32 ones.
+# ---------------------------------------------------------------------
+
+
+def _relu_k_reference_product(r: np.ndarray, k: int) -> np.ndarray:
+    if k == 1:
+        return r
+    if k == 2:
+        return r * r
+    if k == 3:
+        return r * r * r
+    square = r * r
+    return square * square
+
+
+class TestReLUKMultiplication:
+
+    @pytest.mark.parametrize("k", [1, 2, 3, 4])
+    @pytest.mark.parametrize("dtype", ["float32", "float64"])
+    def test_k_up_to_four_is_the_exact_product(self, k: int, dtype: str) -> None:
+        rng = np.random.default_rng(11)
+        x = (rng.standard_normal(20000) * 3.0).astype(dtype)
+        y = keras.ops.convert_to_numpy(ReLUK(k=k, dtype=dtype)(x))
+        assert y.dtype == np.dtype(dtype)
+        np.testing.assert_array_equal(
+            y, _relu_k_reference_product(np.maximum(x, 0), k)
+        )
+
+    @pytest.mark.parametrize("k", [1, 2, 3, 4])
+    def test_the_float64_result_is_within_two_ulp_of_the_exact_power(self, k: int) -> None:
+        # Exact rational reference: fractions.Fraction(x) ** k rounded once.
+        from fractions import Fraction
+        rng = np.random.default_rng(12)
+        x = np.abs(rng.standard_normal(500) * 3.0) + 1e-3
+        y = keras.ops.convert_to_numpy(ReLUK(k=k, dtype="float64")(x))
+        exact = np.array([float(Fraction(float(v)) ** k) for v in x])
+        ulp = np.spacing(exact)
+        assert np.all(np.abs(y - exact) <= 2.0 * ulp), np.max(np.abs(y - exact) / ulp)
+
+    @pytest.mark.parametrize("k", [5, 6, 9])
+    def test_a_larger_k_goes_through_power(self, k: int) -> None:
+        rng = np.random.default_rng(13)
+        x = np.abs(rng.standard_normal(2000)) + 0.1
+        y = keras.ops.convert_to_numpy(ReLUK(k=k, dtype="float64")(x))
+        np.testing.assert_allclose(y, x ** k, rtol=1e-14, atol=0.0)
+
+    @pytest.mark.parametrize("k", [1, 2, 3, 4, 5])
+    def test_the_gradient_is_k_x_to_the_k_minus_one(self, k: int) -> None:
+        import tensorflow as tf
+        x = tf.constant([-2.0, -0.5, 0.5, 1.5, 3.0], dtype=tf.float64)
+        layer = ReLUK(k=k, dtype="float64")
+        with tf.GradientTape() as tape:
+            tape.watch(x)
+            y = layer(x)
+        expected = np.where(x.numpy() > 0, k * np.maximum(x.numpy(), 0) ** (k - 1), 0.0)
+        np.testing.assert_allclose(tape.gradient(y, x).numpy(), expected, rtol=1e-12)
+
+    def test_the_repr_is_kept_because_a_test_asserts_it(self) -> None:
+        # D-015: a custom repr stays when a test asserts it
+        # (tests/test_layers/test_relu_k.py::TestReLUK::test_repr_method).
+        assert repr(ReLUK(k=2, name="r")) == "ReLUK(k=2, name='r')"
+
+    def test_construction_logs_at_debug_not_info(self, caplog) -> None:
+        import logging
+        with caplog.at_level(logging.INFO, logger="dl"):
+            ReLUK(k=2)
+        assert not [r for r in caplog.records if "ReLUK" in r.getMessage()]
+        caplog.clear()
+        with caplog.at_level(logging.DEBUG, logger="dl"):
+            ReLUK(k=2)
+        assert [r for r in caplog.records
+                if "ReLUK" in r.getMessage() and r.levelno == logging.DEBUG]
+
+
+class TestReLUKDocumentation:
+
+    def test_the_citations_are_the_ones_the_layer_serves(self) -> None:
+        import importlib
+        relu_k = importlib.import_module("dl_techniques.layers.activations.relu_k")
+        doc = " ".join(relu_k.__doc__.split())
+        assert "2412.13571" in doc and "PowerMLP" in doc
+        assert "Rectified Power Units" in doc
+        # The two papers it used to cite are not about ReLU^k.
+        assert "Searching for" not in doc and "Lipschitz" not in doc

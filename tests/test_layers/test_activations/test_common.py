@@ -347,6 +347,68 @@ class TestElementwiseActivationMixin:
         assert "__repr__" not in vars(common.ElementwiseActivationMixin)
 
 
+class TestTheMixinAdopters:
+    """Step 10 of plan-2026-12-09T143156-1f87a838: the element-wise layers carry the mixin."""
+
+    @staticmethod
+    def _adopters():
+        from dl_techniques.layers.activations.basis_function import BasisFunction
+        from dl_techniques.layers.activations.differentiable_step import DifferentiableStep
+        from dl_techniques.layers.activations.expanded_activations import BaseActivation
+        from dl_techniques.layers.activations.golu import GoLU
+        from dl_techniques.layers.activations.hard_sigmoid import HardSigmoid
+        from dl_techniques.layers.activations.hard_swish import HardSwish
+        from dl_techniques.layers.activations.mish import Mish, SaturatedMish
+        from dl_techniques.layers.activations.relu_k import ReLUK
+        from dl_techniques.layers.activations.squash import SquashLayer
+        return [
+            BasisFunction, BaseActivation, DifferentiableStep, GoLU, HardSigmoid,
+            HardSwish, Mish, ReLUK, SaturatedMish, SquashLayer,
+        ]
+
+    def test_each_listed_class_has_the_mixin_before_the_keras_base(self) -> None:
+        for cls in self._adopters():
+            mro = cls.__mro__
+            assert common.ElementwiseActivationMixin in mro, cls
+            assert mro.index(common.ElementwiseActivationMixin) < mro.index(keras.layers.Layer), cls
+
+    def test_the_gated_layers_inherit_it_through_base_activation(self) -> None:
+        from dl_techniques.layers.activations import expanded_activations as ea
+        for cls in (ea.GELU, ea.SiLU, ea.xATLU, ea.xGELU, ea.xSiLU, ea.EluPlusOne):
+            assert issubclass(cls, common.ElementwiseActivationMixin), cls
+
+    def test_the_adopters_do_not_repeat_the_mixins_identity_shape_rule(self) -> None:
+        # A shape-preserving layer without an axis check gets compute_output_shape
+        # from the mixin; only the two with an axis check override it.
+        with_axis_check = {"DifferentiableStep", "SquashLayer"}
+        for cls in self._adopters():
+            assert ("compute_output_shape" in vars(cls)) == (cls.__name__ in with_axis_check), cls
+
+
+class TestTheCustomReprs:
+    """D-015: a custom ``__repr__`` goes unless a test asserts it.
+
+    The plan listed four deletions (``ReLUK``, ``Mish``, ``SaturatedMish``,
+    ``SquashLayer``) on the premise that none is asserted. ``ReLUK`` is
+    (``tests/test_layers/test_relu_k.py::TestReLUK::test_repr_method``), so it stays
+    with the three the plan already kept (D-032 records the deviation).
+    """
+
+    def test_the_three_unasserted_are_deleted(self) -> None:
+        from dl_techniques.layers.activations.mish import Mish, SaturatedMish
+        from dl_techniques.layers.activations.squash import SquashLayer
+        for cls in (Mish, SaturatedMish, SquashLayer):
+            assert "__repr__" not in vars(cls), cls
+
+    def test_the_four_asserted_ones_stay(self) -> None:
+        from dl_techniques.layers.activations.basis_function import BasisFunction
+        from dl_techniques.layers.activations.relu_k import ReLUK
+        from dl_techniques.layers.activations.soft_value_range import SoftValueRange
+        from dl_techniques.layers.activations.thresh_max import ThreshMax
+        for cls in (BasisFunction, ReLUK, SoftValueRange, ThreshMax):
+            assert "__repr__" in vars(cls), cls
+
+
 # ---------------------------------------------------------------------------
 # The dtype-idiom census. Each later step removes its module from the
 # allowlist in the same commit; success criterion 7 is an empty allowlist.
@@ -367,10 +429,7 @@ _DTYPE_NAMES = frozenset({"float16", "bfloat16", "float32", "float64"})
 #: it: it spells no dtype idiom today (it never widens); step 13 adds the
 #: widening through ``widened_dtype``.
 INLINE_DTYPE_IDIOM_ALLOWLIST = frozenset({
-    "exact_activations",
-    "golu",
     "soft_value_range",
-    "squash",
 })
 
 

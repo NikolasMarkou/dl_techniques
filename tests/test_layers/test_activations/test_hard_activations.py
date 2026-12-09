@@ -5,7 +5,6 @@ import tempfile
 
 import numpy as np
 import keras
-from keras import ops
 import pytest
 
 from dl_techniques.layers.activations.hard_sigmoid import HardSigmoid
@@ -28,12 +27,12 @@ class TestHardActivations:
         layer = layer_cls()
         y = layer(_x())
         assert tuple(y.shape) == (4, 8)
-        assert np.all(np.isfinite(ops.convert_to_numpy(y)))
+        assert np.all(np.isfinite(keras.ops.convert_to_numpy(y)))
 
     def test_hard_sigmoid_range(self, layer_cls) -> None:
         if layer_cls is not HardSigmoid:
             pytest.skip("range check is HardSigmoid-specific")
-        y = ops.convert_to_numpy(HardSigmoid()(_x()))
+        y = keras.ops.convert_to_numpy(HardSigmoid()(_x()))
         assert y.min() >= 0.0 - 1e-6 and y.max() <= 1.0 + 1e-6
 
     def test_compute_output_shape(self, layer_cls) -> None:
@@ -53,7 +52,7 @@ class TestHardActivations:
             loaded = keras.models.load_model(path)
         y1 = loaded(x)
         np.testing.assert_allclose(
-            ops.convert_to_numpy(y0), ops.convert_to_numpy(y1), atol=1e-6
+            keras.ops.convert_to_numpy(y0), keras.ops.convert_to_numpy(y1), atol=1e-6
         )
 
 
@@ -163,3 +162,66 @@ class TestHardSwishSaturatesExactly:
         y = keras.ops.convert_to_numpy(HardSwish()(x))
         v = x.astype(np.float64)
         np.testing.assert_allclose(y, v * (v + 3.0) / 6.0, atol=1e-6, rtol=0.0)
+
+
+# ---------------------------------------------------------------------
+# Step 10 of plan-2026-12-09T143156-1f87a838 (C3): both layers are one
+# expression on `keras.ops.relu6`, with no `build` and no `keras.layers.ReLU`
+# sub-layer; HardSwish keeps its multiplication order.
+# ---------------------------------------------------------------------
+
+
+class TestTheLayersAreOneExpression:
+
+    @pytest.mark.parametrize("cls", [HardSigmoid, HardSwish])
+    def test_there_is_no_sublayer_no_weight_and_no_build_override(self, cls) -> None:
+        layer = cls()
+        assert "build" not in vars(cls)
+        assert not hasattr(layer, "activation")
+        assert layer._layers == []
+        layer(np.zeros((2, 3), dtype="float32"))
+        assert layer.weights == []
+
+    @pytest.mark.parametrize("cls", [HardSigmoid, HardSwish])
+    def test_the_config_is_the_base_layer_config(self, cls) -> None:
+        assert set(cls().get_config()) == {"name", "trainable", "dtype"}
+
+    @pytest.mark.parametrize("dtype", ["float16", "float32", "float64"])
+    def test_hard_sigmoid_is_exactly_relu6_of_x_plus_3_over_6(self, dtype) -> None:
+        # `np.float16` arithmetic rounds after each op like the layer does, so the
+        # comparison is exact in every dtype (float16 included).
+        x = np.linspace(-6.0, 6.0, 1201).astype(dtype)
+        three = np.asarray(3.0, dtype=dtype)
+        reference = np.minimum(np.maximum(x + three, 0), 6).astype(dtype) / np.asarray(6.0, dtype=dtype)
+        y = keras.ops.convert_to_numpy(HardSigmoid(dtype=dtype)(x))
+        assert y.dtype == np.dtype(dtype)
+        np.testing.assert_array_equal(y, reference)
+
+    @pytest.mark.parametrize("dtype", ["float16", "float32", "float64"])
+    def test_hard_swish_keeps_the_order_x_times_the_gate(self, dtype) -> None:
+        """`x * (relu6(x + 3) / 6)`. Another order moves float16 by 3.9e-3 (repro C3)."""
+        x = np.linspace(-6.0, 6.0, 1201).astype(dtype)
+        three, six = np.asarray(3.0, dtype=dtype), np.asarray(6.0, dtype=dtype)
+        gate = np.minimum(np.maximum(x + three, 0), 6).astype(dtype) / six
+        y = keras.ops.convert_to_numpy(HardSwish(dtype=dtype)(x))
+        assert y.dtype == np.dtype(dtype)
+        np.testing.assert_array_equal(y, x * gate)
+
+    def test_the_float16_order_is_not_the_other_one(self) -> None:
+        # Control: `(x * relu6(x + 3)) / 6` differs in float16, so the test above
+        # can fail (the 3.9e-3 of the plan).
+        x = np.linspace(-6.0, 6.0, 1201).astype("float16")
+        relu6 = np.minimum(np.maximum(x + np.float16(3.0), 0), 6).astype("float16")
+        other = (x * relu6) / np.float16(6.0)
+        gate_first = x * (relu6 / np.float16(6.0))
+        assert np.abs(other.astype("float64") - gate_first.astype("float64")).max() > 1e-3
+
+    def test_the_gradient_at_the_knots_is_the_relu6_one(self) -> None:
+        import tensorflow as tf
+        x = tf.constant([-4.0, -2.0, 0.0, 2.0, 4.0])
+        with tf.GradientTape() as tape:
+            tape.watch(x)
+            y = HardSigmoid()(x)
+        np.testing.assert_allclose(
+            tape.gradient(y, x).numpy(), [0.0, 1 / 6, 1 / 6, 1 / 6, 0.0], atol=1e-7
+        )

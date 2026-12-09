@@ -216,7 +216,7 @@ When adding a new layer, you must update `dl_techniques/layers/activations/facto
     ```
 3.  **Missing `get_config` Updates:** If you add `self.beta` in `__init__`, it **must** appear in `get_config`.
 4.  **Forgetting `@register_dl_technique`:** This causes model loading to fail with "Unknown layer".
-5.  **Re-implementing Standard Layers:** If Keras has an optimized kernel (like `ReLU`), use `keras.layers.ReLU` unless you are specifically modifying the logic (e.g., `ReLUK`).
+5.  **Re-implementing Standard Layers:** If Keras has an optimized kernel (like `relu6`), call the op (`keras.ops.relu6`) rather than wrapping a stock layer in a sub-layer, unless you are specifically modifying the logic (e.g., `ReLUK`).
 
 ---
 

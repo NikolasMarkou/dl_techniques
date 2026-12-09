@@ -519,3 +519,49 @@ class TestBasisFunction:
 
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])
+
+# ---------------------------------------------------------------------
+# Step 10 of plan-2026-12-09T143156-1f87a838 (C3): one function per formula.
+# `SiLU` (expanded_activations) and `BasisFunction` both call `keras.ops.silu`.
+# ---------------------------------------------------------------------
+
+
+class TestBasisFunctionIsKerasSilu:
+
+    @pytest.mark.parametrize("dtype", ["float32", "float64"])
+    def test_it_equals_keras_silu_and_the_silu_layer_exactly(self, dtype) -> None:
+        from dl_techniques.layers.activations.expanded_activations import SiLU
+        x = np.linspace(-30.0, 30.0, 6001).astype(dtype)
+        basis = keras.ops.convert_to_numpy(BasisFunction(dtype=dtype)(x))
+        stock = keras.ops.convert_to_numpy(keras.ops.silu(keras.ops.convert_to_tensor(x)))
+        np.testing.assert_array_equal(basis, stock)
+        np.testing.assert_array_equal(
+            basis, keras.ops.convert_to_numpy(SiLU(dtype=dtype)(x))
+        )
+
+    @pytest.mark.parametrize("which", ["basis_function", "silu"])
+    def test_both_layers_call_keras_ops_silu(self, which, monkeypatch) -> None:
+        from dl_techniques.layers.activations.expanded_activations import SiLU
+        monkeypatch.setattr(keras.ops, "silu", lambda x: x * 0.0 + 7.0)
+        layer = BasisFunction() if which == "basis_function" else SiLU()
+        y = keras.ops.convert_to_numpy(layer(np.ones((2, 3), dtype="float32")))
+        np.testing.assert_array_equal(y, np.full((2, 3), 7.0, dtype="float32"))
+
+    def test_the_gradient_at_a_very_negative_input_is_still_finite(self) -> None:
+        x = tf.constant([-100.0, -88.8, -20.0, 0.0, 20.0])
+        with tf.GradientTape() as tape:
+            tape.watch(x)
+            y = BasisFunction()(x)
+        grad = tape.gradient(y, x).numpy()
+        assert np.all(np.isfinite(grad))
+
+    def test_construction_logs_at_debug_not_info(self, caplog) -> None:
+        import logging
+        with caplog.at_level(logging.INFO, logger="dl"):
+            BasisFunction()
+        assert not [r for r in caplog.records if "BasisFunction" in r.getMessage()]
+        caplog.clear()
+        with caplog.at_level(logging.DEBUG, logger="dl"):
+            BasisFunction()
+        assert [r for r in caplog.records
+                if "BasisFunction" in r.getMessage() and r.levelno == logging.DEBUG]

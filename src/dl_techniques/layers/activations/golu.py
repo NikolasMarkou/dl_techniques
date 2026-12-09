@@ -47,8 +47,10 @@ Foundational mathematics::
     Gompertz(x) = alpha * exp(-beta * exp(-gamma * x))
 
 References:
-    - Anonymous, 2025. GoLU: Gompertz Linear Units. (the activation this
-      implements; asymmetry as the mechanism for reduced activation variance)
+    - Das, I., Safari, M., Adriaensen, S., & Hutter, F., 2025. Gompertz Linear
+      Units: Leveraging Asymmetry for Enhanced Learning Dynamics.
+      (the activation this implements; asymmetry as the mechanism for reduced
+      activation variance) (https://arxiv.org/abs/2502.03654)
     - Hendrycks and Gimpel, 2016. Gaussian Error Linear Units (GELUs). (the
       Gaussian-CDF gate GoLU contrasts with)
       (https://arxiv.org/abs/1606.08415)
@@ -61,20 +63,25 @@ References:
       landscape claim rests on) (https://arxiv.org/abs/1609.04836)
 """
 
-import keras
+import math
 from typing import Any, Dict
+
+import keras
+import numpy as np
 
 # ---------------------------------------------------------------------
 # local imports
 # ---------------------------------------------------------------------
 
-from dl_techniques.layers.activations.common import require_finite, widened_dtype
+from dl_techniques.layers.activations.common import (
+    ElementwiseActivationMixin, dtype_name, require_finite, widened_dtype,
+)
 from dl_techniques.utils.keras_registration import register_dl_technique
 
 # ---------------------------------------------------------------------
 
 @register_dl_technique("dl_techniques.layers.activations.golu")
-class GoLU(keras.layers.Layer):
+class GoLU(ElementwiseActivationMixin, keras.layers.Layer):
     """
     Gompertz Linear Unit: element-wise self-gating with a right-skewed gate.
 
@@ -192,7 +199,9 @@ class GoLU(keras.layers.Layer):
         """
         Apply ``x * alpha * exp(-beta * exp(-gamma * x))`` element-wise.
 
-        The exponent of the inner term is capped before it is exponentiated.
+        The exponent of the inner term is capped before it is exponentiated (at
+        0.9 of the log of the work dtype's largest finite number: 79.85 in
+        float32, 638.8 in float64).
         Uncapped, ``exp(-gamma * x)`` overflows to ``inf`` once ``x`` is below
         about ``-88.7`` in float32, and although the forward value is a clean
         0.0 the backward pass multiplies the gate's zero derivative by the
@@ -210,31 +219,26 @@ class GoLU(keras.layers.Layer):
         :return: Tensor of the same shape as ``inputs``.
         :rtype: keras.KerasTensor
         """
-        input_dtype = getattr(inputs.dtype, "name", None) or str(inputs.dtype)
+        input_dtype = dtype_name(inputs.dtype)
         work_dtype = widened_dtype(inputs.dtype)
         x = keras.ops.cast(inputs, work_dtype)
 
-        # exp(80) = 5.5e34 is finite in float32; float64 has room up to ~709.
-        cap = 600.0 if work_dtype == "float64" else 80.0
+        # DECISION plan-2026-12-09T143156-1f87a838/D-032
+        # The cap is 0.9 * log(largest finite number of the work dtype): 79.85 in
+        # float32 (exp is 4.8e34, finite) and 638.8 in float64, from the dtype's own
+        # range, not from a branch on the dtype NAME. Do NOT write `cap = 600.0 if
+        # <dtype> == "float64" else 80.0` again: a string compare of a dtype is the
+        # idiom the package census bans (`test_common.py::TestInlineDtypeIdiomCensus`)
+        # and it hard-codes two numbers for what the dtype already states. At the cap
+        # `exp(-beta * exp(cap))` is 0.0 for any beta above about 1e-30 in both, so
+        # the forward value is unchanged (golden 0.0); 600 and 80 before this change.
+        cap = 0.9 * math.log(float(np.finfo(work_dtype).max))
         inner_exponent = keras.ops.minimum(-self.gamma * x, cap)
 
         gompertz_gate = self.alpha * keras.ops.exp(
             -self.beta * keras.ops.exp(inner_exponent)
         )
         return keras.ops.cast(x * gompertz_gate, input_dtype)
-
-    def compute_output_shape(self, input_shape: tuple) -> tuple:
-        """
-        Return the output shape, which equals the input shape.
-
-        The activation is element-wise, so nothing about the shape changes.
-
-        :param input_shape: Shape of the input tensor.
-        :type input_shape: tuple
-        :return: The same shape tuple, unchanged.
-        :rtype: tuple
-        """
-        return input_shape
 
     def get_config(self) -> Dict[str, Any]:
         """

@@ -38,7 +38,8 @@ from typing import Optional, Tuple, Dict, Any
 # ---------------------------------------------------------------------
 
 from dl_techniques.layers.activations.common import (
-    axis_is_in_range, require_finite, widened_dtype
+    ElementwiseActivationMixin, check_axis, dtype_name, require_finite,
+    validate_axis_arg, widened_dtype,
 )
 from dl_techniques.utils.logger import logger
 from dl_techniques.utils.keras_registration import register_dl_technique
@@ -48,7 +49,7 @@ from dl_techniques.utils.keras_registration import register_dl_technique
 
 
 @register_dl_technique("dl_techniques.layers.activations.squash")
-class SquashLayer(keras.layers.Layer):
+class SquashLayer(ElementwiseActivationMixin, keras.layers.Layer):
     """Squashing non-linearity for Capsule Network vectors.
 
     Applies ``squash(v) = (||v||^2 / (1 + ||v||^2)) * (v / ||v||)`` along one
@@ -57,6 +58,8 @@ class SquashLayer(keras.layers.Layer):
 
     The layer owns no weights. ``axis`` and ``epsilon`` are validated in
     ``__init__``, so a bad value fails at construction, not at the first call.
+    It carries an implicit Keras mask through unchanged (every position of the
+    output is still a position of the input); it never reads or applies it.
 
     **Architecture Overview:**
 
@@ -86,7 +89,8 @@ class SquashLayer(keras.layers.Layer):
     untouched. Both branches read the same ``s``, computed once.
 
     :param axis: Axis holding each capsule vector. The norm is reduced over
-        it. Defaults to -1, the last axis.
+        it. Defaults to -1, the last axis. Any integer, ``numpy`` integers
+        included, is stored as a Python ``int``.
     :type axis: int
     :param epsilon: Small constant added under the square root so a zero
         vector does not divide by zero. If None, ``keras.config.epsilon()``
@@ -95,10 +99,12 @@ class SquashLayer(keras.layers.Layer):
     :param kwargs: Additional keyword arguments passed to the Layer base class,
         such as ``name``, ``dtype``, ``trainable``, etc.
 
-    :raises ValueError: If ``axis`` is not an ``int`` (a ``bool`` is
-        rejected), or if ``epsilon`` is given and is not a positive finite
-        number. ``call`` and ``compute_output_shape`` raise it too when
-        ``axis`` is out of range for the input rank.
+    :raises ActivationArgumentTypeError: If ``axis`` is not an integer (a
+        ``bool`` is rejected). It is both a ``ValueError`` and a ``TypeError``.
+    :raises ValueError: If ``epsilon`` is given and is not a positive finite
+        number. ``call`` and ``compute_output_shape`` raise it too (as
+        ``ActivationArgumentError``) when ``axis`` is out of range for the
+        input rank.
 
     Note:
         The epsilon sits inside the square root, as ``sqrt(s + epsilon)``, not
@@ -127,13 +133,12 @@ class SquashLayer(keras.layers.Layer):
             ``keras.config.epsilon()`` (1e-7) is used. Must be positive.
         :type epsilon: Optional[float]
         :param kwargs: Additional keyword arguments for the Layer base class.
-        :raises ValueError: If ``axis`` is not an ``int``, or if ``epsilon``
-            is given and is not positive.
+        :raises ActivationArgumentTypeError: If ``axis`` is not an integer.
+        :raises ValueError: If ``epsilon`` is given and is not positive.
         """
         super().__init__(**kwargs)
 
-        if isinstance(axis, bool) or not isinstance(axis, int):
-            raise ValueError(f"axis must be an integer, got {type(axis).__name__}")
+        axis = validate_axis_arg("axis", axis)
         if epsilon is not None:
             epsilon = require_finite("epsilon", epsilon, positive=True)
 
@@ -162,18 +167,12 @@ class SquashLayer(keras.layers.Layer):
             ``self.axis`` have length in [0, 1).
         :rtype: keras.KerasTensor
         """
-        ndim = len(inputs.shape)
-        if not axis_is_in_range(self.axis, ndim):
-            raise ValueError(
-                f"axis={self.axis} is out of range for an input of rank "
-                f"{ndim} (shape {tuple(inputs.shape)}); axis must be in "
-                f"[{-ndim}, {ndim - 1}]"
-            )
+        check_axis(self.axis, inputs.shape)
 
         # float16 / bfloat16 run in float32: squaring overflows float16 once
         # a component reaches 256 (256**2 > 65504), and inf / inf is NaN.
         # Measured under mixed_float16: [300, 0] came back all NaN.
-        input_dtype = getattr(inputs.dtype, "name", None) or str(inputs.dtype)
+        input_dtype = dtype_name(inputs.dtype)
         inputs = keras.ops.cast(inputs, widened_dtype(inputs.dtype))
 
         # Squared L2 norm. keepdims=True keeps the reduced axis at size 1,
@@ -205,16 +204,10 @@ class SquashLayer(keras.layers.Layer):
         :type input_shape: Tuple[Optional[int], ...]
         :return: The same shape tuple, unchanged.
         :rtype: Tuple[Optional[int], ...]
-        :raises ValueError: If ``axis`` is out of range for the rank of
-            ``input_shape``, the same predicate :meth:`call` enforces.
+        :raises ActivationArgumentError: If ``axis`` is out of range for the
+            rank of ``input_shape``, the same check :meth:`call` makes.
         """
-        ndim = len(input_shape)
-        if not axis_is_in_range(self.axis, ndim):
-            raise ValueError(
-                f"axis={self.axis} is out of range for an input of rank "
-                f"{ndim} (shape {tuple(input_shape)}); axis must be in "
-                f"[{-ndim}, {ndim - 1}]"
-            )
+        check_axis(self.axis, input_shape)
         return input_shape
 
     def get_config(self) -> Dict[str, Any]:
@@ -233,14 +226,5 @@ class SquashLayer(keras.layers.Layer):
             "epsilon": self.epsilon,
         })
         return config
-
-    def __repr__(self) -> str:
-        """Return a short representation showing the config and layer name.
-
-        :return: A string such as
-            ``SquashLayer(axis=-1, epsilon=1e-07, name='squash')``.
-        :rtype: str
-        """
-        return f"SquashLayer(axis={self.axis}, epsilon={self.epsilon}, name='{self.name}')"
 
 # ---------------------------------------------------------------------

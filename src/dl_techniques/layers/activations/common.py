@@ -594,8 +594,11 @@ class ElementwiseActivationMixin:
 
     It defines no ``__repr__`` and no ``__init__``, and does not touch
     ``get_config``. Contract for a user: ``call`` must preserve the shape of its
-    first argument and must not read the mask. A layer that changes the shape
-    or reduces an axis must not use it.
+    first argument and must not read the mask. A layer whose OUTPUT changes the
+    shape or drops an axis must not use it. A layer that reads an axis to compute
+    each element (``SquashLayer``'s norm over capsule vectors) may, because the
+    output keeps every position; it overrides ``compute_output_shape`` to add its
+    axis check, and a class's own method always wins over the mixin's.
     """
 
     def compute_mask(self, inputs: Any, mask: Any = None) -> Any:

@@ -13,6 +13,7 @@ import keras
 from typing import Any, Dict, Type
 import tensorflow as tf
 
+from dl_techniques.layers.activations import expanded_activations
 from dl_techniques.layers.activations.expanded_activations import (
     BaseActivation, GELU, SiLU, ExpandedActivation,
     xATLU, xGELU, xSiLU, EluPlusOne, get_activation,
@@ -314,14 +315,14 @@ class TestHelperFunctions:
 
     def test_elu_plus_one_plus_epsilon_positive_output(self, sample_input):
         """Test that elu_plus_one_plus_epsilon always produces positive outputs."""
-        output = elu_plus_one_plus_epsilon(sample_input)
+        output = elu_plus_one_plus_epsilon(sample_input, epsilon=1e-7)
 
         # All outputs should be positive
         assert keras.ops.all(output > 0)
 
     def test_elu_plus_one_plus_epsilon_shape(self, sample_input):
         """Test that elu_plus_one_plus_epsilon preserves input shape."""
-        output = elu_plus_one_plus_epsilon(sample_input)
+        output = elu_plus_one_plus_epsilon(sample_input, epsilon=1e-7)
         assert output.shape == sample_input.shape
 
 
@@ -623,3 +624,163 @@ class TestExpandedActivationsAgainstClosedForms:
             if issubclass(cls, ExpandedActivation) else cls()(x)
         )
         assert np.abs(y - x).max() > 0.1
+
+
+# ---------------------------------------------------------------------
+# Step 10 of plan-2026-12-09T143156-1f87a838: EluPlusOne precision and its
+# resolved epsilon (B7), and GELU / xGELU delegating to `exact_gelu` (C3).
+# ---------------------------------------------------------------------
+
+#: Inputs where ``elu(x) + 1`` (that is ``(exp(x) - 1) + 1``) loses the result:
+#: measured relative error against ``exp(x)`` 0.353%, 2.576%, 5.931% in float32.
+_DEEP_NEGATIVE = np.array([-14.0, -15.0, -16.0], dtype="float32")
+
+
+class TestEluPlusOneKeepsItsPrecisionInTheTail:
+    """``exp(min(x, 0)) + max(x, 0) + epsilon`` has no ``(e - 1) + 1`` cancellation."""
+
+    @pytest.mark.parametrize("through_layer", [False, True])
+    def test_the_relative_error_against_exp_is_below_1e_minus_6(
+        self, through_layer: bool
+    ) -> None:
+        """Measured 2.9e-8, 1.9e-8, 4.4e-8 (below one float32 ulp), bound 1e-6.
+
+        ``epsilon=1e-30`` makes the floor invisible at ``exp(-16) = 1.1e-7`` so the
+        reading is the cancellation alone; the default epsilon (1e-7) would add
+        12% at x = -14 by itself and say nothing about the formula.
+        """
+        if through_layer:
+            y = EluPlusOne(epsilon=1e-30)(_DEEP_NEGATIVE)
+        else:
+            y = elu_plus_one_plus_epsilon(
+                keras.ops.convert_to_tensor(_DEEP_NEGATIVE), epsilon=1e-30
+            )
+        y = keras.ops.convert_to_numpy(y).astype(np.float64)
+        reference = np.exp(_DEEP_NEGATIVE.astype(np.float64))
+        relative = np.abs(y - reference) / reference
+        assert relative.max() < 1e-6, relative
+
+    def test_the_positive_branch_is_x_plus_epsilon(self) -> None:
+        x = np.array([0.0, 0.5, 3.0, 40.0], dtype="float64")
+        y = keras.ops.convert_to_numpy(
+            elu_plus_one_plus_epsilon(keras.ops.convert_to_tensor(x), epsilon=0.25)
+        )
+        # exp(0) + 0 + eps at x = 0; exp(0) + x + eps above (min(x, 0) = 0).
+        np.testing.assert_allclose(y, 1.0 + x + 0.25, rtol=1e-15, atol=0.0)
+
+    def test_the_gradient_is_the_elus_including_at_zero(self) -> None:
+        # ELU'(x) = exp(x) below 0 and 1 from 0 up. A `maximum(x, 0)` second term
+        # gives 2 at x = 0 on TensorFlow (both Minimum and Maximum pass the whole
+        # gradient to x at a tie), so this arm is RED for the audit's snippet.
+        x = tf.constant([-3.0, -1.0, 0.0, 1.0, 5.0], dtype=tf.float64)
+        with tf.GradientTape() as tape:
+            tape.watch(x)
+            y = elu_plus_one_plus_epsilon(x, epsilon=1e-7)
+        np.testing.assert_allclose(
+            tape.gradient(y, x).numpy(), [np.exp(-3.0), np.exp(-1.0), 1.0, 1.0, 1.0],
+            rtol=1e-12,
+        )
+
+    def test_the_output_is_strictly_positive_everywhere(self) -> None:
+        x = np.linspace(-120.0, 5.0, 4001, dtype="float32")
+        y = keras.ops.convert_to_numpy(EluPlusOne()(x))
+        assert y.min() >= keras.config.epsilon() * 0.999
+        assert np.all(y > 0.0)
+
+
+class TestEluPlusOneEpsilonIsResolvedAtConstruction:
+    """``epsilon=None`` is read once, in ``__init__``, like ``SquashLayer`` (N3.3)."""
+
+    def test_none_resolves_to_the_global_epsilon_and_is_serialized_resolved(self) -> None:
+        layer = EluPlusOne()
+        assert layer.epsilon == keras.config.epsilon()
+        assert layer.get_config()["epsilon"] == keras.config.epsilon()
+
+    def test_a_later_set_epsilon_does_not_change_an_existing_layer(self) -> None:
+        x = np.linspace(-20.0, 2.0, 41, dtype="float32")
+        layer = EluPlusOne()
+        before = keras.ops.convert_to_numpy(layer(x))
+        saved = keras.config.epsilon()
+        try:
+            keras.config.set_epsilon(1e-3)
+            after = keras.ops.convert_to_numpy(layer(x))
+            fresh = EluPlusOne()
+            assert fresh.epsilon == 1e-3  # a NEW layer does read the new value
+        finally:
+            keras.config.set_epsilon(saved)
+        np.testing.assert_array_equal(before, after)
+
+    def test_an_explicit_epsilon_round_trips(self) -> None:
+        layer = EluPlusOne(epsilon=1e-5, name="positive_rate")
+        clone = EluPlusOne.from_config(layer.get_config())
+        assert clone.epsilon == 1e-5
+        x = np.linspace(-10.0, 3.0, 27, dtype="float32")
+        np.testing.assert_array_equal(
+            keras.ops.convert_to_numpy(layer(x)), keras.ops.convert_to_numpy(clone(x))
+        )
+
+    @pytest.mark.parametrize("bad", [0.0, -1e-7, float("nan"), float("inf"), True])
+    def test_a_non_positive_or_non_finite_epsilon_is_refused(self, bad: Any) -> None:
+        with pytest.raises(ValueError):
+            EluPlusOne(epsilon=bad)
+
+    def test_the_registry_entry_gains_epsilon(self) -> None:
+        from dl_techniques.layers.activations.factory import (
+            create_activation_layer, get_activation_info,
+        )
+        assert get_activation_info()["elu_plus_one"]["optional_params"] == {"epsilon": None}
+        assert create_activation_layer("elu_plus_one", epsilon=1e-4).epsilon == 1e-4
+
+
+class TestGeluFamilyDelegatesToExactGelu:
+    """``GELU`` and the ``xGELU`` gate call the one ``exact_gelu`` (C3, one function per formula)."""
+
+    @staticmethod
+    def _sentinel(x):
+        return x * 0.0 + 7.0
+
+    def test_gelu_calls_exact_gelu(self, monkeypatch) -> None:
+        monkeypatch.setattr(expanded_activations, "exact_gelu", self._sentinel)
+        y = keras.ops.convert_to_numpy(GELU()(np.ones((2, 3), dtype="float32")))
+        np.testing.assert_array_equal(y, np.full((2, 3), 7.0, dtype="float32"))
+
+    def test_xgelu_calls_exact_gelu(self, monkeypatch) -> None:
+        monkeypatch.setattr(expanded_activations, "exact_gelu", self._sentinel)
+        y = keras.ops.convert_to_numpy(xGELU()(np.ones((2, 3), dtype="float32")))
+        np.testing.assert_array_equal(y, np.full((2, 3), 7.0, dtype="float32"))
+
+    @pytest.mark.parametrize("dtype", ["float32", "float64"])
+    def test_gelu_is_bit_identical_to_the_function(self, dtype: str) -> None:
+        from dl_techniques.layers.activations.exact_activations import exact_gelu
+        x = np.linspace(-12.0, 12.0, 4097).astype(dtype)
+        layer = GELU(dtype=dtype)
+        np.testing.assert_array_equal(
+            keras.ops.convert_to_numpy(layer(x)),
+            keras.ops.convert_to_numpy(exact_gelu(keras.ops.convert_to_tensor(x))),
+        )
+
+    def test_xgelu_at_a_non_zero_alpha_matches_its_closed_form_in_float64(self) -> None:
+        # f(x) = x * (gate * (1 + 2a) - a), gate = Phi(x); float64 layer, so the
+        # constants are the float64 ones (the point of exact_gelu, D-277). alpha is
+        # 0.25, exact in float32: `Constant(0.3)` reaches a float64 variable as
+        # 0.30000001192 (Keras casts a Python float through float32), which is a
+        # 1.2e-8 difference in alpha and not in the layer.
+        alpha = 0.25
+        x = np.linspace(-6.0, 6.0, 2001)
+        layer = xGELU(
+            alpha_initializer=keras.initializers.Constant(alpha), dtype="float64"
+        )
+        y = keras.ops.convert_to_numpy(layer(x))
+        gate = 0.5 * (1.0 + _scipy_erf(x / np.sqrt(2.0)))
+        np.testing.assert_allclose(
+            y, x * (gate * (1.0 + 2.0 * alpha) - alpha), rtol=0.0, atol=1e-14
+        )
+
+    def test_xgelu_trains_alpha(self) -> None:
+        layer = xGELU()
+        x = keras.ops.convert_to_tensor(_oracle_inputs())
+        layer(x)
+        with tf.GradientTape() as tape:
+            loss = keras.ops.sum(layer(x) ** 2)
+        grad = tape.gradient(loss, layer.alpha)
+        assert grad is not None and float(keras.ops.convert_to_numpy(grad)) != 0.0

@@ -39,7 +39,9 @@ from typing import Optional, Union, Any, Tuple, Dict
 # local imports
 # ---------------------------------------------------------------------
 
-from dl_techniques.layers.activations.common import axis_is_in_range
+from dl_techniques.layers.activations.common import (
+    ElementwiseActivationMixin, axis_is_in_range,
+)
 from dl_techniques.regularizers.l2_custom import L2_custom
 from dl_techniques.constraints.value_range_constraint import ValueRangeConstraint
 from dl_techniques.utils.keras_registration import register_dl_technique
@@ -47,13 +49,15 @@ from dl_techniques.utils.keras_registration import register_dl_technique
 # ---------------------------------------------------------------------
 
 @register_dl_technique("dl_techniques.layers.activations.differentiable_step")
-class DifferentiableStep(keras.layers.Layer):
+class DifferentiableStep(ElementwiseActivationMixin, keras.layers.Layer):
     """
     A learnable, differentiable step function, per-tensor or per-feature.
 
     Computes ``0.5 * (tanh(slope * (x - shift)) + 1)``, so the output is
     always in ``[0, 1]`` and has the same shape as the input. Both ``slope``
-    and ``shift`` are trainable weights.
+    and ``shift`` are trainable weights. It carries an implicit Keras mask
+    through unchanged (it keeps its own ``compute_output_shape``, which checks
+    ``axis``; the mixin supplies only the mask).
 
     There are two modes, picked by ``axis``:
 

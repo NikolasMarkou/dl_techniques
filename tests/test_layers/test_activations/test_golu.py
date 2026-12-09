@@ -6,7 +6,6 @@ import tempfile
 import numpy as np
 import keras
 import pytest
-from keras import ops
 
 from dl_techniques.layers.activations.golu import GoLU
 
@@ -30,7 +29,7 @@ class TestGoLU:
         layer = GoLU()
         y = layer(_x())
         assert tuple(y.shape) == (4, 8)
-        assert np.all(np.isfinite(ops.convert_to_numpy(y)))
+        assert np.all(np.isfinite(keras.ops.convert_to_numpy(y)))
 
     def test_compute_output_shape(self) -> None:
         layer = GoLU()
@@ -49,7 +48,7 @@ class TestGoLU:
             loaded = keras.models.load_model(path)
         y1 = loaded(x)
         np.testing.assert_allclose(
-            ops.convert_to_numpy(y0), ops.convert_to_numpy(y1), atol=1e-6
+            keras.ops.convert_to_numpy(y0), keras.ops.convert_to_numpy(y1), atol=1e-6
         )
 
 
@@ -124,3 +123,56 @@ class TestGoLUMechanismOracle:
         changed = keras.ops.convert_to_numpy(GoLU(**{knob: value})(x))
 
         assert np.abs(changed - baseline).max() > minimum_delta
+
+
+# ---------------------------------------------------------------------
+# Step 10 of plan-2026-12-09T143156-1f87a838: the dtype rule goes through
+# `common.dtype_name` / `widened_dtype` (the cap is derived from the work
+# dtype's range, not from a dtype-name compare), and the citation is the paper's.
+# ---------------------------------------------------------------------
+
+
+class TestGoLUCapFollowsTheWorkDtype:
+
+    @pytest.mark.parametrize("dtype", ["float32", "float64"])
+    def test_a_far_negative_input_gives_a_finite_output_and_gradient(self, dtype) -> None:
+        import tensorflow as tf
+        x = tf.constant([-1e4, -800.0, -100.0, -50.0, 0.0, 50.0], dtype=dtype)
+        layer = GoLU(dtype=dtype)
+        with tf.GradientTape() as tape:
+            tape.watch(x)
+            y = layer(x)
+        grad = tape.gradient(y, x).numpy()
+        assert np.all(np.isfinite(y.numpy())) and np.all(np.isfinite(grad))
+        assert y.numpy()[0] == 0.0 and grad[0] == 0.0
+
+    def test_the_float64_cap_is_not_the_float32_one(self) -> None:
+        # beta = 1e-100 keeps the gate open until exp(-gamma * x) reaches 1e100: at
+        # x = -300, exp(300) = 1.9e130, so the exact gate is exp(-1.9e30) = 0 and the
+        # output is 0. A float32-sized cap (80) would stop the exponent at exp(80) =
+        # 5.5e34, where beta * exp(80) = 5.5e-66 leaves the gate at 1 and the output
+        # at -300.
+        x = np.array([-300.0, -100.0, -10.0, 0.0, 10.0])
+        y = keras.ops.convert_to_numpy(GoLU(beta=1e-100, dtype="float64")(x))
+        reference = x * np.exp(-1e-100 * np.exp(-x))
+        np.testing.assert_allclose(y, reference, rtol=1e-14, atol=0.0)
+        assert y[0] == 0.0
+
+    @pytest.mark.parametrize("dtype", ["float16", "bfloat16"])
+    def test_a_low_precision_input_runs_wide_and_returns_its_own_dtype(self, dtype) -> None:
+        x = np.array([-30.0, -2.0, 0.0, 2.0, 30.0], dtype="float32")
+        y = GoLU(dtype=dtype)(x)
+        assert keras.ops.convert_to_numpy(y).dtype.name == dtype
+        assert np.all(np.isfinite(keras.ops.convert_to_numpy(y).astype("float32")))
+
+
+class TestGoLUDocumentation:
+
+    def test_the_citation_names_the_paper_and_its_arxiv_id(self) -> None:
+        import importlib
+        golu = importlib.import_module("dl_techniques.layers.activations.golu")
+        doc = " ".join(golu.__doc__.split())
+        assert "2502.03654" in doc
+        assert "Gompertz Linear Units: Leveraging Asymmetry for Enhanced Learning Dynamics" in doc
+        assert "Das" in doc and "Hutter" in doc
+        assert "Anonymous" not in doc

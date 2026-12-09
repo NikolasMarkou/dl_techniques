@@ -115,8 +115,24 @@ def subject_class(subject_id: str) -> Type[keras.layers.Layer]:
 
 
 def constructor_parameters(subject_id: str) -> List[str]:
-    """Named constructor parameters of the subject's class, ``self`` and ``**kwargs`` out."""
-    signature = inspect.signature(subject_class(subject_id).__init__)
+    """Named constructor parameters of the subject's class, ``self`` and ``**kwargs`` out.
+
+    Read off the first ``__init__`` along the MRO that is not ``keras.layers.Layer``'s
+    own. A class that defines none inherits Keras's, whose named parameters
+    (``activity_regularizer``, ``autocast``) are not the subject's arguments, so it has
+    none (``HardSigmoid`` and ``HardSwish`` since they lost their sub-layer);
+    ``ExactLeakyReLU`` reads ``keras.layers.LeakyReLU``'s ``negative_slope``.
+    """
+    owner = None
+    for c in subject_class(subject_id).__mro__:
+        if c is keras.layers.Layer:
+            break
+        if "__init__" in vars(c):
+            owner = c
+            break
+    if owner is None:
+        return []
+    signature = inspect.signature(owner.__init__)
     return [
         name
         for name, parameter in signature.parameters.items()
@@ -158,28 +174,12 @@ def _reason(kind: str, step: int) -> str:
 #: ones (mask, ``np.int64`` axis, ``bool`` axis), 12 entries.
 KNOWN_FAILURES: Dict[str, Dict[str, str]] = {
     "test_an_implicit_keras_mask_is_kept_without_a_warning": {
-        "registry:basis_function": _reason(_MASK_DROPPED, 10),
-        "registry:differentiable_step": _reason(_MASK_DROPPED, 10),
-        "registry:elu_plus_one": _reason(_MASK_DROPPED, 10),
-        "registry:gelu": _reason(_MASK_DROPPED, 10),
-        "registry:golu": _reason(_MASK_DROPPED, 10),
-        "registry:hard_sigmoid": _reason(_MASK_DROPPED, 10),
-        "registry:hard_swish": _reason(_MASK_DROPPED, 10),
-        "registry:mish": _reason(_MASK_DROPPED, 10),
         "registry:monotonicity": _reason(_MASK_DROPPED, 13),
-        "registry:relu_k": _reason(_MASK_DROPPED, 10),
-        "registry:saturated_mish": _reason(_MASK_DROPPED, 10),
-        "registry:silu": _reason(_MASK_DROPPED, 10),
-        "registry:squash": _reason(_MASK_DROPPED, 10),
         "registry:thresh_max": _reason(_MASK_DROPPED, 11),
-        "registry:xatlu": _reason(_MASK_DROPPED, 10),
-        "registry:xgelu": _reason(_MASK_DROPPED, 10),
-        "registry:xsilu": _reason(_MASK_DROPPED, 10),
     },
     "test_a_numpy_integer_axis_is_accepted": {
         "registry:differentiable_step": _reason(_AXIS_NUMPY, 11),
         "registry:monotonicity": _reason(_AXIS_NUMPY, 13),
-        "registry:squash": _reason(_AXIS_NUMPY, 10),
         "registry:thresh_max": _reason(_AXIS_NUMPY, 11),
     },
     "test_a_bool_axis_is_rejected": {
@@ -191,8 +191,6 @@ KNOWN_FAILURES: Dict[str, Dict[str, str]] = {
         "registry:routing_probabilities|False": _reason(_AXIS_BOOL, 14),
         "registry:scalable_softmax|True": _reason(_AXIS_BOOL, 14),
         "registry:scalable_softmax|False": _reason(_AXIS_BOOL, 14),
-        "registry:squash|True": _reason(_AXIS_BOOL, 10),
-        "registry:squash|False": _reason(_AXIS_BOOL, 10),
         "registry:thresh_max|True": _reason(_AXIS_BOOL, 11),
         "registry:thresh_max|False": _reason(_AXIS_BOOL, 11),
     },

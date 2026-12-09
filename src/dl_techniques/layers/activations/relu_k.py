@@ -20,21 +20,25 @@ of 10 already carries a gradient factor of 300. Use gradient clipping or a
 careful initialization if you raise ``k``.
 
 References:
-    -   Ramachandran, P., Zoph, B., & Le, Q. V. (2017). "Searching for
-        Activation Functions."
-    -   Gouk, H., et al. (2021). "Regularisation of Neural Networks by
-        Enforcing Lipschitz Continuity." (On how the activation controls
-        network properties such as the Lipschitz constant.)
+    -   Qiu, R., Miao, Y., Wang, S., Yu, L., Zhu, Y., & Gao, X.-S. (2025).
+        "PowerMLP: An Efficient Version of KAN." AAAI 2025.
+        https://arxiv.org/abs/2412.13571 (the network this layer serves; it
+        defines ``sigma_k(x) = max(0, x)^k`` as the ReLU-k activation).
+    -   Li, B., Tang, S., & Yu, H. (2020). "Better Approximations of High
+        Dimensional Smooth Functions by Deep Neural Networks with Rectified
+        Power Units." Communications in Computational Physics, 27(2), 379-411.
+        (The rectified power unit.)
 
 """
 
 import keras
-from typing import Optional, Any, Dict, Tuple
+from typing import Optional, Any, Dict
 
 # ---------------------------------------------------------------------
 # local imports
 # ---------------------------------------------------------------------
 
+from dl_techniques.layers.activations.common import ElementwiseActivationMixin
 from dl_techniques.utils.logger import logger
 from dl_techniques.utils.keras_registration import register_dl_technique
 
@@ -42,14 +46,16 @@ from dl_techniques.utils.keras_registration import register_dl_technique
 
 
 @register_dl_technique("dl_techniques.layers.activations.relu_k")
-class ReLUK(keras.layers.Layer):
+class ReLUK(ElementwiseActivationMixin, keras.layers.Layer):
     """ReLU-k activation: ``f(x) = max(0, x)^k``.
 
     Applies a ReLU, then raises the result to the integer power ``k``. With
     ``k=1`` the power step is skipped and this is plain ReLU. With ``k > 1``
     the positive half becomes a polynomial curve, which damps small
     activations and amplifies large ones. Output shape equals input shape and
-    every output is non-negative.
+    every output is non-negative. For ``k <= 4`` the power is repeated
+    multiplication (``r * r``, ``r * r * r``, ``(r * r) * (r * r)``), above that
+    ``keras.ops.power``. It carries an implicit Keras mask through.
 
     The layer owns no weights. ``k`` is validated once in ``__init__`` and
     stored, so an invalid value fails at construction, not at the first call.
@@ -109,7 +115,7 @@ class ReLUK(keras.layers.Layer):
 
         self.k = k
 
-        logger.info(f"Initialized ReLUK layer with k={k}")
+        logger.debug(f"Initialized ReLUK layer with k={k}")
 
     def call(
             self,
@@ -128,25 +134,25 @@ class ReLUK(keras.layers.Layer):
         """
         relu_output = keras.ops.maximum(0.0, inputs)
 
-        # k == 1 is plain ReLU, so skip the power op entirely.
+        # DECISION plan-2026-12-09T143156-1f87a838/D-032
+        # For k <= 4 multiply, do not call `keras.ops.power(relu_output, float(k))`:
+        # on TensorFlow `power` rounds differently from the product. Measured on 200000
+        # normal points (`scratch_step10/relu_k_pow_vs_product.txt`): it differs from the
+        # product for k = 2, 3, 4 on 4.8%, 14.9%, 26% of float64 values and 2.3%, 13%,
+        # 25% of float32 values, by at most 2.2e-7 relative at float32. `r * r` is
+        # correctly rounded, so the product is also the more accurate. `k = 4` squares
+        # twice. Above 4 the product chain is no shorter than one `power`, so `power`
+        # stays. `test_k_up_to_four_is_the_exact_product` pins the products bit for bit.
         if self.k == 1:
             return relu_output
-        else:
-            # k > 1: raise the ReLU output to the power k.
-            return keras.ops.power(relu_output, float(self.k))
-
-    def compute_output_shape(
-            self,
-            input_shape: Tuple[Optional[int], ...]
-    ) -> Tuple[Optional[int], ...]:
-        """Return the output shape, which equals the input shape.
-
-        :param input_shape: Shape of the input tensor.
-        :type input_shape: Tuple[Optional[int], ...]
-        :return: The same shape tuple, unchanged.
-        :rtype: Tuple[Optional[int], ...]
-        """
-        return input_shape
+        if self.k == 2:
+            return relu_output * relu_output
+        if self.k == 3:
+            return relu_output * relu_output * relu_output
+        if self.k == 4:
+            square = relu_output * relu_output
+            return square * square
+        return keras.ops.power(relu_output, float(self.k))
 
     def get_config(self) -> Dict[str, Any]:
         """Return the config needed to rebuild the layer.
@@ -160,6 +166,10 @@ class ReLUK(keras.layers.Layer):
         })
         return config
 
+    # `tests/test_layers/test_relu_k.py::TestReLUK::test_repr_method` asserts
+    # `"k=<k>"` in this repr, so D-015 (delete a custom repr unless a test asserts
+    # it) keeps it: the plan text listed it for deletion on the premise that no
+    # test asserts it (plan-2026-12-09T143156-1f87a838/D-032).
     def __repr__(self) -> str:
         """Return a short representation showing ``k`` and the layer name.
 

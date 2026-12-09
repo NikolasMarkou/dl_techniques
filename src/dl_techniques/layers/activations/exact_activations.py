@@ -142,7 +142,18 @@ class ExactLeakyReLU(keras.layers.LeakyReLU):
         # float64 through ``super().call``: the stock op carries its slope as a float32 attribute (2.2e-8 off), which
         # is the whole reason this layer exists. ``super().call`` is no raw spelling for the census; do NOT write
         # ``keras.ops.leaky_relu`` here (its census row only shrinks).
-        name = getattr(inputs.dtype, "name", None) or str(inputs.dtype)
+
+        # DECISION plan-2026-12-09T143156-1f87a838/D-032
+        # `dtype_name` is imported HERE, not at the top of the module: `common` imports
+        # this module at import time (for `EXACT_ACTIVATIONS` and `exact_name`), so a
+        # top-level `from ...common import dtype_name` is a cycle that fails whichever
+        # of the two is imported first. Do NOT hoist it, and do NOT copy the
+        # `getattr(d, "name", None) or str(d)` idiom back in: it never matched a torch
+        # dtype (`str(torch.float32)` is "torch.float32"), so the float32 fork was
+        # silently skipped there. See decisions.md D-032.
+        from dl_techniques.layers.activations.common import dtype_name
+
+        name = dtype_name(inputs.dtype)
         if name == "float32":
             return super().call(inputs)
         return exact_leaky_relu(inputs, negative_slope=self.negative_slope)

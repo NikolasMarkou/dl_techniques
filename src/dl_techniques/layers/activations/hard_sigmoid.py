@@ -27,18 +27,19 @@ References:
 """
 
 import keras
-from typing import Optional, Tuple, Dict, Any
+from typing import Optional, Dict, Any
 
 # ---------------------------------------------------------------------
 # local imports
 # ---------------------------------------------------------------------
 
+from dl_techniques.layers.activations.common import ElementwiseActivationMixin
 from dl_techniques.utils.keras_registration import register_dl_technique
 
 # ---------------------------------------------------------------------
 
 @register_dl_technique("dl_techniques.layers.activations.hard_sigmoid")
-class HardSigmoid(keras.layers.Layer):
+class HardSigmoid(ElementwiseActivationMixin, keras.layers.Layer):
     """Hard-sigmoid activation: ``ReLU6(x + 3) / 6``.
 
     A piecewise-linear approximation of the logistic sigmoid that avoids the
@@ -46,8 +47,8 @@ class HardSigmoid(keras.layers.Layer):
     ``[0, 1]``. Use it wherever a sigmoid is only being used to squash a
     value into ``[0, 1]``, such as the gate in a squeeze-and-excitation block.
 
-    The layer owns no weights. It wraps a ``keras.layers.ReLU`` with
-    ``max_value=6.0`` and does the shift and the divide around it.
+    The layer owns no weights and no sub-layer: ``call`` is the one expression
+    ``keras.ops.relu6(x + 3) / 6``. It carries an implicit Keras mask through.
 
     **Architecture Overview:**
 
@@ -73,8 +74,7 @@ class HardSigmoid(keras.layers.Layer):
                       ▼
           y  [B, ..., F]  in [0, 1]
 
-    The ReLU6 box is the wrapped sub-layer; the other two boxes are
-    plain arithmetic in ``call()``.
+    All three boxes are plain arithmetic in ``call()``.
 
     :param kwargs: Arguments for the Layer base class (``name``,
         ``trainable``, ``dtype``, and so on).
@@ -85,39 +85,12 @@ class HardSigmoid(keras.layers.Layer):
         - Searching for MobileNetV3: https://arxiv.org/abs/1905.02244
     """
 
-    def __init__(self, **kwargs: Any) -> None:
-        """Create the layer and its ReLU6 sub-layer.
-
-        :param kwargs: Arguments for the Layer base class.
-        """
-        super().__init__(**kwargs)
-        # Name the sub-layer explicitly. Without name=, Keras draws from a
-        # process-global counter, so the same layer gets re_lu / re_lu_1 /
-        # re_lu_2 across constructions and a reloaded model's sub-layer names
-        # do not match the saved ones. ReLU is stateless, so nothing depends
-        # on the name today; this keeps a stable serialized path anyway.
-        # It takes this layer's dtype policy: on the default float32 policy it
-        # narrowed a float64 input to float32 (D-218 of
-        # plan-2026-10-14T062616-81938e81).
-        self.activation = keras.layers.ReLU(
-            max_value=6.0, name="relu6", dtype=self.dtype_policy
-        )
-
-    def build(self, input_shape: Tuple[Optional[int], ...]) -> None:
-        """Build the wrapped ReLU6 sub-layer.
-
-        :param input_shape: Shape of the input tensor.
-        :type input_shape: Tuple[Optional[int], ...]
-        """
-        self.activation.build(input_shape)
-        super().build(input_shape)
-
     def call(
             self,
             inputs: keras.KerasTensor,
             training: Optional[bool] = None
     ) -> keras.KerasTensor:
-        """Apply ``ReLU6(x + 3) / 6`` element-wise.
+        """Apply ``relu6(x + 3) / 6`` element-wise.
 
         :param inputs: Input tensor of any shape.
         :type inputs: keras.KerasTensor
@@ -128,20 +101,23 @@ class HardSigmoid(keras.layers.Layer):
             ``[0, 1]``.
         :rtype: keras.KerasTensor
         """
-        return self.activation(inputs + 3.0) / 6.0
-
-    def compute_output_shape(
-            self,
-            input_shape: Tuple[Optional[int], ...]
-    ) -> Tuple[Optional[int], ...]:
-        """Return the output shape, which equals the input shape.
-
-        :param input_shape: Shape of the input tensor.
-        :type input_shape: Tuple[Optional[int], ...]
-        :return: The same shape tuple, unchanged.
-        :rtype: Tuple[Optional[int], ...]
-        """
-        return input_shape
+        # SUPERSEDED 2026-12-09 (plan-2026-12-09T143156-1f87a838/D-032): this layer
+        # used to build a named `keras.layers.ReLU(max_value=6.0, name="relu6",
+        # dtype=self.dtype_policy)` in `__init__` and the comment that stood there
+        # read, verbatim: "Name the sub-layer explicitly. Without name=, Keras draws
+        # from a process-global counter, so the same layer gets re_lu / re_lu_1 /
+        # re_lu_2 across constructions and a reloaded model's sub-layer names do not
+        # match the saved ones. ReLU is stateless, so nothing depends on the name
+        # today; this keeps a stable serialized path anyway. It takes this layer's
+        # dtype policy: on the default float32 policy it narrowed a float64 input to
+        # float32 (D-218 of plan-2026-10-14T062616-81938e81)." The sub-layer, its
+        # name and its policy workaround are gone with it: `keras.ops.relu6` is an op,
+        # not a layer, so it has no dtype policy to narrow with and takes the input's
+        # dtype. Measured 2026-12-09 on 200001 points over [-8, 8]: 0.0 difference
+        # against the sub-layer form in float16, bfloat16, float32 and float64
+        # (decisions.md D-032), and the float64 test that motivated the policy
+        # argument (`test_the_activation_constants_follow_the_input_dtype.py`) is green.
+        return keras.ops.relu6(inputs + 3.0) / 6.0
 
     def get_config(self) -> Dict[str, Any]:
         """Return the config needed to rebuild the layer.

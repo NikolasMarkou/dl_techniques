@@ -54,8 +54,6 @@ import pytest
 from dl_techniques.layers.activations.adaptive_softmax import AdaptiveTemperatureSoftmax
 from dl_techniques.layers.activations.differentiable_step import DifferentiableStep
 from dl_techniques.layers.activations.expanded_activations import xGELU
-from dl_techniques.layers.activations.hard_sigmoid import HardSigmoid
-from dl_techniques.layers.activations.hard_swish import HardSwish
 from dl_techniques.layers.activations.monotonicity_layer import MonotonicityLayer
 from dl_techniques.layers.activations.probability_output import ProbabilityOutput
 from dl_techniques.layers.activations.routing_probabilities import (
@@ -118,8 +116,6 @@ _RECIPES = {
     "ExpandedActivation": lambda: xGELU(
         alpha_initializer=keras.initializers.Constant(0.25)
     ),
-    "HardSigmoid": lambda: HardSigmoid(),
-    "HardSwish": lambda: HardSwish(),
     "MonotonicityLayer": lambda: MonotonicityLayer(method="cumulative_softplus"),
     "ProbabilityOutput": lambda: ProbabilityOutput(probability_type="softmax"),
     # `logit_scale` is a third weight created in `build()` (trainable only); a

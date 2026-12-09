@@ -28,14 +28,19 @@ Reference:
     Huang, A. H. (2023). Expanded Gating Ranges Improve Activation Functions.
 """
 
+import math
+
 import keras
-import numpy as np
 from typing import Optional, Union, Tuple, Dict, Any
 
 # ---------------------------------------------------------------------
 # local imports
 # ---------------------------------------------------------------------
 
+from dl_techniques.layers.activations.common import (
+    ElementwiseActivationMixin, require_finite,
+)
+from dl_techniques.layers.activations.exact_activations import exact_gelu
 from dl_techniques.utils.keras_registration import register_dl_technique
 
 
@@ -43,13 +48,15 @@ from dl_techniques.utils.keras_registration import register_dl_technique
 
 
 @register_dl_technique("dl_techniques.layers.activations.expanded_activations")
-class BaseActivation(keras.layers.Layer):
+class BaseActivation(ElementwiseActivationMixin, keras.layers.Layer):
     """Common base for the activation layers in this module.
 
-    Forwards ``trainable``, ``name`` and ``dtype`` to ``keras.layers.Layer``
-    and fixes ``compute_output_shape`` to the identity, which is correct for
-    every element-wise activation below. It owns no weights and defines no
-    ``call``; a subclass supplies that.
+    Forwards ``trainable``, ``name`` and ``dtype`` to ``keras.layers.Layer``.
+    :class:`~dl_techniques.layers.activations.common.ElementwiseActivationMixin`
+    supplies the identity ``compute_output_shape`` (correct for every
+    element-wise activation below) and ``compute_mask``, so every subclass
+    carries an implicit Keras mask through with no warning. It owns no weights
+    and defines no ``call``; a subclass supplies that.
 
     **Architecture Overview:**
 
@@ -100,22 +107,6 @@ class BaseActivation(keras.layers.Layer):
             dtype=dtype,
             **kwargs
         )
-
-    def compute_output_shape(
-        self,
-        input_shape: Tuple[Optional[int], ...]
-    ) -> Tuple[Optional[int], ...]:
-        """Return the input shape unchanged.
-
-        Every activation in this module is element-wise, so the shape never
-        moves.
-
-        :param input_shape: Shape tuple of the input tensor.
-        :type input_shape: Tuple[Optional[int], ...]
-        :return: Output shape tuple, identical to input_shape.
-        :rtype: Tuple[Optional[int], ...]
-        """
-        return input_shape
 
     def get_config(self) -> Dict[str, Any]:
         """Return the layer configuration for serialization.
@@ -180,8 +171,18 @@ class GELU(BaseActivation):
         # it met the float16 autocast input here and the divide raised TypeError on
         # ANY mixed-precision forward. Cast the constant, not `inputs`: casting
         # `inputs` to float32 opts every consumer out of mixed precision. See D-017.
-        root_two = keras.ops.sqrt(keras.ops.cast(2.0, inputs.dtype))
-        return 0.5 * inputs * (1 + keras.ops.erf(inputs / root_two))
+        #
+        # SUPERSEDED 2026-12-09 (plan-2026-12-09T143156-1f87a838/D-032) for the
+        # MECHANISM only: the constant is no longer built here. `exact_gelu` writes
+        # `x / 1.4142135623730951` with a Python float, which the backend converts in
+        # the input's dtype, so the float32-tensor hazard this anchor repairs cannot
+        # arise and the repair (cast the constant) is subsumed. The ruling above
+        # stands: do NOT cast `inputs`, do NOT put a policy-blind float32 constant
+        # back. Measured 2026-12-09 on 200001 points over [-12, 12]: `exact_gelu` is
+        # bit-identical to the removed expression in float16, bfloat16, float32 and
+        # float64 (decisions.md D-032), and
+        # `tests/test_models/test_bert/test_precision_arm.py` stays green.
+        return exact_gelu(inputs)
 
 
 # ---------------------------------------------------------------------
@@ -194,6 +195,7 @@ class SiLU(BaseActivation):
     Smooth everywhere, unlike ReLU, which has no derivative at zero. Like
     GELU it dips below zero for small negative inputs. Measured on
     ``[-3, -1, 0, 1, 3]`` it matches ``keras.activations.silu`` elementwise.
+    ``call`` IS ``keras.ops.silu``, the same function ``BasisFunction`` calls.
 
     **Architecture Overview:**
 
@@ -219,7 +221,7 @@ class SiLU(BaseActivation):
         :return: Tensor of the same shape and dtype as ``inputs``.
         :rtype: keras.KerasTensor
         """
-        return inputs * keras.ops.sigmoid(inputs)
+        return keras.ops.silu(inputs)
 
 
 # ---------------------------------------------------------------------
@@ -401,7 +403,7 @@ class xATLU(ExpandedActivation):
                            ▼  x * e
                        y  [..., F]
 
-    ``a`` is the ``alpha`` weight, and ``pi`` is ``numpy.pi`` -- a Python
+    ``a`` is the ``alpha`` weight, and ``pi`` is ``math.pi`` -- a Python
     float, so it promotes to the input's dtype and needs no cast.
 
     :param alpha_initializer: Initializer for ``alpha``. Defaults to
@@ -423,7 +425,7 @@ class xATLU(ExpandedActivation):
         :return: Tensor of the same shape as ``inputs``.
         :rtype: keras.KerasTensor
         """
-        gate = (keras.ops.arctan(inputs) + np.pi / 2) / np.pi
+        gate = (keras.ops.arctan(inputs) + math.pi / 2) / math.pi
         return inputs * (gate * (1 + 2 * self.alpha) - self.alpha)
 
 
@@ -460,8 +462,9 @@ class xGELU(ExpandedActivation):
                            ▼  x * e
                        y  [..., F]
 
-    ``a`` is the ``alpha`` weight. The ``sqrt(2)`` constant is cast to the
-    input's dtype; see the anchor in ``call``.
+    ``a`` is the ``alpha`` weight. The gate is ``exact_gelu``, whose
+    ``sqrt(2)`` is a Python float in the input's dtype; see the anchor in
+    ``call``.
 
     :param alpha_initializer: Initializer for ``alpha``. Defaults to
         ``'zeros'``.
@@ -485,9 +488,16 @@ class xGELU(ExpandedActivation):
         # DECISION plan-2026-08-23T203721-009b7ccf/D-017
         # Same policy-blind float32 constant as `GELU.call` above, same repair. Do
         # NOT revert to the bare `keras.ops.sqrt(2.0)`. See decisions.md D-017.
-        root_two = keras.ops.sqrt(keras.ops.cast(2.0, inputs.dtype))
-        gate = 0.5 * (1 + keras.ops.erf(inputs / root_two))
-        return inputs * (gate * (1 + 2 * self.alpha) - self.alpha)
+        #
+        # SUPERSEDED 2026-12-09 (plan-2026-12-09T143156-1f87a838/D-032) for the
+        # MECHANISM only, as in `GELU.call`: the gate comes from `exact_gelu`, which
+        # holds the constant as a Python float. `x * gate(x)` is `exact_gelu(x)`, so
+        # `x * (gate * (1 + 2a) - a)` is written `exact_gelu(x) * (1 + 2a) - a * x`
+        # (algebraically the same; at the default `alpha = 0` it is `exact_gelu(x)`
+        # itself, bit-identical to the old composition; at a non-zero alpha the two
+        # differ by one rounding, 1.9e-6 in float32 at values near 18). The ruling
+        # stands: do NOT build the constant here again.
+        return exact_gelu(inputs) * (1 + 2 * self.alpha) - self.alpha * inputs
 
 
 # ---------------------------------------------------------------------
@@ -551,25 +561,43 @@ class xSiLU(ExpandedActivation):
 # ---------------------------------------------------------------------
 
 
-def elu_plus_one_plus_epsilon(x: keras.KerasTensor) -> keras.KerasTensor:
+def elu_plus_one_plus_epsilon(x: keras.KerasTensor, epsilon: float) -> keras.KerasTensor:
     """Return ``ELU(x) + 1 + epsilon``, which is strictly positive.
 
-    ``ELU`` is bounded below by -1, so adding 1 gives a non-negative result
-    and adding ``keras.config.epsilon()`` lifts it clear of zero. Use it for
-    a rate or scale parameter that has to stay positive, such as the lambda
-    of an exponential distribution.
+    Computed as ``exp(min(x, 0)) + relu(x) + epsilon``. ``ELU(x) + 1`` is
+    ``exp(x)`` for ``x <= 0`` and ``x + 1`` above, so the two forms are the same
+    function; the second never forms ``expm1(x) + 1``, whose ``(e - 1) + 1``
+    cancellation keeps one float32 ulp of 1.0 (6e-8) and so has a relative error
+    of 0.35% at ``x = -14``, 2.6% at ``-15`` and 5.9% at ``-16``. Measured on
+    this form, with an ``epsilon`` too small to show: 2.9e-8, 1.9e-8 and 4.4e-8
+    (``test_the_relative_error_against_exp_is_below_1e_minus_6``).
 
-    Measured over 20001 points spanning ``x`` in ``[-100, 5]``: the minimum
-    output is 1e-07, exactly ``keras.config.epsilon()``, and no output is
-    zero or negative. That floor is the whole guarantee -- it does not stay
-    ahead of zero by any margin larger than ``epsilon``.
+    ``epsilon`` lifts the output clear of zero for a rate or scale parameter that
+    has to stay positive, such as the lambda of an exponential distribution. It
+    is the floor of the guarantee: the output is never below ``epsilon``, and
+    there is no margin beyond it. The function takes it as an argument and reads
+    no global; ``EluPlusOne`` resolves ``None`` to ``keras.config.epsilon()``
+    once, at construction.
 
     :param x: Input tensor.
     :type x: keras.KerasTensor
-    :return: Tensor of the same shape as ``x``, every element greater than 0.
+    :param epsilon: Floor added to the result. Python float, so the backend
+        converts it in the dtype of ``x``.
+    :type epsilon: float
+    :return: Tensor of the same shape as ``x``, every element at least ``epsilon``.
     :rtype: keras.KerasTensor
     """
-    return keras.ops.elu(x) + 1.0 + keras.config.epsilon()
+    # DECISION plan-2026-12-09T143156-1f87a838/D-032
+    # Do NOT write `keras.ops.elu(x) + 1.0 + epsilon`: `elu` is `expm1` below 0, and
+    # `expm1(x) + 1` rounds to the grid of 1.0 (6e-8), so the result is wrong by 0.35%
+    # at x = -14 and by 5.9% at -16, where the output is a rate whose log enters a
+    # likelihood. The split `exp(min(x, 0)) + relu(x)` has no cancellation and the
+    # same gradient (exp(x) below 0, 1 above). Do NOT write `maximum(x, 0.0)` for the
+    # second term (the audit's snippet): on TensorFlow `Minimum` and `Maximum` both
+    # hand the whole gradient to `x` at a tie, so the derivative at x = 0 is
+    # exp(0) + 1 = 2 instead of ELU's 1 (measured); `relu` has gradient 0 at 0, which
+    # restores 1. See decisions.md D-032.
+    return keras.ops.exp(keras.ops.minimum(x, 0.0)) + keras.ops.relu(x) + epsilon
 
 
 @register_dl_technique("dl_techniques.layers.activations.expanded_activations")
@@ -577,10 +605,7 @@ class EluPlusOne(BaseActivation):
     """Layer wrapper around :func:`elu_plus_one_plus_epsilon`.
 
     Computes ``ELU(x) + 1 + epsilon``, so every output is strictly positive.
-    Intended for heads that emit a rate or scale parameter. Owns no weights
-    and takes no arguments of its own beyond the ``BaseActivation`` ones.
-
-    Measured minimum output over ``x`` in ``[-100, 5]``: 1.0000000116860974e-07.
+    Intended for heads that emit a rate or scale parameter. Owns no weights.
 
     **Architecture Overview:**
 
@@ -589,14 +614,39 @@ class EluPlusOne(BaseActivation):
                 x  [..., F]
                       ▼
         ┌───────────────────────────┐
-        │ ELU(x) + 1 + epsilon      │
+        │ exp(min(x, 0))            │
+        │   + relu(x) + epsilon     │
         └─────────────┬─────────────┘
                       ▼
-                y  [..., F],  y > 0
+                y  [..., F],  y >= epsilon
 
-    ``epsilon`` is ``keras.config.epsilon()``, read at call time, so
-    changing it globally changes this layer's floor.
+    ``epsilon`` is resolved in ``__init__`` (``None`` means
+    ``keras.config.epsilon()`` at that moment) and serialized resolved, so a
+    later ``keras.config.set_epsilon`` does not change a built layer, and a
+    reloaded layer keeps the floor it was built with.
+
+    :param epsilon: Floor added to the output. ``None`` resolves to
+        ``keras.config.epsilon()``. Must be a positive finite number.
+    :type epsilon: Optional[float]
+    :param kwargs: Additional keyword arguments passed to the parent class.
+
+    :raises ValueError: If ``epsilon`` is given and is not a positive finite
+        number (``nan``, ``inf`` and ``bool`` are rejected).
     """
+
+    def __init__(self, epsilon: Optional[float] = None, **kwargs: Any) -> None:
+        """Resolve and validate ``epsilon``.
+
+        :param epsilon: Floor added to the output; ``None`` means
+            ``keras.config.epsilon()``.
+        :type epsilon: Optional[float]
+        :param kwargs: Additional keyword arguments for the parent class.
+        :raises ValueError: If ``epsilon`` is given and is not positive and finite.
+        """
+        super().__init__(**kwargs)
+        if epsilon is not None:
+            epsilon = require_finite("epsilon", epsilon, positive=True)
+        self.epsilon = epsilon if epsilon is not None else keras.config.epsilon()
 
     def call(self, inputs: keras.KerasTensor) -> keras.KerasTensor:
         """Apply ``ELU(x) + 1 + epsilon`` element-wise.
@@ -606,7 +656,17 @@ class EluPlusOne(BaseActivation):
         :return: Strictly positive tensor of the same shape as ``inputs``.
         :rtype: keras.KerasTensor
         """
-        return elu_plus_one_plus_epsilon(inputs)
+        return elu_plus_one_plus_epsilon(inputs, self.epsilon)
+
+    def get_config(self) -> Dict[str, Any]:
+        """Return the layer configuration, with ``epsilon`` as the resolved number.
+
+        :return: The base config plus ``epsilon``.
+        :rtype: Dict[str, Any]
+        """
+        config = super().get_config()
+        config["epsilon"] = self.epsilon
+        return config
 
 
 # ---------------------------------------------------------------------
