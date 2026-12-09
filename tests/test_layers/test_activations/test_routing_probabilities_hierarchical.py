@@ -139,12 +139,11 @@ class TestHierarchicalRoutingLayer:
     def test_manual_logic_power_of_2(self):
         """
         Manually set weights to verify the binary tree logic for a power-of-2 case.
-        No renormalization should occur.
         """
         input_dim = 1
         output_dim = 4  # Padded dim is 4, Depth = 2
 
-        layer = _make_layer(output_dim=output_dim, use_bias=True, epsilon=0.0)
+        layer = _make_layer(output_dim=output_dim, use_bias=True)
         inputs = tf.ones((1, input_dim))  # Input is 1.0
         layer.build((1, input_dim))
 
@@ -154,8 +153,6 @@ class TestHierarchicalRoutingLayer:
         kernel = np.zeros((input_dim, 2))
         bias = np.array([10.0, -10.0])  # Logits: +10, -10
 
-        # H-5: validity masks no longer occupy weight slots; they live as
-        # numpy on the layer (D-006). set_weights only takes [kernel, bias].
         layer.set_weights([kernel, bias])
 
         preds = layer(inputs).numpy().flatten()
@@ -179,22 +176,23 @@ class TestHierarchicalRoutingLayer:
 
         Padded=4, Output=3. The right subtree of root has only one valid
         leaf (index 2); the second decision under that branch is forced
-        toward it (mask_mul=0, mask_add=0 -> p_eff=0, all mass goes left).
+        toward it (the node is not live: its table entries are 0, it adds 0 to
+        the log-probability and all mass goes left).
         With logits=0 (sigmoid=0.5), root splits 0.5/0.5; the left subtree
         further splits 0.5/0.5 between leaves 0 and 1 (-> 0.25 each); the
         right subtree's mass (0.5) is forced entirely to leaf 2.
-        Invalid leaf 3 receives EXACTLY zero, no renormalization needed.
+        Invalid leaf 3 does not exist, and the three classes sum to 1 with no
+        renormalization.
         """
         input_dim = 1
         output_dim = 3
 
-        layer = _make_layer(output_dim=output_dim, epsilon=0.0)
+        layer = _make_layer(output_dim=output_dim)
         inputs = tf.ones((1, input_dim))
         layer.build((1, input_dim))
 
         kernel = np.zeros((1, 2))
         bias = np.zeros((2,))
-        # H-5: masks are numpy on self, not weights. See D-006.
         layer.set_weights([kernel, bias])
 
         preds = layer(inputs).numpy().flatten()
@@ -206,28 +204,29 @@ class TestHierarchicalRoutingLayer:
         assert np.allclose(preds, expected, atol=1e-6)
 
     def test_numerical_stability(self):
-        """Test that extreme logits don't cause NaNs due to epsilon clipping."""
-        layer = _make_layer(output_dim=10, epsilon=1e-7)
+        """Extreme logits give no NaN, rows that still sum to 1 and finite log-probs."""
+        layer = _make_layer(output_dim=10)
         inputs = tf.ones((1, 5))
         layer.build(inputs.shape)
 
         # Set extreme weights to force 0.0 and 1.0 sigmoids
         kernel = np.ones(layer.kernel.shape) * 1000.0
         bias = np.zeros(layer.bias.shape)
-        # H-5: masks are numpy on self, not weights. See D-006.
         layer.set_weights([kernel, bias])
 
-        outputs = layer(inputs)
+        outputs = layer(inputs).numpy()
 
         assert not np.any(np.isnan(outputs))
-        assert np.all(outputs > 0.0)
+        assert abs(float(outputs.sum()) - 1.0) < 1e-6
+        # The probabilities underflow to exactly zero where exp does; the log
+        # form does not, which is what a loss reads.
+        assert np.all(np.isfinite(layer.log_prob(inputs).numpy()))
 
     def test_serialization(self):
         """Test get_config and from_config."""
         layer = _make_layer(
             output_dim=5,
             axis=1,
-            epsilon=1e-5,
             use_bias=False,
             name="serial_test"
         )
@@ -237,7 +236,6 @@ class TestHierarchicalRoutingLayer:
 
         assert new_layer.output_dim == 5
         assert new_layer.axis == 1
-        assert new_layer.epsilon == 1e-5
         assert new_layer.use_bias is False
         assert new_layer.mode == "trainable"
         assert new_layer.name == "serial_test"

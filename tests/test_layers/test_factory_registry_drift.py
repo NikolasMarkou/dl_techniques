@@ -575,7 +575,7 @@ INTENTIONAL_OVERRIDES = {
         "activations:hierarchical_routing is the TRAINABLE door onto RoutingProbabilitiesLayer; "
         "the sibling key activations:routing_probabilities maps the SAME class with "
         "mode='deterministic' (layers/activations/factory.py, the `routing_probabilities` entry), which is where the bare "
-        "ctor default 'deterministic' (layers/activations/routing_probabilities.py:329-334) "
+        "ctor default 'deterministic' (RoutingProbabilitiesLayer.__init__ in layers/activations/routing_probabilities.py) "
         "belongs. layers/activations/README.md:23 documents the mapping in a table, and the only "
         "non-factory consumer, ProbabilityOutput._create_strategy_layer "
         "(layers/activations/probability_output.py:201-204), independently constructs "
@@ -1004,7 +1004,7 @@ def test_required_optional_guard_detects_synthetic_misregistration():
 # The sole in-scope member repo-wide today (F4) is `activations:hierarchical_routing.output_dim`
 # (ctor `output_dim=None`), and it is CORRECT, NOT a bug -- NO source change (decisions.md D-001).
 # That door pins `mode='trainable'`, under which `RoutingProbabilitiesLayer.__init__` raises
-# `ValueError` when `output_dim is None` (layers/activations/routing_probabilities.py:378-388): the
+# `ValueError` when `output_dim is None` (layers/activations/routing_probabilities.py): the
 # `None` default is a mode-gated SENTINEL, so the param is genuinely required despite the default.
 # The sibling door `activations:routing_probabilities` pins `mode='deterministic'` and correctly
 # files `output_dim` as optional (layers/activations/factory.py, the `routing_probabilities` entry). This check proves the
@@ -1089,7 +1089,7 @@ def test_registry_required_params_are_genuinely_required(
     member today, `activations:hierarchical_routing.output_dim` (ctor `output_dim=None`), is NOT a
     bug and the registry is NOT changed (F6, decisions.md D-001): this door pins `mode='trainable'`,
     under which `RoutingProbabilitiesLayer.__init__` raises `ValueError` when `output_dim is None`
-    (layers/activations/routing_probabilities.py:378-388). The `None` default is a mode-gated
+    (layers/activations/routing_probabilities.py). The `None` default is a mode-gated
     sentinel, so the param is genuinely required and this check PASSES it -- proving the required
     label by construction, not asserting it. The sibling door `activations:routing_probabilities`
     pins `mode='deterministic'` and correctly files `output_dim` as optional

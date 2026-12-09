@@ -340,7 +340,6 @@ INLINE_DTYPE_IDIOM_ALLOWLIST = frozenset({
     "exact_activations",
     "golu",
     "harmax",
-    "routing_probabilities",
     "scalable_softmax",
     "sigsoftmax",
     "soft_value_range",

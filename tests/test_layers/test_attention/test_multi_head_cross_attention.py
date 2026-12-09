@@ -32,7 +32,7 @@ class TestRoutingProbabilitiesLayer:
         layer = RoutingProbabilitiesLayer(output_dim=10)
         assert layer.output_dim == 10
         assert layer.axis == -1
-        assert layer.epsilon == 1e-7
+        assert layer.output_mode == "probs"
 
     def test_initialization_without_output_dim(self):
         """Test initialization without output_dim (will be inferred)."""
@@ -48,10 +48,10 @@ class TestRoutingProbabilitiesLayer:
         layer_neg = RoutingProbabilitiesLayer(output_dim=10, axis=-2)
         assert layer_neg.axis == -2
 
-    def test_initialization_custom_epsilon(self):
-        """Test initialization with custom epsilon."""
-        layer = RoutingProbabilitiesLayer(output_dim=10, epsilon=1e-5)
-        assert layer.epsilon == 1e-5
+    def test_initialization_custom_output(self):
+        """Test initialization with the log-probability output."""
+        layer = RoutingProbabilitiesLayer(output_dim=10, output="log_probs")
+        assert layer.output_mode == "log_probs"
 
     def test_invalid_output_dim(self):
         """Test that invalid output_dim raises ValueError."""
@@ -102,11 +102,12 @@ class TestRoutingProbabilitiesLayer:
         """Test that negative axis is normalized correctly."""
         layer = RoutingProbabilitiesLayer(output_dim=10, axis=-1)
         layer.build((None, 20, 15))
-        assert layer._normalized_axis == 2
+        # axis=-1 is the 15-wide axis: the projection reads 15 features.
+        assert layer.kernel.shape[0] == 15
 
         layer2 = RoutingProbabilitiesLayer(output_dim=10, axis=-2)
         layer2.build((None, 20, 15))
-        assert layer2._normalized_axis == 1
+        assert layer2.kernel.shape[0] == 20
 
     def test_build_fails_with_none_dimension_and_no_output_dim(self):
         """Test that build fails when axis dimension is None and output_dim not provided."""
@@ -351,25 +352,25 @@ class TestRoutingProbabilitiesLayer:
 
     def test_get_config(self):
         """Test that get_config captures all parameters."""
-        layer = RoutingProbabilitiesLayer(output_dim=15, axis=-2, epsilon=1e-6)
+        layer = RoutingProbabilitiesLayer(output_dim=15, axis=-2, output="log_probs")
         config = layer.get_config()
 
         assert "output_dim" in config
         assert "axis" in config
-        assert "epsilon" in config
+        assert "output" in config
         assert config["output_dim"] == 15
         assert config["axis"] == -2
-        assert config["epsilon"] == 1e-6
+        assert config["output"] == "log_probs"
 
     def test_from_config(self):
         """Test recreating layer from config."""
-        original_layer = RoutingProbabilitiesLayer(output_dim=12, axis=1, epsilon=1e-5)
+        original_layer = RoutingProbabilitiesLayer(output_dim=12, axis=1, output="log_probs")
         config = original_layer.get_config()
 
         recreated_layer = RoutingProbabilitiesLayer.from_config(config)
         assert recreated_layer.output_dim == 12
         assert recreated_layer.axis == 1
-        assert recreated_layer.epsilon == 1e-5
+        assert recreated_layer.output_mode == "log_probs"
 
     def test_serialization_roundtrip(self):
         """Test full serialization roundtrip."""
@@ -478,12 +479,10 @@ class TestRoutingProbabilitiesLayer:
         layer.build((None, 20))
 
         assert len(layer.trainable_variables) == 0, "Layer should have no trainable variables"
-        # One non-trainable weight: the cosine basis. Per DECISION D-006 in
-        # routing_probabilities.py, the leaf-validity masks (mask_mul,
-        # mask_add) are deterministic functions of (output_dim,
-        # padded_output_dim) and are stored as numpy arrays — NOT as
-        # add_weight — to avoid checkpoint bloat. They are recomputed in
-        # build() on every load and converted to backend tensors inside call().
+        # One non-trainable weight: the cosine basis. The routing tables are a
+        # cached numpy function of output_dim (routing_probabilities.py
+        # `_routing_tables`), not add_weight, so they cost no checkpoint space
+        # and are converted to backend tensors inside call().
         assert len(layer.non_trainable_variables) == 1, \
             "Deterministic mode should have one non-trainable weight (cosine basis)"
 

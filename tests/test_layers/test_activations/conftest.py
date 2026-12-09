@@ -50,9 +50,10 @@ def assert_xla_matches_eager():
     **TF32 is reported, not silently absorbed.** On this repo's GPUs, eager and XLA
     do not use TensorFloat-32 identically, so a float32 matmul can differ between
     the two arms by far more than float32 epsilon while both are correct. MEASURED
-    on `RoutingProbabilitiesLayer(output_dim=5, mode='deterministic')`, one fixed
-    input: ``3.28e-04`` with TF32 on (GPU), ``5.96e-08`` with TF32 off (GPU),
-    ``8.94e-08`` on CPU. The failure message therefore prints the live TF32 flag,
+    on the per-level-loop form of `RoutingProbabilitiesLayer(output_dim=5,
+    mode='deterministic')` (before the log-space rewrite, which has not been
+    re-measured on a GPU), one fixed input: ``3.28e-04`` with TF32 on (GPU),
+    ``5.96e-08`` with TF32 off (GPU), ``8.94e-08`` on CPU. The failure message therefore prints the live TF32 flag,
     because "XLA disagrees with eager" and "this matmul ran at TF32 precision in
     one of the two arms" look identical from the number alone.
     """

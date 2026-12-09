@@ -230,9 +230,17 @@ ACTIVATION_REGISTRY: Dict[str, Dict[str, Any]] = {
         # RoutingProbabilitiesLayer in trainable mode. This key replaced the
         # standalone HierarchicalRoutingLayer.
         'class': RoutingProbabilitiesLayer,
-        'description': 'Trainable hierarchical probability tree for O(log N) classification.',
+        'description': (
+            'Factorized bit-code output head with a trainable projection: '
+            'ceil(log2 N) logits give N class probabilities (d degrees of '
+            'freedom, O(N) compute per row).'
+        ),
         'required_params': ['output_dim'],
-        'use_case': 'Efficient classification for very large output spaces (e.g., language modeling).'
+        'use_case': (
+            'A compact output layer for a very large class count (e.g., a '
+            'language-model vocabulary), trained with output="log_probs" or '
+            'label_log_prob so the loss costs O(log N) per row.'
+        )
     },
     'mish': {
         'class': Mish,
@@ -266,11 +274,16 @@ ACTIVATION_REGISTRY: Dict[str, Dict[str, Any]] = {
     },
     'routing_probabilities': {
         'class': RoutingProbabilitiesLayer,
-        'description': 'A non-trainable hierarchical routing layer using cosine basis patterns.',
+        'description': (
+            'Factorized bit-code output head with a fixed cosine-basis '
+            'projection: ceil(log2 N) logits give N class probabilities, no '
+            'trainable parameters.'
+        ),
         'required_params': [],
         'use_case': (
-            'Parameter-free alternative to softmax for multi-class '
-            'classification, introducing a structured, hierarchical bias.'
+            'A parameter-free output layer that couples classes by the bits '
+            'of their index (d degrees of freedom for N classes), useful only '
+            'when the class index space already carries such structure.'
         )
     },
     'saturated_mish': {

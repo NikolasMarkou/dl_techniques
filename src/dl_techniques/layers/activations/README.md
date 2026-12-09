@@ -52,7 +52,7 @@ The factory rejects any keyword the key does not declare, checks values (for exa
 - `harmax.py` - `HarMax`, `d_i^-n / sum_j d_j^-n` for distances.
 - `soft_value_range.py` - `SoftValueRange` and function `soft_value_range`, a smooth stand-in for `clip`.
 - `monotonicity_layer.py` - `MonotonicityLayer`, turns raw scores into a non-decreasing sequence (6 methods).
-- `routing_probabilities.py` - `RoutingProbabilitiesLayer`, hierarchical routing tree, deterministic or trainable.
+- `routing_probabilities.py` - `RoutingProbabilitiesLayer`, a factorized bit-code output head (`d = ceil(log2 N)` logits for `N` classes), deterministic or trainable.
 - `probability_output.py` - `ProbabilityOutput`, one wrapper over 7 probability strategies chosen by string.
 - `GUIDE.md` - authoring guide for new activation layers in this package.
 
@@ -137,5 +137,5 @@ Registry keys: `adaptive_softmax`, `basis_function`, `differentiable_step`, `elu
 - **`DifferentiableStep` and `ThreshMax` use a negative L2 coefficient on purpose** (`L2_custom(-1e-3)` and `L2_custom(-1e-4)`) so the slope drifts steeper. Slope is clipped to `[1, 10]` and `[1, 50]` respectively. Do not flip the sign.
 - **`SaturatedMish` overshoots** its plateau (max about 3.1277 at the defaults) and the bare `saturated_mish` function defaults `mish_at_alpha=None`, meaning `mish(alpha)`, so it matches the layer.
 - **`MonotonicityLayer` methods differ in which arguments they honor.** `sigmoid` and `normalized_softmax` require `value_range`; `exponential` with `clip_inputs=False` warns and can overflow; prefer `cumulative_exp`.
-- **`RoutingProbabilitiesLayer` under float16** returns float32 on purpose, because leaf masses underflow in float16. Deterministic mode needs `input_dim >= num_decisions` and warns below `2 * num_decisions`.
+- **`RoutingProbabilitiesLayer` is a factorized bit-code head, not a hierarchical softmax.** Every level of the tree shares one logit, so it has `d` degrees of freedom for `N` classes and costs O(N) compute and memory per row; `label_log_prob` is the O(d) path for a loss, and `output="log_probs"` is finite where the probabilities underflow. It has no `epsilon` and no renormalization. Under float16 it returns float32 on purpose, because leaf masses underflow in float16. Deterministic mode needs `input_dim >= num_decisions` and logs a warning below `2 * num_decisions`.
 - Backend-agnostic: all math uses `keras.ops`. Tested on the TensorFlow backend (TensorFlow 2.18, Keras 3.8).

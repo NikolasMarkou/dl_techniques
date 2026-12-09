@@ -1,27 +1,37 @@
 """Single-claim guard: `RoutingProbabilitiesLayer` runs its tree at a never-narrow dtype FLOOR.
 
-The claim under test, guide rule L-30: `call()` widens the decision logits (and
-the three tree operands that share their arithmetic) to `max(incoming_dtype,
-float32)`. Never to an absolute `float32`, and never to nothing.
+The claim under test, guide rule L-30: `_decision_logits` widens the decision
+logits (and with them the log-sigmoids, the two table matmuls and the exp) to
+`max(incoming_dtype, float32)`. Never to an absolute `float32`, and never to
+nothing.
 
 That single sentence has TWO independent failure directions, so this module
 carries TWO independent guards. Each one is RED against the mutation its own
 docstring names and GREEN against the other's -- they are not two spellings of
 one assertion:
 
-===========================  ==========================================  =========
-mutation applied to `call()`  effect                                      RED guard
-===========================  ==========================================  =========
-`tree_dtype = "float32"`      floor becomes an absolute target; a float64  A
-(the pre-fix form)            policy is silently narrowed to float32
-                              precision and buys nothing
+====================================  ==========================================  =========
+mutation applied to `_decision_logits`  effect                                      RED guard
+====================================  ==========================================  =========
+`tree_dtype = "float32"`               floor becomes an absolute target; a float64  A
+(the pre-fix form)                     policy is silently narrowed to float32
+                                       precision and buys nothing
 
-`tree_dtype = incoming_dtype` widening removed; under fp16 the upper clip   B
-(no floor at all)             `1 - 1e-7` rounds to exactly 1.0, so a
-                              saturated sigmoid leaves
-                              `p_go_left = 1 - 1.0 = 0.0` and a whole
-                              subtree is zeroed
-===========================  ==========================================  =========
+`tree_dtype = z.dtype`                 widening removed; under fp16 the sum of the  B
+(no floor at all)                      log terms keeps three digits and `exp` of a
+                                       log probability below about -17 is exactly
+                                       zero, so leaves a float32 tree represents
+                                       come out as 0.0
+====================================  ==========================================  =========
+
+**The oracle.** `path_product_oracle` is a float64 per-leaf path product written
+from the definition of the tree, as a recursion over leaf intervals. It shares no
+code with the layer's static `(pos, neg)` tables, with its `log_sigmoid`
+matmuls, or with the clip the layer used before step 4 of
+plan-2026-12-09T143156-1f87a838: it has no table, no bit arithmetic, no clip and
+no renormalization, so it cannot agree with the layer by construction. The
+previous oracle re-implemented the clip and the divide by the row sum and so
+validated the layer against its own implementation.
 
 **Why a separate file rather than `test_routing_probabilities.py`.** Both guards
 mutate PROCESS-GLOBAL state -- the mixed-precision policy, and for guard A
@@ -49,10 +59,8 @@ from dl_techniques.layers.activations.routing_probabilities import (
 # Shared fixture geometry.
 #
 # `output_dim=8` is `2 ** 3`, so `padded_output_dim == output_dim`: every leaf of
-# the depth-3 tree is a real class, the structural masks are all-ones/all-zeros,
-# and the reference below is the plain product form with no mask bookkeeping.
-# That is what makes the reference derivable from the class docstring's
-# "Architecture Overview" alone rather than from the implementation.
+# the depth-3 tree is a real class and every node is live, which keeps guard A's
+# geometry premise simple. (The oracle itself handles any `output_dim`.)
 # --------------------------------------------------------------------------- #
 INPUT_DIM = 16
 OUTPUT_DIM = 8
@@ -61,28 +69,28 @@ BATCH = 64
 
 # Guard A's tolerance, derived rather than tuned.
 #
-# The reference and the layer perform the same ~10 float64 roundings per leaf
-# (one matmul of length 16, a sigmoid, a clip, 3 multiplications, a sum of 8
-# terms and a divide) on values bounded by 1. Each contributes at most one
-# float64 ulp, 2.220e-16, so agreement no worse than ~1e-15 is expected;
-# 1e-12 leaves three orders of headroom for a backend sigmoid that differs from
-# NumPy's by a few ulp. The number that matters is the GAP to the failure it
-# must catch: a tree that ran in float32 disagrees with a float64 reference by
-# ~1e-07, five orders ABOVE this bound. Any value in [1e-14, 1e-09] would grade
-# these two states identically; this is not a knife-edge threshold.
+# The layer performs ~10 float64 roundings per leaf (one matmul of length 16, two
+# log-sigmoids, two matmuls against 0/1 tables, a sum of 3 terms, an exp) on
+# values bounded by 1; the oracle performs a handful of float64 sigmoids and 3
+# products. Each contributes at most one float64 ulp, 2.220e-16, so agreement no
+# worse than ~1e-15 is expected; 1e-12 leaves three orders of headroom for a
+# backend `log_sigmoid`/`exp` that differs from NumPy's by a few ulp. The number
+# that matters is the GAP to the failure it must catch: a tree that ran in
+# float32 disagrees with a float64 reference by ~1e-07, five orders ABOVE this
+# bound. Any value in [1e-14, 1e-09] would grade these two states identically;
+# this is not a knife-edge threshold.
 FLOAT64_AGREEMENT_ATOL = 1e-12
 
-# Guard A's second, coarser criterion, quoted from the plan's SC1: the sum-to-one
-# residual under a float64 policy. Pre-fix measurement 8.381903e-08 (which is
-# float32's floor, the whole point), post-fix 2.220446e-16.
+# Guard A's second, coarser criterion: the sum-to-one residual under a float64
+# policy. The layer does not renormalize, so this is the raw residual of
+# `exp(log p)`: float32's floor is ~1e-07, float64's ~1e-16.
 FLOAT64_ROWSUM_ATOL = 1e-13
 
 
-def _stable_sigmoid(z):
+def stable_sigmoid(z):
     """Overflow-free logistic sigmoid on float64 input.
 
-    The naive ``1/(1+exp(-z))`` overflows in ``exp`` at ``z`` around -710, which
-    guard B reaches on purpose (it feeds a deliberately saturating input). The
+    The naive ``1/(1+exp(-z))`` overflows in ``exp`` at ``z`` around -710. The
     branch below evaluates the algebraically identical form whose exponent
     argument is always non-positive.
 
@@ -91,49 +99,42 @@ def _stable_sigmoid(z):
     :rtype: numpy.ndarray
     """
     z = np.asarray(z, dtype=np.float64)
-    out = np.empty_like(z)
-    pos = z >= 0
-    out[pos] = 1.0 / (1.0 + np.exp(-z[pos]))
-    e = np.exp(z[~pos])
-    out[~pos] = e / (1.0 + e)
-    return out
+    e = np.exp(-np.abs(z))
+    return np.where(z >= 0, 1.0 / (1.0 + e), e / (1.0 + e))
 
 
-def _reference_leaf_probabilities(x, kernel, bias, epsilon, normalize=True):
-    """Hand-derived float64 reference for the routing tree. No layer internals used.
+def path_product_oracle(z, output_dim):
+    """Leaf probabilities as a float64 per-leaf path product, from the definition.
 
-    Straight from the class docstring's Architecture Overview: project, sigmoid,
-    clip, then walk the binary tree. `keras.ops.stack([left, right], axis=2)`
-    followed by a reshape means level 0 contributes the MOST significant bit of
-    the leaf index, so leaf ``j`` takes the right branch at level ``i`` exactly
-    when bit ``NUM_DECISIONS-1-i`` of ``j`` is set.
+    **Interface contract.** ``z``: array ``(batch, d)`` of decision logits;
+    ``output_dim``: ``N`` with ``2**(d-1) < N <= 2**d``. Returns ``(batch, N)``
+    float64 leaf probabilities. Raises nothing for valid input; an ``N`` outside
+    that range gives a meaningless but defined result. Used by this file and by
+    ``test_routing_probabilities.py``.
 
-    :param x: inputs, shape ``(batch, input_dim)``, float64.
-    :param kernel: projection matrix, shape ``(input_dim, num_decisions)``.
-    :param bias: bias of shape ``(num_decisions,)``, or ``None``.
-    :param epsilon: the sigmoid clip half-width.
-    :param normalize: whether to divide by the row sum, as the layer does.
-    :return: leaf probabilities, shape ``(batch, 2 ** num_decisions)``, float64.
-    :rtype: numpy.ndarray
+    Walks the binary tree over leaf intervals ``[lo, hi)``. The node splitting
+    ``[lo, hi)`` at level ``k`` sends mass ``sigmoid(-z_k)`` left and
+    ``sigmoid(z_k)`` right. A node whose right half holds no real class
+    (``mid >= output_dim``) is forced left and multiplies the mass by 1. Leaf
+    ``j`` ends up with the product over its path. No lookup table, no bit
+    arithmetic, no clip, no renormalization.
     """
-    x = np.asarray(x, dtype=np.float64)
-    kernel = np.asarray(kernel, dtype=np.float64)
-    z = x @ kernel
-    if bias is not None:
-        z = z + np.asarray(bias, dtype=np.float64)
+    z = np.asarray(z, dtype=np.float64)
+    batch, depth = z.shape
+    leaves = np.zeros((batch, output_dim))
 
-    p_right = _stable_sigmoid(z)
-    p_right = np.clip(p_right, epsilon, 1.0 - epsilon)
+    def walk(lo, hi, level, mass):
+        if hi - lo == 1:
+            leaves[:, lo] = mass
+            return
+        mid = (lo + hi) // 2
+        if mid >= output_dim:
+            walk(lo, mid, level + 1, mass)
+            return
+        walk(lo, mid, level + 1, mass * stable_sigmoid(-z[:, level]))
+        walk(mid, hi, level + 1, mass * stable_sigmoid(z[:, level]))
 
-    depth = kernel.shape[1]
-    leaves = np.ones((x.shape[0], 2 ** depth), dtype=np.float64)
-    for j in range(2 ** depth):
-        for i in range(depth):
-            goes_right = bool((j >> (depth - 1 - i)) & 1)
-            leaves[:, j] *= p_right[:, i] if goes_right else 1.0 - p_right[:, i]
-
-    if normalize:
-        leaves = leaves / np.maximum(leaves.sum(axis=1, keepdims=True), 1e-7)
+    walk(0, 1 << depth, 0, np.ones(batch))
     return leaves
 
 
@@ -175,19 +176,20 @@ class TestTheDtypeFloorNeverNarrows:
             "the mask-free reference below no longer describes this tree"
         )
 
-        expected = _reference_leaf_probabilities(
-            x_np,
-            keras.ops.convert_to_numpy(layer.kernel),
-            None if layer.bias is None else keras.ops.convert_to_numpy(layer.bias),
-            layer.epsilon,
-            normalize=layer.normalize,
+        z = x_np @ np.asarray(
+            keras.ops.convert_to_numpy(layer.kernel), dtype=np.float64
         )
+        if layer.bias is not None:
+            z = z + np.asarray(
+                keras.ops.convert_to_numpy(layer.bias), dtype=np.float64
+            )
+        expected = path_product_oracle(z, layer.output_dim)
         max_dev = float(np.max(np.abs(y_np - expected)))
         assert max_dev < FLOAT64_AGREEMENT_ATOL, (
             f"the tree did NOT run in float64: max deviation from an independent "
             f"float64 reference is {max_dev:.6e}, above {FLOAT64_AGREEMENT_ATOL:.1e}. "
-            f"A deviation near 1e-07 means the decision logits, the masks or the "
-            f"root mass were cast to an absolute float32 instead of the "
+            f"A deviation near 1e-07 means the decision logits or the tables "
+            f"were cast to an absolute float32 instead of the "
             f"max(incoming, float32) floor -- the L-30 defect."
         )
 
@@ -198,26 +200,27 @@ class TestTheDtypeFloorNeverNarrows:
             f"float32's floor: the float64 policy bought nothing."
         )
 
-    def test_fp16_widening_still_protects_the_saturated_subtree(
+    def test_fp16_widening_still_protects_the_small_leaves(
         self, mixed_float16_policy
     ):
-        """GUARD B. RED when the widening is deleted, i.e. `tree_dtype = incoming_dtype`.
+        """GUARD B. RED when the widening is deleted, i.e. `tree_dtype = z.dtype`.
 
-        The hazard is exact and measured: `np.float16(1 - 1e-7)` IS `1.0`, so in
-        half precision the upper clip is a no-op. A saturated sigmoid then gives
-        `p_go_right = 1.0` and `p_go_left = 1.0 - 1.0 = 0.0`, and every leaf under
-        that node collects exactly zero mass.
+        The hazard is exact: the smallest fp16 subnormal is 6e-08, so `exp` of a
+        log probability below about -17 is exactly 0.0 in half precision, and the
+        sum of the log terms keeps only three significant digits. A leaf whose
+        probability float32 represents perfectly well (1e-26, say) is then
+        returned as 0.0, and the row no longer sums to 1.
 
         This guard exists so the float64 fix cannot be "achieved" by simply
         deleting the cast.
         """
         keras.utils.set_random_seed(0)
-        # Scale 1e3 so the projection saturates the sigmoid. Well inside fp16's
-        # 65504 ceiling -- an input that overflows is itself non-finite and
-        # produces a false all-NaN reading (a near-miss recorded in this plan's
-        # findings), which is why the finiteness assert below is on the INPUT.
+        # Scale 3 makes the decision logits a few units wide: some leaves are
+        # far below fp16's reach and far above float32's. (A scale of 1e3, which
+        # saturated the old clipped sigmoid, would put them below float32's reach
+        # too and prove nothing.) The inputs are fp16 and finite.
         x_np = (
-            np.random.default_rng(0).standard_normal((BATCH, INPUT_DIM)) * 1e3
+            np.random.default_rng(0).standard_normal((BATCH, INPUT_DIM)) * 3.0
         ).astype("float16")
         assert np.all(np.isfinite(x_np)), (
             "premise violated: the fp16 INPUT is already non-finite, so any "
@@ -231,31 +234,31 @@ class TestTheDtypeFloorNeverNarrows:
         y_np = np.asarray(keras.ops.convert_to_numpy(y))
 
         # NON-VACUITY PREMISE. Without this the guard would pass for free on an
-        # unsaturated input, in both directions. Computed from the layer's
-        # weights in NumPy, independently of whatever dtype `call()` chose: at
-        # least one decision must round to EXACTLY 1.0 in half precision, which
-        # is what makes `1 - p` exactly zero when the tree runs in fp16.
-        z = (
-            np.asarray(x_np, dtype=np.float32)
-            @ np.asarray(keras.ops.convert_to_numpy(layer.kernel), dtype=np.float32)
+        # input whose leaves all fit in half precision. Computed from the
+        # layer's weights in float64 by the independent oracle, whatever dtype
+        # `call()` chose: some leaf must lie below fp16's reach and above
+        # float32's smallest normal.
+        z = np.asarray(x_np, dtype=np.float64) @ np.asarray(
+            keras.ops.convert_to_numpy(layer.kernel), dtype=np.float64
         )
         if layer.bias is not None:
-            z = z + np.asarray(keras.ops.convert_to_numpy(layer.bias), dtype=np.float32)
-        p_fp16 = np.float16(_stable_sigmoid(z))
-        n_saturated = int(np.sum(p_fp16 == np.float16(1.0)))
-        assert n_saturated > 0, (
-            "premise violated: no decision saturates to exactly 1.0 in fp16 on "
-            "this fixture, so a deleted widening could not zero any subtree and "
+            z = z + np.asarray(
+                keras.ops.convert_to_numpy(layer.bias), dtype=np.float64
+            )
+        truth = path_product_oracle(z, OUTPUT_DIM)
+        n_beyond_fp16 = int(np.sum((truth > 1e-30) & (truth < 1e-8)))
+        assert n_beyond_fp16 > 0, (
+            "premise violated: no leaf lies between float32 and fp16 reach on "
+            "this fixture, so a deleted widening could not zero any leaf and "
             "this guard would pass vacuously"
         )
 
-        n_zero = int(np.sum(y_np == 0.0))
+        n_zero = int(np.sum((y_np == 0.0) & (truth > 1e-30)))
         assert n_zero == 0, (
-            f"{n_zero} of {y_np.size} leaf-mass entries are EXACTLY 0.0 with "
-            f"{n_saturated} fp16-saturated decisions present. The tree ran in "
-            f"float16: the upper clip 1 - {layer.epsilon} rounds to exactly 1.0 "
-            f"there, so p_go_left became exactly 0 and a whole subtree was "
-            f"zeroed. The max(incoming, float32) widening is missing."
+            f"{n_zero} leaf-mass entries are EXACTLY 0.0 where float32 holds a "
+            f"normal value ({n_beyond_fp16} leaves lie beyond fp16's reach). The "
+            f"tree ran in float16: exp of a small log probability is 0.0 there. "
+            f"The max(incoming, float32) widening is missing."
         )
         assert np.all(np.isfinite(y_np)), "fp16 path produced non-finite output"
 

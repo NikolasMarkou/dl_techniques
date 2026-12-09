@@ -19,9 +19,10 @@ The eight strategies, and what they eat:
 - **adaptive** -- entropy-driven temperature. Takes logits.
 - **harmax** -- harmonic normalization of distances,
   ``d_i^-n / sum_j d_j^-n``. Takes **distances**, not logits.
-- **routing** -- deterministic, parameter-free hierarchical tree. Takes
-  **features**, not logits, and does its own projection.
-- **hierarchical** -- the same tree with a learned projection. Takes
+- **routing** -- deterministic, parameter-free factorized bit-code head
+  (``d = ceil(log2 N)`` logits for ``N`` classes). Takes **features**, not
+  logits, and does its own projection.
+- **hierarchical** -- the same head with a learned projection. Takes
   **features**.
 
 ``routing`` and ``hierarchical`` replace your final Dense layer, so the last

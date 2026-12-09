@@ -44,16 +44,18 @@ Asymmetry vs. ``RoutingProbabilitiesLayer``:
     the model and use opposite compositions.
 
     - Routing layer, output side: features -> log2(N) sigmoid decisions ->
-      multiplicative tree -> N probabilities. It compresses a ``D x N``
-      projection to ``D x log(N)``.
+      product over the bits of each class index (a factorized bit-code head,
+      not a hierarchical softmax) -> N probabilities. It compresses a
+      ``D x N`` projection to ``D x log(N)`` at ``log(N)`` degrees of freedom,
+      and computing all N probabilities still costs O(N) per row.
     - HCE, input side: token_id -> K codebook lookups -> additive sum ->
       D-dim vector. It compresses ``vocab x D`` storage to
       ``K * 2^chunk_bits * D``.
-    - Composition: additive sum here, multiplicative tree there.
+    - Composition: additive sum here, multiplicative bit-code product there.
     - Direction: discrete to continuous here, continuous to discrete there.
     - Geometry: HCE embeddings live on the Minkowski sum of K finite point
-      sets in R^D. Routing probabilities live on a sigmoid manifold of
-      dimension ``log2(N)``.
+      sets in R^D. Routing probabilities live on a manifold of dimension
+      ``log2(N)``, the image of the ``log2(N)`` sigmoid decisions.
 
 Embedding manifold:
     With K codebooks of M entries each, ``M^K`` distinct embeddings are

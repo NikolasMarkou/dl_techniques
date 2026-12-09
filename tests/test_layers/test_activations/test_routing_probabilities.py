@@ -1,18 +1,24 @@
 """
 Test suite for RoutingProbabilitiesLayer.
 
-This module contains comprehensive tests for the parameter-free hierarchical
-routing layer that acts as a drop-in replacement for softmax activation.
+Tests for the factorized bit-code output head: shapes, normalization, the
+log-space core, the log-probability API, serialization, mixed precision and
+XLA equivalence. The shared oracle (a float64 per-leaf path product that uses
+no code of the layer) is defined next to the log-space tests below.
 """
 
 import pytest
 import numpy as np
 import tensorflow as tf
 import keras
+import logging
 import os
 import tempfile
 
+from dl_techniques.layers.activations import routing_probabilities as routing_module
 from dl_techniques.layers.activations.routing_probabilities import RoutingProbabilitiesLayer
+
+from .test_the_dtype_floor_never_narrows import path_product_oracle
 
 
 # ==============================================================================
@@ -24,8 +30,8 @@ class TestRoutingProbabilitiesLayer:
     """
     Test suite for the non-trainable RoutingProbabilitiesLayer implementation.
 
-    This suite tests the deterministic, parameter-free hierarchical routing layer
-    that acts as a drop-in replacement for softmax activation with flexible axis support.
+    This suite tests the deterministic, parameter-free mode of the bit-code head
+    with flexible axis support.
     """
 
     @pytest.mark.parametrize(
@@ -137,9 +143,9 @@ class TestRoutingProbabilitiesLayer:
 
         # Critical: Layer should have NO trainable weights
         assert len(layer.trainable_weights) == 0
-        # H-5: only one non-trainable weight (cosine basis). The leaf validity
-        # masks are stored as numpy on `self` (D-006) and converted at call
-        # time, so they no longer occupy a checkpoint slot.
+        # Only one non-trainable weight (cosine basis). The routing tables are
+        # a cached numpy function of output_dim, converted at call time, so
+        # they occupy no checkpoint slot.
         assert len(layer.non_trainable_weights) == 1
 
         # Kernel should be precomputed (cosine basis)
@@ -248,7 +254,7 @@ class TestRoutingProbabilitiesLayer:
 
         assert np.all(output >= 0.0), "Found negative probabilities"
         assert np.all(output <= 1.0), "Found probabilities > 1"
-        assert np.all(output > 0.0), "Found zero probabilities (should be > epsilon)"
+        assert np.all(output > 0.0), "Found zero probabilities at moderate logits"
 
     def test_deterministic_behavior(self) -> None:
         """Test that the layer produces deterministic outputs (no randomness)."""
@@ -362,7 +368,7 @@ class TestRoutingProbabilitiesLayer:
         original_layer = RoutingProbabilitiesLayer(
             output_dim=12,
             axis=-1,
-            epsilon=1e-6,
+            output="log_probs",
             name="test_routing"
         )
         # Build the layer
@@ -375,7 +381,7 @@ class TestRoutingProbabilitiesLayer:
         assert recreated_layer.name == original_layer.name
         assert recreated_layer.output_dim == original_layer.output_dim
         assert recreated_layer.axis == original_layer.axis
-        assert recreated_layer.epsilon == original_layer.epsilon
+        assert recreated_layer.output_mode == original_layer.output_mode == "log_probs"
 
     def test_serialization_with_custom_axis(self) -> None:
         """Test serialization with non-default axis."""
@@ -543,8 +549,8 @@ class TestRoutingProbabilitiesLayer:
 
         assert len(layer.trainable_weights) == 0, \
             "RoutingProbabilitiesLayer should have no trainable weights"
-        # H-5: one non-trainable weight (cosine basis only). Validity masks
-        # live as numpy on `self` per D-006 and are converted at call time.
+        # One non-trainable weight (cosine basis only). The routing tables are
+        # a cached numpy function of output_dim, converted at call time.
         assert len(layer.non_trainable_weights) == 1, \
             "Deterministic mode should have one non-trainable weight"
 
@@ -632,27 +638,8 @@ class TestRoutingProbabilitiesLayer:
             err_msg="Second batch item should match individual processing"
         )
 
-    def test_epsilon_parameter(self) -> None:
-        """Test that epsilon parameter prevents numerical issues."""
-        # Very small epsilon might cause issues
-        layer_small_eps = RoutingProbabilitiesLayer(output_dim=10, epsilon=1e-10)
-        layer_large_eps = RoutingProbabilitiesLayer(output_dim=10, epsilon=1e-5)
-
-        inputs = tf.random.normal([8, 16])
-
-        output_small = layer_small_eps(inputs).numpy()
-        output_large = layer_large_eps(inputs).numpy()
-
-        # Both should produce valid probabilities
-        assert np.all(output_small > 0) and np.all(output_small <= 1.0)
-        assert np.all(output_large > 0) and np.all(output_large <= 1.0)
-
-        # Sums should be close to 1
-        assert np.allclose(np.sum(output_small, axis=-1), 1.0, atol=1e-6)
-        assert np.allclose(np.sum(output_large, axis=-1), 1.0, atol=1e-6)
-
-    def test_as_softmax_replacement(self) -> None:
-        """Test using the layer as a drop-in replacement for softmax."""
+    def test_after_a_dense_layer_like_a_softmax(self) -> None:
+        """Both heads, placed after a Dense layer, give valid distributions."""
         input_features = 16
         output_dim = 10
 
@@ -728,16 +715,17 @@ class TestRoutingProbabilitiesLayer:
             f"Not normalized along axis {axis}"
 
     def test_negative_axis_normalization(self) -> None:
-        """Test that negative axis values are correctly normalized."""
-        # Create layer with negative axis
-        layer = RoutingProbabilitiesLayer(output_dim=8, axis=-2)
-
-        # Build with 3D input: (batch, target_axis, other)
+        """``axis=-2`` on a rank-3 input routes along axis 1, like ``axis=1``."""
         inputs = tf.random.normal([2, 10, 5])
-        layer(inputs)
+        negative = RoutingProbabilitiesLayer(output_dim=8, axis=-2)
+        positive = RoutingProbabilitiesLayer(output_dim=8, axis=1)
+        out_negative = negative(inputs)
+        out_positive = positive(inputs)
 
-        # Check that normalized axis is correct (axis 1 for shape (2, 10, 5))
-        assert layer._normalized_axis == 1
+        # The deterministic kernel is a pure function of the shape, so the two
+        # layers carry the same weights and must agree element by element.
+        assert out_negative.shape == (2, 8, 5)
+        np.testing.assert_array_equal(out_negative.numpy(), out_positive.numpy())
 
     @pytest.mark.parametrize(
         "input_shape, axis, output_dim",
@@ -917,14 +905,12 @@ class TestRoutingProbabilitiesMixedPrecision:
     Targets findings B-1 (fp16 underflow before fp32 cast) and B-2 (fp16 final
     output cast) plus the D-005 conditional cast scoped to ``float16`` only.
 
-    Under ``mixed_float16`` the sigmoid clip floor (epsilon=1e-7) is below the
-    smallest fp16 normal (~6.1e-5), so logits computed at fp16 then sigmoid+clip
-    underflow to zero on deep trees; if the final output is also cast to fp16,
-    individual leaf probabilities at vocab~50K (~1.5e-5) round to 0 even though
-    the fp32 computation produced a valid sum-to-one distribution.
-
-    These tests MUST FAIL on current main (proving the bug) and MUST PASS after
-    Step 2 of the plan lands.
+    Under ``mixed_float16`` the leaf probabilities of a deep tree fall below
+    the smallest fp16 normal (~6.1e-5), and the exp of a log probability below
+    about -17 is exactly zero in fp16. The tree therefore runs at float32 and
+    the output is returned as float32, so the sum-to-one invariant survives:
+    individual leaf probabilities at vocab~50K (~1.5e-5) would otherwise round
+    to subnormals or 0 although the fp32 computation is a valid distribution.
     """
 
     @pytest.fixture(autouse=True)
@@ -955,8 +941,7 @@ class TestRoutingProbabilitiesMixedPrecision:
         feat = 32
         layer = RoutingProbabilitiesLayer(output_dim=vocab, mode="deterministic")
 
-        # Very-negative logits: drives sigmoid to its lower clip, deepest stress.
-        # Use fp16 input directly (typical under mixed_float16 a Dense above
+        # Deepest tree (d = 16). Use fp16 input directly (typical under mixed_float16 a Dense above
         # would already be producing fp16). Build with a Keras Input to exercise
         # the auto-cast path the same way real models do.
         inp = keras.Input(shape=(feat,), dtype="float16")
@@ -974,11 +959,7 @@ class TestRoutingProbabilitiesMixedPrecision:
         assert np.all(y >= 0.0), "negative probability in fp16 path"
         sums = y.sum(axis=-1)
         np.testing.assert_allclose(sums, 1.0, atol=1e-5)
-        # B-1/B-2 regression: at deep trees with very-negative logits, leaves
-        # must not all collapse to zero with sum-to-one on a single leaf —
-        # i.e. the structural mask must still resolve a non-degenerate
-        # distribution. The deterministic structural mask guarantees a single
-        # representative leaf path; what we forbid is "all zeros + NaN sum".
+        # B-1/B-2 regression: what we forbid is "all zeros + NaN sum".
         assert np.all(sums > 0.0)
 
     def test_fp16_trainable_large_vocab_sum_to_one(self) -> None:
@@ -1051,6 +1032,18 @@ class TestRoutingProbabilitiesMixedPrecision:
         np.testing.assert_allclose(y.sum(axis=-1), 1.0, atol=1e-2)
 
 
+    def test_log_probs_output_keeps_the_float16_fork(self) -> None:
+        """``output="log_probs"`` follows the same float32 fork as ``probs``."""
+        keras.mixed_precision.set_global_policy("mixed_float16")
+        layer = RoutingProbabilitiesLayer(output_dim=10, output="log_probs")
+        inp = keras.Input(shape=(16,), dtype="float16")
+        out = layer(inp)
+        assert out.dtype == "float32"
+        y = keras.Model(inp, out)(tf.ones((2, 16), dtype=tf.float16)).numpy()
+        assert y.dtype == np.float32 and np.all(np.isfinite(y))
+        np.testing.assert_allclose(np.exp(y).sum(axis=-1), 1.0, atol=1e-5)
+
+
 # ==============================================================================
 # compute_output_shape rank-mismatch regression — B-3
 # ==============================================================================
@@ -1059,7 +1052,7 @@ class TestRoutingProbabilitiesMixedPrecision:
 class TestComputeOutputShapeRankMismatch:
     """B-3: compute_output_shape must always recompute the normalized axis.
 
-    Pre-fix, the layer cached ``self._normalized_axis`` at build() time. When
+    Pre-fix, the layer cached the normalized axis at build() time. When
     a caller later invoked ``compute_output_shape`` with a different-rank
     shape (common in wrapper layers / outer model graphs), the cached axis
     pointed at the wrong dimension and the returned shape was wrong.
@@ -1115,30 +1108,25 @@ class TestOutputDimValidation:
 # ---------------------------------------------------------------------
 # XLA / graph equivalence (guide rule L-39)
 #
-# This layer is the package's clear graph-hazard candidate, and it is the only
-# one that trips ALL THREE parts of the step-11 criterion at once:
+# What can differ between eager and `jit_compile=True` for this layer:
 #
-#   * a Python `for i in range(self.num_decisions)` in `call()`, which unrolls at
-#     TRACE time -- so what XLA compiles is a different program from what the
-#     eager reader sees;
-#   * two dynamic `keras.ops.shape(...)` reads (the batch size that seeds
-#     `padded_probs`, and the trailing reshape back to the input's rank);
-#   * a policy-dependent `if inputs.dtype == "float16"` branch (D-005) that
-#     returns float32 instead of the compute dtype.
+#   * `moveaxis` / `take` / the two table matmuls must lower under XLA;
+#   * a policy-dependent `if inputs.dtype == "float16"` branch (the output fork)
+#     that returns float32 instead of the compute dtype is resolved at TRACE
+#     time, so a decision that is right in eager and wrong under `tf.function`
+#     is invisible to every other test in this file, all of which run eagerly.
 #
-# A trace-time decision that is right in eager and wrong under `tf.function` is
-# invisible to every other test in this file, all of which run eagerly.
-#
-# MEASURED TF32 ATTRIBUTION, so the tolerance below is not mistaken for slack.
-# On `output_dim=5, mode='deterministic'`, one fixed input, `max|eager - xla|` is
+# TF32 ATTRIBUTION, so the tolerance below is not mistaken for slack. Measured
+# on the previous per-level-loop form of this layer, `output_dim=5,
+# mode='deterministic'`, one fixed input, `max|eager - xla|` was
 #   3.28e-04  GPU, TF32 ON  (the default regime)
 #   5.96e-08  GPU, TF32 OFF
 #   8.94e-08  CPU
-# i.e. the entire gap is TensorFloat-32 in the projection matmul, which eager and
-# XLA do not apply identically -- not an XLA lowering defect. `1e-03` sits just
-# above the measured TF32 artifact and roughly 190x BELOW the step-8 mutation of
-# this same layer (pinning every decision to 0.5 moved the output by 0.187), so
-# it still rejects a broken tree by two orders of magnitude.
+# i.e. the entire gap was TensorFloat-32 in the projection matmul, which eager
+# and XLA do not apply identically, not an XLA lowering defect. The log-space
+# form adds two more float32 matmuls (the 0/1 tables), which TF32 would round
+# too; that GPU figure has not been re-measured (this suite runs on CPU), so
+# `1e-03` is kept and the CPU deviation is what the test below measures.
 # ---------------------------------------------------------------------
 
 _XLA_ATOL = 1e-03
@@ -1159,12 +1147,12 @@ class TestRoutingProbabilitiesXLAEquivalence:
     def test_jit_compiled_matches_eager(
         self, output_dim, mode, assert_xla_matches_eager
     ):
-        """The unrolled tree compiles under XLA and returns the eager answer.
+        """The log-space tree compiles under XLA and returns the eager answer.
 
         `output_dim=5` is deliberately NOT a power of two: it is the case where
-        `padded_output_dim` (8) exceeds it and the structural mask / slice /
-        renormalize path is live. A tree that unrolled to the wrong depth, or a
-        mask that was constant-folded away, changes the output by O(0.1).
+        `padded_output_dim` (8) exceeds it and the forced-left rows of the
+        routing tables are live. A table that was constant-folded wrongly
+        changes the output by O(0.1).
         """
         keras.utils.set_random_seed(0)
         x = np.random.default_rng(0).standard_normal((64, 16)).astype("float32")
@@ -1187,8 +1175,8 @@ class TestRoutingProbabilitiesXLAEquivalence:
             dtype=np.float64,
         )
         assert y.shape == (64, output_dim), (
-            f"XLA returned {y.shape}, expected (64, {output_dim}): the trailing "
-            f"dynamic-shape reshape did not survive tracing"
+            f"XLA returned {y.shape}, expected (64, {output_dim}): the routed "
+            f"shape did not survive tracing"
         )
         assert np.all(y >= 0.0), "XLA path produced negative probability mass"
         rowsum_err = float(np.max(np.abs(y.sum(axis=-1) - 1.0)))
@@ -1209,16 +1197,16 @@ class TestRoutingProbabilitiesXLAEquivalence:
         ever rewritten as something XLA folds differently, the traced graph would
         silently emit float16 and this arm is the only thing that would notice.
 
-        The tolerance here is deliberately loose: this arm's claims are the
-        output DTYPE and the absence of zeroed leaves, not precision. On a
-        saturating fp16 input the eager/XLA gap is 4.45e-03 (measured), which is
-        half-precision noise in a saturated sigmoid, not a lowering defect.
+        The input is scaled so the decision logits are a few units wide: some
+        leaf probabilities are then below fp16's reach (exp of a log probability
+        under about -17 is 0 in half precision) and well inside float32's, so a
+        tree that ran in fp16 under tracing would show exact zeros. The
+        tolerance is deliberately loose: this arm's claims are the output DTYPE
+        and the absence of zeroed leaves, not precision.
         """
         keras.utils.set_random_seed(0)
-        # Clamped well inside fp16's 65504 ceiling: an input that has already
-        # overflowed is itself non-finite and produces a false all-NaN reading.
-        x = np.clip(
-            np.random.default_rng(0).standard_normal((64, 16)) * 1e3, -6.0e4, 6.0e4
+        x = (
+            np.random.default_rng(0).standard_normal((64, 16)) * 3.0
         ).astype("float16")
         assert np.all(np.isfinite(x)), (
             "premise violated: the fp16 INPUT is already non-finite"
@@ -1243,11 +1231,289 @@ class TestRoutingProbabilitiesXLAEquivalence:
         )
 
         y = np.asarray(keras.ops.convert_to_numpy(traced), dtype=np.float64)
-        assert int(np.sum(y == 0.0)) == 0, (
-            "the traced fp16 path has exactly-zero leaf mass: the float32 "
-            "widening inside call() was constant-folded away"
+        # NON-VACUITY PREMISE, from the layer's weights in float64 and none of
+        # its code: some leaves must be below fp16's reach (about 6e-8) yet far
+        # above float32's smallest normal, or a tree that ran in fp16 could not
+        # zero anything and this arm would pass for free.
+        truth = path_product_oracle(_decision_logits_numpy(layer, x), 8)
+        assert float(truth.min()) < 1e-8 and float(truth.min()) > 1e-30, (
+            "premise violated: no leaf lies between float32 and fp16 reach"
+        )
+        representable = truth > 1e-30
+        assert np.all(y[representable] > 0.0), (
+            "the traced fp16 path has exactly-zero leaf mass where float32 "
+            "has a normal value: the float32 widening inside call() was "
+            "constant-folded away"
         )
         assert_xla_matches_eager(layer, x, 1e-01, "routing[fp16-fork]")
+
+
+
+# ==============================================================================
+# Log-space core (plan-2026-12-09T143156-1f87a838, step 4): gradients, log-prob
+# API, an oracle that shares no code with the layer
+# ==============================================================================
+
+
+def _decision_logits_numpy(layer, x):
+    """``x @ kernel (+ bias)`` in float64, read from the layer's own weights."""
+    z = np.asarray(x, dtype=np.float64) @ np.asarray(
+        keras.ops.convert_to_numpy(layer.kernel), dtype=np.float64
+    )
+    if layer.bias is not None:
+        z = z + np.asarray(keras.ops.convert_to_numpy(layer.bias), dtype=np.float64)
+    return z
+
+
+def _trainable_layer_with_weights(output_dim, input_dim, seed, **kwargs):
+    """Trainable layer, built, with reproducible random kernel and bias."""
+    layer = RoutingProbabilitiesLayer(
+        output_dim=output_dim, mode="trainable", **kwargs
+    )
+    layer.build((None, input_dim))
+    rng = np.random.default_rng(seed)
+    layer.kernel.assign(
+        (rng.standard_normal(layer.kernel.shape) * 0.5).astype("float32")
+    )
+    layer.bias.assign(
+        (rng.standard_normal(layer.bias.shape) * 0.5).astype("float32")
+    )
+    return layer
+
+
+def _saturated_layer(bias, **kwargs):
+    """Trainable layer whose decisions are exactly ``bias`` for any input."""
+    bias = np.asarray(bias, dtype="float32")
+    layer = RoutingProbabilitiesLayer(
+        output_dim=1 << len(bias), mode="trainable", **kwargs
+    )
+    layer.build((None, 1))
+    layer.kernel.assign(np.zeros((1, len(bias)), dtype="float32"))
+    layer.bias.assign(bias)
+    return layer
+
+
+class TestSaturatedDecisionsKeepTheirGradient:
+    """B3: the old clip gave an exactly zero gradient past ``|z| > 16.1``."""
+
+    @pytest.mark.parametrize("logit, label", [(20.0, 0), (-20.0, 3)])
+    def test_the_gradient_at_a_saturated_wrong_decision_is_not_zero(
+            self, logit, label
+    ) -> None:
+        """Both decisions sit at ``logit`` and the label needs the other way.
+
+        ``loss = -log p[label] = 40`` and ``d loss / d z_k = sigmoid(z_k)`` for
+        ``logit = 20`` (and ``-(1 - sigmoid(z_k))`` for ``-20``), magnitude 1.
+        The clipped layer returned loss 32.2 and a gradient of exactly 0.0.
+        """
+        layer = _saturated_layer([logit, logit])
+        x = tf.ones((1, 1))
+        with tf.GradientTape() as tape:
+            probs = layer(x)
+            loss = -tf.math.log(probs[:, label])
+        grads = tape.gradient(loss, layer.trainable_weights)
+        bias_grad = grads[1].numpy()
+        np.testing.assert_allclose(np.abs(bias_grad), 1.0, atol=1e-4)
+        assert abs(float(loss[0]) - 40.0) < 1e-3
+
+    def test_log_probs_at_d_10_saturated_are_finite_and_exact(self) -> None:
+        """``d = 10`` and every logit 20: log p of leaf j is ``-20 * zero_bits(j)``.
+
+        The old layer returned exactly 0.0 for 386 of 1024 leaves. The log
+        output keeps every leaf finite, which is what a loss needs.
+        """
+        layer = _saturated_layer([20.0] * 10, output="log_probs")
+        lp = layer(tf.ones((1, 1))).numpy()[0]
+        zero_bits = np.array([10 - bin(j).count("1") for j in range(1024)])
+        assert np.all(np.isfinite(lp))
+        np.testing.assert_allclose(lp, -20.0 * zero_bits, atol=1e-3)
+
+    def test_probs_underflow_only_where_exp_of_the_log_prob_does(self) -> None:
+        """``output="probs"`` is ``exp(log_probs)``, so a float32 zero means log p < -87."""
+        probs_layer = _saturated_layer([20.0] * 10)
+        probs = probs_layer(tf.ones((1, 1))).numpy()[0]
+        zero_bits = np.array([10 - bin(j).count("1") for j in range(1024)])
+        assert np.all(np.isfinite(probs))
+        assert np.all(probs[zero_bits * 20.0 < 80.0] > 0.0)
+        assert abs(float(probs.sum()) - 1.0) < 1e-6
+
+
+class TestLogProbApi:
+    """``output``, ``log_prob`` and ``label_log_prob``."""
+
+    @pytest.mark.parametrize("output_dim", [3, 10, 33])
+    def test_log_prob_is_the_log_of_the_probabilities(self, output_dim) -> None:
+        layer = _trainable_layer_with_weights(output_dim, 16, seed=output_dim)
+        x = np.random.default_rng(1).standard_normal((6, 16)).astype("float32")
+        probs = layer(x).numpy()
+        np.testing.assert_allclose(
+            layer.log_prob(x).numpy(), np.log(probs), atol=2e-5, rtol=0.0
+        )
+
+    @pytest.mark.parametrize("output_dim", [3, 10, 33])
+    def test_the_log_probs_output_equals_log_prob(self, output_dim) -> None:
+        layer = _trainable_layer_with_weights(output_dim, 16, seed=output_dim)
+        log_layer = RoutingProbabilitiesLayer.from_config(
+            {**layer.get_config(), "output": "log_probs"}
+        )
+        log_layer.build((None, 16))
+        log_layer.set_weights(layer.get_weights())
+        x = np.random.default_rng(2).standard_normal((6, 16)).astype("float32")
+        np.testing.assert_allclose(
+            log_layer(x).numpy(), layer.log_prob(x).numpy(), atol=0.0, rtol=0.0
+        )
+
+    @pytest.mark.parametrize("output_dim", [3, 10, 33])
+    def test_label_log_prob_is_the_log_prob_of_the_label(self, output_dim) -> None:
+        layer = _trainable_layer_with_weights(output_dim, 16, seed=output_dim)
+        x = np.random.default_rng(3).standard_normal((9, 16)).astype("float32")
+        labels = np.arange(9) % output_dim
+        full = layer.log_prob(x).numpy()
+        picked = layer.label_log_prob(x, labels).numpy()
+        np.testing.assert_allclose(
+            picked, full[np.arange(9), labels], atol=1e-5, rtol=0.0
+        )
+
+    def test_label_log_prob_on_a_rank_3_input_with_a_non_last_axis(self) -> None:
+        layer = RoutingProbabilitiesLayer(output_dim=10, axis=1)
+        x = np.random.default_rng(4).standard_normal((2, 12, 3)).astype("float32")
+        labels = np.array([[0, 9, 4], [7, 7, 1]])
+        full = layer.log_prob(x).numpy()
+        assert full.shape == (2, 10, 3)
+        picked = layer.label_log_prob(x, labels).numpy()
+        assert picked.shape == (2, 3)
+        expected = np.take_along_axis(full, labels[:, None, :], axis=1)[:, 0, :]
+        np.testing.assert_allclose(picked, expected, atol=1e-5, rtol=0.0)
+
+    def test_label_log_prob_gradient_matches_the_full_path(self) -> None:
+        layer = _trainable_layer_with_weights(10, 16, seed=5)
+        x = tf.constant(
+            np.random.default_rng(5).standard_normal((4, 16)).astype("float32")
+        )
+        labels = tf.constant([0, 3, 9, 5])
+        with tf.GradientTape() as tape:
+            loss = -tf.reduce_sum(layer.label_log_prob(x, labels))
+        fast = tape.gradient(loss, layer.trainable_weights)
+        with tf.GradientTape() as tape:
+            full = layer.log_prob(x)
+            loss = -tf.reduce_sum(tf.gather(full, labels, batch_dims=1))
+        slow = tape.gradient(loss, layer.trainable_weights)
+        for a, b in zip(fast, slow):
+            np.testing.assert_allclose(a.numpy(), b.numpy(), atol=1e-5, rtol=0.0)
+
+    def test_label_log_prob_at_a_large_output_dim(self) -> None:
+        layer = RoutingProbabilitiesLayer(output_dim=65536, mode="trainable")
+        x = np.random.default_rng(6).standard_normal((4, 32)).astype("float32")
+        labels = np.array([0, 1, 40000, 65535])
+        full = layer.log_prob(x).numpy()
+        np.testing.assert_allclose(
+            layer.label_log_prob(x, labels).numpy(),
+            full[np.arange(4), labels],
+            atol=1e-4,
+            rtol=0.0,
+        )
+
+    def test_label_log_prob_rejects_labels_of_the_wrong_shape(self) -> None:
+        layer = RoutingProbabilitiesLayer(output_dim=10)
+        x = np.zeros((4, 16), dtype="float32")
+        with pytest.raises(ValueError, match="labels"):
+            layer.label_log_prob(x, np.zeros((3,), dtype="int32"))
+
+    def test_an_unknown_output_is_rejected(self) -> None:
+        with pytest.raises(ValueError, match="'output' must be one of"):
+            RoutingProbabilitiesLayer(output_dim=10, output="logits")
+
+    def test_output_survives_a_config_round_trip(self) -> None:
+        layer = RoutingProbabilitiesLayer(output_dim=10, output="log_probs")
+        assert layer.get_config()["output"] == "log_probs"
+        assert RoutingProbabilitiesLayer.from_config(layer.get_config()).output_mode == "log_probs"
+
+    def test_the_clip_and_the_renormalization_are_gone(self) -> None:
+        """D-002: ``epsilon`` and ``normalize`` are removed outright, not no-ops."""
+        for kwarg in ({"epsilon": 1e-7}, {"normalize": True}):
+            with pytest.raises((TypeError, ValueError)):
+                RoutingProbabilitiesLayer(output_dim=10, **kwarg)
+        config = RoutingProbabilitiesLayer(output_dim=10).get_config()
+        assert "epsilon" not in config and "normalize" not in config
+
+
+class TestForwardMatchesAnIndependentOracle:
+    """The tables and the two matmuls compute the tree's path products."""
+
+    @pytest.mark.parametrize("mode", ["deterministic", "trainable"])
+    @pytest.mark.parametrize("output_dim", [2, 3, 8, 10, 16, 33, 1000])
+    def test_leaf_probabilities_equal_the_path_product(self, mode, output_dim) -> None:
+        depth = (1 << (output_dim - 1).bit_length()).bit_length() - 1
+        input_dim = max(2 * depth, 16) + 3
+        if mode == "trainable":
+            layer = _trainable_layer_with_weights(output_dim, input_dim, seed=output_dim)
+        else:
+            layer = RoutingProbabilitiesLayer(output_dim=output_dim, mode=mode)
+        x = np.random.default_rng(output_dim).standard_normal((5, input_dim)).astype("float32")
+        y = layer(x).numpy().astype(np.float64)
+        expected = path_product_oracle(_decision_logits_numpy(layer, x), output_dim)
+        assert y.shape == expected.shape
+        assert float(np.max(np.abs(y - expected))) < 1e-7
+
+    def test_the_tables_of_an_unbalanced_tree_are_the_hand_derived_ones(self) -> None:
+        """N=3, d=2: leaf 2 goes right at level 0 and is forced at level 1."""
+        pos, neg = routing_module._routing_tables(3)
+        np.testing.assert_array_equal(pos, [[0, 0, 1], [0, 1, 0]])
+        np.testing.assert_array_equal(neg, [[1, 1, 0], [1, 0, 0]])
+        assert pos.dtype == np.float32 and neg.dtype == np.float32
+
+
+class TestCachedArraysAreReadOnly:
+    """Routing bug 10: a cached array shared by every layer must not be writable."""
+
+    def test_the_routing_tables_are_read_only(self) -> None:
+        for table in routing_module._routing_tables(10):
+            assert not table.flags.writeable
+            with pytest.raises(ValueError):
+                table[0, 0] = 5.0
+
+    def test_the_cosine_basis_is_read_only(self) -> None:
+        basis = routing_module._cached_cosine_basis(16, 4)
+        assert not basis.flags.writeable
+        with pytest.raises(ValueError):
+            basis[0, 0] = 5.0
+
+
+class TestConstructionLogsOnlyWhatMatters:
+    """Routing bug 9: the deterministic-mode warning fired on every construction."""
+
+    def test_default_construction_logs_no_warning(self, caplog) -> None:
+        with caplog.at_level(logging.WARNING, logger="dl"):
+            RoutingProbabilitiesLayer()
+            RoutingProbabilitiesLayer(output_dim=10, mode="deterministic")
+        assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+
+    def test_a_reload_logs_no_warning(self, caplog) -> None:
+        config = RoutingProbabilitiesLayer(output_dim=10).get_config()
+        with caplog.at_level(logging.WARNING, logger="dl"):
+            RoutingProbabilitiesLayer.from_config(config)
+        assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+
+    def test_a_trainable_only_kwarg_in_deterministic_mode_is_named(self, caplog) -> None:
+        with caplog.at_level(logging.WARNING, logger="dl"):
+            RoutingProbabilitiesLayer(
+                output_dim=10, kernel_regularizer=keras.regularizers.L2(1e-3)
+            )
+        messages = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+        assert len(messages) == 1 and "kernel_regularizer" in messages[0]
+
+
+class TestSymbolicCall:
+    """Routing bug 1: ``compute_output_spec`` rejected ``training``."""
+
+    def test_a_keras_input_called_with_training(self) -> None:
+        out = RoutingProbabilitiesLayer(output_dim=10)(keras.Input((16,)), training=False)
+        assert tuple(out.shape) == (None, 10)
+
+    def test_compute_output_spec_accepts_training_and_extra_keywords(self) -> None:
+        layer = RoutingProbabilitiesLayer(output_dim=10)
+        spec = layer.compute_output_spec(keras.Input((16,)), training=True, mask=None)
+        assert tuple(spec.shape) == (None, 10)
 
 
 if __name__ == "__main__":
