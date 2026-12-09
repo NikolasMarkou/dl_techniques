@@ -116,12 +116,23 @@ def test_exactly_one_subject_is_documented_as_not_compiling():
     ``keras.ops.while_loop`` with ``maximum_iterations`` (neural_hmm D-014),
     and its ``test_the_package_computes_the_same_function_under_xla`` row
     passes. The raising set is still exactly ``["superpoint"]``.
+
+    Re-pinned 2026-12-09, 55 -> 57 (plan-2026-12-09T083124-23afd826 step 10,
+    D-020), MEASURED, not incremented: at HEAD ``c79d89a65`` this test already
+    read 56 against its pin of 55, because ``cliffordlm`` was registered on
+    2026-10-23 (``d960ca6a8``) without re-pinning; this step then added the
+    ``tabfm`` subject (``_sub("tabfm", ...)`` in ``precision_arm_subjects.py``,
+    the tiny classifier on its dict input). 58 subjects registered, 1 raising
+    (``superpoint``), 57 compiling. Its
+    ``test_the_package_computes_the_same_function_under_xla[tabfm]`` row passes,
+    so ``tabfm`` compiles and agrees with eager under ``jit_compile=True``. The
+    raising set is still exactly ``["superpoint"]``.
     """
     raising = sorted(n for n in subject_names()
                      if xla_subject(n)[2].get("expect") == "raises")
     assert raising == ["superpoint"], (
         f"the not-XLA-compilable set changed: {raising}")
-    assert len(subject_names()) - len(raising) == 55, (
+    assert len(subject_names()) - len(raising) == 57, (
         "the compiling-subject count moved; re-measure before editing this")
 
 

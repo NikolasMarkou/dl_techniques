@@ -263,6 +263,21 @@ class TestVariants:
         create_tabfm("tiny")  # the spy does see a real construction
         assert len(constructed) == 1
 
+    def test_from_variant_is_the_chokepoint_for_the_pretrained_refusal(self, monkeypatch):
+        """The refusal lives in ``from_variant``, so no entry point can return random weights."""
+        constructed = []
+        original = TabFM.__init__
+
+        def spy(self, *args, **kwargs):
+            constructed.append(kwargs)
+            original(self, *args, **kwargs)
+
+        monkeypatch.setattr(TabFM, "__init__", spy)
+        for variant in ("tiny", "v1_0_0"):
+            with pytest.raises(NotImplementedError, match="load_tabfm_safetensors"):
+                TabFM.from_variant(variant, pretrained=True)
+        assert constructed == []
+
 
 # ---------------------------------------------------------------------
 

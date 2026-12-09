@@ -40,6 +40,7 @@ from dl_techniques.models.vision.coshnet.model import CoShNet
 from dl_techniques.models.vision.fractalnet.model import FractalNet
 from dl_techniques.models.vision.resnet.model import ResNet
 from dl_techniques.models.vision.swin_transformer.model import SwinTransformer
+from dl_techniques.models.tabular.tabfm.model import TabFM
 from dl_techniques.models.tabular.tabm.model import TabMModel
 
 #: ``(label, cls, variant, overrides)`` -- each override names a field the
@@ -47,6 +48,9 @@ from dl_techniques.models.tabular.tabm.model import TabMModel
 OVERRIDE_CASES = [
     ("coshnet", CoShNet, "base", dict(dropout_rate=0.3)),
     ("tabm", TabMModel, "small", dict(n_num_features=4, cat_cardinalities=[], k=4)),
+    # ``embed_dim`` 8 -> 16 changes every weight shape of the tiny preset (the
+    # first override is the field the reaches-the-constructor arm reads back).
+    ("tabfm", TabFM, "tiny", dict(embed_dim=16, icl_num_blocks=1)),
     ("swin", SwinTransformer, "tiny", dict(num_classes=5, embed_dim=64, num_heads=[2, 4, 8, 16])),
     ("resnet", ResNet, "resnet18", dict(num_classes=5, blocks_per_stage=[1, 1, 1, 1])),
     ("fractalnet", FractalNet, "micro", dict(num_classes=5, depths=[1, 1, 1])),

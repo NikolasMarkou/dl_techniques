@@ -60,7 +60,7 @@ CHARGED_PACKAGES: Tuple[str, ...] = (
     "gpt2", "hnet", "hrm", "ideogram4", "lewm", "lm_pretraining",
     "masked_autoencoder", "mini_vec2vec", "mobilenet", "modern_bert", "mothnet", "nano_vlm", "neural_hmm", "ntm",
     "pft_sr", "power_mlp", "qwen", "relgt", "resnet", "scunet", "sd3_mmdit",
-    "shgcn", "som", "squeezenet", "superpoint", "swin_transformer", "tabm",
+    "shgcn", "som", "squeezenet", "superpoint", "swin_transformer", "tabfm", "tabm",
     "time_series", "topolm", "trm", "vae", "video_jepa", "vit",
     "vit_hmlp", "vit_siglip", "vq_vae", "vq_vae_rotation", "wave_field",
     "yolo12", "zamba2",
@@ -827,6 +827,36 @@ def _b_tabm():
 
 
 _sub("tabm", _b_tabm, lambda: _f32(4, 8))
+
+
+def _b_tabfm():
+    # The tiny classifier (8-wide, 2 in-context blocks): a dtype guard, not a
+    # capacity test. ``from_variant`` rather than the factory so no variant table
+    # lookup sits between the guard and the class.
+    from dl_techniques.models.tabular.tabfm import TabFM
+    return TabFM.from_variant("tiny", task="classification")
+
+
+def _tabfm_inputs():
+    # The model's own input contract, unchanged: a dict of five tensors. Two
+    # batch elements with DIFFERENT ``train_size`` and ``d`` (``d < H`` so padded
+    # columns exist), one categorical and one numeric column in the active range,
+    # test rows carry ``y = -100``, labels lie in ``[0, max_classes)``.
+    rng = np.random.RandomState(0)
+    b, t, h = 2, 9, 5
+    train_size = np.array([6, 4], dtype="int32")
+    d = np.array([5, 3], dtype="int32")
+    cat_mask = np.zeros((b, h), dtype=bool)
+    cat_mask[:, 0] = True
+    x = rng.randn(b, t, h).astype("float32")
+    x[:, :, 0] = rng.randint(0, 4, (b, t)).astype("float32")
+    y = rng.randint(0, 3, (b, t)).astype("float32")
+    for i in range(b):
+        y[i, train_size[i]:] = -100.0
+    return {"x": x, "y": y, "train_size": train_size, "cat_mask": cat_mask, "d": d}
+
+
+_sub("tabfm", _b_tabfm, _tabfm_inputs)
 
 
 def _b_power_mlp():
@@ -1845,6 +1875,12 @@ def _b_cbam_no_head():
     from dl_techniques.models.vision.cbam import create_cbam_net
     return create_cbam_net("tiny", num_classes=4, input_shape=(32, 32, 3),
                            include_top=False)
+
+
+@_no_head("tabfm")
+def _b_tabfm_no_head():
+    from dl_techniques.models.tabular.tabfm import TabFM
+    return TabFM.from_variant("tiny", task="classification", include_top=False)
 
 
 @_no_head("convnext")

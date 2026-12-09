@@ -163,6 +163,9 @@ NO_HEAD_MARKERS = {
     "resnet": "classifier/",
     "squeezenet": "conv10/",
     "swin_transformer": "classifier/",
+    # TabFM's ICL decoder (plan-2026-12-09T083124-23afd826 step 10): 4 weights
+    # (fc1/fc2 kernel and bias) in the enabled build, 0 under include_top=False.
+    "tabfm": "icl_decoder/",
     "vit": "head/",
     "vit_hmlp": "head/",
     "vit_siglip": "head/",
@@ -365,7 +368,20 @@ def test_every_model_package_has_a_roundtrip_subject():
     #
     # 106 as of 2026-10-27: the `embeddings_experimental` family (ascii_bert,
     # ascii_clifford_bert, ascii_convnext_bert, shared) was removed.
-    assert len(on_disk) == 106, f"expected 106 packages, found {len(on_disk)}"
+    #
+    # 107 as of 2026-12-09 (plan-2026-12-09T083124-23afd826 step 10, D-020),
+    # MEASURED, not incremented. In a pristine worktree of `c79d89a65^` the
+    # command above prints 105 (the 106 above was already one too high); the
+    # two empty leaf `__init__.py` files `tabfm/` and `tabicl/` came in with
+    # `c79d89a65`, giving 107, and the commits of this plan filled `tabfm`
+    # (a real subject, `_b_tabfm`, plus its no-head sibling) without adding a
+    # directory. `tabicl` is COMMITTED but still an empty `__init__.py` with no
+    # subject (D-003, D-009): it is the one package the coverage assertion
+    # above names, so that assertion stays RED until `tabicl` is decided. The
+    # count was re-derived with the command above in a pristine worktree of
+    # `a20bb1b9c` (`dl_techniques.__file__` printed under
+    # `/tmp/tabfm-pristine-a20bb1b9c`).
+    assert len(on_disk) == 107, f"expected 107 packages, found {len(on_disk)}"
 
 
 def test_every_waiver_table_names_only_real_subjects():

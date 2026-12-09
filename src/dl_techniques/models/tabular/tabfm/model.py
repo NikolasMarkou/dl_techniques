@@ -486,18 +486,41 @@ class TabFM(keras.Model):
     # -----------------------------------------------------------------
 
     @classmethod
-    def from_variant(cls, variant: str, task: str = "classification", **kwargs: Any) -> "TabFM":
+    def from_variant(
+            cls,
+            variant: str,
+            task: str = "classification",
+            pretrained: bool = False,
+            **kwargs: Any
+    ) -> "TabFM":
         """Create a model from a preset in :attr:`MODEL_VARIANTS`.
 
         :param variant: ``"tiny"`` or ``"v1_0_0"``.
         :type variant: str
         :param task: ``"classification"`` or ``"regression"``.
         :type task: str
+        :param pretrained: Must be ``False``. ``True`` raises ``NotImplementedError``: the
+            official weights cannot be distributed with this package.
+        :type pretrained: bool
         :param kwargs: Constructor arguments; they override the preset's fields.
         :return: A configured model (unbuilt).
         :rtype: TabFM
+        :raises NotImplementedError: If ``pretrained`` is true; nothing is built first.
         :raises ValueError: If ``variant`` is not recognized.
         """
+        # DECISION plan-2026-12-09T083124-23afd826/D-018: ``pretrained`` raises BEFORE any
+        # model is built and never returns a randomly initialized model. The weights are
+        # published under a non-commercial licence that forbids distributing a Derivative,
+        # and a converted file is one, so this package ships none. Do NOT add a download,
+        # a bundled converted file or a warn-and-continue branch: the user loads their own
+        # download into the model this function returns, with ``load_tabfm_safetensors``.
+        if pretrained:
+            raise NotImplementedError(
+                "No TabFM weights ship with dl_techniques: the official weights are "
+                "non-commercial and may not be redistributed, a converted file included. "
+                "Build the model with pretrained=False and load your own download with "
+                "dl_techniques.models.tabular.tabfm.official_weights.load_tabfm_safetensors "
+                "(see the README of this package).")
         if variant not in cls.MODEL_VARIANTS:
             raise ValueError(
                 f"Unknown variant '{variant}'. Available variants: "
@@ -569,20 +592,7 @@ def create_tabfm(
 
         model = create_tabfm("tiny", task="regression")
     """
-    # DECISION plan-2026-12-09T083124-23afd826/D-018: ``pretrained`` raises BEFORE any
-    # model is built and never returns a randomly initialized model. The weights are
-    # published under a non-commercial licence that forbids distributing a Derivative,
-    # and a converted file is one, so this package ships none. Do NOT add a download,
-    # a bundled converted file or a warn-and-continue branch: the user loads their own
-    # download into the model this function returns, with ``load_tabfm_safetensors``.
-    if pretrained:
-        raise NotImplementedError(
-            "No TabFM weights ship with dl_techniques: the official weights are "
-            "non-commercial and may not be redistributed, a converted file included. "
-            "Build the model with pretrained=False and load your own download with "
-            "dl_techniques.models.tabular.tabfm.official_weights.load_tabfm_safetensors "
-            "(see the README of this package).")
-    return TabFM.from_variant(variant, task=task, **kwargs)
+    return TabFM.from_variant(variant, task=task, pretrained=pretrained, **kwargs)
 
 
 # ---------------------------------------------------------------------
