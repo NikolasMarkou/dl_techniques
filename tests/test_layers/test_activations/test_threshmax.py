@@ -755,5 +755,185 @@ class TestThreshMaxXLAEquivalence:
         )
 
 
+# ---------------------------------------------------------------------
+# plan-2026-12-09T143156-1f87a838 step 11 (D-033): slope versus slope_initializer
+# ---------------------------------------------------------------------
+
+import logging
+import warnings
+
+from dl_techniques.constraints.value_range_constraint import ValueRangeConstraint
+from dl_techniques.layers.activations import factory
+from dl_techniques.regularizers.l2_custom import L2_custom
+
+
+def _built_slope(layer: ThreshMax) -> float:
+    layer.build((None, 4))
+    return float(keras.ops.convert_to_numpy(layer.slope_weight))
+
+
+class TestTheSlopeAndItsInitializer:
+    """`slope_initializer=None` means `Constant(slope)`; an explicit initializer wins."""
+
+    def test_the_default_initializer_is_none_and_slope_sets_the_weight(self) -> None:
+        assert ThreshMax().slope_initializer is None
+        assert _built_slope(ThreshMax()) == 10.0
+        assert _built_slope(ThreshMax(slope=5.0)) == 5.0
+        assert _built_slope(ThreshMax(slope=1.0)) == 1.0
+
+    def test_an_explicit_initializer_wins(self) -> None:
+        assert _built_slope(ThreshMax(slope_initializer=keras.initializers.Constant(2.0))) == 2.0
+        # The old rule read "ones" as "the default" and let `slope` replace it.
+        assert _built_slope(ThreshMax(slope_initializer="ones")) == 1.0
+
+    @pytest.mark.parametrize("initializer", [
+        keras.initializers.Constant(2.0), "ones", "zeros", "glorot_uniform",
+    ])
+    def test_a_non_default_slope_beside_an_explicit_initializer_raises(self, initializer) -> None:
+        with pytest.raises(ValueError, match="slope_initializer"):
+            ThreshMax(slope=5.0, slope_initializer=initializer)
+
+    def test_the_default_slope_beside_an_explicit_initializer_is_allowed(self) -> None:
+        ThreshMax(slope=10.0, slope_initializer=keras.initializers.Constant(2.0))
+
+    def test_the_range_check_reads_the_initializer_value(self) -> None:
+        """B8a. RED at the parent: the check looked at `slope` (10.0) only."""
+        with pytest.raises(ValueError, match=r"\[1.0, 50.0\]"):
+            ThreshMax(trainable_slope=True, slope_initializer=keras.initializers.Constant(100))
+        with pytest.raises(ValueError, match=r"\[1.0, 50.0\]"):
+            ThreshMax(trainable_slope=True, slope_initializer=keras.initializers.Constant(0.5))
+        with pytest.raises(ValueError, match=r"\[1.0, 50.0\]"):
+            ThreshMax(trainable_slope=True, slope_initializer="zeros")
+        ThreshMax(trainable_slope=True, slope_initializer=keras.initializers.Constant(20))
+        ThreshMax(trainable_slope=True, slope_initializer="ones")
+
+    def test_a_fixed_slope_may_still_sit_outside_the_range(self) -> None:
+        assert _built_slope(
+            ThreshMax(slope_initializer=keras.initializers.Constant(100.0))
+        ) == 100.0
+
+    def test_a_random_initializer_is_not_range_checked(self) -> None:
+        ThreshMax(trainable_slope=True, slope_initializer="glorot_uniform")
+
+    def test_is_default_ones_is_gone(self) -> None:
+        import inspect
+        # `activations.thresh_max` is the function (the package re-exports it over
+        # the module name), so read the module through the class.
+        assert "is_default_ones" not in inspect.getsource(inspect.getmodule(ThreshMax))
+
+
+class TestTheSlopeArgumentsRoundTrip:
+    def test_the_default_serializes_the_initializer_as_none(self) -> None:
+        config = ThreshMax(slope=5.0).get_config()
+        assert config["slope_initializer"] is None
+        assert config["slope"] == 5.0
+        rebuilt = ThreshMax.from_config(config)
+        assert rebuilt.slope_initializer is None
+        assert _built_slope(rebuilt) == 5.0
+
+    def test_an_explicit_initializer_round_trips(self) -> None:
+        layer = ThreshMax(
+            trainable_slope=True,
+            slope_initializer=keras.initializers.Constant(3.0),
+            slope_regularizer=L2_custom(-1e-2),
+            slope_constraint=ValueRangeConstraint(2.0, 30.0),
+        )
+        rebuilt = ThreshMax.from_config(layer.get_config())
+        assert _built_slope(rebuilt) == 3.0
+        assert rebuilt.slope_regularizer.l2 == -1e-2
+        assert (rebuilt.slope_constraint.min_value, rebuilt.slope_constraint.max_value) == (2.0, 30.0)
+        assert rebuilt.get_config() == layer.get_config()
+
+    def test_the_factory_accepts_and_builds_the_slope_arguments(self) -> None:
+        info = factory.get_activation_info()["thresh_max"]["optional_params"]
+        assert info["slope_initializer"] is None
+        layer = factory.create_activation_layer("thresh_max", slope=20.0, trainable_slope=True)
+        assert _built_slope(layer) == 20.0
+        layer = factory.create_activation_layer(
+            "thresh_max", slope_initializer=keras.initializers.Constant(4.0))
+        assert _built_slope(layer) == 4.0
+        with pytest.raises(ValueError, match="slope_initializer"):
+            factory.create_activation_layer("thresh_max", slope=5.0, slope_initializer="ones")
+
+    def test_a_saved_model_with_a_non_default_slope_reloads(self, tmp_path) -> None:
+        inputs = keras.Input(shape=(6,))
+        model = keras.Model(inputs, ThreshMax(slope=7.0, trainable_slope=True)(inputs))
+        path = str(tmp_path / "m.keras")
+        model.save(path)
+        restored = keras.saving.load_model(path)
+        x = np.random.default_rng(0).standard_normal((3, 6)).astype("float32")
+        np.testing.assert_array_equal(model.predict(x, verbose=0), restored.predict(x, verbose=0))
+
+
+class TestTheUnboundedRewardWarning:
+    """Both slope layers log (never `warnings.warn`) when a negative-coefficient
+    regularizer meets a constraint with no finite ceiling."""
+
+    @staticmethod
+    def _build(caplog, **kwargs):
+        caplog.clear()
+        with warnings.catch_warnings(record=True) as emitted:
+            warnings.simplefilter("always")
+            with caplog.at_level(logging.WARNING, logger="dl"):
+                ThreshMax(**kwargs)
+        assert not [w for w in emitted if issubclass(w.category, UserWarning)]
+        return [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+
+    def test_no_ceiling_with_the_default_negative_regularizer_warns(self, caplog) -> None:
+        messages = self._build(
+            caplog, trainable_slope=True, slope_constraint=ValueRangeConstraint(1.0))
+        assert len(messages) == 1 and "ThreshMax" in messages[0]
+
+    def test_the_defaults_are_quiet(self, caplog) -> None:
+        assert self._build(caplog, trainable_slope=True) == []
+
+    def test_a_ceiling_or_a_positive_regularizer_is_quiet(self, caplog) -> None:
+        assert self._build(
+            caplog, trainable_slope=True, slope_constraint=ValueRangeConstraint(1.0, 5.0)) == []
+        assert self._build(
+            caplog, trainable_slope=True, slope_constraint=ValueRangeConstraint(1.0),
+            slope_regularizer=L2_custom(1e-3)) == []
+
+    def test_a_fixed_slope_has_no_reward_to_warn_about(self, caplog) -> None:
+        # The regularizer adds nothing to `layer.losses` for a non-trainable weight.
+        assert self._build(caplog, slope_constraint=ValueRangeConstraint(1.0)) == []
+
+
+class TestMasking:
+    def test_the_layer_declares_that_it_carries_a_mask(self) -> None:
+        assert ThreshMax().supports_masking is True
+
+    def test_an_embedding_mask_reaches_the_output_without_a_warning(self) -> None:
+        tokens = keras.Input(shape=(5,), dtype="int32")
+        embedded = keras.layers.Embedding(7, 4, mask_zero=True)(tokens)
+        out = ThreshMax()(embedded)
+        assert out._keras_mask is not None
+
+
+class TestAxisThroughTheHelpers:
+    def test_a_numpy_integer_axis_is_accepted_and_stored_as_an_int(self) -> None:
+        layer = ThreshMax(axis=np.int64(1))
+        assert type(layer.axis) is int and layer.axis == 1
+        out = layer(tf.random.normal((2, 5, 3)))
+        np.testing.assert_allclose(tf.reduce_sum(out, axis=1).numpy(), 1.0, rtol=1e-5)
+        assert type(thresh_max(tf.ones((2, 4)), axis=np.int64(-1)).numpy()[0, 0]) is np.float32
+
+    @pytest.mark.parametrize("bad", [True, False, 1.0, "x", None])
+    def test_a_bool_or_non_integer_axis_is_a_type_error_and_a_value_error(self, bad) -> None:
+        with pytest.raises(TypeError, match="axis must be an integer"):
+            ThreshMax(axis=bad)
+        with pytest.raises(ValueError, match="axis must be an integer"):
+            thresh_max(tf.ones((2, 4)), axis=bad)
+
+
+class TestTheDefaultRegularizerIsAPlainSum:
+    """The reward the docs quote: `L2_custom` has no mean option."""
+
+    def test_threshmax_default_regularizer_is_a_plain_sum(self) -> None:
+        layer = ThreshMax(trainable_slope=True)
+        layer.build((None, 4))
+        assert float(keras.ops.convert_to_numpy(layer.losses[0])) == pytest.approx(-1e-4 * 10.0 ** 2)
+
+
 if __name__ == "__main__":
     pytest.main([__file__, "-v", "--tb=short"])

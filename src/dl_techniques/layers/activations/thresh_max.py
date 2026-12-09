@@ -55,13 +55,28 @@ from typing import Optional, Any, Tuple, Dict, Union
 # local imports
 # ---------------------------------------------------------------------
 
-from dl_techniques.layers.activations.common import axis_is_in_range, require_bool, require_finite
+from dl_techniques.layers.activations.common import (
+    check_axis,
+    constant_initializer_value,
+    require_bool,
+    require_finite,
+    validate_axis_arg,
+    warn_if_unbounded_reward,
+)
 from dl_techniques.utils.logger import logger
 from dl_techniques.regularizers.l2_custom import L2_custom
 from dl_techniques.constraints.value_range_constraint import ValueRangeConstraint
 from dl_techniques.utils.keras_registration import register_dl_technique
 
 # ---------------------------------------------------------------------
+
+#: The signature default of ``slope``. ``ThreshMax`` compares against it to tell
+#: "the caller left ``slope`` alone" from "the caller set it beside an initializer".
+_DEFAULT_SLOPE = 10.0
+
+#: The range the default slope constraint clips a trainable slope into.
+_DEFAULT_SLOPE_RANGE = (1.0, 50.0)
+
 
 @register_dl_technique("dl_techniques.layers.activations.thresh_max")
 class ThreshMax(keras.layers.Layer):
@@ -78,7 +93,9 @@ class ThreshMax(keras.layers.Layer):
 
     The layer always creates one scalar weight, ``slope``, whether or not
     ``trainable_slope`` is set. With ``trainable_slope=False`` it is a
-    non-trainable constant.
+    non-trainable constant. It carries an implicit Keras mask through unchanged
+    (``supports_masking`` is ``True``): the mask is not applied to the logits,
+    so a masked position still takes part in the softmax and the gate.
 
     **Architecture Overview:**
 
@@ -122,11 +139,22 @@ class ThreshMax(keras.layers.Layer):
     a larger slope, so a trainable slope drifts toward a harder threshold
     over training. Do not flip that sign.
 
+    ``L2_custom`` is a plain sum, ``l2 * sum(w ** 2)``, with no mean option.
+    The slope here is one scalar, so the reward is ``-1e-4 * slope ** 2``
+    (-0.01 at the default 10, -0.25 at the cap of 50) and does not scale with
+    any feature count. (``DifferentiableStep`` has one slope per feature, and
+    there the reward grows with the width: see its docstring.) The reward is
+    bounded only by the constraint's ``max_value``: a constraint with no finite
+    ceiling and a negative coefficient makes the constructor log a warning
+    through ``logger.warning`` (never ``warnings.warn``), and nothing then
+    stops the slope growing.
+
     :param axis: Axis to normalize and gate over. Defaults to -1.
     :type axis: int
     :param slope: Starting steepness of the gate. Must be positive. Defaults
-        to 10.0. See the note below on how it interacts with
-        ``slope_initializer``.
+        to 10.0. Used only when ``slope_initializer`` is ``None``: giving a
+        different ``slope`` beside an explicit initializer raises. See the note
+        below.
     :type slope: float
     :param epsilon: Added to the renormalization denominator. Must be
         positive. Defaults to 1e-12.
@@ -134,9 +162,9 @@ class ThreshMax(keras.layers.Layer):
     :param trainable_slope: Whether the ``slope`` weight is trained.
         Defaults to False.
     :type trainable_slope: bool
-    :param slope_initializer: Initializer for the ``slope`` weight. Defaults
-        to ``"ones"``.
-    :type slope_initializer: Union[str, keras.initializers.Initializer]
+    :param slope_initializer: Initializer for the ``slope`` weight. ``None``
+        (the default) means ``Constant(slope)``. An explicit initializer wins.
+    :type slope_initializer: Optional[Union[str, keras.initializers.Initializer]]
     :param slope_regularizer: Regularizer for the ``slope`` weight. ``None``
         resolves to ``L2_custom(-1e-4)``.
     :type slope_regularizer: Optional[Union[str, keras.regularizers.Regularizer]]
@@ -146,35 +174,47 @@ class ThreshMax(keras.layers.Layer):
     :param kwargs: Additional keyword arguments passed to the Layer base
         class.
 
+    :raises ActivationArgumentTypeError: If ``axis`` is not an integer (a
+        ``bool`` is rejected; a NumPy integer is accepted), or if
+        ``trainable_slope`` is not a ``bool``. It is both a ``TypeError`` and a
+        ``ValueError``.
     :raises ValueError: If ``epsilon`` or ``slope`` is not a positive finite
-        number, if ``axis`` is not an ``int`` (a ``bool`` is rejected), or if
-        ``trainable_slope`` is set with the default constraint and ``slope``
-        lies outside ``[1.0, 50.0]``. Raised from ``__init__``. ``call`` and
-        ``compute_output_shape`` raise it too when ``axis`` is out of range
-        for the input rank.
+        number, if ``slope`` differs from its default 10.0 while
+        ``slope_initializer`` is given, or if ``trainable_slope`` is set with
+        the default constraint and the starting value lies outside
+        ``[1.0, 50.0]``. The starting value is ``slope`` when
+        ``slope_initializer`` is ``None``, else the value of a constant
+        initializer (``Constant``, ``"ones"``, ``"zeros"``); a random
+        initializer has no single value and is not checked. Raised from
+        ``__init__``. ``call`` and ``compute_output_shape`` raise
+        ``ActivationArgumentError`` (a ``ValueError``) when ``axis`` is out of
+        range for the input rank.
 
     :ivar slope_weight: The scalar slope. ``None`` until ``build`` runs.
     :vartype slope_weight: Optional[keras.Variable]
 
     Note:
-        ``slope`` and ``slope_initializer`` fight, and the initializer wins.
-        ``build`` only honours ``slope`` when the initializer is the default
-        ``Ones``; any other initializer sets the weight and ``slope`` is
-        ignored for the initial value while still being written to
-        ``get_config``. Measured: ``ThreshMax(slope=10.0)`` builds a weight of
-        10.0, ``ThreshMax(slope=10.0, slope_initializer="ones")`` also builds
-        10.0, but
-        ``ThreshMax(slope=10.0, slope_initializer=Constant(2.0))`` builds 2.0.
-        Set one or the other, not both.
+        ``slope`` and ``slope_initializer`` are two ways to say the same thing,
+        so the constructor takes exactly one. ``slope_initializer=None`` means
+        ``Constant(slope)``; an explicit initializer wins, and a ``slope`` other
+        than the default 10.0 beside it raises ``ValueError`` instead of being
+        silently ignored. Measured: ``ThreshMax(slope=5.0)`` builds a weight of
+        5.0, ``ThreshMax(slope_initializer=Constant(2.0))`` builds 2.0,
+        ``ThreshMax(slope_initializer="ones")`` builds 1.0 (it used to be read as
+        "the default" and replaced by ``slope``), and
+        ``ThreshMax(slope=5.0, slope_initializer=Constant(2.0))`` raises.
+        ``get_config`` writes ``slope`` always and ``slope_initializer`` as
+        ``None`` unless one was given.
     """
 
     def __init__(
             self,
             axis: int = -1,
-            slope: float = 10.0,
+            slope: float = _DEFAULT_SLOPE,
             epsilon: float = 1e-12,
             trainable_slope: bool = False,
-            slope_initializer: Union[str, keras.initializers.Initializer] = "ones",
+            # None means Constant(slope); an explicit initializer wins.
+            slope_initializer: Optional[Union[str, keras.initializers.Initializer]] = None,
             # None resolves to L2_custom(-1e-4) in the body.
             slope_regularizer: Optional[Union[str, keras.regularizers.Regularizer]] = None,
             # None resolves to ValueRangeConstraint(1.0, 50.0) in the body.
@@ -192,8 +232,9 @@ class ThreshMax(keras.layers.Layer):
         :param axis: Axis to normalize and gate over. Defaults to -1.
         :type axis: int
         :param slope: Starting steepness of the gate. Must be positive.
-            Defaults to 10.0. Stored as ``slope_initial_value``; only used
-            by ``build`` when ``slope_initializer`` is the default ``Ones``.
+            Defaults to 10.0. Stored as ``slope_initial_value``; ``build``
+            uses it as ``Constant(slope)`` when ``slope_initializer`` is
+            ``None``.
         :type slope: float
         :param epsilon: Added to the renormalization denominator. Must be
             positive. Defaults to 1e-12.
@@ -202,9 +243,9 @@ class ThreshMax(keras.layers.Layer):
             Defaults to False.
         :type trainable_slope: bool
         :param slope_initializer: Initializer for the ``slope`` weight.
-            Defaults to ``"ones"``. Overrides ``slope`` when it is anything
-            other than ``Ones``.
-        :type slope_initializer: Union[str, keras.initializers.Initializer]
+            ``None`` means ``Constant(slope)``. An explicit initializer wins,
+            and ``slope`` must then be left at its default.
+        :type slope_initializer: Optional[Union[str, keras.initializers.Initializer]]
         :param slope_regularizer: Regularizer for the ``slope`` weight.
             ``None`` resolves to ``L2_custom(-1e-4)``.
         :type slope_regularizer: Optional[Union[str, keras.regularizers.Regularizer]]
@@ -212,19 +253,37 @@ class ThreshMax(keras.layers.Layer):
             resolves to ``ValueRangeConstraint(1.0, 50.0)``.
         :type slope_constraint: Optional[Union[str, keras.constraints.Constraint]]
         :param kwargs: Additional keyword arguments for the Layer base class.
+        :raises ActivationArgumentTypeError: If ``axis`` is not an integer or
+            is a ``bool``, or ``trainable_slope`` is not a ``bool``.
         :raises ValueError: If ``epsilon`` or ``slope`` is not a positive
-            finite number, if ``axis`` is not an ``int`` or is a ``bool``, if
-            ``trainable_slope`` is not a ``bool``, or
-            if ``trainable_slope`` is set with the default constraint and
-            ``slope`` lies outside ``[1.0, 50.0]``.
+            finite number, if ``slope`` is not the default while
+            ``slope_initializer`` is given, or if ``trainable_slope`` is set
+            with the default constraint and the starting value (``slope``, or
+            the value of a constant initializer) lies outside ``[1.0, 50.0]``.
         """
         super().__init__(**kwargs)
 
-        if isinstance(axis, bool) or not isinstance(axis, int):
-            raise ValueError(f"axis must be an integer, got {type(axis).__name__}")
+        self.axis = validate_axis_arg("axis", axis)
         epsilon = require_finite("epsilon", epsilon, positive=True)
         slope = require_finite("slope", slope, positive=True)
         trainable_slope = require_bool("trainable_slope", trainable_slope)
+
+        # DECISION plan-2026-12-09T143156-1f87a838/D-033
+        # `slope` and `slope_initializer` both set the starting slope, so an
+        # explicit initializer must come with the default `slope`. Do NOT go back
+        # to "the initializer wins and `slope` is silently ignored" (the old
+        # default-ones branches in `build` read 'ones' as "unset" and let `slope`
+        # replace it, which made `slope_initializer='ones'` mean two things), and
+        # do NOT let `slope` win over an explicit initializer: either way one of
+        # two config keys lies about the weight.
+        if slope_initializer is not None and slope != _DEFAULT_SLOPE:
+            raise ValueError(
+                f"slope={slope} and slope_initializer={slope_initializer!r} "
+                f"both set the starting slope, and the initializer would win. "
+                f"Pass one of them: slope_initializer=None to start at slope, "
+                f"or leave slope at its default {_DEFAULT_SLOPE}."
+            )
+        initializer = keras.initializers.get(slope_initializer)
 
         # Resolved here, not in the signature: see this method's docstring.
         if slope_regularizer is None:
@@ -233,27 +292,42 @@ class ThreshMax(keras.layers.Layer):
             # A constraint only acts when an optimizer steps. A trainable
             # slope outside the range would therefore be dragged into it on
             # the first update; a fixed slope is never touched, so it may sit
-            # anywhere positive.
-            if trainable_slope and not 1.0 <= slope <= 50.0:
-                raise ValueError(
-                    f"slope must lie in [1.0, 50.0] when trainable_slope=True "
-                    f"with the default constraint, got {slope}. The constraint "
-                    f"would move it on the first optimizer step; pass a "
-                    f"slope_constraint to train outside that range."
-                )
-            slope_constraint = ValueRangeConstraint(1.0, 50.0)
+            # anywhere positive. The value checked is the one the weight will
+            # actually start at: `slope` when there is no initializer, else the
+            # value of a constant initializer (a random one has no single value).
+            if trainable_slope:
+                start = slope if initializer is None else constant_initializer_value(initializer)
+                low, high = _DEFAULT_SLOPE_RANGE
+                if start is not None and not low <= start <= high:
+                    origin = "" if initializer is None else " (the value of slope_initializer)"
+                    raise ValueError(
+                        f"slope must lie in [{low}, {high}] when trainable_slope=True "
+                        f"with the default constraint, got {start}{origin}. The "
+                        f"constraint would move it on the first optimizer step; "
+                        f"pass a slope_constraint to train outside that range."
+                    )
+            slope_constraint = ValueRangeConstraint(*_DEFAULT_SLOPE_RANGE)
 
-        self.axis = axis
         self.slope_initial_value = float(slope)
         self.epsilon = float(epsilon)
         self.trainable_slope = trainable_slope
-        self.slope_initializer = keras.initializers.get(slope_initializer)
+        self.slope_initializer = initializer
         self.slope_regularizer = keras.regularizers.get(slope_regularizer)
         self.slope_constraint = keras.constraints.get(slope_constraint)
         self.slope_weight = None
+        # A normalizer keeps its shape, so the incoming mask still describes the
+        # output; it is carried, not applied (see the class docstring).
+        self.supports_masking = True
 
-        logger.info(
-            f"Initialized ThreshMax(axis={axis}, slope={slope}, "
+        # The reward only exists for a weight the optimizer can move: for a fixed
+        # slope the regularizer adds nothing to `layer.losses`.
+        if trainable_slope:
+            warn_if_unbounded_reward(
+                "ThreshMax", self.slope_regularizer, self.slope_constraint
+            )
+
+        logger.debug(
+            f"Initialized ThreshMax(axis={self.axis}, slope={slope}, "
             f"trainable_slope={trainable_slope})"
         )
 
@@ -262,12 +336,14 @@ class ThreshMax(keras.layers.Layer):
 
         The weight is created whether or not ``trainable_slope`` is set; the
         flag only decides whether the optimizer may move it. The constraint
-        and regularizer apply either way.
+        and regularizer are attached either way, but they act only on a
+        trainable weight: the regularizer adds nothing to ``layer.losses`` for
+        a non-trainable one (measured: ``layer.losses == []``) and the
+        constraint runs only inside an optimizer step.
 
-        The initializer is swapped for ``Constant(slope)`` only when the
-        caller left ``slope_initializer`` at its ``Ones`` default and asked
-        for a ``slope`` other than 1.0. Pass a real initializer and ``slope``
-        is ignored for the weight's value.
+        The initial value is ``Constant(slope)`` when ``slope_initializer`` is
+        ``None``, else the explicit initializer (the constructor refused a
+        ``slope`` beside it).
 
         :param input_shape: Shape of the input tensor. Unused except to
             forward to the base class; the weight is a scalar.
@@ -277,13 +353,7 @@ class ThreshMax(keras.layers.Layer):
             return
 
         init = self.slope_initializer
-        is_default_ones = (
-                isinstance(init, keras.initializers.Ones) or
-                (isinstance(init, str) and init == 'ones') or
-                (hasattr(init, 'get_config') and init.get_config().get('class_name') == 'Ones')
-        )
-
-        if is_default_ones and self.slope_initial_value != 1.0:
+        if init is None:
             init = keras.initializers.Constant(self.slope_initial_value)
 
         self.slope_weight = self.add_weight(
@@ -369,10 +439,11 @@ class ThreshMax(keras.layers.Layer):
         :type input_shape: Tuple[Optional[int], ...]
         :return: The same shape tuple, unchanged.
         :rtype: Tuple[Optional[int], ...]
-        :raises ValueError: If ``axis`` is out of range for the rank of
-            ``input_shape``, the same predicate :meth:`call` enforces.
+        :raises ActivationArgumentError: If ``axis`` is out of range for the
+            rank of ``input_shape`` (a ``ValueError``), the same predicate
+            :meth:`call` enforces.
         """
-        _check_axis(self.axis, len(input_shape), input_shape)
+        check_axis(self.axis, input_shape)
         return input_shape
 
     def get_config(self) -> Dict[str, Any]:
@@ -384,7 +455,8 @@ class ThreshMax(keras.layers.Layer):
 
         :return: The base Layer config plus ``axis``, ``slope``,
             ``epsilon``, ``trainable_slope``, and the serialized slope
-            initializer, regularizer and constraint.
+            initializer (``None`` unless one was given), regularizer and
+            constraint.
         :rtype: Dict[str, Any]
         """
         config = super().get_config()
@@ -416,27 +488,6 @@ class ThreshMax(keras.layers.Layer):
 # ---------------------------------------------------------------------
 
 
-def _check_axis(axis: int, rank: int, shape: Any) -> None:
-    """Raise ``ValueError`` if ``axis`` is not in ``[-rank, rank - 1]``.
-
-    One predicate for ``ThreshMax.call``, ``ThreshMax.compute_output_shape``
-    and :func:`thresh_max`, so the three cannot drift apart.
-
-    :param axis: The configured axis.
-    :type axis: int
-    :param rank: Rank of the tensor or shape in hand.
-    :type rank: int
-    :param shape: The shape, for the message only.
-    :type shape: Any
-    :raises ValueError: If ``axis`` is out of range for ``rank``.
-    """
-    if not axis_is_in_range(axis, rank):
-        raise ValueError(
-            f"axis={axis} is out of range for an input of rank {rank} "
-            f"(shape {tuple(shape)}); axis must be in [{-rank}, {rank - 1}]"
-        )
-
-
 def _threshmax(
         x: keras.KerasTensor,
         axis: int,
@@ -462,7 +513,7 @@ def _threshmax(
     :return: Probabilities summing to 1 over ``axis``.
     :rtype: keras.KerasTensor
     """
-    _check_axis(axis, len(x.shape), x.shape)
+    check_axis(axis, x.shape)
     y_soft = keras.activations.softmax(x, axis=axis)
 
     # N is read from the tensor, so it can vary between calls.
@@ -488,7 +539,7 @@ def _threshmax(
 def thresh_max(
         x: keras.KerasTensor,
         axis: int = -1,
-        slope: Union[float, keras.KerasTensor] = 10.0,
+        slope: Union[float, keras.KerasTensor] = _DEFAULT_SLOPE,
         epsilon: float = 1e-12
 ) -> keras.KerasTensor:
     """Apply ThreshMax without a layer: a fixed slope, no variable.
@@ -513,12 +564,13 @@ def thresh_max(
     :type epsilon: float
     :return: Probabilities of the same shape as ``x``.
     :rtype: keras.KerasTensor
+    :raises ActivationArgumentTypeError: If ``axis`` is not an integer (a
+        ``bool`` is rejected; a NumPy integer is accepted). It is both a
+        ``TypeError`` and a ``ValueError``.
     :raises ValueError: If ``epsilon`` or ``slope`` is not a positive finite
-        number, if ``axis`` is not an ``int``, or if ``axis`` is out of range
-        for the rank of ``x``.
+        number, or if ``axis`` is out of range for the rank of ``x``.
     """
-    if isinstance(axis, bool) or not isinstance(axis, int):
-        raise ValueError(f"axis must be an integer, got {type(axis).__name__}")
+    axis = validate_axis_arg("axis", axis)
     epsilon = require_finite("epsilon", epsilon, positive=True)
     # `float()` first: an eager scalar tensor is allowed here, and
     # `require_finite` takes Python numbers.

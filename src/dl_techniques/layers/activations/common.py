@@ -43,6 +43,10 @@ non-floating input is promoted to), :func:`validate_axis_arg` and
 :func:`require_bool`, the two error classes :class:`ActivationArgumentError`
 and :class:`ActivationArgumentTypeError`, and
 :class:`ElementwiseActivationMixin` (mask propagation for element-wise layers).
+
+Two helpers serve the two layers that train a ``slope`` weight, ``ThreshMax``
+and ``DifferentiableStep``, and nothing else (a test pins exactly two call sites
+each): :func:`constant_initializer_value` and :func:`warn_if_unbounded_reward`.
 """
 
 import math
@@ -66,6 +70,7 @@ from dl_techniques.utils.activation_serialization import (
 # import cannot cycle back into `layers/` (checked in a fresh process, both
 # import orders, by `test_common.py::TestNoImportCycle`).
 from dl_techniques.utils.dtype_policy import accumulation_dtype
+from dl_techniques.utils.logger import logger
 
 # ---------------------------------------------------------------------------
 
@@ -579,6 +584,95 @@ def require_bool(name: str, value: Any) -> bool:
             f"{name} must be a bool, got {type(value).__name__} ({value!r})"
         )
     return bool(value)
+
+
+def constant_initializer_value(initializer: Any) -> Optional[float]:
+    """
+    Return the one number an initializer writes into every element, or ``None``.
+
+    Interface contract. Input: anything ``keras.initializers.get`` accepts (an
+    instance, a string name, a serialized dict, ``None``). Returns a Python
+    ``float`` for ``Zeros`` (0.0), ``Ones`` (1.0) and a ``Constant`` holding a
+    scalar; ``None`` for every other initializer (random ones, a ``Constant``
+    holding an array) and for ``None``. Never raises for a valid initializer;
+    an unresolvable identifier raises what ``keras.initializers.get`` raises.
+
+    Used to check a starting value against a constraint range before any weight
+    exists (``ThreshMax`` and ``DifferentiableStep``). A random initializer has
+    no single value, so it cannot be checked and is the caller's to trust.
+
+    :param initializer: The initializer, or its name or serialized form.
+    :type initializer: Any
+    :return: The constant value, or ``None`` when it is not a scalar constant.
+    :rtype: Optional[float]
+    """
+    resolved = keras.initializers.get(initializer)
+    if isinstance(resolved, keras.initializers.Zeros):
+        return 0.0
+    if isinstance(resolved, keras.initializers.Ones):
+        return 1.0
+    if isinstance(resolved, keras.initializers.Constant) and np.ndim(resolved.value) == 0:
+        return float(resolved.value)
+    return None
+
+
+def warn_if_unbounded_reward(
+        layer_name: str,
+        regularizer: Any,
+        constraint: Any,
+        *,
+        weight: str = "slope",
+) -> bool:
+    """
+    Log one warning when a negative penalty coefficient meets no finite ceiling.
+
+    A regularizer with a negative ``l1`` or ``l2`` factor (``L2_custom(-1e-3)``)
+    rewards a larger weight; only the constraint's ``max_value`` stops the weight
+    from growing, and the reported loss falls with it. This logs through
+    ``logger.warning``, never ``warnings.warn`` (pytest turns a ``UserWarning``
+    into an error), and returns whether it did.
+
+    Interface contract. Input: the two resolved objects the layer stores (a
+    ``keras.regularizers.Regularizer`` or ``None``, a ``keras.constraints.Constraint``
+    or ``None``). A constraint has a finite ceiling when it exposes a finite
+    ``max_value`` (``ValueRangeConstraint``, ``MaxNorm``); ``None`` and every
+    other constraint (``NonNeg``) have none. Returns ``True`` after logging,
+    ``False`` when nothing is wrong. Never raises.
+
+    :param layer_name: Class name for the message.
+    :type layer_name: str
+    :param regularizer: The weight's regularizer, or ``None``.
+    :type regularizer: Any
+    :param constraint: The weight's constraint, or ``None``.
+    :type constraint: Any
+    :param weight: Weight name for the message.
+    :type weight: str
+    :return: Whether a warning was logged.
+    :rtype: bool
+    """
+    def is_negative(value: Any) -> bool:
+        return isinstance(value, (int, float, np.integer, np.floating)) and value < 0
+
+    rewards_growth = any(
+        is_negative(getattr(regularizer, name, None)) for name in ("l1", "l2")
+    )
+    ceiling = getattr(constraint, "max_value", None)
+    has_ceiling = (
+        isinstance(ceiling, (int, float, np.integer, np.floating))
+        and not isinstance(ceiling, (bool, np.bool_))
+        and math.isfinite(ceiling)
+    )
+    if not rewards_growth or has_ceiling:
+        return False
+    logger.warning(
+        f"{layer_name}: the {weight} regularizer has a negative coefficient "
+        f"({regularizer!r}), which rewards a larger {weight}, and the "
+        f"{weight} constraint ({constraint!r}) has no finite ceiling, so "
+        f"nothing stops the {weight} growing and the reported loss falls "
+        f"with it. Give the constraint a finite max_value or use a "
+        f"non-negative coefficient."
+    )
+    return True
 
 
 class ElementwiseActivationMixin:

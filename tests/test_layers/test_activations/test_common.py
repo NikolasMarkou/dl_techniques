@@ -561,3 +561,114 @@ class TestNoImportCycle:
             env={**__import__("os").environ, "CUDA_VISIBLE_DEVICES": "", "TF_CPP_MIN_LOG_LEVEL": "3"},
         )
         assert done.returncode == 0, done.stderr[-2000:]
+
+
+# ---------------------------------------------------------------------------
+# plan-2026-12-09T143156-1f87a838 step 11: the two slope helpers, each with
+# exactly two call sites (ThreshMax and DifferentiableStep).
+# ---------------------------------------------------------------------------
+
+import logging
+
+
+class TestConstantInitializerValue:
+    """`constant_initializer_value(initializer)`: the one number an initializer
+    writes into every element, or `None` when it is not a constant."""
+
+    @pytest.mark.parametrize(
+        "initializer, expected",
+        [
+            (keras.initializers.Constant(3.0), 3.0),
+            (keras.initializers.Constant(2), 2.0),
+            (keras.initializers.Zeros(), 0.0),
+            (keras.initializers.Ones(), 1.0),
+            ("zeros", 0.0),
+            ("ones", 1.0),
+            (keras.initializers.serialize(keras.initializers.Constant(7.5)), 7.5),
+        ],
+    )
+    def test_a_constant_gives_its_value_as_a_float(self, initializer, expected):
+        value = common.constant_initializer_value(initializer)
+        assert value == expected
+        assert type(value) is float
+
+    @pytest.mark.parametrize(
+        "initializer",
+        [
+            None,
+            "glorot_uniform",
+            keras.initializers.RandomNormal(seed=1),
+            keras.initializers.Constant(np.arange(3, dtype="float32")),
+        ],
+    )
+    def test_anything_else_gives_none(self, initializer):
+        assert common.constant_initializer_value(initializer) is None
+
+
+class TestWarnIfUnboundedReward:
+    """`warn_if_unbounded_reward(layer_name, regularizer, constraint)`: a negative
+    coefficient rewards a bigger weight, and only a finite ceiling stops it."""
+
+    @staticmethod
+    def _call(regularizer, constraint, caplog):
+        caplog.clear()
+        with warnings.catch_warnings(record=True) as emitted:
+            warnings.simplefilter("always")
+            with caplog.at_level(logging.WARNING, logger="dl"):
+                warned = common.warn_if_unbounded_reward("Probe", regularizer, constraint)
+        assert not [w for w in emitted if issubclass(w.category, UserWarning)]
+        logged = [r for r in caplog.records if r.levelno == logging.WARNING]
+        assert bool(logged) == warned
+        return warned, logged
+
+    def test_a_negative_coefficient_without_a_ceiling_warns_once_naming_the_layer(self, caplog):
+        from dl_techniques.constraints.value_range_constraint import ValueRangeConstraint
+        from dl_techniques.regularizers.l2_custom import L2_custom
+        warned, logged = self._call(L2_custom(-1e-3), ValueRangeConstraint(1.0), caplog)
+        assert warned and len(logged) == 1
+        assert "Probe" in logged[0].getMessage()
+        assert "ceiling" in logged[0].getMessage()
+
+    def test_no_constraint_at_all_is_no_ceiling(self, caplog):
+        from dl_techniques.regularizers.l2_custom import L2_custom
+        assert self._call(L2_custom(-1e-3), None, caplog)[0]
+
+    def test_a_negative_l1_factor_counts_and_nonneg_is_no_ceiling(self, caplog):
+        # Keras L1 and L2 refuse a negative factor, so a stub carries the attribute.
+        class _Reward:
+            l1 = -1e-3
+
+        assert self._call(_Reward(), keras.constraints.NonNeg(), caplog)[0]
+
+    def test_a_finite_ceiling_is_quiet(self, caplog):
+        from dl_techniques.constraints.value_range_constraint import ValueRangeConstraint
+        from dl_techniques.regularizers.l2_custom import L2_custom
+        assert not self._call(L2_custom(-1e-3), ValueRangeConstraint(1.0, 10.0), caplog)[0]
+
+    @pytest.mark.parametrize("regularizer", [None, "positive", "zero"])
+    def test_a_non_negative_regularizer_is_quiet(self, regularizer, caplog):
+        from dl_techniques.regularizers.l2_custom import L2_custom
+        chosen = {None: None, "positive": L2_custom(1e-3), "zero": L2_custom(0.0)}[regularizer]
+        assert not self._call(chosen, None, caplog)[0]
+
+
+class TestTheSlopeHelpersHaveExactlyTwoCallSites:
+    """Each helper is shared by `ThreshMax` and `DifferentiableStep` and by nothing else."""
+
+    @staticmethod
+    def _call_sites(helper: str):
+        sites = []
+        for path in sorted(_PACKAGE_DIR.glob("*.py")):
+            if path.stem == "common":
+                continue
+            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+                if isinstance(node, ast.Call):
+                    func = node.func
+                    name = func.id if isinstance(func, ast.Name) else getattr(func, "attr", None)
+                    if name == helper:
+                        sites.append(path.name)
+        return sites
+
+    @pytest.mark.parametrize("helper", ["constant_initializer_value", "warn_if_unbounded_reward"])
+    def test_the_helper_is_called_once_by_each_slope_layer(self, helper):
+        assert sorted(self._call_sites(helper)) == ["differentiable_step.py", "thresh_max.py"]

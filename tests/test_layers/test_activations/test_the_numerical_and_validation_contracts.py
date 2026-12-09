@@ -287,7 +287,7 @@ class TestComputeOutputShapeMirrorsTheChecks:
             SquashLayer(axis=4)(tf.zeros((2, 3)))
 
     def test_differentiable_step_axis_range_and_unknown_dim(self):
-        with pytest.raises(ValueError, match="out of bounds"):
+        with pytest.raises(ValueError, match="out of range"):
             DifferentiableStep(axis=5).compute_output_shape((2, 3))
         with pytest.raises(ValueError, match="must be defined"):
             DifferentiableStep(axis=-1).compute_output_shape((2, None))

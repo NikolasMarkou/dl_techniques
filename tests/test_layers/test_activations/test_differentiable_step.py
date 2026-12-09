@@ -188,14 +188,14 @@ class TestDifferentiableStep:
 
     def test_edge_cases(self):
         """Test error conditions for initialization."""
-        with pytest.raises(TypeError, match="Expected `axis` to be an int or None"):
+        with pytest.raises(TypeError, match="axis must be an integer or None"):
             DifferentiableStep(axis='invalid')
 
     def test_build_validation(self, sample_input_2d):
         """Test build method validation for axis and input shape."""
         # Test out-of-bounds axis
         layer = DifferentiableStep(axis=2)
-        with pytest.raises(ValueError, match="Invalid axis"):
+        with pytest.raises(ValueError, match="axis=2 is out of range"):
             layer.build(sample_input_2d.shape)
 
         # Test undefined dimension on the specified axis
@@ -273,6 +273,177 @@ class TestDifferentiableStepIntegration:
                 rtol=1e-6, atol=1e-6,
                 err_msg=f"Model predictions should match after serialization for axis={axis_mode}"
             )
+
+
+# ---------------------------------------------------------------------
+# plan-2026-12-09T143156-1f87a838 step 11 (D-033): D2 slope regularizer and
+# constraint as arguments, B8c constant initializer against the range.
+# ---------------------------------------------------------------------
+
+import logging
+import warnings
+
+from dl_techniques.constraints.value_range_constraint import ValueRangeConstraint
+from dl_techniques.layers.activations import factory
+from dl_techniques.regularizers.l2_custom import L2_custom
+
+
+def _slope_reward(layer: DifferentiableStep) -> float:
+    return float(keras.ops.convert_to_numpy(L2_custom(-1e-3)(layer.slope)))
+
+
+class TestTheSlopeRewardScalesWithTheFeatureCount:
+    """D2, measured on the real layer: `L2_custom` is a plain sum, not a mean."""
+
+    @pytest.mark.parametrize("features, at_init, at_cap", [
+        (1, -0.001, -0.1),
+        (16, -0.016, -1.6),
+        (256, -0.256, -25.6),
+        (1024, -1.024, -102.4),
+    ])
+    def test_the_reward_is_minus_1e_3_times_the_squared_slope_summed_over_features(
+            self, features, at_init, at_cap) -> None:
+        layer = DifferentiableStep(axis=-1)
+        layer(np.zeros((2, features), dtype="float32"))
+        assert float(keras.ops.convert_to_numpy(layer.losses[0])) == pytest.approx(at_init, rel=1e-5)
+        layer.slope.assign(np.full(layer.slope.shape, 10.0, dtype="float32"))
+        assert _slope_reward(layer) == pytest.approx(at_cap, rel=1e-5)
+
+    def test_l2_custom_has_no_mean_option(self) -> None:
+        import inspect
+        assert list(inspect.signature(L2_custom.__init__).parameters) == ["self", "l2"]
+        assert float(keras.ops.convert_to_numpy(
+            L2_custom(-1e-3)(keras.ops.ones((1024,))))) == pytest.approx(-1.024, rel=1e-6)
+
+
+class TestTheSlopeRegularizerAndConstraintAreArguments:
+    def test_the_defaults_are_the_old_hard_coded_ones(self) -> None:
+        layer = DifferentiableStep()
+        assert isinstance(layer.slope_regularizer, L2_custom)
+        assert layer.slope_regularizer.l2 == -1e-3
+        assert isinstance(layer.slope_constraint, ValueRangeConstraint)
+        assert (layer.slope_constraint.min_value, layer.slope_constraint.max_value) == (1.0, 10.0)
+        layer.build((None, 3))
+        assert layer.slope.constraint is layer.slope_constraint
+
+    def test_each_is_used_by_the_weight_and_serialized(self) -> None:
+        layer = DifferentiableStep(
+            slope_regularizer=L2_custom(5e-3),
+            slope_constraint=ValueRangeConstraint(0.5, 4.0),
+        )
+        layer.build((None, 3))
+        assert layer.slope.constraint.max_value == 4.0
+        config = layer.get_config()
+        assert "slope_regularizer" in config and "slope_constraint" in config
+        rebuilt = DifferentiableStep.from_config(config)
+        assert rebuilt.slope_regularizer.l2 == 5e-3
+        assert (rebuilt.slope_constraint.min_value, rebuilt.slope_constraint.max_value) == (0.5, 4.0)
+        assert rebuilt.get_config() == config
+
+    def test_the_default_config_round_trips(self) -> None:
+        config = DifferentiableStep().get_config()
+        assert config["slope_regularizer"]["config"] == {"l2": -1e-3}
+        assert DifferentiableStep.from_config(config).get_config() == config
+
+    def test_the_factory_lists_and_forwards_both(self) -> None:
+        optional = factory.get_activation_info()["differentiable_step"]["optional_params"]
+        assert "slope_regularizer" in optional and "slope_constraint" in optional
+        layer = factory.create_activation_layer(
+            "differentiable_step", slope_constraint=ValueRangeConstraint(1.0, 3.0))
+        assert layer.slope_constraint.max_value == 3.0
+
+    def test_a_positive_regularizer_adds_a_positive_loss(self) -> None:
+        layer = DifferentiableStep(slope_regularizer=L2_custom(1e-3))
+        layer(np.zeros((2, 4), dtype="float32"))
+        assert float(keras.ops.convert_to_numpy(layer.losses[0])) > 0.0
+
+    def test_a_saved_model_keeps_both(self, tmp_path) -> None:
+        inputs = keras.Input(shape=(6,))
+        model = keras.Model(inputs, DifferentiableStep(
+            slope_constraint=ValueRangeConstraint(1.0, 6.0))(inputs))
+        path = str(tmp_path / "m.keras")
+        model.save(path)
+        restored = keras.saving.load_model(path)
+        assert restored.layers[1].slope_constraint.max_value == 6.0
+        x = np.random.default_rng(0).standard_normal((3, 6)).astype("float32")
+        np.testing.assert_array_equal(model.predict(x, verbose=0), restored.predict(x, verbose=0))
+
+
+class TestAConstantSlopeInitializerIsCheckedAgainstTheRange:
+    """B8c. RED at the parent: `slope_initializer="zeros"` built a layer that
+    outputs a constant 0.5 until the first optimizer step moves the slope."""
+
+    @pytest.mark.parametrize("initializer", [
+        "zeros", keras.initializers.Constant(0.5), keras.initializers.Constant(20.0),
+    ])
+    def test_a_value_outside_the_range_raises_at_construction(self, initializer) -> None:
+        with pytest.raises(ValueError, match="slope_initializer"):
+            DifferentiableStep(slope_initializer=initializer)
+
+    @pytest.mark.parametrize("initializer", [
+        "ones", keras.initializers.Constant(1.0), keras.initializers.Constant(10.0),
+        keras.initializers.Constant(2.5), "glorot_uniform",
+    ])
+    def test_a_value_inside_the_range_or_a_random_initializer_is_accepted(self, initializer) -> None:
+        DifferentiableStep(slope_initializer=initializer)
+
+    def test_the_range_is_the_one_of_the_constraint_in_force(self) -> None:
+        DifferentiableStep(
+            slope_initializer="zeros", slope_constraint=ValueRangeConstraint(0.0, 10.0))
+        with pytest.raises(ValueError, match="slope_initializer"):
+            DifferentiableStep(
+                slope_initializer=keras.initializers.Constant(5.0),
+                slope_constraint=ValueRangeConstraint(6.0, 10.0))
+
+    def test_the_factory_reports_it_as_a_value_error(self) -> None:
+        with pytest.raises(ValueError, match="slope_initializer"):
+            factory.create_activation_layer("differentiable_step", slope_initializer="zeros")
+
+
+class TestTheUnboundedRewardWarning:
+    @staticmethod
+    def _build(caplog, **kwargs):
+        caplog.clear()
+        with warnings.catch_warnings(record=True) as emitted:
+            warnings.simplefilter("always")
+            with caplog.at_level(logging.WARNING, logger="dl"):
+                DifferentiableStep(**kwargs)
+        assert not [w for w in emitted if issubclass(w.category, UserWarning)]
+        return [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+
+    def test_no_ceiling_with_the_default_negative_regularizer_warns_once(self, caplog) -> None:
+        messages = self._build(caplog, slope_constraint=ValueRangeConstraint(1.0))
+        assert len(messages) == 1 and "DifferentiableStep" in messages[0]
+
+    def test_the_defaults_a_ceiling_and_a_positive_regularizer_are_quiet(self, caplog) -> None:
+        assert self._build(caplog) == []
+        assert self._build(caplog, slope_constraint=ValueRangeConstraint(1.0, 3.0)) == []
+        assert self._build(
+            caplog, slope_constraint=ValueRangeConstraint(1.0),
+            slope_regularizer=L2_custom(1e-3)) == []
+
+
+class TestAxisThroughTheHelpers:
+    def test_a_numpy_integer_axis_is_accepted_and_stored_as_an_int(self) -> None:
+        layer = DifferentiableStep(axis=np.int64(-1))
+        assert type(layer.axis) is int and layer.axis == -1
+        layer(np.zeros((2, 3), dtype="float32"))
+        assert layer.get_config()["axis"] == -1
+
+    @pytest.mark.parametrize("bad", [True, False, 1.5, "x"])
+    def test_a_bool_or_non_integer_axis_is_a_type_error_and_a_value_error(self, bad) -> None:
+        with pytest.raises(TypeError, match="axis must be an integer or None"):
+            DifferentiableStep(axis=bad)
+        with pytest.raises(ValueError, match="axis must be an integer or None"):
+            DifferentiableStep(axis=bad)
+
+    def test_compute_output_shape_uses_the_same_range_message(self) -> None:
+        with pytest.raises(ValueError, match="axis=5 is out of range"):
+            DifferentiableStep(axis=5).compute_output_shape((2, 3))
+
+    def test_the_mask_is_carried(self) -> None:
+        assert DifferentiableStep().supports_masking is True
+
 
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])

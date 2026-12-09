@@ -168,19 +168,18 @@ def _reason(kind: str, step: int) -> str:
 #: ``{test function name: {subject id or "subject|variant": reason}}``. Entries are
 #: deleted by the step named in their reason. The ``prob:`` mask entries were all deleted
 #: by step 7: ``ProbabilityOutput`` carries the implicit Keras mask itself and hands its
-#: strategy a tensor without it, so a strategy that does not support masking yet (step 11)
+#: strategy a tensor without it, so a strategy that does not support masking yet
 #: does not warn through the wrapper. The ``registry:`` entries of those strategies stay
 #: until their own step; step 9 deleted the ``harmax``, ``sigsoftmax`` and ``sparsemax``
-#: ones (mask, ``np.int64`` axis, ``bool`` axis), 12 entries.
+#: ones (mask, ``np.int64`` axis, ``bool`` axis), 12 entries; step 11 deleted the five of
+#: ``thresh_max`` (mask, ``np.int64`` axis, two ``bool`` axis) and ``differentiable_step``
+#: (``np.int64`` axis).
 KNOWN_FAILURES: Dict[str, Dict[str, str]] = {
     "test_an_implicit_keras_mask_is_kept_without_a_warning": {
         "registry:monotonicity": _reason(_MASK_DROPPED, 13),
-        "registry:thresh_max": _reason(_MASK_DROPPED, 11),
     },
     "test_a_numpy_integer_axis_is_accepted": {
-        "registry:differentiable_step": _reason(_AXIS_NUMPY, 11),
         "registry:monotonicity": _reason(_AXIS_NUMPY, 13),
-        "registry:thresh_max": _reason(_AXIS_NUMPY, 11),
     },
     "test_a_bool_axis_is_rejected": {
         "registry:hierarchical_routing|True": _reason(_AXIS_BOOL, 14),
@@ -191,8 +190,6 @@ KNOWN_FAILURES: Dict[str, Dict[str, str]] = {
         "registry:routing_probabilities|False": _reason(_AXIS_BOOL, 14),
         "registry:scalable_softmax|True": _reason(_AXIS_BOOL, 14),
         "registry:scalable_softmax|False": _reason(_AXIS_BOOL, 14),
-        "registry:thresh_max|True": _reason(_AXIS_BOOL, 11),
-        "registry:thresh_max|False": _reason(_AXIS_BOOL, 11),
     },
 }
 
