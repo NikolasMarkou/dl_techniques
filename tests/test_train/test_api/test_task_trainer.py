@@ -187,6 +187,9 @@ BASE_FILES = {
     "visualizations/classification_report.json",
     "visualizations/confidence_calibration.png",
     "visualizations/confusion_matrix.png",
+    # TrainingCurvesCallback groups accuracy and top-k keys as classification since c33883387
+    # (lr stays in curves_other); the reload regression hid it until plan dd446df6 step 1.
+    "visualizations/curves_classification.png",
     "visualizations/curves_loss.png",
     "visualizations/curves_other.png",
     "visualizations/misclassifications.png",

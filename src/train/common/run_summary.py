@@ -119,6 +119,10 @@ def load_best_metrics(
 ) -> Tuple[Optional[Dict[str, float]], Optional[str]]:
     """Evaluate the reloaded ``best_model.keras`` with the trainer's own ``evaluate``.
 
+    The reload keeps the saved compile config, because the ``Evaluate`` seams call
+    ``model.evaluate``. A family whose compile config does not reload (forecasting,
+    D-024 of plan 3a8319ef) must not use this function.
+
     Args:
         run_dir: The run directory holding ``best_model.keras``.
         evaluate: ``model -> {metric: float}``; the trainer binds its data and batch size.
@@ -129,8 +133,12 @@ def load_best_metrics(
         and then calls :func:`fail_on_best_load_error` (D-186).
     """
     path = best_checkpoint_path(str(run_dir))
+    # DECISION plan-2026-12-10T072556-dd446df6/D-002: reload WITH the compile config. Do
+    # NOT reintroduce compile=False here: the six tasks' Evaluate seams call model.evaluate,
+    # which refuses an uncompiled model, and D-186 then fails every run. A task that needs
+    # a compile-free reload makes that choice per task, as forecasting does.
     try:
-        return evaluate(keras.models.load_model(path, compile=False)), None
+        return evaluate(keras.models.load_model(path)), None
     except Exception as e:  # noqa: BLE001 - reported, not fatal
         logger.warning(f"Could not evaluate best checkpoint {path}: {e}")
         return None, f"{type(e).__name__}: {e}"

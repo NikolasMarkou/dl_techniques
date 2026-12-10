@@ -211,7 +211,8 @@ def a_record(**changes):
 def test_the_optional_key_is_in_the_schema_and_written_only_when_there_is_something_to_write():
     from train.api.predictor import build_task_record
 
-    assert OPTIONAL_RECORD_KEYS == ("variant_overrides", "init")
+    # `tokenizer_dir` joined in de721414e (the text tasks' record); test_task_json_schema_v2 pins the same tuple.
+    assert OPTIONAL_RECORD_KEYS == ("variant_overrides", "init", "tokenizer_dir")
     assert "variant_overrides" not in a_record()
     for empty in (None, {}):
         assert "variant_overrides" not in build_task_record(

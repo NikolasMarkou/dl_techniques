@@ -25,9 +25,10 @@ import matplotlib.pyplot as plt  # noqa: E402
 import numpy as np  # noqa: E402
 from PIL import Image  # noqa: E402
 import pytest  # noqa: E402
+import tensorflow as tf  # noqa: E402
 from threadpoolctl import threadpool_info, threadpool_limits  # noqa: E402
 
-from train.common import run_summary  # noqa: E402
+from train.common import classification_run, run_summary  # noqa: E402
 from train.common.callbacks import best_checkpoint_path  # noqa: E402
 
 FIGURES = {"confusion_matrix.png", "per_class_metrics.png", "confidence_calibration.png",
@@ -584,6 +585,31 @@ def test_load_best_metrics_reports_an_evaluation_error_instead_of_raising(tmp_pa
         raise RuntimeError("bad eval")
 
     assert run_summary.load_best_metrics(tmp_path, evaluate) == (None, "RuntimeError: bad eval")
+
+
+def test_load_best_metrics_scores_a_compiled_checkpoint_through_the_real_evaluate_seam(
+        tmp_path) -> None:
+    """The six tasks' seam is ``classification_run.evaluate_dict``, a ``model.evaluate``.
+
+    A reload with ``compile=False`` (audit commit 1c3c3cfe3) made that call raise
+    "You must call compile()" and failed every run of those tasks through D-186. The
+    tests above pass a fake ``evaluate`` that never calls ``model.evaluate``.
+    """
+    model = keras.Sequential([keras.layers.Input((3,)), keras.layers.Dense(2)])
+    model.compile(optimizer="adam", loss="mse", metrics=["mae"])
+    x = np.arange(12, dtype="float32").reshape(4, 3)
+    dataset = tf.data.Dataset.from_tensor_slices((x, np.zeros((4, 2), "float32"))).batch(2)
+    # The checkpoint is written during fit, as ModelCheckpoint does: an unfit model saves
+    # an unbuilt optimizer, whose reload warns (an error under the pytest filter).
+    model.fit(dataset, epochs=1, verbose=0)
+    model.save(best_checkpoint_path(str(tmp_path)))
+
+    metrics, error = run_summary.load_best_metrics(
+        tmp_path, lambda m: classification_run.evaluate_dict(m, dataset))
+    assert error is None, error
+    expected = model.evaluate(dataset, verbose=0, return_dict=True)
+    assert set(metrics) == {"loss", "mae"} == set(expected), metrics
+    assert metrics["loss"] == pytest.approx(float(expected["loss"])), (metrics, expected)
 
 
 def test_fail_on_best_load_error_raises_naming_the_checkpoint_and_the_error(tmp_path) -> None:

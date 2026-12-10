@@ -41,7 +41,9 @@ from .test_task_trainer import files_of, make_config, read_json
 EPOCHS = 3
 
 #: The files of a default run. ``checkpoints/`` is the resume state (Step 24);
-#: ``task.json`` is what the predictor reads (Step 26).
+#: ``task.json`` is what the predictor reads (Step 26). ``curves_classification.png``:
+#: ``TrainingCurvesCallback`` groups accuracy and top-k keys as classification since c33883387
+#: (``lr`` stays in ``curves_other.png``); the reload regression hid it until plan dd446df6 step 1.
 MAIN_FILES = {
     "config.json",
     "checkpoints/backup/latest.weights.h5",
@@ -62,6 +64,7 @@ MAIN_FILES = {
     "visualizations/classification_report.json",
     "visualizations/confidence_calibration.png",
     "visualizations/confusion_matrix.png",
+    "visualizations/curves_classification.png",
     "visualizations/curves_loss.png",
     "visualizations/curves_other.png",
     "visualizations/misclassifications.png",
