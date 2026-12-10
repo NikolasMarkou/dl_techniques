@@ -34,13 +34,11 @@ HOMES = {
     Path(imagenet2012.__file__).resolve(),
 }
 
-#: Files that hold ImageNet's numbers for another purpose and must keep their own copy
-#: (they sit below ``train`` in the import graph, or normalize a pretrained backbone's
-#: input): the reason is the point of listing them.
+#: Files that hold ImageNet's numbers for another purpose and must keep their own copy:
+#: the reason is the point of listing them. The two VGG losses (``lpips_loss``,
+#: ``image_restoration_loss``) were listed until cb96b75b5 (2026-11-11) moved them to
+#: Keras' own caffe ``preprocess_input``; they hold no copy now and the census covers them.
 ALLOWED_COPIES = {
-    "dl_techniques/losses/lpips_loss.py": "VGG input normalization of a loss; a loss does "
-                                          "not import dataset code",
-    "dl_techniques/losses/image_restoration_loss.py": "VGG input normalization of a loss",
     "dl_techniques/datasets/pusht_hdf5.py": "its own tested constant "
                                             "(tests/test_datasets/test_pusht_hdf5.py)",
 }

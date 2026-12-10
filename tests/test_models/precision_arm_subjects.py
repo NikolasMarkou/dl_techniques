@@ -1877,6 +1877,12 @@ def _b_cbam_no_head():
                            include_top=False)
 
 
+@_no_head("cliffordnet")
+def _b_cliffordnet_no_head():
+    from dl_techniques.models.vision.cliffordnet import create_cliffordnet
+    return create_cliffordnet(variant="nano", num_classes=4, include_top=False)
+
+
 @_no_head("tabfm")
 def _b_tabfm_no_head():
     from dl_techniques.models.tabular.tabfm import TabFM

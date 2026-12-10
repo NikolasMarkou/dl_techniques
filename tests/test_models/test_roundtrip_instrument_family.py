@@ -154,6 +154,10 @@ EXPLICIT_BUILD_SKIP = {
 #: weight in the enabled instance, so a typo cannot make the arm vacuous.
 NO_HEAD_MARKERS = {
     "cbam": "classifier/",
+    # CliffordNet gained include_top in 929fd7619 (2026-10-26) with no sibling:
+    # 4 head weights (pooled_norm gamma/beta, classifier kernel/bias) in the
+    # enabled nano build, 0 under include_top=False.
+    "cliffordnet": "classification_head/",
     "convnext": "classifier/",
     "coshnet": "classifier/",
     "dino": "classifier/",
