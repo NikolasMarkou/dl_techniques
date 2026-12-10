@@ -34,8 +34,10 @@ them as if it existed is a stale pointer, and nothing else reads prose.
   bounded two ways so that a tag is never a free pass: in ``tests/`` and ``src/train/configs/`` (frozen parity tables, config
   headers, the deleted-command tuples) each file may carry at most the count of tagged citing lines in :data:`TAGGED_LINES_BY_FILE`,
   and a tagged line in a file not in the map fails; in every other file (markdown and non-test source) the total of tagged citing
-  lines is at most :data:`PROSE_TAGGED_LINES_BOUND`, **135 lines, the count measured once every replaced directory kept a README (143 when plan 0cf2bb0d step 12.1 repaired
-  every untagged one: a directory with a tracked README is no longer gone, so its package-slash lines are not citations), held equal to the measured count by a test so that it follows the lines down**. To cite a deleted module in new prose, rewrite the sentence so that it names the config or the commit instead.
+  lines is at most :data:`PROSE_TAGGED_LINES_BOUND`, **133 lines, re-measured 2026-12-10 after the docs regenerations fefad02b3 and
+  88feedcc0 each dropped one tagged line from ``datasets/AGENTS.md`` and ``utils/AGENTS.md`` (135 once every replaced directory kept a
+  README, 143 when plan 0cf2bb0d step 12.1 repaired every untagged one: a directory with a tracked README is no longer gone, so its
+  package-slash lines are not citations), held equal to the measured count by a test so that it follows the lines down**. To cite a deleted module in new prose, rewrite the sentence so that it names the config or the commit instead.
 * **Not vacuous.** ``test_the_citation_scan_*`` plant each form that must and must not match and ``test_the_judge_*`` plant an
   untagged citation, a tagged line in an unlisted file, a tagged line past a listed file's count, a prose total past the bound, and
   the control (a tagged line inside its file's count passes).
@@ -374,8 +376,9 @@ TAGGED_LINES_BY_FILE: Mapping[str, int] = {
     "tests/test_train/test_the_step2_trainers_read_logits.py": 1,
 }
 
-#: Tagged citing lines in every other tracked text file together (markdown and non-test source): measured after step 12.1.
-PROSE_TAGGED_LINES_BOUND = 135
+#: Tagged citing lines in every other tracked text file together (markdown and non-test source): measured after step 12.1
+#: (135), re-measured 2026-12-10 (133, plan dd446df6) after fefad02b3 and 88feedcc0 removed one tagged line each.
+PROSE_TAGGED_LINES_BOUND = 133
 
 _BINARY_SUFFIXES = (".png", ".jpg", ".jpeg", ".gif", ".ico", ".pdf", ".keras", ".npz", ".npy", ".pt", ".h5", ".zip", ".gz", ".bin", ".pkl",
                     ".ttf", ".woff", ".woff2", ".parquet", ".csv")
