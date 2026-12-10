@@ -432,7 +432,19 @@ def make_clm_steps_per_epoch(
 
     Returns:
         The resolved number of optimizer steps per epoch.
+
+    Raises:
+        ValueError: If ``n_train_articles`` is 0: an empty train split has no
+            honest step count, whatever ``steps_per_epoch`` says.
     """
+    if n_train_articles == 0:
+        raise ValueError(
+            "zero training articles survived the filters (min_article_length="
+            f"{getattr(config, 'min_article_length', None)}, val_fraction="
+            f"{getattr(config, 'val_fraction', None)}, max_train_samples="
+            f"{getattr(config, 'max_train_samples', None)}): the training set is "
+            "empty, so there is nothing to train on"
+        )
     if config.steps_per_epoch is None and train_dataset is not None:
         stated = int(train_dataset.cardinality())
         if stated >= 0:

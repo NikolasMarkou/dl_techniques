@@ -175,11 +175,20 @@ class TestMakeClmStepsPerEpoch:
     def test_override_wins_on_the_hf_path(self):
         assert cp.make_clm_steps_per_epoch(hf_cfg(steps_per_epoch=123), 5000) == 123
 
-    def test_falls_back_to_max_train_samples_when_article_count_is_none_or_zero(self):
+    def test_falls_back_to_max_train_samples_when_article_count_is_none(self):
         cfg = hf_cfg(max_train_samples=1000)
         assert cp.make_clm_steps_per_epoch(cfg, None) == \
-            cp.make_clm_steps_per_epoch(cfg, 0) == \
             cp.make_clm_steps_per_epoch(cfg, 1000)
+
+    @pytest.mark.parametrize("override", [None, 123])
+    def test_zero_articles_is_an_empty_training_set_and_is_refused(self, override):
+        # Zero post-filter articles is an empty train split, so no step count is
+        # honest: not the max_train_samples fallback (the `or` before 1c3c3cfe3),
+        # not the 1 step after it, and not a steps_per_epoch override that would
+        # spin an empty stream.
+        cfg = hf_cfg(max_train_samples=1000, steps_per_epoch=override)
+        with pytest.raises(ValueError, match="zero training articles"):
+            cp.make_clm_steps_per_epoch(cfg, 0)
 
     def test_more_articles_means_more_steps(self):
         cfg = hf_cfg()
