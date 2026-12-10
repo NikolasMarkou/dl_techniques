@@ -30,7 +30,7 @@ import pytest
 
 from .registry_subjects import build_subject, sample_input, subject_params
 
-#: Twenty times the largest eager-versus-XLA deviation measured over the 35 subjects
+#: Twenty times the largest eager-versus-XLA deviation measured over the 35 subjects of the day this file was written (the registry has grown since)
 #: (4.8e-07, ``monotonicity``), and far below any
 #: formula difference.
 _ATOL = 1e-5

@@ -19,6 +19,12 @@
   list for a parametrized test, one per subject; a variant is a tuple element or a scalar
   and is passed to the test as the second argument. ``test_name`` is the calling test's
   name, kept so every call site reads the same.
+* ``masked_embedding(batch=2, steps=6, features=8)`` -- ``(ids, output)`` of an
+  ``Embedding(mask_zero=True)`` (vocabulary 40, ids seeded 3, weights seeded 5): ``ids`` is
+  an int array ``(batch, steps)`` whose even rows are padded with 0 from ``steps // 2`` on;
+  ``output`` is ``(batch, steps, features)`` float32 with the ``(batch, steps)`` Keras mask
+  attached (``_keras_mask``). Deterministic. Nothing is validated; callers pass ``steps >= 2``
+  so that the padding is non-empty.
 
 **History.** Step 2 of plan-2026-12-09T143156-1f87a838 wrote the registry-wide tests
 first, with a table of strict ``xfail`` entries measured at that commit (71 of them), each
@@ -163,6 +169,23 @@ def subject_params(
             values = (subject_id,) if variant is None else (subject_id, variant)
             params.append(pytest.param(*values, id=key))
     return params
+
+
+def masked_embedding(batch: int = 2, steps: int = 6, features: int = 8):
+    """An ``Embedding(mask_zero=True)`` output with real padding in every other row.
+
+    Returns ``(ids, output)``; see the module docstring for the contract.
+    """
+    rng = np.random.default_rng(3)
+    ids = rng.integers(1, 40, size=(batch, steps))
+    ids[::2, steps // 2:] = 0
+    embedding = keras.layers.Embedding(
+        40,
+        features,
+        mask_zero=True,
+        embeddings_initializer=keras.initializers.RandomNormal(0.0, 1.0, seed=5),
+    )
+    return ids, embedding(ids)
 
 
 def _variant_id(variant: Any) -> str:

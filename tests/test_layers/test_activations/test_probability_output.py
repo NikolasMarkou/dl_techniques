@@ -29,6 +29,8 @@ from dl_techniques.layers.activations.routing_probabilities import (
 from dl_techniques.layers.activations.scalable_softmax import ScalableSoftmax
 from dl_techniques.layers.activations.sigsoftmax import SigSoftmax
 
+from .registry_subjects import masked_embedding
+
 
 # R-038 closure -- plan-2026-08-22T035419-a11304c8 / D-251.
 # Keras `ops/nn.py:907` advises that a softmax over a size-1 axis always returns
@@ -1047,26 +1049,16 @@ class TestProbabilityOutputLogitMask:
 class TestProbabilityOutputKerasMask:
     """An implicit Keras mask is carried to the output and never read as a per-logit mask."""
 
-    @staticmethod
-    def _masked(batch: int = 2, steps: int = 6, features: int = 8):
-        ids = np.random.default_rng(3).integers(1, 40, size=(batch, steps))
-        ids[::2, steps // 2:] = 0
-        embedding = keras.layers.Embedding(
-            40, features, mask_zero=True,
-            embeddings_initializer=keras.initializers.RandomNormal(0.0, 1.0, seed=5),
-        )
-        return ids, embedding(ids)
-
     @pytest.mark.parametrize("spelling", ["softmax", "ssmax", "sparsemax", "threshmax", "adaptive",
                                           "harmax", "sigsoftmax"])
     def test_the_mask_is_carried_unchanged(self, spelling) -> None:
-        ids, masked = self._masked()
+        ids, masked = masked_embedding()
         out = ProbabilityOutput(spelling)(masked)
         np.testing.assert_array_equal(keras.ops.convert_to_numpy(out._keras_mask), ids != 0)
 
     def test_a_mask_over_the_routed_axis_is_dropped_like_the_routing_layer_does(self) -> None:
         """The routing delegate decides: ``axis=1`` on ``(B, T, C)`` reaches the mask's axes."""
-        _, masked = self._masked()
+        _, masked = masked_embedding()
         layer = ProbabilityOutput("routing", type_config={"output_dim": 4, "axis": 1})
         assert getattr(layer(masked), "_keras_mask", None) is None
         inside = ProbabilityOutput("routing", type_config={"output_dim": 4})

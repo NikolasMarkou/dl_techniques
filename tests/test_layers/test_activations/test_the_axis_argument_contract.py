@@ -6,7 +6,7 @@ config stays JSON-serializable; a ``bool`` is rejected with a ``TypeError`` alth
 ``True == 1``, since a flag that reaches an axis is a caller bug.
 
 The layers are built straight from their classes: the factory re-raises every constructor
-error as a ``ValueError`` (``factory.py``, reworked in a later step), which would hide the
+error as a ``ValueError`` (``factory.py``), which would hide the
 ``TypeError``. The population is derived by signature from the registry (every class whose ``__init__``
 has an ``axis`` parameter), so a layer that gains an ``axis`` in a later step is covered
 without an edit here.

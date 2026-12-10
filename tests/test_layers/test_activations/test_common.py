@@ -504,8 +504,8 @@ class TestTheCustomReprs:
 
 
 # ---------------------------------------------------------------------------
-# The dtype-idiom census. Each later step removes its module from the
-# allowlist in the same commit; success criterion 7 is an empty allowlist.
+# The dtype-idiom census: the allowlist is empty (success criterion 7) and a
+# module that spells the idiom again fails the test below.
 # ---------------------------------------------------------------------------
 
 _PACKAGE_DIR = (
@@ -632,9 +632,6 @@ class TestInlineDtypeIdiomCensus:
     )
     def test_detector_ignores_docstrings_comments_and_unrelated_compares(self, source):
         assert not spells_the_inline_dtype_idiom(source)
-
-    def test_common_py_is_the_home_and_is_not_on_the_allowlist(self):
-        assert "common" not in INLINE_DTYPE_IDIOM_ALLOWLIST
 
 
 # ---------------------------------------------------------------------------

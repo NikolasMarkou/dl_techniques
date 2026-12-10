@@ -20,9 +20,7 @@ Three claims, over every subject in ``registry_subjects``:
    never returns silent zeros.
 3. Every subject is in exactly one of ``PROMOTING``, ``REFUSES`` and ``WORKS``, and the three
    together are the whole of ``SUBJECT_IDS``, so a new activation fails this file until
-   somebody decides which group it belongs to, whether it raises or not (review pass 2: the
-   earlier text said so, but ``relu``, ``relu_k`` and ``differentiable_step`` were in neither
-   set and passed). The documented rule is in ``GUIDE.md`` ("Integer input").
+   somebody decides which group it belongs to, whether it raises or not. The documented rule is in ``GUIDE.md`` ("Integer input").
 
 A fourth claim is about the input TYPE and not the dtype: a promoting layer refuses a
 complex or string input with ``ActivationArgumentTypeError`` (``as_floating``) and takes a raw

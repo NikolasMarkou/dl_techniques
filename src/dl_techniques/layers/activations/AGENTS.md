@@ -143,7 +143,7 @@ Shapes: every layer preserves input shape except `RoutingProbabilitiesLayer` (ax
 
 Internal: `dl_techniques.utils.keras_registration.register_dl_technique` (all modules); `dl_techniques.utils.logger.logger`; `dl_techniques.utils.activation_serialization` (`serialize_activation`, `deserialize_activation`, used by `common.py`); `dl_techniques.regularizers.l2_custom.L2_custom` and `dl_techniques.constraints.value_range_constraint.ValueRangeConstraint` (`differentiable_step.py`, `thresh_max.py`).
 
-External: `keras` (>= 3.8, `keras.ops` everywhere), `numpy` (type checks that accept NumPy scalars in `common.py` and `thresh_max.py`; Python-float constants from `np.finfo` in `golu.py` and `harmax.py`, from `np.tanh` and `np.logaddexp` in `mish.py` and `soft_value_range.py`, and the routing tables and cosine basis in `routing_probabilities.py`; no layer's forward pass computes with it), `functools.lru_cache` (routing basis and tables, maxsize 128 each).
+External: `keras` (>= 3.8, `keras.ops` everywhere), `numpy` (type checks that accept NumPy scalars in `common.py` and `thresh_max.py`; Python-float constants from `np.finfo` in `golu.py` and `harmax.py`, from `np.tanh` and `np.logaddexp` in `mish.py` and `soft_value_range.py`, and the cosine basis and level weights in `routing_probabilities.py`; no layer's forward pass computes with it), `functools.lru_cache` (the routing cosine basis only, maxsize 128; the 0/1 tables are never cached, D-039).
 
 Consumers outside this package: attention, FFN and many other `layers/` modules use `common`, `exact_name`, `substitute_exact`, `resolve_activation_layer`, `ExactLeakyReLU`, `gelu_tanh`; `layers/ffn/power_mlp_layer.py` uses `BasisFunction`; `layers/ffn/gated_mlp.py` imports `exact_gelu`.
 

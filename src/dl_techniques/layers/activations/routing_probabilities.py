@@ -936,11 +936,6 @@ class RoutingProbabilitiesLayer(keras.layers.Layer):
             # A Python float takes the dtype of ``z``.
             z = z * self.logit_scale
 
-        # log_sigmoid, both table matrix products and the exp all run at
-        # ``tree_dtype``; they must agree or the widening is undone by an
-        # implicit promotion. In fp16 the sum of d log terms keeps three
-        # significant digits and exp of a log probability below about -17 is
-        # exactly zero.
         return z, tree_dtype
 
     def _leaf_log_probs(self, z: keras.KerasTensor, tree_dtype: str) -> keras.KerasTensor:

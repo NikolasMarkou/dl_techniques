@@ -31,6 +31,8 @@ from dl_techniques.layers.activations.scalable_softmax import (
     scalable_softmax,
 )
 
+from .registry_subjects import masked_embedding
+
 # ---------------------------------------------------------------------
 # Independent float64 oracle.
 #
@@ -204,20 +206,6 @@ class TestScalableSoftmaxMask:
         )
 
 
-def _embedding_masked(batch: int, steps: int, features: int):
-    """An ``Embedding(mask_zero=True)`` output (batch, steps, features) with real padding."""
-    rng = np.random.default_rng(3)
-    ids = rng.integers(1, 40, size=(batch, steps))
-    ids[::2, steps // 2:] = 0
-    embedding = keras.layers.Embedding(
-        40,
-        features,
-        mask_zero=True,
-        embeddings_initializer=keras.initializers.RandomNormal(0.0, 1.0, seed=5),
-    )
-    return ids, embedding(ids)
-
-
 class TestScalableSoftmaxKerasMask:
     """``mask`` belongs to Keras; the explicit per-logit argument is ``logit_mask`` (B4)."""
 
@@ -240,7 +228,7 @@ class TestScalableSoftmaxKerasMask:
     @pytest.mark.parametrize("shape", [(2, 6, 8), (8, 8, 8)])
     def test_an_implicit_timestep_mask_is_carried_and_never_applied(self, shape) -> None:
         """T != C raised InvalidArgumentError; B == T == C zeroed whole class columns."""
-        ids, masked = _embedding_masked(*shape)
+        ids, masked = masked_embedding(*shape)
         layer = ScalableSoftmax()
 
         out = layer(masked)
@@ -252,7 +240,7 @@ class TestScalableSoftmaxKerasMask:
 
     def test_an_explicit_logit_mask_wins_over_an_implicit_mask(self) -> None:
         """Both present: ``n`` and the zeros come from ``logit_mask`` only."""
-        _, masked = _embedding_masked(2, 6, 8)
+        _, masked = masked_embedding(2, 6, 8)
         keep = np.zeros((2, 6, 8), dtype=bool)
         keep[..., :3] = True
 

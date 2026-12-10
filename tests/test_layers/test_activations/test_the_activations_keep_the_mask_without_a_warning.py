@@ -35,25 +35,12 @@ import pytest
 from .registry_subjects import (
     PROBABILITY_IDS,
     build_subject,
+    masked_embedding,
     subject_params,
 )
 
 #: ``(batch, time, classes)``: the first has ``T != C``, the second ``B == T == C``.
 _SHAPES = ((2, 6, 8), (8, 8, 8))
-
-
-def _masked_input(batch: int, steps: int, features: int):
-    """An ``Embedding(mask_zero=True)`` output with real padding in every other row."""
-    rng = np.random.default_rng(3)
-    ids = rng.integers(1, 40, size=(batch, steps))
-    ids[::2, steps // 2:] = 0
-    embedding = keras.layers.Embedding(
-        40,
-        features,
-        mask_zero=True,
-        embeddings_initializer=keras.initializers.RandomNormal(0.0, 1.0, seed=5),
-    )
-    return ids, embedding(ids)
 
 
 def _unmasked(tensor):
@@ -66,7 +53,7 @@ def _unmasked(tensor):
 )
 def test_an_implicit_keras_mask_is_kept_without_a_warning(subject_id):
     layer = build_subject(subject_id)
-    ids, masked = _masked_input(2, 6, 8)
+    ids, masked = masked_embedding(2, 6, 8)
 
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
@@ -96,7 +83,7 @@ def test_an_implicit_keras_mask_is_kept_without_a_warning(subject_id):
 def test_probability_output_rows_sum_to_one_on_a_masked_input(subject_id, shape):
     batch, steps, classes = shape
     layer = build_subject(subject_id)
-    _, masked = _masked_input(batch, steps, classes)
+    _, masked = masked_embedding(batch, steps, classes)
 
     out = keras.ops.convert_to_numpy(layer(masked))
 

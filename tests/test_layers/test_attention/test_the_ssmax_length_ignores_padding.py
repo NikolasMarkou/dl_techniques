@@ -33,7 +33,7 @@ The module name is the claim: it spans many attention layers and belongs to none
 of their files.
 """
 
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, List, Optional, Tuple
 
 import keras
 import numpy as np
