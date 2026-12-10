@@ -56,11 +56,15 @@ What it is NOT, and what that costs:
   memory are O(N) per row, and only the parameter count drops to ``D * d``. They
   also build the two ``(d, N)`` 0/1 tables on every call, inside the graph: that
   is O(d * N) work and two ``(d, N)`` transient tensors (160 MB at ``N = 1e6``,
-  ``d = 20``, float32) however small the batch, and it is NOT O(1). Measured on
-  CPU, batch 4, ``N = 1e6``: trace 0.13 s, first run 0.74 s, peak resident set
-  +325 MB, 0.113 s per later call; the previous form, which embedded the two
-  tables as float32 graph constants, took 1.58 s, 7.9 s, +2310 MB and 0.018 s
-  (``N = 2e5``: 0.13 s / 0.16 s / +210 MB against 0.30 s / 0.49 s / +441 MB). At
+  ``d = 20``, float32) however small the batch, and it is NOT O(1). Measured
+  through the layer (``tf.function``, input width 64, batch 4, CPU, 5 fresh
+  processes, peak resident set growth) at ``N = 1e6``: trace 0.04 to 0.05 s, first
+  run 0.70 to 0.73 s, +453 to +511 MB (median +465 MB), 0.104 to 0.113 s per later
+  call. An earlier +325 MB came from building the tables outside the layer and does
+  not reproduce through it. The previous form, which embedded the two tables as
+  float32 graph constants, took 1.58 s, 7.9 s, +2310 MB and 0.018 s (``N = 2e5``:
+  0.13 s / 0.16 s / +210 MB against 0.30 s / 0.49 s / +441 MB), measured with the
+  standalone table builder, so its MB are not comparable with the layer's. At
   batch 64 the later call is 0.275 s against 0.180 s. Outputs are identical to the
   last bit. ``label_log_prob`` derives the ``d`` bits of each row's label by
   shifts and masks on the integer label and never forms a ``(d, N)`` table or an
@@ -143,6 +147,7 @@ from .common import (
     as_floating,
     axis_is_in_range,
     dtype_name,
+    floating_dtype_name,
     normalize_axis,
     require_bool,
     require_finite,
@@ -895,9 +900,12 @@ class RoutingProbabilitiesLayer(keras.layers.Layer):
         # whose names are torch-safe. ``keras.backend.standardize_dtype`` stays
         # banned in ``src/``.
         #
-        # ``cast`` to a dtype is also the way to accept a raw backend variable
-        # as input: ``moveaxis`` rejects a variable, and ``convert_to_tensor``
-        # returns one unchanged.
+        # A raw backend variable (a ``tf.Variable``) never gets here as one: the callers
+        # pass ``inputs`` through ``common.as_floating`` first, which reads it into a
+        # tensor. ``moveaxis`` below reads ``x.ndim`` and rejects a variable, and neither
+        # ``convert_to_tensor`` nor a same-dtype ``cast`` converts one (measured, D-042;
+        # an earlier comment here said ``cast`` did, and the layer crashed at any axis
+        # but the last).
         tree_dtype = widened_dtype(inputs.dtype)
         x = keras.ops.cast(inputs, tree_dtype)
         if normalize_axis(self.axis, len(x.shape)) != len(x.shape) - 1:
@@ -1179,7 +1187,11 @@ class RoutingProbabilitiesLayer(keras.layers.Layer):
         the surrounding Functional graph would then coerce the float32 tensor
         ``call()`` actually returns back down to fp16, the exact cast
         ``_finish`` avoids. So this declares float32 instead, from the same
-        :func:`_result_dtype` that ``call`` uses.
+        :func:`_result_dtype` that ``call`` uses. An integer or boolean input
+        is declared as the compute dtype ``call`` promotes it to
+        (:func:`~dl_techniques.layers.activations.common.floating_dtype_name`,
+        the rule :func:`~dl_techniques.layers.activations.common.as_floating`
+        applies), not as the integer dtype it arrives with.
 
         Accepts ``training`` and any other keyword Keras forwards to a layer
         call, so ``layer(keras.Input(...), training=False)`` works. Only the
@@ -1196,9 +1208,12 @@ class RoutingProbabilitiesLayer(keras.layers.Layer):
         output_shape = self.compute_output_shape(input_shape)
         out_dtype = _result_dtype(self.compute_dtype)
         if out_dtype == dtype_name(self.compute_dtype) and hasattr(inputs, "dtype"):
-            # No fork under this policy: match the input dtype, as the cast in
-            # ``_finish`` does at runtime.
-            out_dtype = inputs.dtype
+            # No fork under this policy: match the input dtype AFTER the promotion
+            # ``call`` applies (``as_floating``, which decides through
+            # ``floating_dtype_name``), as the cast in ``_finish`` does at runtime. An
+            # integer or bool input is declared as the compute dtype it becomes; the
+            # raw ``inputs.dtype`` declared the integer while ``call`` returned a float.
+            out_dtype = floating_dtype_name(inputs.dtype, self.compute_dtype)
         return keras.KerasTensor(output_shape, dtype=out_dtype)
 
     def get_build_config(self) -> Dict[str, Any]:

@@ -62,7 +62,7 @@ from typing import Any, Dict, Optional, Tuple
 from .common import (
     as_floating,
     check_axis,
-    floating_dtype_name,
+    dtype_name,
     validate_axis_arg,
     widened_dtype,
 )
@@ -85,7 +85,8 @@ def _sigsoftmax_logits_widened(
     :return: ``w`` in the reduction dtype, and the dtype name of the result.
     :rtype: Tuple[Any, str]
     """
-    output_dtype = floating_dtype_name(inputs.dtype, keras.config.floatx())
+    inputs = as_floating(inputs, keras.config.floatx())
+    output_dtype = dtype_name(inputs.dtype)
     z = keras.ops.cast(inputs, widened_dtype(output_dtype))
 
     # DECISION plan-2026-09-03T085145-3384c4dc/D-008: the widen above is not a precision tweak.

@@ -73,9 +73,10 @@ class AdaptiveTemperatureSoftmax(keras.layers.Layer):
     this layer used, adds ``1e-7 * |ln 1e-7|`` = 1.6e-6 nats per class below
     1e-7: at 128000 classes it read ``H`` = 1.182 for a true 0.976 and gave
     ``beta`` 1.529 for a true 1.230. The gradient with ``stop_temperature_gradient``
-    left False is NaN where an input lane is ``-inf``, because ``-inf * beta``
-    has a NaN derivative with respect to ``beta``; mask with a finite large
-    negative number, or set the flag, when a gradient is needed.
+    left False is finite on every lane when an input lane is ``-inf``: the
+    scaling selects around the infinite lane, so no ``-inf * beta`` product (whose
+    derivative in ``beta`` is NaN) is formed, and a finite lane's gradient equals
+    that of the row with the ``-inf`` lane deleted (the ``-inf`` lane gets 0).
 
     **Architecture Overview:**
 
@@ -437,7 +438,21 @@ class AdaptiveTemperatureSoftmax(keras.layers.Layer):
         if self.stop_temperature_gradient:
             beta = keras.ops.stop_gradient(beta)
 
-        output_probs = keras.ops.nn.softmax(inputs * beta, axis=axis)
+        # DECISION plan-2026-12-09T143156-1f87a838/D-042
+        # Scale only the finite and +inf lanes; a -inf lane passes through as it is.
+        # Do NOT write `softmax(inputs * beta)`: the product's derivative in `beta` is
+        # `-inf` at a -inf lane, and `-inf * 0` made the gradient NaN on EVERY lane of
+        # the row (6 of 6 measured), which then poisoned each upstream weight. The
+        # select forms no `-inf * beta` product, so the output is bit-identical (a -inf
+        # lane is -inf either way) and the gradient on a finite lane equals that of the
+        # row with the infinite lanes deleted. A caller does not have to mask with a
+        # finite number to train through a -inf lane. See decisions.md D-042.
+        minus_inf = keras.ops.logical_and(
+            keras.ops.isinf(inputs), keras.ops.less(inputs, 0.0)
+        )
+        finite_part = keras.ops.where(minus_inf, keras.ops.zeros_like(inputs), inputs)
+        scaled = keras.ops.where(minus_inf, inputs, finite_part * beta)
+        output_probs = keras.ops.nn.softmax(scaled, axis=axis)
 
         return keras.ops.cast(output_probs, input_dtype)
 

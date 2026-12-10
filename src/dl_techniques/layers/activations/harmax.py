@@ -48,8 +48,9 @@ from typing import Any, Dict, Optional, Tuple
 import numpy as np
 
 from .common import (
+    as_floating,
     check_axis,
-    floating_dtype_name,
+    dtype_name,
     require_finite,
     validate_axis_arg,
     widened_dtype,
@@ -202,8 +203,10 @@ class HarMax(keras.layers.Layer):
         axis = check_axis(self.axis, inputs.shape)
 
         # An integer input is not autocast by Keras; without this the final cast
-        # truncated every probability to 0.
-        output_dtype = floating_dtype_name(inputs.dtype, self.compute_dtype)
+        # truncated every probability to 0. `as_floating` also refuses a complex or
+        # string input (a bare cast kept the real part of ``1+5j`` and said nothing).
+        inputs = as_floating(inputs, self.compute_dtype)
+        output_dtype = dtype_name(inputs.dtype)
         # float16 / bfloat16 run in float32: the default epsilon (1e-8) is below
         # the smallest float16 subnormal, so it rounds to 0.0 there, log(0) is
         # -inf and the softmax of +inf is NaN (measured under mixed_float16: an

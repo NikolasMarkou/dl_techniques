@@ -102,7 +102,8 @@ def scalable_softmax(
         default of 1 a row with a single valid position gets multiplier
         ``b``, and a fully masked row does not reach ``log(0)``.
     :type min_length: float
-    :return: Probabilities, same shape and dtype as ``logits``. A row emptied by
+    :return: Probabilities, same shape as ``logits`` and the dtype of ``logits``; an integer
+        or boolean ``logits`` gives ``keras.config.floatx()`` (D-040, measured float32). A row emptied by
         ``logit_mask`` (no kept position) is returned as zeros; ``softmax`` and ``harmax``
         return a uniform row for it (measured, D-040).
     :rtype: Any
@@ -475,7 +476,9 @@ class ScalableSoftmax(keras.layers.Layer):
             an implicit mask attached to ``inputs`` is carried to the output
             and never read here.
         :type logit_mask: Optional[keras.KerasTensor]
-        :return: Probabilities of the same shape and dtype as ``inputs``.
+        :return: Probabilities of the same shape as ``inputs`` and, for a floating
+            ``inputs``, its dtype; an integer or boolean ``inputs`` gives the compute dtype
+            (float32, float16 under ``mixed_float16``, measured).
             A row emptied by ``logit_mask`` is all zeros (``softmax`` and ``harmax``
             return a uniform row for it, measured in D-040).
         :rtype: keras.KerasTensor

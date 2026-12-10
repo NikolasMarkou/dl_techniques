@@ -467,27 +467,49 @@ def floating_dtype_name(dtype: Any, default: str) -> str:
 
 def as_floating(x: Any, default: str) -> Any:
     """
-    Return ``x`` unchanged when it is floating, else ``x`` cast to ``default``.
+    Return ``x`` as a tensor of a floating dtype: unchanged when it already is one.
 
     The one place an integer or boolean input to a normalizer becomes a float:
     :func:`floating_dtype_name` decides the dtype, this applies it. A floating
-    ``x`` is returned as the same object, so a float32 path pays nothing.
+    tensor is returned as the same object, so a float32 path pays nothing. An
+    input that is no number at all (``complex``, a string, ``bytes``, an
+    ``object`` array) is refused: a cast would drop the imaginary part, or fail
+    far from the cause.
 
-    Interface contract. Input: a tensor (or an array with a ``dtype``) and the
-    dtype name to promote to, ``keras.config.floatx()`` in a function and
-    ``self.compute_dtype`` in a layer. Returns a tensor of a floating dtype.
-    Never raises for a dtype; a value that cannot be cast fails in the backend.
+    A raw backend variable (a ``tf.Variable``) has no ``ndim``, which
+    ``keras.ops.moveaxis`` reads, and neither ``keras.ops.convert_to_tensor`` nor
+    a same-dtype ``keras.ops.cast`` converts it (both return the variable), so a
+    variable is read into a tensor with ``keras.ops.copy``.
 
-    :param x: Tensor or array of any dtype.
+    Interface contract. Input: a tensor, a raw backend variable or an array with
+    a ``dtype``, and the dtype name to promote to, ``keras.config.floatx()`` in a
+    function and ``self.compute_dtype`` in a layer. Returns a tensor of a
+    floating dtype. Raises ``ActivationArgumentTypeError`` (a ``TypeError`` and a
+    ``ValueError``) for a dtype that is not ``bool``, an integer or a float; a
+    value that cannot be cast fails in the backend.
+
+    :param x: Tensor, variable or array of any numeric dtype.
     :type x: Any
     :param default: Floating dtype name used when ``x`` is not floating.
     :type default: str
-    :return: ``x`` itself when floating, else ``keras.ops.cast(x, default)``.
+    :return: ``x`` itself when it is a floating tensor, else a tensor.
     :rtype: Any
+    :raises ActivationArgumentTypeError: If the dtype of ``x`` is ``complex``, a
+        string, bytes, ``object`` or any other non-numeric dtype.
     """
-    if dtype_name(x.dtype) in _FLOATING_DTYPE_NAMES:
-        return x
-    return keras.ops.cast(x, default)
+    name = dtype_name(x.dtype)
+    if name not in _FLOATING_DTYPE_NAMES:
+        # `float8_*` and the narrow integers are numbers; `complex*`, `str*`,
+        # `bytes*`, `object` and `q*` are not something a cast may truncate.
+        if not (name == "bool" or name.startswith(("int", "uint", "float"))):
+            raise ActivationArgumentTypeError(
+                f"a normalizer takes a real number input (float, integer or bool), got "
+                f"dtype {name!r}; a cast would drop or invent values"
+            )
+        return keras.ops.cast(x, default)
+    if not hasattr(x, "ndim"):
+        return keras.ops.copy(x)
+    return x
 
 
 def require_finite(

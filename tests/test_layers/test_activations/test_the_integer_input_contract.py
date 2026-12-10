@@ -15,10 +15,18 @@ Three claims, over every subject in ``registry_subjects``:
    SAME array as for the same values cast to the compute dtype: eager, under
    ``tf.function``, and under ``mixed_float16``.
 2. Every other subject (the element-wise layers) either works with a finite, non-zero
-   result or raises one of the backend's dtype errors. It never returns silent zeros.
-3. The set that raises is pinned (``REFUSES``), so a new activation fails this file until
-   somebody decides which group it belongs to. The documented rule is in ``GUIDE.md``
-   ("Integer input").
+   result (``WORKS``: ``relu`` keeps the integer dtype, ``relu_k`` and ``differentiable_step``
+   return float32, measured) or raises one of the backend's dtype errors (``REFUSES``). It
+   never returns silent zeros.
+3. Every subject is in exactly one of ``PROMOTING``, ``REFUSES`` and ``WORKS``, and the three
+   together are the whole of ``SUBJECT_IDS``, so a new activation fails this file until
+   somebody decides which group it belongs to, whether it raises or not (review pass 2: the
+   earlier text said so, but ``relu``, ``relu_k`` and ``differentiable_step`` were in neither
+   set and passed). The documented rule is in ``GUIDE.md`` ("Integer input").
+
+A fourth claim is about the input TYPE and not the dtype: a promoting layer refuses a
+complex or string input with ``ActivationArgumentTypeError`` (``as_floating``) and takes a raw
+``tf.Variable`` like the array it holds.
 """
 
 import keras
@@ -27,15 +35,20 @@ import pytest
 import tensorflow as tf
 
 from dl_techniques.layers.activations import (
+    ProbabilityOutput,
     RoutingProbabilitiesLayer,
+    log_sigsoftmax,
     scalable_softmax,
+    sigsoftmax,
     thresh_max,
 )
+from dl_techniques.layers.activations.common import ActivationArgumentTypeError
 
 from .registry_subjects import (
     PROBABILITY_IDS,
     SUBJECT_IDS,
     build_subject,
+    constructor_parameters,
     subject_params,
 )
 
@@ -78,6 +91,17 @@ REFUSES = frozenset(
     }
 )
 
+#: The element-wise layers that accept an integer input and return a finite, non-zero result
+#: (measured 2026-12-10, ``scratch_step16_3/int_works_probe.txt``): ``relu`` keeps int32,
+#: ``relu_k`` and ``differentiable_step`` return float32.
+WORKS = frozenset(
+    {
+        "registry:differentiable_step",
+        "registry:relu",
+        "registry:relu_k",
+    }
+)
+
 #: What a backend raises for an integer where only a float is defined.
 _BACKEND_DTYPE_ERRORS = (tf.errors.InvalidArgumentError, TypeError, ValueError)
 
@@ -111,6 +135,28 @@ def test_an_integer_input_follows_a_mixed_precision_policy(subject_id):
     got = _eager(layer, _X_INT)
     assert got.dtype == expected.dtype, (got.dtype, expected.dtype)
     np.testing.assert_array_equal(got, expected)
+
+
+@pytest.mark.parametrize("int_dtype", ["int32", "int64", "uint8", "bool"])
+@pytest.mark.parametrize("policy", ["float32", "float64", "mixed_float16", "mixed_bfloat16"])
+@pytest.mark.parametrize("subject_id", sorted(PROMOTING))
+def test_the_symbolic_dtype_of_an_integer_input_is_the_dtype_call_returns(
+        subject_id, policy, int_dtype
+):
+    """Review pass 2, WARNING 1: the graph declares what ``call`` returns for an integer input.
+
+    ``RoutingProbabilitiesLayer.compute_output_spec`` declared the integer dtype while
+    ``call`` returned the promoted float (48 mismatches over the two routing layers, the
+    two routing strategies, four integer dtypes and three policies).
+    """
+    x = (_X_INT % 2).astype(int_dtype)[:, :8]
+    eager = build_subject(subject_id, dtype=policy)(x)
+    symbolic = build_subject(subject_id, dtype=policy)(keras.Input((8,), dtype=int_dtype))
+    inputs = keras.Input((8,), dtype=int_dtype)
+    model = keras.Model(inputs, build_subject(subject_id, dtype=policy)(inputs))
+    assert symbolic.dtype == eager.dtype == model(x).dtype, (
+        subject_id, policy, int_dtype, symbolic.dtype, eager.dtype
+    )
 
 
 @pytest.mark.parametrize("mode", [_eager, _graph], ids=["eager", "graph"])
@@ -152,14 +198,102 @@ def test_an_element_wise_layer_works_or_raises_never_zeros(subject_id):
     try:
         got = _eager(layer, _X_INT)
     except _BACKEND_DTYPE_ERRORS:
-        assert subject_id in REFUSES, f"{subject_id} raises on an integer input: add it to REFUSES"
+        assert subject_id in REFUSES, (
+            f"{subject_id} raises on an integer input and is in no set. A layer that "
+            "normalizes a row must call as_floating and join PROMOTING; an element-wise "
+            "layer that cannot take an integer joins REFUSES"
+        )
         return
-    assert subject_id not in REFUSES, f"{subject_id} no longer raises: remove it from REFUSES"
+    assert subject_id not in REFUSES, f"{subject_id} no longer raises: move it from REFUSES to WORKS"
+    assert subject_id in WORKS, (
+        f"{subject_id} takes an integer input and is in no set: add it to WORKS (it works "
+        "as is) or make it promote and add it to PROMOTING"
+    )
     assert np.all(np.isfinite(got))
     assert np.any(got != 0), "an integer input must not return silent zeros"
 
 
 def test_every_subject_is_classified_once():
-    assert PROMOTING <= set(SUBJECT_IDS)
-    assert REFUSES <= set(SUBJECT_IDS)
     assert not PROMOTING & REFUSES
+    assert not PROMOTING & WORKS
+    assert not REFUSES & WORKS
+    unlisted = sorted(set(SUBJECT_IDS) - (PROMOTING | REFUSES | WORKS))
+    assert not unlisted, f"classify {unlisted} in PROMOTING, REFUSES or WORKS"
+    unknown = sorted((PROMOTING | REFUSES | WORKS) - set(SUBJECT_IDS))
+    assert not unknown, f"{unknown} name no subject: delete them from the sets"
+
+
+_NOT_A_REAL_NUMBER = {
+    "complex64": lambda: np.ones((4, 8), "complex64"),
+    "complex128": lambda: np.ones((4, 8), "complex128"),
+    "str": lambda: np.full((4, 8), "a"),
+}
+
+
+@pytest.mark.parametrize("kind", sorted(_NOT_A_REAL_NUMBER))
+@pytest.mark.parametrize("subject_id", sorted(PROMOTING))
+def test_a_complex_or_string_input_is_refused_not_cast(subject_id, kind):
+    """Review pass 2, NOTE 5: ``1+5j`` was cast to ``1.0`` and the layer answered.
+
+    ``HarMax`` and the sigsoftmax functions cast with ``floating_dtype_name`` instead of
+    ``as_floating`` and kept the real part (HarMax returned a distribution for complex64).
+    """
+    with pytest.raises(ActivationArgumentTypeError, match="complex" if kind.startswith("complex") else "str"):
+        build_subject(subject_id)(_NOT_A_REAL_NUMBER[kind]())
+
+
+@pytest.mark.parametrize(
+    "function",
+    [sigsoftmax, log_sigsoftmax, thresh_max, lambda x: scalable_softmax(x, 1.0)],
+    ids=["sigsoftmax", "log_sigsoftmax", "thresh_max", "scalable_softmax"],
+)
+@pytest.mark.parametrize("kind", sorted(_NOT_A_REAL_NUMBER))
+def test_the_functions_refuse_a_complex_or_string_input(function, kind):
+    with pytest.raises(ActivationArgumentTypeError):
+        function(_NOT_A_REAL_NUMBER[kind]())
+
+
+def test_an_object_array_is_refused_by_keras_before_the_layer_runs():
+    """An ``object`` array never reaches ``call``: Keras cannot make a tensor of it."""
+    with pytest.raises(ValueError):
+        build_subject("registry:sparsemax")(np.full((4, 8), 1, dtype=object))
+
+
+_AXIS_SUBJECTS = sorted(
+    i for i in PROMOTING if i.startswith("registry:") and "axis" in constructor_parameters(i)
+)
+
+
+@pytest.mark.parametrize("axis", [0, 1, -2], ids=["first", "middle", "negative"])
+@pytest.mark.parametrize("variable_dtype", ["float32", "int32"])
+@pytest.mark.parametrize("subject_id", _AXIS_SUBJECTS)
+def test_a_raw_backend_variable_at_another_axis_is_taken_like_the_array_it_holds(
+        subject_id, variable_dtype, axis
+):
+    """Review pass 2, NOTE 8: ``Sparsemax`` and the routing layers crashed on a ``tf.Variable``.
+
+    ``keras.ops.moveaxis`` reads ``x.ndim``, which a raw variable lacks, and
+    ``keras.ops.convert_to_tensor`` returns the variable itself. Rank 3 so that every axis
+    is a different permutation; the same layer instance gives both outputs (a trainable
+    routing layer's weights are random per instance).
+    """
+    layer = build_subject(subject_id, axis=axis)
+    x = (np.random.default_rng(0).normal(size=(3, 5, 4)) * 2).astype(variable_dtype)
+    np.testing.assert_array_equal(np.asarray(layer(tf.Variable(x))), np.asarray(layer(x)))
+
+
+@pytest.mark.parametrize("axis", [0, 1], ids=["first", "middle"])
+@pytest.mark.parametrize("kind", ["sparsemax", "routing", "hierarchical"])
+def test_the_wrapper_takes_a_raw_backend_variable_at_another_axis(kind, axis):
+    config = {"output_dim": 4, "axis": axis} if kind != "sparsemax" else {"axis": axis}
+    layer = ProbabilityOutput(kind, type_config=config)
+    x = np.random.default_rng(0).normal(size=(3, 5, 4)).astype("float32")
+    np.testing.assert_array_equal(np.asarray(layer(tf.Variable(x))), np.asarray(layer(x)))
+
+
+@pytest.mark.parametrize("variable_dtype", ["float32", "int32"])
+@pytest.mark.parametrize("subject_id", sorted(PROMOTING))
+def test_a_raw_backend_variable_at_the_default_axis(subject_id, variable_dtype):
+    layer = build_subject(subject_id)
+    x = (np.random.default_rng(0).normal(size=(4, 8)) * 2).astype(variable_dtype)
+    np.testing.assert_array_equal(np.asarray(layer(tf.Variable(x))), np.asarray(layer(x)))

@@ -1099,6 +1099,28 @@ class TestTheSymbolicDtypeIsTheDtypeCallReturns:
             canonical, policy, symbolic.dtype, eager.dtype
         )
 
+    @pytest.mark.parametrize("int_dtype", ["int32", "int64", "uint8", "bool"])
+    @pytest.mark.parametrize("policy", ["float32", "mixed_float16", "mixed_bfloat16", "float64"])
+    @pytest.mark.parametrize("canonical", sorted(PROBABILITY_STRATEGIES))
+    def test_symbolic_and_eager_dtypes_agree_for_an_integer_input(
+            self, canonical, policy, int_dtype
+    ) -> None:
+        """Review pass 2: an integer input is promoted by ``call``, so the graph declares the float.
+
+        The routing strategies declared the integer dtype symbolically (48 mismatches over
+        the routing layer and the two routing strategies, four integer dtypes, three
+        policies) while ``call`` returned the promoted float.
+        """
+        x = (np.arange(48).reshape(3, 16) % 5).astype(int_dtype)
+        eager = self._layer(canonical, policy)(x)
+        symbolic = self._layer(canonical, policy)(keras.Input((16,), dtype=int_dtype))
+        assert symbolic.dtype == eager.dtype, (
+            canonical, policy, int_dtype, symbolic.dtype, eager.dtype
+        )
+        inputs = keras.Input((16,), dtype=int_dtype)
+        model = keras.Model(inputs, self._layer(canonical, policy)(inputs))
+        assert model(x).dtype == eager.dtype
+
     @pytest.mark.parametrize("canonical", ["routing_probabilities", "hierarchical_routing"])
     def test_the_routing_strategies_declare_float32_under_mixed_float16(self, canonical) -> None:
         symbolic = self._layer(canonical, "mixed_float16")(keras.Input((16,)))

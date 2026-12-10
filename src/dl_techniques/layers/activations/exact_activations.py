@@ -140,9 +140,13 @@ class ExactLeakyReLU(keras.layers.LeakyReLU):
         # partition per activation (28 for bfunet/tiny instead of 1), a slower file, and a fixed-shape file read at
         # another size crashed the interpreter (segmentation fault in ``xnn_invoke_runtime``) where the stock graph
         # returned wrong numbers. Do NOT send float32 through ``exact_leaky_relu`` "for one code path", and do NOT send
-        # float64 through ``super().call``: the stock op carries its slope as a float32 attribute (2.2e-8 off at slope 0.01), which
+        # float64 through ``super().call``: the stock op carries its slope as a float32 attribute (2.2e-8 off), which
         # is the whole reason this layer exists. ``super().call`` is no raw spelling for the census; do NOT write
         # ``keras.ops.leaky_relu`` here (its census row only shrinks).
+        # NOTE 2026-12-10 (plan-2026-12-09T143156-1f87a838/D-040, D-042): the "2.2e-8" above is the
+        # error at slope 0.01. The slope is rounded to float32, so the error depends on the slope:
+        # 2.2e-8 relative at slope 0.01 and 1.5e-8 at slope 0.2, measured on the stock float64 op
+        # (scratch_step16_2/leaky_measure_out.txt). The sentence above is kept as it was written.
 
         # DECISION plan-2026-12-09T143156-1f87a838/D-032
         # `dtype_name` is imported HERE, not at the top of the module: `common` imports

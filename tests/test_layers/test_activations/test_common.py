@@ -198,6 +198,47 @@ class TestAsFloating:
                 common.floating_dtype_name(x.dtype, "float32")
             )
 
+    @pytest.mark.parametrize(
+        "make",
+        [
+            lambda: np.array([[1 + 5j, 2.0]], "complex64"),
+            lambda: np.array([[1 + 5j, 2.0]], "complex128"),
+            lambda: np.array([["a", "b"]]),
+            lambda: np.array([[1, "a"]], dtype=object),
+            lambda: np.array([[b"a", b"b"]]),
+        ],
+        ids=["complex64", "complex128", "str", "object", "bytes"],
+    )
+    def test_a_complex_or_non_numeric_input_is_refused_not_cast(self, make):
+        """Review pass 2, NOTE 5: a cast of ``1+5j`` to float32 keeps the real part and says nothing.
+
+        ``Sparsemax()(tf.constant([[1+5j, 2, 3]]))`` returned ``[[0, 0, 1]]`` after step 16.2.
+        """
+        x = make()
+        with pytest.raises(common.ActivationArgumentTypeError, match=common.dtype_name(x.dtype)):
+            common.as_floating(x, "float32")
+
+    def test_a_refused_input_is_a_type_error_and_a_value_error(self):
+        with pytest.raises(TypeError):
+            common.as_floating(np.zeros((1,), "complex64"), "float32")
+        with pytest.raises(ValueError):
+            common.as_floating(np.zeros((1,), "complex64"), "float32")
+
+    @pytest.mark.parametrize("dtype", ["float32", "int32"])
+    def test_a_raw_backend_variable_becomes_a_tensor(self, dtype):
+        """Review pass 2, NOTE 8: ``moveaxis`` reads ``x.ndim``, which a ``tf.Variable`` lacks.
+
+        ``Sparsemax`` and the routing layer at a non-last axis crashed with ``AttributeError``;
+        ``keras.ops.convert_to_tensor`` and a same-dtype ``cast`` return the variable itself.
+        """
+        import tensorflow as tf
+
+        variable = tf.Variable(np.array([[1, 2, 3]], dtype))
+        out = common.as_floating(variable, "float32")
+        assert not isinstance(out, tf.Variable)
+        assert hasattr(out, "ndim")
+        np.testing.assert_array_equal(keras.ops.convert_to_numpy(out), [[1.0, 2.0, 3.0]])
+
 
 class TestTheTwoHelperAnchors:
     """The two helper edits the review found without a ``# DECISION`` anchor carry one (D-040)."""

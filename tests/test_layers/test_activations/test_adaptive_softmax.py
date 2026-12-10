@@ -909,18 +909,60 @@ class TestTheEntropyIsExact:
         assert beta[0, 0] > 1.5
         np.testing.assert_allclose(got, reference, atol=2e-2, rtol=0.0)
 
-    def test_the_gradient_through_beta_is_nan_for_a_minus_inf_lane_unless_the_flag_is_set(self) -> None:
-        """The documented limit: ``-inf * beta`` has a NaN derivative in ``beta``.
+    @pytest.mark.parametrize("flag", [False, True], ids=["gradient_through_beta", "stop_gradient"])
+    @pytest.mark.parametrize("inf_lanes", [[3], [0, 7, 40]], ids=["one_lane", "three_lanes"])
+    def test_the_gradient_through_a_minus_inf_lane_is_finite_and_equals_the_row_without_the_lane(
+            self, flag, inf_lanes
+    ) -> None:
+        """Review pass 2, NOTE 1: a ``-inf`` lane no longer poisons its row's gradient.
 
-        Pinned so that a fix changes the class docstring and the README with it.
+        ``softmax(-inf * beta)`` has a NaN derivative in ``beta`` (``-inf * 0``), which
+        landed on EVERY lane of the row (6 of 6 in the probe). The scaling now selects around
+        the infinite lanes (the output is bit-identical), so the gradient on a finite lane is
+        the gradient of the same row with the ``-inf`` lanes deleted, which has the same
+        entropy and the same softmax. That reference is computed in float64 on a row with no
+        infinity in it, a code path the fix does not touch. The ``-inf`` lane itself gets 0.
         """
-        x = tf.constant(_logits_with_entropy(2.0, 64))
-        x = tf.tensor_scatter_nd_update(x, [[0, 3]], [-np.inf])
+        rng = np.random.default_rng(11)
+        row = _logits_with_entropy(2.0, 64).astype("float64")[0]
+        weights = rng.normal(size=64)
+        keep = np.array([i for i in range(64) if i not in inf_lanes])
+
+        def gradient(values, w, layer):
+            x = tf.constant(values[None, :])
+            with tf.GradientTape() as tape:
+                tape.watch(x)
+                loss = tf.reduce_sum(layer(x) * tf.constant(w[None, :], x.dtype))
+            return tape.gradient(loss, x).numpy()[0]
+
+        with_inf = row.copy()
+        with_inf[inf_lanes] = -np.inf
+        got = gradient(
+            with_inf.astype("float32"), weights.astype("float32"),
+            AdaptiveTemperatureSoftmax(stop_temperature_gradient=flag),
+        )
+        reference = gradient(
+            row[keep], weights[keep],
+            AdaptiveTemperatureSoftmax(stop_temperature_gradient=flag, dtype="float64"),
+        )
+
+        assert np.all(np.isfinite(got)), got
+        np.testing.assert_array_equal(got[inf_lanes], 0.0)
+        np.testing.assert_allclose(got[keep], reference, atol=2e-5, rtol=2e-4)
+        if not flag:
+            assert np.any(np.abs(reference) > 1e-3), "the beta path must carry a gradient here"
+
+    def test_the_output_of_a_row_with_a_minus_inf_lane_is_the_row_without_it(self) -> None:
+        """The select around ``-inf`` changes no output: bit-equal to the row with the lane deleted."""
+        row = _logits_with_entropy(2.0, 64)[0]
+        with_inf = row.copy()
+        with_inf[[5, 6]] = -np.inf
+        keep = np.array([i for i in range(64) if i not in (5, 6)])
         layer = AdaptiveTemperatureSoftmax()
-        with tf.GradientTape() as tape:
-            tape.watch(x)
-            loss = tf.reduce_sum(layer(x)[:, :4] ** 2)
-        assert np.isnan(tape.gradient(loss, x).numpy()).all()
+        got = layer(tf.constant(with_inf[None, :])).numpy()[0]
+        np.testing.assert_allclose(got[keep], layer(tf.constant(row[keep][None, :])).numpy()[0],
+                                   atol=2e-7, rtol=0.0)
+        assert got[5] == 0.0 and got[6] == 0.0
 
     def test_the_entropy_gradient_is_finite_through_a_minus_inf_lane(self) -> None:
         """The gradient with ``stop_temperature_gradient=True`` is finite where a lane is ``-inf``."""

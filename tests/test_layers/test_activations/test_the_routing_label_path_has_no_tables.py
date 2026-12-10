@@ -183,6 +183,33 @@ class TestAnOutOfRangeLabelIsNotANumber:
             got[[1, 2]], full[[1, 2], [0, output_dim - 1]], atol=2e-5, rtol=0.0
         )
 
+    @pytest.mark.parametrize(
+        "label, wraps_to",
+        [(2 ** 32 + 3, 3), (-(2 ** 33), 0), (2 ** 40 + 1, 1), (2 ** 63 - 1, -1)],
+        ids=["2**32+3", "-2**33", "2**40+1", "int64-max"],
+    )
+    def test_a_label_wider_than_int32_is_nan_and_does_not_wrap_into_range(
+            self, label, wraps_to
+    ) -> None:
+        """Review pass 2, NOTE 3: the range check runs in int64.
+
+        ``2**32 + 3`` and ``-2**33`` are 3 and 0 modulo ``2**32``, so a check that casts the
+        label to int32 first calls them classes. A mutant that does returns a finite
+        log-probability here (RED, ``scratch_step16_3/red_3_int32_mutant.txt``).
+        """
+        layer = _trainable_layer_with_weights(5, 16, seed=5)
+        x = np.random.default_rng(6).standard_normal((2, 16)).astype("float32")
+        labels = np.array([label, 3], dtype="int64")
+
+        got = layer.label_log_prob(x, labels).numpy()
+
+        assert np.isnan(got[0]), (label, wraps_to, got)
+        assert np.isfinite(got[1])
+        graph = tf.function(lambda a, b: layer.label_log_prob(a, b))(
+            tf.constant(x), tf.constant(labels)
+        ).numpy()
+        np.testing.assert_array_equal(np.isnan(graph), [True, False])
+
     def test_a_padded_leaf_of_a_non_power_of_two_tree_is_out_of_range(self) -> None:
         """N=5 pads to 8: labels 5, 6 and 7 are padded leaves, not classes."""
         layer = _trainable_layer_with_weights(5, 16, seed=5)
