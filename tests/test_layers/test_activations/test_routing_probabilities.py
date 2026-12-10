@@ -1455,22 +1455,13 @@ class TestForwardMatchesAnIndependentOracle:
         assert y.shape == expected.shape
         assert float(np.max(np.abs(y - expected))) < 1e-7
 
-    def test_the_tables_of_an_unbalanced_tree_are_the_hand_derived_ones(self) -> None:
-        """N=3, d=2: leaf 2 goes right at level 0 and is forced at level 1."""
-        pos, neg = routing_module._routing_tables(3)
-        np.testing.assert_array_equal(pos, [[0, 0, 1], [0, 1, 0]])
-        np.testing.assert_array_equal(neg, [[1, 1, 0], [1, 0, 0]])
-        assert pos.dtype == np.float32 and neg.dtype == np.float32
-
 
 class TestCachedArraysAreReadOnly:
-    """Routing bug 10: a cached array shared by every layer must not be writable."""
+    """Routing bug 10: a cached array shared by every layer must not be writable.
 
-    def test_the_routing_tables_are_read_only(self) -> None:
-        for table in routing_module._routing_tables(10):
-            assert not table.flags.writeable
-            with pytest.raises(ValueError):
-                table[0, 0] = 5.0
+    The routing tables are no longer cached arrays (D-039: they are built in the graph),
+    so the cosine basis is the one cached array left.
+    """
 
     def test_the_cosine_basis_is_read_only(self) -> None:
         basis = routing_module._cached_cosine_basis(16, 4)

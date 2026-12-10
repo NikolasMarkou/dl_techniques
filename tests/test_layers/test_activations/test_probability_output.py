@@ -1072,3 +1072,34 @@ class TestProbabilityOutputKerasMask:
         inside = ProbabilityOutput("routing", type_config={"output_dim": 4})
         assert getattr(inside(masked), "_keras_mask", None) is not None
 
+
+
+class TestTheSymbolicDtypeIsTheDtypeCallReturns:
+    """The dtype a graph declares for a ``ProbabilityOutput`` is the one ``call`` returns.
+
+    Review finding 5: under ``mixed_float16`` the routing strategies return float32 (leaf
+    masses underflow in float16, ``_result_dtype`` of the routing layer) but the wrapper
+    declared float16, so ``prob:routing`` printed ``out=float32 sym=float16``. The wrapper
+    now asks the strategy layer, which owns the fork.
+    """
+
+    @staticmethod
+    def _layer(canonical: str, policy: str) -> ProbabilityOutput:
+        config = {"output_dim": 12} if "routing" in canonical else None
+        return ProbabilityOutput(canonical, type_config=config, dtype=policy)
+
+    @pytest.mark.parametrize("policy", ["float32", "mixed_float16", "mixed_bfloat16", "float64"])
+    @pytest.mark.parametrize("canonical", sorted(PROBABILITY_STRATEGIES))
+    def test_symbolic_and_eager_dtypes_agree(self, canonical, policy) -> None:
+        layer = self._layer(canonical, policy)
+        symbolic = layer(keras.Input((16,)))
+        x = np.random.default_rng(0).standard_normal((3, 16)).astype("float32")
+        eager = self._layer(canonical, policy)(x)
+        assert symbolic.dtype == eager.dtype, (
+            canonical, policy, symbolic.dtype, eager.dtype
+        )
+
+    @pytest.mark.parametrize("canonical", ["routing_probabilities", "hierarchical_routing"])
+    def test_the_routing_strategies_declare_float32_under_mixed_float16(self, canonical) -> None:
+        symbolic = self._layer(canonical, "mixed_float16")(keras.Input((16,)))
+        assert symbolic.dtype == "float32"

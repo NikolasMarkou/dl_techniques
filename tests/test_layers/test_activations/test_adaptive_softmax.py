@@ -37,25 +37,38 @@ def _softmax(z: np.ndarray, axis: int = -1) -> np.ndarray:
     return e / e.sum(axis=axis, keepdims=True)
 
 
+def _entropy(z: np.ndarray, axis: int = -1) -> np.ndarray:
+    """Exact Shannon entropy ``-sum(p log p)`` of ``softmax(z)`` in float64, class axis kept.
+
+    No clip and no additive constant: the review of this plan measured a clip to
+    ``[1e-7, 1 - 1e-7]`` adding 1.6e-6 nats per tiny class (0.2 at 128000 classes). A lane
+    with probability 0 (a ``-inf`` logit, or an underflow) contributes exactly 0.
+    """
+    z = z.astype(np.float64)
+    shifted = z - z.max(axis=axis, keepdims=True)
+    log_p = shifted - np.log(np.exp(shifted).sum(axis=axis, keepdims=True))
+    p = np.exp(log_p)
+    terms = np.where(p > 0.0, p * np.where(p > 0.0, log_p, 0.0), 0.0)
+    return -terms.sum(axis=axis, keepdims=True)
+
+
 def _reference(
         logits: np.ndarray,
         entropy_threshold: float = 0.5,
-        epsilon: float = 1e-7,
         coeffs=PAPER_COEFFS,
         max_beta=None,
         axis: int = -1,
 ) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Float64 transcription of the reference: ``(probabilities, entropy, beta)``.
 
-    Written from the paper's listing: softmax, Shannon entropy of the (epsilon-clipped)
-    probabilities, ``beta = max(polyval(coeffs, H), 1)`` where ``H > entropy_threshold``
-    and 1 elsewhere, an optional cap, then ``softmax(logits * beta)``. ``numpy.polyval``
+    Written from the paper's listing: softmax, the exact Shannon entropy of the
+    probabilities (``_entropy``: no clip, so it shares nothing with the layer),
+    ``beta = max(polyval(coeffs, H), 1)`` where ``H > entropy_threshold`` and 1
+    elsewhere, an optional cap, then ``softmax(logits * beta)``. ``numpy.polyval``
     takes the highest degree first, as the reference does.
     """
     z = logits.astype(np.float64)
-    probs = _softmax(z, axis)
-    safe = np.clip(probs, epsilon, 1.0 - epsilon)
-    entropy = -(safe * np.log(safe)).sum(axis=axis, keepdims=True)
+    entropy = _entropy(z, axis)
     beta = np.where(
         entropy > entropy_threshold, np.maximum(np.polyval(coeffs, entropy), 1.0), 1.0
     )
@@ -64,30 +77,31 @@ def _reference(
     return _softmax(z * beta, axis), entropy, beta
 
 
-def _logits_with_entropy(target: float, classes: int) -> np.ndarray:
+def _logits_with_entropy(target: float, classes: int, shape: float = 1.0) -> np.ndarray:
     """One float32 row of logits whose softmax has Shannon entropy ``target`` nats.
 
-    ``softmax(t * linspace(0, 1, C))`` falls monotonically from ``log C`` (t = 0) to 0 as
-    ``t`` grows, so a float64 bisection on ``t`` hits any entropy below ``log C``. The
-    entropy is that of the probabilities clipped to ``[1e-7, 1 - 1e-7]``, which is what the
-    layer measures (the clip alone adds about 1e-4 at 64 classes).
+    ``softmax(-t * linspace(0, 1, C) ** shape)`` falls monotonically from ``log C`` (t = 0)
+    to 0 as ``t`` grows (the maximum is lane 0), so a float64 bisection on ``t`` hits any
+    entropy below ``log C``. The entropy is the exact one of ``_entropy`` taken on the
+    float32-ROUNDED logits, which is what the layer sees. ``shape=1`` needs ``t`` near
+    1.4e5 for 0.976 nats at 128000 classes, where a float32 logit has a spacing of 0.016
+    and ``logits * beta`` rounds visibly; a ``shape`` of 0.25 reaches the same entropy at
+    ``t`` near 58, where the spacing is 4e-6.
     """
     assert target < np.log(classes), (target, classes)
-    base = np.linspace(0.0, 1.0, classes)
+    base = np.linspace(0.0, 1.0, classes) ** shape
 
     def entropy(t: float) -> float:
-        z = t * base
-        safe = np.clip(_softmax(z), 1e-7, 1.0 - 1e-7)  # the layer's own epsilon clip
-        return float(-(safe * np.log(safe)).sum())
+        return float(_entropy((-t * base).astype("float32"))[0])
 
-    low, high = 0.0, 1e5
+    low, high = 0.0, 1e9
     for _ in range(200):
         mid = 0.5 * (low + high)
         if entropy(mid) > target:
             low = mid
         else:
             high = mid
-    return (0.5 * (low + high) * base).astype("float32")[None, :]
+    return (-0.5 * (low + high) * base).astype("float32")[None, :]
 
 
 def _run(layer: keras.layers.Layer, x: np.ndarray) -> np.ndarray:
@@ -105,7 +119,7 @@ class TestAdaptiveTemperatureSoftmax:
     @pytest.fixture
     def layer_config(self) -> Dict[str, Any]:
         """Standard configuration for testing."""
-        return {'entropy_threshold': 0.5, 'epsilon': 1e-7}
+        return {'entropy_threshold': 0.5}
 
     @pytest.fixture
     def sample_input_2d(self) -> keras.KerasTensor:
@@ -127,7 +141,6 @@ class TestAdaptiveTemperatureSoftmax:
         layer = AdaptiveTemperatureSoftmax(**layer_config)
 
         assert layer.entropy_threshold == layer_config['entropy_threshold']
-        assert layer.epsilon == layer_config['epsilon']
         assert layer.max_beta is None
         assert layer.axis == -1
         assert layer.stop_temperature_gradient is False
@@ -139,12 +152,17 @@ class TestAdaptiveTemperatureSoftmax:
         layer = AdaptiveTemperatureSoftmax()
 
         assert layer.entropy_threshold == 0.5
-        assert layer.epsilon == 1e-7
         assert layer.polynomial_coeffs == PAPER_COEFFS
 
     def test_the_removed_arguments_are_refused(self):
-        """``min_temp``, ``max_temp`` and ``eps`` are gone, with no deprecated spelling."""
-        for removed in ({'min_temp': 0.1}, {'max_temp': 1.0}, {'eps': 1e-7}):
+        """``min_temp``, ``max_temp``, ``eps`` and ``epsilon`` are gone, with no deprecated spelling.
+
+        ``epsilon`` clipped the probabilities before the entropy and inflated it by 1.6e-6 per
+        tiny class; the entropy is exact now, so it has no role (D-039).
+        """
+        for removed in (
+                {'min_temp': 0.1}, {'max_temp': 1.0}, {'eps': 1e-7}, {'epsilon': 1e-7},
+        ):
             with pytest.raises(ValueError, match="Unrecognized keyword arguments"):
                 AdaptiveTemperatureSoftmax(**removed)
 
@@ -209,18 +227,18 @@ class TestAdaptiveTemperatureSoftmax:
         layer = AdaptiveTemperatureSoftmax(**layer_config)
         config = layer.get_config()
 
-        for key in ('entropy_threshold', 'epsilon', 'polynomial_coeffs', 'max_beta',
+        for key in ('entropy_threshold', 'polynomial_coeffs', 'max_beta',
                     'axis', 'stop_temperature_gradient'):
             assert key in config, f"Missing {key} in get_config()"
         for key, value in layer_config.items():
             assert config[key] == value, f"Config mismatch for {key}"
-        for removed in ('min_temp', 'max_temp', 'eps'):
+        for removed in ('min_temp', 'max_temp', 'eps', 'epsilon'):
             assert removed not in config
 
     def test_config_reconstruction(self):
         """``from_config(get_config())`` restores every non-default value."""
         original = AdaptiveTemperatureSoftmax(
-            entropy_threshold=0.7, epsilon=1e-6, polynomial_coeffs=[1.0, 2.0],
+            entropy_threshold=0.7, polynomial_coeffs=[1.0, 2.0],
             max_beta=3.0, axis=1, stop_temperature_gradient=True,
         )
         rebuilt = AdaptiveTemperatureSoftmax.from_config(original.get_config())
@@ -315,15 +333,6 @@ class TestAdaptiveTemperatureSoftmax:
         """Argument validation."""
         with pytest.raises(ValueError, match="entropy_threshold must be non-negative"):
             AdaptiveTemperatureSoftmax(entropy_threshold=-0.1)
-
-        with pytest.raises(ValueError, match="epsilon must be positive"):
-            AdaptiveTemperatureSoftmax(epsilon=0.0)
-        with pytest.raises(ValueError, match="epsilon must be positive"):
-            AdaptiveTemperatureSoftmax(epsilon=-1e-7)
-        with pytest.raises(ValueError, match="epsilon must be below 0.5"):
-            AdaptiveTemperatureSoftmax(epsilon=0.5)
-        with pytest.raises(ValueError, match="epsilon must be finite"):
-            AdaptiveTemperatureSoftmax(epsilon=float("nan"))
 
     def test_build_validation(self):
         """Build rejects rank 1, accepts a dynamic class axis."""
@@ -434,7 +443,7 @@ class TestAdaptiveTemperatureSoftmax:
 
     @pytest.mark.parametrize("dtype", ["float16", "bfloat16"])
     def test_half_precision_input_runs_wide_and_returns_its_own_dtype(self, dtype):
-        """The entropy clip ``1 - epsilon`` is 1.0 in float16, so the layer computes in float32."""
+        """The softmax, the entropy sum and ``logits * beta`` overflow or round in float16, so the layer computes in float32."""
         x32 = _logits_with_entropy(3.0, 64)
         x = keras.ops.cast(keras.ops.convert_to_tensor(x32), dtype)
         out = AdaptiveTemperatureSoftmax(dtype=dtype)(x)
@@ -798,6 +807,131 @@ class TestAdaptiveTemperatureSoftmaxAgainstANumpyReference:
             AdaptiveTemperatureSoftmax(polynomial_coeffs=PAPER_COEFFS[::-1]), x
         )
         assert np.abs(right - reversed_layer).max() > 1e-3
+
+
+# ---------------------------------------------------------------------
+# the entropy is exact (D-039)
+# ---------------------------------------------------------------------
+
+
+def _recovered_beta(logits: np.ndarray, output: np.ndarray) -> float:
+    """``beta`` read back from a layer output through ``log out_i = beta * x_i + const``.
+
+    Least squares through the origin on the lanes whose output is above 1e-12 (the others
+    are float32 round-off of a log). Uses no layer internals, so the same call serves a row
+    of 2 classes and one of 128000.
+    """
+    x = logits.astype(np.float64)[0]
+    out = output.astype(np.float64)[0]
+    keep = out > 1e-12
+    gap = x[keep] - x[keep].max()
+    log_ratio = np.log(out[keep]) - np.log(out[keep].max())
+    return float((log_ratio * gap).sum() / (gap * gap).sum())
+
+
+class TestTheEntropyIsExact:
+    """``H = -sum(p * log_softmax)`` with no clip: the review's CRITICAL finding 1.
+
+    The reference ``_entropy`` is a float64 transcription with no clip and shares no code
+    with the layer. RED at the parent: a clip to ``[1e-7, 1 - 1e-7]`` added 1.6e-6 nats per
+    class below 1e-7, so at 128000 classes ``H`` was 1.182 for a true 0.976 and ``beta``
+    1.529 for a true 1.230 (maximum probability error 0.073).
+    """
+
+    @pytest.mark.parametrize(
+        "classes, target, expected_beta",
+        [
+            (2, 0.6, 1.0),
+            (10, 2.0, 2.099),
+            (1000, 3.0, 2.25),
+            (128000, 0.976, 1.230),
+            (128000, 3.0, 2.25),
+        ],
+    )
+    def test_beta_and_output_match_the_unclipped_float64_reference(
+            self, classes, target, expected_beta
+    ) -> None:
+        x = _logits_with_entropy(target, classes, shape=0.25 if classes > 10000 else 1.0)
+        reference, entropy, beta = _reference(x)
+        # Premises: the row has the intended exact entropy and the paper's beta there.
+        assert entropy[0, 0] == pytest.approx(target, abs=1e-4)
+        assert beta[0, 0] == pytest.approx(expected_beta, abs=2e-3)
+
+        y = _run(AdaptiveTemperatureSoftmax(), x)
+
+        assert np.all(np.isfinite(y))
+        assert abs(float(y.astype(np.float64).sum()) - 1.0) < 1e-4
+        assert _recovered_beta(x, y) == pytest.approx(float(beta[0, 0]), abs=2e-4)
+        np.testing.assert_allclose(y, reference, atol=1e-5, rtol=0.0)
+
+    def test_the_entropy_does_not_grow_with_the_number_of_tiny_classes(self) -> None:
+        """Two rows with the same exact entropy and 100 times the classes get the same ``beta``.
+
+        The clipped entropy gave 1.6e-6 more per tiny class, so the larger row got a larger
+        ``H`` and a different ``beta``.
+        """
+        small = _logits_with_entropy(1.0, 1280, shape=0.25)
+        large = _logits_with_entropy(1.0, 128000, shape=0.25)
+        layer = AdaptiveTemperatureSoftmax()
+        beta_small = _recovered_beta(small, _run(layer, small))
+        beta_large = _recovered_beta(large, _run(layer, large))
+        assert beta_small == pytest.approx(1.27, abs=2e-3)
+        assert beta_large == pytest.approx(beta_small, abs=2e-3)
+
+    def test_a_minus_inf_logit_is_a_zero_probability_not_a_nan(self) -> None:
+        """``0 * -inf`` is NaN: a masked lane contributes 0 to the entropy and gets output 0."""
+        x = _logits_with_entropy(2.0, 64)
+        x[0, [0, 7]] = -np.inf
+        reference, entropy, beta = _reference(x)
+        assert np.isfinite(entropy).all() and beta[0, 0] > 1.5
+
+        y = _run(AdaptiveTemperatureSoftmax(), x)
+
+        assert np.all(np.isfinite(y))
+        assert y[0, 0] == 0.0 and y[0, 7] == 0.0
+        np.testing.assert_allclose(y, reference, atol=2e-6, rtol=0.0)
+        assert _recovered_beta(np.where(np.isinf(x), 0.0, x), y) == pytest.approx(
+            float(beta[0, 0]), abs=1e-3
+        )
+
+    @pytest.mark.parametrize("dtype", ["float16", "mixed_float16"])
+    @pytest.mark.parametrize("classes", [1000, 128000])
+    def test_half_precision_stays_finite_at_many_classes(self, dtype, classes) -> None:
+        """The softmax, the entropy sum and ``x * beta`` run in float32; the result is cast back."""
+        x32 = _logits_with_entropy(2.0, classes, shape=0.25 if classes > 10000 else 1.0)
+        x16 = x32.astype("float16")
+        layer = AdaptiveTemperatureSoftmax(dtype=dtype)
+        y = layer(keras.ops.convert_to_tensor(x16))
+        assert dtype_name(y.dtype) == "float16"
+        got = keras.ops.convert_to_numpy(keras.ops.cast(y, "float32"))
+        assert np.all(np.isfinite(got))
+        reference, _, beta = _reference(x16.astype("float32"))
+        assert beta[0, 0] > 1.5
+        np.testing.assert_allclose(got, reference, atol=2e-2, rtol=0.0)
+
+    def test_the_gradient_through_beta_is_nan_for_a_minus_inf_lane_unless_the_flag_is_set(self) -> None:
+        """The documented limit: ``-inf * beta`` has a NaN derivative in ``beta``.
+
+        Pinned so that a fix changes the class docstring and the README with it.
+        """
+        x = tf.constant(_logits_with_entropy(2.0, 64))
+        x = tf.tensor_scatter_nd_update(x, [[0, 3]], [-np.inf])
+        layer = AdaptiveTemperatureSoftmax()
+        with tf.GradientTape() as tape:
+            tape.watch(x)
+            loss = tf.reduce_sum(layer(x)[:, :4] ** 2)
+        assert np.isnan(tape.gradient(loss, x).numpy()).all()
+
+    def test_the_entropy_gradient_is_finite_through_a_minus_inf_lane(self) -> None:
+        """The gradient with ``stop_temperature_gradient=True`` is finite where a lane is ``-inf``."""
+        x = tf.constant(_logits_with_entropy(2.0, 64))
+        x = tf.tensor_scatter_nd_update(x, [[0, 3]], [-np.inf])
+        layer = AdaptiveTemperatureSoftmax(stop_temperature_gradient=True)
+        with tf.GradientTape() as tape:
+            tape.watch(x)
+            loss = tf.reduce_sum(layer(x)[:, :4] ** 2)
+        grad = tape.gradient(loss, x).numpy()
+        assert np.all(np.isfinite(grad))
 
 
 # ---------------------------------------------------------------------

@@ -62,7 +62,19 @@ class AdaptiveTemperatureSoftmax(keras.layers.Layer):
 
     The layer owns no weights. It carries an implicit Keras mask (from
     ``Embedding(mask_zero=True)`` or ``Masking``) to its output without
-    applying it: the entropy and both softmaxes run over the whole axis.
+    applying it: the entropy and the softmax run over the whole axis.
+
+    **The entropy is exact.** ``H = -sum(p * log_softmax(x))`` is computed in
+    log space with no clip and no additive constant, so it is the entropy of the
+    softmax at any class count. A lane whose logit is ``-inf`` has probability 0
+    and contributes exactly 0 (``0 * -inf`` is not allowed to become NaN). A
+    clip of the probabilities to ``[1e-7, 1 - 1e-7]``, which an earlier form of
+    this layer used, adds ``1e-7 * |ln 1e-7|`` = 1.6e-6 nats per class below
+    1e-7: at 128000 classes it read ``H`` = 1.182 for a true 0.976 and gave
+    ``beta`` 1.529 for a true 1.230. The gradient with ``stop_temperature_gradient``
+    left False is NaN where an input lane is ``-inf``, because ``-inf * beta``
+    has a NaN derivative with respect to ``beta``; mask with a finite large
+    negative number, or set the flag, when a gradient is needed.
 
     **Architecture Overview:**
 
@@ -73,12 +85,9 @@ class AdaptiveTemperatureSoftmax(keras.layers.Layer):
                       +-----------------------+
                       v                       |
         +---------------------------+         |
-        | p = softmax(x, axis)      |         |
-        +-------------+-------------+         |
-                      v                       |
-        +---------------------------+         |
-        | p clipped to [eps, 1-eps] |         |
+        | log p = log_softmax(x)    |         |
         | H = -sum(p * log p)       |         |
+        | (exact: no clip)          |         |
         +-------------+-------------+         |
                       v                       |
         +---------------------------+         |
@@ -142,11 +151,6 @@ class AdaptiveTemperatureSoftmax(keras.layers.Layer):
     :param entropy_threshold: At or below this entropy ``beta = 1``. Must be
         non-negative. Defaults to 0.5.
     :type entropy_threshold: float
-    :param epsilon: Probabilities are clipped to ``[epsilon, 1 - epsilon]``
-        before the logarithm of the entropy, so the entropy is that of the
-        clipped values; they differ only where a probability is below
-        ``epsilon``. Must be positive and below 0.5. Defaults to 1e-7.
-    :type epsilon: float
     :param polynomial_coeffs: Coefficients of the fit, highest degree first,
         as in ``numpy.polyval``. Any non-zero length works. ``None`` means the
         5 coefficients of the reference, ``[-0.037, 0.481, -2.3, 4.917,
@@ -166,8 +170,8 @@ class AdaptiveTemperatureSoftmax(keras.layers.Layer):
     :param kwargs: Additional keyword arguments for the Layer base class.
 
     :raises ActivationArgumentError: If ``entropy_threshold`` is not a non-negative
-        finite number, ``epsilon`` is not in ``(0, 0.5)``, ``max_beta`` is below 1
-        or not finite, or ``polynomial_coeffs`` is empty or non-finite. Raised from
+        finite number, ``max_beta`` is below 1 or not finite, or
+        ``polynomial_coeffs`` is empty or non-finite. Raised from
         ``__init__``. ``build`` raises it separately for a rank-1 input or an axis
         out of range. A ``ValueError``.
     :raises ActivationArgumentTypeError: If ``axis`` is not an integer,
@@ -178,7 +182,6 @@ class AdaptiveTemperatureSoftmax(keras.layers.Layer):
     def __init__(
         self,
         entropy_threshold: float = 0.5,
-        epsilon: float = 1e-7,
         polynomial_coeffs: Optional[List[float]] = None,
         max_beta: Optional[float] = None,
         axis: int = -1,
@@ -190,8 +193,6 @@ class AdaptiveTemperatureSoftmax(keras.layers.Layer):
         :param entropy_threshold: At or below this entropy ``beta = 1``. Must
             be non-negative.
         :type entropy_threshold: float
-        :param epsilon: Probability clip for the entropy, in ``(0, 0.5)``.
-        :type epsilon: float
         :param polynomial_coeffs: Coefficients highest degree first. ``None``
             means the reference's; ``[]`` is rejected.
         :type polynomial_coeffs: Optional[List[float]]
@@ -212,11 +213,6 @@ class AdaptiveTemperatureSoftmax(keras.layers.Layer):
         entropy_threshold = require_finite(
             "entropy_threshold", entropy_threshold, non_negative=True
         )
-        epsilon = require_finite("epsilon", epsilon, positive=True)
-        if epsilon >= 0.5:
-            # The probability clip is [epsilon, 1 - epsilon]; at epsilon >= 0.5 the
-            # lower bound passes the upper one and the clip is meaningless.
-            raise ActivationArgumentError(f"epsilon must be below 0.5, got {epsilon}")
         if polynomial_coeffs is None:
             polynomial_coeffs = list(_PAPER_COEFFS)
         else:
@@ -243,7 +239,6 @@ class AdaptiveTemperatureSoftmax(keras.layers.Layer):
                 )
 
         self.entropy_threshold = entropy_threshold
-        self.epsilon = epsilon
         # Highest degree first, as numpy.polyval: [x^4, x^3, x^2, x^1, x^0].
         self.polynomial_coeffs = polynomial_coeffs
         self.max_beta = max_beta
@@ -321,30 +316,38 @@ class AdaptiveTemperatureSoftmax(keras.layers.Layer):
 
     def _compute_entropy(
             self,
-            probabilities: keras.KerasTensor,
+            logits: keras.KerasTensor,
             axis: int
     ) -> keras.KerasTensor:
-        """Compute Shannon entropy over ``axis``.
+        """Compute the Shannon entropy of ``softmax(logits)`` over ``axis``.
 
-        Computes ``H = -sum(p * log(p))`` on probabilities first clipped to
-        ``[epsilon, 1 - epsilon]``. The clip is what keeps ``log(0)`` out, so
-        this is the entropy of the clipped values, not of ``probabilities``;
-        they differ only where a probability is below ``epsilon``.
+        ``H = -sum(p * log_softmax(logits))`` with ``p = exp(log_softmax)``: exact, finite
+        and clip-free. A lane whose probability is 0 (a ``-inf`` logit, or an
+        underflow) contributes exactly 0, so ``0 * -inf`` never reaches the sum.
 
-        :param probabilities: Probability tensor.
-        :type probabilities: keras.KerasTensor
+        :param logits: Logits, at least float32.
+        :type logits: keras.KerasTensor
         :param axis: The non-negative class axis.
         :type axis: int
         :return: Entropy tensor with ``axis`` kept at size 1, so the result
             broadcasts back over it.
         :rtype: keras.KerasTensor
         """
-        safe_probs = keras.ops.clip(probabilities, self.epsilon, 1.0 - self.epsilon)
-
-        log_probs = keras.ops.log(safe_probs)
-        entropy = -keras.ops.sum(safe_probs * log_probs, axis=axis, keepdims=True)
-
-        return entropy
+        # DECISION plan-2026-12-09T143156-1f87a838/D-039
+        # The entropy is -sum(p * log_softmax(x)), computed from the logits. Do NOT
+        # clip p to [eps, 1 - eps] and do NOT write log(p + eps): each class below
+        # eps adds eps * |ln eps| = 1.6e-6 nats, so at 128000 classes H read 1.182
+        # for a true 0.976 and beta 1.529 for a true 1.230 (max probability error
+        # 0.073; invisible at 1000 classes or fewer, where it is below 1e-4). The
+        # test reference was a copy of the clip, so it agreed with the defect.
+        # Where p == 0 the term is set to 0 BEFORE the product, so 0 * -inf is
+        # never formed (a -inf logit). See decisions.md D-039.
+        log_probs = keras.ops.log_softmax(logits, axis=axis)
+        probs = keras.ops.exp(log_probs)
+        terms = probs * keras.ops.where(
+            probs > 0.0, log_probs, keras.ops.zeros_like(log_probs)
+        )
+        return -keras.ops.sum(terms, axis=axis, keepdims=True)
 
     def _compute_inverse_temperature(
             self,
@@ -388,11 +391,11 @@ class AdaptiveTemperatureSoftmax(keras.layers.Layer):
         inputs: keras.KerasTensor,
         training: Optional[bool] = None
     ) -> keras.KerasTensor:
-        """Softmax the logits, pick ``beta`` from the entropy, softmax again.
+        """Measure the entropy of the softmax, pick ``beta``, softmax ``inputs * beta``.
 
-        The second softmax reads the original ``inputs``, not the first
-        softmax's output, so the two are independent normalizations of the
-        same logits.
+        The final softmax reads the original ``inputs``, not the probabilities
+        the entropy was measured on, so the two are independent normalizations
+        of the same logits.
 
         :param inputs: Logits, rank at least 2.
         :type inputs: keras.KerasTensor
@@ -418,15 +421,13 @@ class AdaptiveTemperatureSoftmax(keras.layers.Layer):
             )
         axis = check_axis(self.axis, rank)
 
-        # float16 / bfloat16 run in float32: 1 - epsilon rounds to 1.0 in float16,
-        # which would put the clip's upper bound out of reach, and the logits
-        # are multiplied by beta (2.4 at the default peak).
+        # float16 / bfloat16 run in float32: the entropy sums up to C terms of
+        # p * log p, and the logits are multiplied by beta (2.4 at the default
+        # peak), which overflows float16 for logits above 27000.
         input_dtype = dtype_name(inputs.dtype)
         inputs = keras.ops.cast(inputs, widened_dtype(inputs.dtype))
 
-        initial_probs = keras.ops.nn.softmax(inputs, axis=axis)
-
-        entropy = self._compute_entropy(initial_probs, axis)
+        entropy = self._compute_entropy(inputs, axis)
 
         beta = self._compute_inverse_temperature(entropy)
         if self.stop_temperature_gradient:
@@ -468,14 +469,13 @@ class AdaptiveTemperatureSoftmax(keras.layers.Layer):
         ones.
 
         :return: The base Layer config plus ``entropy_threshold``,
-            ``epsilon``, ``polynomial_coeffs``, ``max_beta``, ``axis`` and
+            ``polynomial_coeffs``, ``max_beta``, ``axis`` and
             ``stop_temperature_gradient``.
         :rtype: Dict[str, Any]
         """
         config = super().get_config()
         config.update({
             'entropy_threshold': self.entropy_threshold,
-            'epsilon': self.epsilon,
             'polynomial_coeffs': self.polynomial_coeffs,
             'max_beta': self.max_beta,
             'axis': self.axis,

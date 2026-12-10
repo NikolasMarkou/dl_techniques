@@ -479,10 +479,9 @@ class TestRoutingProbabilitiesLayer:
         layer.build((None, 20))
 
         assert len(layer.trainable_variables) == 0, "Layer should have no trainable variables"
-        # One non-trainable weight: the cosine basis. The routing tables are a
-        # cached numpy function of output_dim (routing_probabilities.py
-        # `_routing_tables`), not add_weight, so they cost no checkpoint space
-        # and are converted to backend tensors inside call().
+        # One non-trainable weight: the cosine basis. The routing tables are built
+        # in the graph from arange(output_dim) (routing_probabilities.py
+        # `_routing_tables`), not add_weight, so they cost no checkpoint space.
         assert len(layer.non_trainable_variables) == 1, \
             "Deterministic mode should have one non-trainable weight (cosine basis)"
 

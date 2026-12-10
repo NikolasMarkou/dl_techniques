@@ -463,6 +463,30 @@ class ProbabilityOutput(keras.layers.Layer):
         """
         return self.strategy_layer.compute_output_shape(input_shape)
 
+    def compute_output_spec(
+            self, inputs: Any, training: Optional[bool] = None, **kwargs: Any
+    ) -> keras.KerasTensor:
+        """Declare the symbolic output the way the strategy layer does.
+
+        Keras' default declares ``compute_dtype``. The routing strategies return float32
+        under ``mixed_float16`` (their ``compute_output_spec`` and ``call`` read the one
+        ``routing_probabilities._result_dtype``), so a wrapper that declared float16 made a
+        Functional model and an eager call disagree about the dtype. The shape comes from
+        :meth:`compute_output_shape`, as before.
+
+        :param inputs: Symbolic input, or a shape tuple.
+        :param training: Accepted and ignored, as in ``call``.
+        :param kwargs: Any other call keyword (``logit_mask``); ignored.
+        :return: The strategy layer's spec for ``inputs``.
+        :rtype: keras.KerasTensor
+        """
+        # DECISION plan-2026-12-09T143156-1f87a838/D-039: the strategy layer declares the
+        # dtype, because it owns the fork. Do NOT delete this override as redundant and do
+        # NOT declare ``self.compute_dtype``: Keras' default does, so under mixed_float16 a
+        # Functional graph held float16 for a routing strategy whose ``call`` returns
+        # float32 (measured: "out=float32 sym=float16" for routing and hierarchical).
+        return self.strategy_layer.compute_output_spec(inputs, training=training)
+
     def get_config(self) -> Dict[str, Any]:
         """Return the config needed to rebuild the layer.
 

@@ -813,7 +813,7 @@ _WRONG_VALUE = [
     pytest.param(lambda: _build("SoftValueRange")(min_value=0.0, sharpness=-1.0), id="soft_value_range-sharpness-negative"),
     pytest.param(lambda: _build("MonotonicityLayer")(method="bogus"), id="monotonicity-method"),
     pytest.param(lambda: _build("SaturatedMish")(mode="bogus"), id="saturated_mish-mode-value"),
-    pytest.param(lambda: _build("AdaptiveTemperatureSoftmax")(epsilon=0.7), id="adaptive-epsilon"),
+    pytest.param(lambda: _build("AdaptiveTemperatureSoftmax")(max_beta=0.7), id="adaptive-max_beta"),
     pytest.param(lambda: _build("AdaptiveTemperatureSoftmax")(polynomial_coeffs=[]), id="adaptive-polynomial_coeffs-empty"),
     pytest.param(lambda: _build("thresh_max")(keras.ops.ones((2, 3)), slope=-1.0), id="thresh_max-slope-negative"),
     pytest.param(lambda: common.require_finite("x", float("nan")), id="require_finite-nan"),

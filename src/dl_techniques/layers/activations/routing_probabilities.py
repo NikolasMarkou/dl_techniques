@@ -27,10 +27,12 @@ What the layer computes, exactly:
 
        log p_j = sum_k [ pos[k, j] * log_sigmoid(z_k) + neg[k, j] * log_sigmoid(-z_k) ]
 
-   ``pos`` and ``neg`` are static ``(d, output_dim)`` 0/1 tables, so the whole
-   tree is two matrix products. There is no clip, no renormalization and no
-   Python loop over levels. ``output="probs"`` (default) returns ``exp(log p)``;
-   ``output="log_probs"`` returns ``log p`` itself, finite at every logit.
+   ``pos`` and ``neg`` are ``(d, output_dim)`` 0/1 tables built inside the graph
+   from ``arange(output_dim)`` by integer arithmetic on the leaf index (never
+   stored as constants), so the whole tree is two matrix products. There is no
+   clip, no renormalization and no Python loop over levels. ``output="probs"``
+   (default) returns ``exp(log p)``; ``output="log_probs"`` returns ``log p``
+   itself, finite at every logit.
 
 What it is NOT, and what that costs:
 
@@ -51,9 +53,19 @@ What it is NOT, and what that costs:
   Language-model token ids carry no such structure.
 
 - **Cost.** ``call`` and ``log_prob`` materialize all ``N`` leaves: compute and
-  memory are O(N) per row, and only the parameter count drops to ``D * d``.
-  ``label_log_prob`` gathers the ``d`` table entries of each row's label: O(d)
-  per row, which is the form to use for a training loss at a large ``N``.
+  memory are O(N) per row, and only the parameter count drops to ``D * d``. They
+  also build the two ``(d, N)`` 0/1 tables on every call, inside the graph: that
+  is O(d * N) work and two ``(d, N)`` transient tensors (160 MB at ``N = 1e6``,
+  ``d = 20``, float32) however small the batch, and it is NOT O(1). Measured on
+  CPU, batch 4, ``N = 1e6``: trace 0.13 s, first run 0.74 s, peak resident set
+  +325 MB, 0.113 s per later call; the previous form, which embedded the two
+  tables as float32 graph constants, took 1.58 s, 7.9 s, +2310 MB and 0.018 s
+  (``N = 2e5``: 0.13 s / 0.16 s / +210 MB against 0.30 s / 0.49 s / +441 MB). At
+  batch 64 the later call is 0.275 s against 0.180 s. Outputs are identical to the
+  last bit. ``label_log_prob`` derives the ``d`` bits of each row's label by
+  shifts and masks on the integer label and never forms a ``(d, N)`` table or an
+  ``N``-wide tensor: O(d) per row, constant-free graph, the form to use for a
+  training loss at a large ``N``. A label outside ``[0, N)`` returns NaN.
 
 - **A non-power-of-two ``output_dim`` gives an unbalanced tree.** A node whose
   right half holds no real class is forced left and carries no probability
@@ -220,53 +232,75 @@ def _cached_cosine_basis(
 
 
 # ---------------------------------------------------------------------
-# Static routing tables
+# Routing tables, built from the leaf index
 # ---------------------------------------------------------------------
 
 
-@functools.lru_cache(maxsize=128)
-def _routing_tables(output_dim: int) -> Tuple[np.ndarray, np.ndarray]:
+#: The path arithmetic runs in int32 (the leaf indices, the level weights and the half
+#: starts, which reach ``2**depth``), so a larger ``output_dim`` is refused outright.
+_MAX_OUTPUT_DIM = 1 << 30
+
+
+def _level_weights(depth: int) -> np.ndarray:
+    """The weight ``2**(depth - 1 - k)`` of level ``k``, as a ``(depth,)`` int32 array.
+
+    The bit of level ``k`` of a leaf is ``(leaf >> (depth-1-k)) & 1``; dividing by this
+    weight is that shift. Kept as a numpy constant of a few bytes.
+    """
+    return (1 << np.arange(depth - 1, -1, -1)).astype(np.int32)
+
+
+def _path_bits(leaf: Any, weight: Any, output_dim: int) -> Tuple[Any, Any]:
+    """Which way each leaf goes at each level, and whether that level's node is live.
+
+    Interface contract. ``leaf``: integer leaf indices, a numpy array or a backend tensor,
+    each in ``[0, output_dim)``. ``weight``: integer numpy array of level weights
+    ``2**(depth-1-k)`` (see :func:`_level_weights`), shaped so that ``leaf`` and ``weight``
+    broadcast. ``output_dim``: ``N``. Returns ``(goes_right, live)``, two boolean arrays of
+    the broadcast shape, of the type of ``leaf``. Written with ``//``, ``%``, ``*`` and
+    ``<`` only, so the same code serves the in-graph tables, the per-label path and the
+    numpy counts of the balanced bias. Never raises; a leaf outside the range gives a
+    meaningless but defined answer.
+
+    A real class is one of the first ``N`` leaves, a prefix, so the node of ``leaf`` at a
+    level holds a real class in its right half exactly when the first leaf of that half,
+    ``(leaf >> (s+1) << (s+1)) + (1 << s)`` for ``s = depth-1-k``, is below ``N``. A node
+    that is not live is forced left and contributes ``log 1 = 0``. ``// 2**s`` is ``>> s``
+    and ``% 2`` is ``& 1`` for the non-negative indices used here.
+    """
+    goes_right = (leaf // weight) % 2 == 1
+    half_start = (leaf // (2 * weight)) * (2 * weight) + weight
+    return goes_right, half_start < output_dim
+
+
+def _routing_tables(output_dim: int, dtype: str = "float32") -> Tuple[Any, Any]:
     """Build the ``(pos, neg)`` 0/1 tables that turn decision logits into leaf log-probabilities.
 
-    Both arrays have shape ``(d, output_dim)`` with ``d = log2(next_pow2(output_dim))``
-    and dtype float32. ``pos[k, j] = 1`` when leaf ``j`` goes right at level
-    ``k`` and the level-``k`` node on its path is *live*; ``neg[k, j] = 1``
-    when it goes left there and that node is live; otherwise both are 0.
-
-    A node is live when both of its subtrees hold a real class. The real
-    classes are the first ``output_dim`` leaves, a prefix, so a node holds a
-    real class in its right half exactly when the first leaf of that half is
-    below ``output_dim``; the left half then holds one too. A node that is not
-    live is forced left and contributes ``log 1 = 0``, which is what its
-    all-zero table entries give. For a power-of-two ``output_dim`` every node
-    is live and ``pos + neg`` is all ones.
-
-    Cached per ``output_dim``: every layer of that width shares the arrays, so
-    they are returned read-only (``flags.writeable`` is False).
+    Both tensors have shape ``(d, output_dim)`` with ``d = log2(next_pow2(output_dim))``
+    and the given dtype, and are built **inside the graph** by :func:`_path_bits` from
+    ``arange(output_dim)``: nothing of size ``(d, N)`` is stored or embedded as a constant.
+    ``pos[k, j] = 1`` when leaf ``j`` goes right at level ``k`` and the level-``k`` node on its
+    path is *live*; ``neg[k, j] = 1`` when it goes left there and that node is live;
+    otherwise both are 0. For a power-of-two ``output_dim`` every node is live and
+    ``pos + neg`` is all ones. Cost: O(d * N) work and two ``(d, N)`` tensors per call.
 
     :param output_dim: Number of real classes ``N``, at least 2.
     :type output_dim: int
-    :return: ``(pos, neg)``, each ``(d, output_dim)`` float32, read-only.
-    :rtype: Tuple[np.ndarray, np.ndarray]
+    :param dtype: Dtype name of the returned tables.
+    :type dtype: str
+    :return: ``(pos, neg)``, each ``(d, output_dim)``.
+    :rtype: Tuple[keras.KerasTensor, keras.KerasTensor]
     :raises ActivationArgumentError: If ``output_dim`` is below 2.
     """
     if output_dim < 2:
         raise ActivationArgumentError(f"output_dim must be at least 2, got {output_dim}")
     depth = (output_dim - 1).bit_length()
-    leaf = np.arange(output_dim)
-    pos = np.zeros((depth, output_dim), dtype=np.float32)
-    neg = np.zeros((depth, output_dim), dtype=np.float32)
-    for level in range(depth):
-        goes_right = ((leaf >> (depth - 1 - level)) & 1) == 1
-        # First leaf of the right half of this leaf's level-``level`` node.
-        right_half_start = ((leaf >> (depth - level)) << (depth - level)) + (
-            1 << (depth - 1 - level)
-        )
-        live = right_half_start < output_dim
-        pos[level] = live & goes_right
-        neg[level] = live & ~goes_right
-    pos.setflags(write=False)
-    neg.setflags(write=False)
+    leaf = keras.ops.arange(output_dim, dtype="int32")[None, :]
+    goes_right, live = _path_bits(leaf, _level_weights(depth)[:, None], output_dim)
+    pos = keras.ops.cast(keras.ops.logical_and(live, goes_right), dtype)
+    neg = keras.ops.cast(
+        keras.ops.logical_and(live, keras.ops.logical_not(goes_right)), dtype
+    )
     return pos, neg
 
 
@@ -285,7 +319,7 @@ def _require_output_dim(output_dim: Any, label: str) -> int:
     :return: ``int(output_dim)``.
     :rtype: int
     :raises ActivationArgumentTypeError: If ``output_dim`` is not an integer.
-    :raises ActivationArgumentError: If it is an integer of 1 or less.
+    :raises ActivationArgumentError: If it is an integer of 1 or less, or above ``2**30``.
     """
     message = (
         f"{label} must be an integer greater than 1, but received: {output_dim!r}"
@@ -294,6 +328,11 @@ def _require_output_dim(output_dim: Any, label: str) -> int:
         raise ActivationArgumentTypeError(message)
     if output_dim <= 1:
         raise ActivationArgumentError(message)
+    if output_dim > _MAX_OUTPUT_DIM:
+        raise ActivationArgumentError(
+            f"{label} must be at most 2**30 = {_MAX_OUTPUT_DIM}: the path arithmetic "
+            f"of the layer is int32. Received: {output_dim!r}"
+        )
     return int(output_dim)
 
 
@@ -311,8 +350,9 @@ class RoutingProbabilitiesLayer(keras.layers.Layer):
     ``j``-th leaf, left to right. Output shape equals the input shape with
     ``axis`` replaced by ``output_dim``, and ``output="probs"`` sums to 1 along
     ``axis``. It has ``d`` degrees of freedom for ``N`` classes and costs O(N)
-    compute and memory per row, except through :meth:`label_log_prob`, which is
-    O(d) per row. The module docstring has the full account.
+    compute and memory per row plus an O(d * N) table built per call, except
+    through :meth:`label_log_prob`, which is O(d) per row and builds no table.
+    The module docstring has the measured cost.
 
     ``mode`` picks what makes the decisions:
 
@@ -344,7 +384,7 @@ class RoutingProbabilitiesLayer(keras.layers.Layer):
         └───────────────┬────────────────┘
                         ▼  z [..., d]
         ┌────────────────────────────────┐
-        │ log p = log_sigmoid(z)  @ pos  │  static 0/1 tables
+        │ log p = log_sigmoid(z)  @ pos  │  0/1 tables built in the graph
         │       + log_sigmoid(-z) @ neg  │  (d, N), no clip
         └───────────────┬────────────────┘
                         ▼  log p [..., N]
@@ -626,8 +666,8 @@ class RoutingProbabilitiesLayer(keras.layers.Layer):
         Checks ``axis`` against the input rank, fills in ``output_dim`` if
         deterministic mode left it ``None``, derives ``padded_output_dim`` and
         ``num_decisions``, and creates the kernel and optional bias. The 0/1
-        routing tables are not built here: they are a cached function of
-        ``output_dim`` and are read in ``call``.
+        routing tables are not built here: ``call`` builds them in the graph
+        from ``output_dim``.
 
         Returns early if the layer is already built.
 
@@ -729,8 +769,8 @@ class RoutingProbabilitiesLayer(keras.layers.Layer):
         # created in build() is captured by the FuncGraph that Keras uses for
         # symbolic tracing and reads as "out of scope" when the layer is
         # reused. A non-trainable weight is tracked by the layer and lives
-        # outside any transient graph. The routing tables are numpy arrays
-        # converted to tensors inside call(), for the same reason.
+        # outside any transient graph. The routing tables are built inside
+        # call(), for the same reason.
         #
         # DECISION plan-2026-12-09T143156-1f87a838/D-027: every weight below is
         # ``autocast=False`` and the input path runs at the tree dtype. Do NOT
@@ -805,11 +845,18 @@ class RoutingProbabilitiesLayer(keras.layers.Layer):
         :return: A ``Constant`` initializer of shape ``(num_decisions,)``.
         :rtype: keras.initializers.Initializer
         """
-        pos, neg = _routing_tables(self.output_dim)
+        depth = (self.output_dim - 1).bit_length()
+        # numpy on purpose: ``build`` may run inside a traced graph, where a tensor
+        # could not be read back. ``_path_bits`` is the one rule for both.
+        goes_right, live = _path_bits(
+            np.arange(self.output_dim)[None, :],
+            _level_weights(depth)[:, None].astype(np.int64),
+            self.output_dim,
+        )
         # Node 0 of every level is live (its right half starts below N), so both
         # counts are at least 1 and the log is finite.
-        bias = np.log(pos.sum(axis=1, dtype=np.float64)) - np.log(
-            neg.sum(axis=1, dtype=np.float64)
+        bias = np.log((live & goes_right).sum(axis=1, dtype=np.float64)) - np.log(
+            (live & ~goes_right).sum(axis=1, dtype=np.float64)
         )
         return keras.initializers.Constant(bias)
 
@@ -906,9 +953,18 @@ class RoutingProbabilitiesLayer(keras.layers.Layer):
         # per level, underflows the same way, and its flatten/reshape needed a
         # tensor-valued shape that JAX jit rejects. Do NOT divide by the row sum:
         # the unbalanced tree already puts exactly zero mass on padded leaves.
-        pos, neg = _routing_tables(self.output_dim)
-        pos = keras.ops.convert_to_tensor(pos, dtype=tree_dtype)
-        neg = keras.ops.convert_to_tensor(neg, dtype=tree_dtype)
+        # SUPERSEDED 2026-12-10 for the word "static" (D-039): the 0/1 tables are no
+        # longer stored arrays; they are built in the graph from arange(N). The rest of
+        # this anchor stands.
+        # DECISION plan-2026-12-09T143156-1f87a838/D-039: the tables are built in the graph
+        # from arange(N) (``_routing_tables``), NOT stored as float32 numpy arrays and
+        # embedded as constants. Do NOT go back to a cached ``(d, N)`` numpy table or to
+        # bool/int8 constants cast in the graph: at N = 1e6 the float32 constants cost
+        # 160 MB of cache and 2.3 GB of peak memory, traced in 1.6 s and ran the first
+        # call in 7.9 s; bool constants took 90 s to trace. The in-graph form is
+        # identical to the last bit (0.0 difference, N = 5e4, 2e5, 1e6) and measured in
+        # decisions.md D-039, with its cost: the tables are rebuilt on every call.
+        pos, neg = _routing_tables(self.output_dim, tree_dtype)
         return (
             keras.ops.matmul(keras.ops.log_sigmoid(z), pos)
             + keras.ops.matmul(keras.ops.log_sigmoid(-z), neg)
@@ -970,21 +1026,25 @@ class RoutingProbabilitiesLayer(keras.layers.Layer):
     ) -> keras.KerasTensor:
         """Log-probability of one given class per row, in O(d) per row.
 
-        Gathers the ``d`` table entries of each label and never forms the
-        ``N``-wide tensor, so it is the form to use for a cross-entropy at a
-        large ``output_dim``. Equals ``log_prob(inputs)`` taken at ``labels``
-        along ``axis``. The two table gathers use a constant that a compiled
-        graph folds; in eager mode each call converts it again.
+        Derives the ``d`` bits of each label by shifts and masks on the integer label,
+        together with the liveness of each node on its path (see :func:`_path_bits`), and
+        never forms a ``(d, N)`` table or the ``N``-wide tensor. The traced graph holds no
+        constant larger than the ``d`` level weights, whatever ``output_dim`` is (a test
+        asserts it at ``N = 1e6``), so it is the form to use for a cross-entropy at a large
+        ``output_dim``. Equals ``log_prob(inputs)`` taken at ``labels`` along ``axis``, in
+        the same float32 arithmetic.
 
         :param inputs: Input tensor, as for ``call``. Builds the layer if
             needed.
         :type inputs: keras.KerasTensor
         :param labels: Integer class indices in ``[0, output_dim)``, shaped
-            like ``inputs`` with ``axis`` removed. An index outside the range
-            is undefined behaviour of the backend gather.
+            like ``inputs`` with ``axis`` removed.
         :type labels: keras.KerasTensor
         :return: Log-probabilities of shape ``labels.shape``; float32 under a
-            float16 input, the input dtype otherwise.
+            float16 input, the input dtype otherwise. A label below 0 or at or
+            above ``output_dim`` (a padded leaf is not a class) gives NaN in its
+            row, so a wrong label cannot train silently, and its row gets a zero
+            gradient; the other rows are unaffected.
         :rtype: keras.KerasTensor
         :raises ActivationArgumentError: If the static shape of ``labels`` differs from
             ``inputs`` with ``axis`` removed.
@@ -1000,19 +1060,25 @@ class RoutingProbabilitiesLayer(keras.layers.Layer):
                 f"labels must have shape {batch_shape} (the input shape with "
                 f"axis {self.axis} removed), got {label_shape}"
             )
-        pos, neg = _routing_tables(self.output_dim)
-        pos_rows = keras.ops.take(
-            keras.ops.convert_to_tensor(pos.T, dtype=tree_dtype),
-            keras.ops.cast(labels, "int32"), axis=0,
+        # The range check runs in int64 so a wide label cannot wrap into range; an
+        # invalid label is replaced by 0 for the arithmetic and its row is set to NaN
+        # at the end (a select, so the NaN never multiplies into a gradient).
+        wide = keras.ops.cast(labels, "int64")
+        valid = keras.ops.logical_and(wide >= 0, wide < self.output_dim)
+        leaf = keras.ops.cast(
+            keras.ops.where(valid, wide, keras.ops.zeros_like(wide)), "int32"
+        )[..., None]
+        goes_right, live = _path_bits(
+            leaf, _level_weights(self.num_decisions), self.output_dim
         )
-        neg_rows = keras.ops.take(
-            keras.ops.convert_to_tensor(neg.T, dtype=tree_dtype),
-            keras.ops.cast(labels, "int32"), axis=0,
+        per_level = keras.ops.where(
+            goes_right, keras.ops.log_sigmoid(z), keras.ops.log_sigmoid(-z)
         )
         values = keras.ops.sum(
-            pos_rows * keras.ops.log_sigmoid(z)
-            + neg_rows * keras.ops.log_sigmoid(-z),
-            axis=-1,
+            keras.ops.where(live, per_level, keras.ops.zeros_like(per_level)), axis=-1
+        )
+        values = keras.ops.where(
+            valid, values, keras.ops.full_like(values, float("nan"))
         )
         return keras.ops.cast(values, _result_dtype(inputs.dtype))
 

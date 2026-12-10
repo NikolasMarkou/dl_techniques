@@ -549,7 +549,8 @@ SENTINEL_RESOLUTIONS = {
     # derives every `optional_params` default from the constructor signature
     # (factory.py `_derive_optional_params`), so it reports the constructor's own `None`
     # and the divergence is gone (step 6 renamed the parameter `epsilon` with the literal
-    # default `1e-7`). The mechanism stays for the other factories.
+    # default `1e-7`; step 16.1 deleted it, the entropy being exact). The mechanism stays
+    # for the other factories.
 }
 
 # (factory, type_name, param) -> (expected_registry_value, reason)
