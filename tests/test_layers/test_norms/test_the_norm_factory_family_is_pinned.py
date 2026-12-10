@@ -84,7 +84,12 @@ SRC_ROOT = os.path.join(os.path.dirname(_TESTS_DIR), "src")
 #: then ``common.create_qk_norms`` replaced the spelled-out Q/K norm pairs of eleven attention layers (1ef48b469;
 #: the pairs now sit in ``common.py``, two dynamic sites) and ``grouped_differential_attention.py`` added one literal
 #: ``'rms_norm'`` site (its per-head norm): 168 sites, 89 files, 122 dynamic, 46 literal, re-pinned in the GeoNorm
-#: compliance commit (the table had already been stale since 1ef48b469).
+#: compliance commit (the table had already been stale since 1ef48b469);
+#: then the TabFM plan's four files (``layers/tabular/tabfm_attention_block.py`` 6 literal,
+#: ``tabfm_column_stage.py`` 1, ``tabfm_row_stage.py`` 1, ``models/tabular/tabfm/model.py`` 1;
+#: all literal, no dynamic site) were added to the table by step 16.2 of plan-2026-12-09T143156-1f87a838
+#: (the pin had been red since db8ba9c61), the counts read off the census this file runs, not
+#: incremented by hand: 177 sites, 93 files, 122 dynamic, 55 literal.
 #: Edit it in the commit that adds or removes a site.
 NORM_CALL_SITES: Dict[str, Tuple[int, int]] = {
     "dl_techniques/layers/attention/common.py": (2, 0),
@@ -119,6 +124,9 @@ NORM_CALL_SITES: Dict[str, Tuple[int, int]] = {
     "dl_techniques/layers/residual_dense_block.py": (1, 0),
     "dl_techniques/layers/ssm/context_mamba.py": (1, 0),
     "dl_techniques/layers/ssm/selective_ssm.py": (0, 1),
+    "dl_techniques/layers/tabular/tabfm_attention_block.py": (0, 6),
+    "dl_techniques/layers/tabular/tabfm_column_stage.py": (0, 1),
+    "dl_techniques/layers/tabular/tabfm_row_stage.py": (0, 1),
     "dl_techniques/layers/time_series/mixed_sequential_block.py": (1, 0),
     "dl_techniques/layers/time_series/xlstm_blocks.py": (2, 0),
     "dl_techniques/layers/transformers/adaln_zero.py": (2, 0),
@@ -142,6 +150,7 @@ NORM_CALL_SITES: Dict[str, Tuple[int, int]] = {
     "dl_techniques/models/language/tree_transformer/components.py": (3, 0),
     "dl_techniques/models/language/tree_transformer/model.py": (1, 0),
     "dl_techniques/models/probabilistic/neural_hmm/encoders.py": (1, 0),
+    "dl_techniques/models/tabular/tabfm/model.py": (0, 1),
     "dl_techniques/models/time_series/tirex/model.py": (0, 1),
     "dl_techniques/models/time_series/xlstm/forecaster.py": (1, 0),
     "dl_techniques/models/time_series/xlstm/model.py": (1, 0),
@@ -271,7 +280,7 @@ class TestTheNormFactoryCallSitePopulationIsPinned:
     def test_the_totals_match_the_census(self, norm_call_sites):
         dynamic = sum(pair[0] for pair in NORM_CALL_SITES.values())
         literal = sum(pair[1] for pair in NORM_CALL_SITES.values())
-        assert (dynamic, literal, len(NORM_CALL_SITES)) == (122, 46, 89), (
+        assert (dynamic, literal, len(NORM_CALL_SITES)) == (122, 55, 93), (
             "the census's own totals moved; re-derive the module docstring's numbers"
         )
 

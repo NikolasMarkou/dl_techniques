@@ -820,7 +820,11 @@ def _to_compute_dtype(z: np.ndarray) -> np.ndarray:
     """
     np_dtype = _NUMPY_DTYPE[_output_dtype()]
     assert np_dtype is not None, f"no numpy dtype for {_output_dtype()!r}"
-    return np.asarray(z).astype(np_dtype)
+    # A float32 logit of 1.68e7 is `inf` in float16, and the cases that use it pin exactly what
+    # the layer does with that `inf`: the cast is meant to overflow, only its RuntimeWarning
+    # ("overflow encountered in cast", one per case under mixed_float16) is silenced.
+    with np.errstate(over="ignore"):
+        return np.asarray(z).astype(np_dtype)
 
 
 def _exact_sparsemax(z_compute: np.ndarray) -> List[Dict[str, Any]]:

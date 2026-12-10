@@ -140,7 +140,7 @@ class ExactLeakyReLU(keras.layers.LeakyReLU):
         # partition per activation (28 for bfunet/tiny instead of 1), a slower file, and a fixed-shape file read at
         # another size crashed the interpreter (segmentation fault in ``xnn_invoke_runtime``) where the stock graph
         # returned wrong numbers. Do NOT send float32 through ``exact_leaky_relu`` "for one code path", and do NOT send
-        # float64 through ``super().call``: the stock op carries its slope as a float32 attribute (2.2e-8 off), which
+        # float64 through ``super().call``: the stock op carries its slope as a float32 attribute (2.2e-8 off at slope 0.01), which
         # is the whole reason this layer exists. ``super().call`` is no raw spelling for the census; do NOT write
         # ``keras.ops.leaky_relu`` here (its census row only shrinks).
 

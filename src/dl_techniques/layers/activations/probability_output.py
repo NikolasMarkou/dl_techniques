@@ -47,7 +47,7 @@ from typing import Optional, Dict, Any, Literal, Tuple, get_args
 # local imports
 # ---------------------------------------------------------------------
 
-from .common import ActivationArgumentError, ActivationArgumentTypeError
+from .common import ActivationArgumentError, ActivationArgumentTypeError, as_floating
 from .sparsemax import Sparsemax
 from .thresh_max import ThreshMax
 from .adaptive_softmax import AdaptiveTemperatureSoftmax
@@ -199,6 +199,11 @@ class ProbabilityOutput(keras.layers.Layer):
       ``Embedding(mask_zero=True)`` or ``Masking``. That mask is carried to
       the output (:meth:`compute_mask`, delegated to the strategy) and is
       never applied to the logits and never raises.
+    - **A row emptied by ``logit_mask`` is not the same for every strategy** (measured,
+      D-040): ``scalable_softmax`` returns a row of zeros, ``softmax`` and ``harmax``
+      return a uniform row (``1 / K``, the ``keras.layers.Softmax(mask=...)`` answer).
+      Inside attention a row cannot be empty (the layers rescue it), so this reaches
+      direct users of ``logit_mask`` only.
     - **``scalable_softmax`` counts ``n`` from ``logit_mask``, and only from
       it.** With ``logit_mask`` the scale is ``log`` of the number of kept
       positions per row. Without it, ``n`` is the size of the axis, padding
@@ -377,7 +382,10 @@ class ProbabilityOutput(keras.layers.Layer):
 
         :param inputs: Logits shaped ``(B, ..., C)`` for the logit
             strategies, distances shaped ``(B, ..., C)`` for ``harmax``,
-            or features shaped ``(B, ..., D)`` for the routing strategies.
+            or features shaped ``(B, ..., D)`` for the routing strategies. A
+            non-floating input is promoted to the compute dtype by every
+            strategy (D-040), so an ``int32`` input gives the result of the
+            same values as floats.
         :type inputs: keras.KerasTensor
         :param training: Training or inference mode. Forwarded to every
             strategy except ``softmax``.
@@ -385,7 +393,8 @@ class ProbabilityOutput(keras.layers.Layer):
         :param logit_mask: Per-logit mask, ``True`` / 1 for a kept position.
             Forwarded to ``softmax``, ``scalable_softmax`` and ``harmax``
             only; for ``scalable_softmax`` it also defines ``n``. Any other
-            strategy cannot use it, so passing one raises. Not the Keras mask: an
+            strategy cannot use it, so passing one raises. A row emptied by it is zeros
+            for ``scalable_softmax`` and uniform for ``softmax`` and ``harmax``. Not the Keras mask: an
             implicit mask attached to ``inputs`` is carried to the output by
             :meth:`compute_mask` and never applied here.
         :type logit_mask: Optional[keras.KerasTensor]
@@ -418,6 +427,10 @@ class ProbabilityOutput(keras.layers.Layer):
             inputs = keras.ops.copy(inputs)
 
         if self._probability_type == "softmax":
+            # The stock Keras softmax raises on an integer input; every other strategy
+            # promotes through ``common.as_floating`` itself, so this is the one strategy
+            # the wrapper has to do it for (D-040).
+            inputs = as_floating(inputs, self.compute_dtype)
             return self.strategy_layer(inputs, mask=logit_mask)
 
         if self._probability_type in ("scalable_softmax", "harmax"):

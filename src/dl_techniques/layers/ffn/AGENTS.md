@@ -142,7 +142,7 @@ Internal:
 - `dl_techniques.utils.keras_registration.register_dl_technique` (registration), `dl_techniques.utils.logger.logger`.
 - `dl_techniques.initializers.clone.clone_initializer` (also importable as `dl_techniques.initializers.clone_initializer`).
 - `dl_techniques.initializers.kan_initializer.create_kan_initializers`, `VALID_KAN_SCHEMES` (factory, `kan` only).
-- `dl_techniques.layers.activations.common` (`resolve_activation`, `serialize_activation`), `.gelu_tanh` (`gelu_tanh`, `resolve_activation`), `.exact_activations` (`exact_gelu`, `exact_name`), `.relu_k.ReLUK`, `.basis_function.BasisFunction`.
+- `dl_techniques.layers.activations.common` (`resolve_activation`, `serialize_activation`), `.gelu_tanh` (`gelu_tanh`, `EXTENDED_ACTIVATIONS`), `.exact_activations` (`exact_gelu`, `exact_name`), `.relu_k.ReLUK`, `.basis_function.BasisFunction`.
 - `dl_techniques.layers.structured_linear.orthoblock.OrthoBlock` (`OrthoGLUFFN`).
 - `dl_techniques.utils.activation_serialization` (`GatedMLP` only).
 

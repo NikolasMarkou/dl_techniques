@@ -40,6 +40,7 @@ from dl_techniques.layers.activations.common import (
     ActivationArgumentError,
     ActivationArgumentTypeError,
     ElementwiseActivationMixin,
+    as_floating,
     check_axis,
     dtype_name,
     require_finite,
@@ -481,7 +482,7 @@ class MonotonicityLayer(ElementwiseActivationMixin, keras.layers.Layer):
         and the result is cast back to the input dtype; float32 and float64 run
         as they are.
 
-        :param inputs: Raw scores. ``inputs.shape[axis]`` must be at least 2.
+        :param inputs: Raw scores. ``inputs.shape[axis]`` must be at least 2. A non-floating input is promoted to the compute dtype.
         :type inputs: keras.KerasTensor
         :param training: Training or inference mode. Unused; the layer
             behaves the same either way. Kept for API consistency.
@@ -492,6 +493,9 @@ class MonotonicityLayer(ElementwiseActivationMixin, keras.layers.Layer):
         :raises ActivationArgumentError: If ``axis`` is out of range for the
             rank of ``inputs`` or its extent is statically known and below 2.
         """
+        # A non-floating input is promoted to the compute dtype (D-040): Keras autocasts a
+        # floating input only, and the arithmetic below needs a float.
+        inputs = as_floating(inputs, self.compute_dtype)
         axis = self._checked_axis(tuple(inputs.shape))
 
         # DECISION plan-2026-12-09T143156-1f87a838/D-035

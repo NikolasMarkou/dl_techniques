@@ -114,7 +114,8 @@ class HarMax(keras.layers.Layer):
     ``logit_mask`` of :meth:`call`, with the semantics of
     ``keras.layers.Softmax(mask=...)``: a dropped entry gets
     ``mask_sentinel(work_dtype)`` as its logit, so it ends at exactly 0 and a
-    fully dropped row is uniform.
+    row emptied by ``logit_mask`` is uniform (``1 / K``, as with ``softmax``;
+    ``scalable_softmax`` returns zeros for it, measured in D-040).
 
     :param n: Harmonic exponent. Must be positive and finite. Defaults to 1.0.
     :type n: float

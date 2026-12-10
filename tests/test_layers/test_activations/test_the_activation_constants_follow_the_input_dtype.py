@@ -53,6 +53,9 @@ from dl_techniques.layers.activations.thresh_max import thresh_max
 
 from .registry_subjects import SUBJECT_IDS, build_subject
 
+#: The largest finite float32; a float64 above it is not a widened float32 constant.
+_FLOAT32_MAX = float(np.finfo(np.float32).max)
+
 #: Above float64 noise for these magnitudes (|y| <= 6, a few ulps ~1e-15) and
 #: far below either measured defect (6.7e-8, 9.0e-10).
 _FLOAT64_ATOL = 1e-12
@@ -84,7 +87,11 @@ def _float32_constants(fn, shape=(4, 8)):
         elif value.dtype == np.float64:
             flagged = [
                 float(v) for v in value.ravel()
-                if np.isfinite(v) and v != 0 and float(np.float32(v)) == float(v)
+                # A float64 beyond the float32 range (HarMax's `finfo(float64).max` ceiling,
+                # D-031) cannot be a float32 constant widened, and casting it overflows
+                # (RuntimeWarning): the range test comes first and gives the same answer.
+                if np.isfinite(v) and v != 0 and abs(v) <= _FLOAT32_MAX
+                and float(np.float32(v)) == float(v)
                 and _significant_bits(float(v)) > 12
             ]
         else:

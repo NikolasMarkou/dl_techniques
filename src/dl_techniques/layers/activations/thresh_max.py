@@ -58,6 +58,7 @@ from typing import Optional, Any, Tuple, Dict, Union
 from dl_techniques.layers.activations.common import (
     ActivationArgumentError,
     ActivationArgumentTypeError,
+    as_floating,
     check_axis,
     constant_initializer_value,
     require_bool,
@@ -421,7 +422,7 @@ class ThreshMax(keras.layers.Layer):
     ) -> keras.KerasTensor:
         """Apply ThreshMax to the logits.
 
-        :param inputs: Logits.
+        :param inputs: Logits. A non-floating input is promoted to the compute dtype.
         :type inputs: keras.KerasTensor
         :param training: Training or inference mode. Unused here; the layer
             behaves the same either way. Kept for API consistency.
@@ -429,6 +430,9 @@ class ThreshMax(keras.layers.Layer):
         :return: Probabilities of the same shape as ``inputs``.
         :rtype: keras.KerasTensor
         """
+        # A non-floating input is promoted to the compute dtype (D-040): Keras autocasts a
+        # floating input only, and the arithmetic below needs a float.
+        inputs = as_floating(inputs, self.compute_dtype)
         return self._compute_threshmax(inputs)
 
     def compute_output_shape(
@@ -555,7 +559,7 @@ def thresh_max(
     a symbolic ``KerasTensor``: it is converted with ``float()``, which a
     symbolic tensor refuses with a ``TypeError``.
 
-    :param x: Logits.
+    :param x: Logits. A non-floating input is promoted to ``keras.config.floatx()``.
     :type x: keras.KerasTensor
     :param axis: Axis to normalize and gate over. Defaults to -1.
     :type axis: int
@@ -587,6 +591,8 @@ def thresh_max(
             f"slope must be a positive finite number, got {slope!r}"
         ) from error
     slope = require_finite("slope", slope, positive=True)
+    # A non-floating input is promoted to ``keras.config.floatx()`` (D-040).
+    x = as_floating(x, keras.config.floatx())
     return _threshmax(x, axis, slope, epsilon)
 
 # ---------------------------------------------------------------------

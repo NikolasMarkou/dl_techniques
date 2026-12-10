@@ -376,3 +376,44 @@ def test_exact_name_inverts_the_table_and_nothing_else():
     assert exact_name(exact_leaky_relu) == "leaky_relu"
     for other in (keras.activations.gelu, keras.activations.leaky_relu, "gelu", None):
         assert exact_name(other) is None
+
+
+# ---------------------------------------------------------------------
+# The LeakyReLU slope error is a function of the slope: each figure is stated once, WITH its
+# slope (D-040). It is float32(slope) / slope - 1, measured on the stock float64 op below.
+# ---------------------------------------------------------------------
+
+_SLOPE_FIGURES = {0.01: "2.2e-8", 0.2: "1.5e-8"}
+
+
+@pytest.mark.parametrize("slope", sorted(_SLOPE_FIGURES))
+def test_the_stock_float64_slope_error_is_the_float32_rounding_of_the_slope(slope):
+    x = np.array([-1.0, -0.37, -123.456, -1e-3], "float64")
+    stock = keras.ops.leaky_relu(tf.constant(x, tf.float64), negative_slope=slope).numpy()
+    measured = float(np.max(np.abs(stock - slope * x) / np.abs(slope * x)))
+    analytic = abs(float(np.float32(slope)) - slope) / slope
+    assert measured == pytest.approx(analytic, rel=1e-6)
+    assert f"{measured:.1e}".replace("e-0", "e-") == _SLOPE_FIGURES[slope]
+
+
+def test_the_readme_and_the_common_anchor_state_each_slope_figure_with_its_slope():
+    import pathlib
+    import re
+
+    import dl_techniques.layers.activations as package
+
+    root = pathlib.Path(package.__file__).parent
+    readme = " ".join((root / "README.md").read_text(encoding="utf-8").split())
+    anchor = " ".join((root / "common.py").read_text(encoding="utf-8").split())
+    exact = " ".join((root / "exact_activations.py").read_text(encoding="utf-8").split())
+    for slope, figure in _SLOPE_FIGURES.items():
+        pair = rf"({re.escape(figure)}[^.]{{0,120}}slope {re.escape(str(slope))}\b|slope {re.escape(str(slope))}\b[^.]{{0,120}}{re.escape(figure)})"
+        assert re.search(pair, readme), f"README.md must state {figure} with slope {slope}"
+    # the D-277 anchor keeps its original wording and carries a dated NOTE with both slopes
+    assert "float64 layer was off by 5.0e-9 (gelu) or 2.2e-8 relative (slope)." in anchor
+    note = anchor.split("NOTE 2026-12-10", 1)
+    assert len(note) == 2, "the D-277 anchor lacks the dated NOTE"
+    for slope, figure in _SLOPE_FIGURES.items():
+        assert re.search(rf"slope {re.escape(str(slope))}\b[^.]{{0,120}}{re.escape(figure)}", note[1][:900])
+    # the one other home of a figure (the module docstring) names its slope too
+    assert re.search(r"slope of ``0\.01`` applies as ``[0-9.]+`` \(``2\.2e-8`` relative\)", exact)

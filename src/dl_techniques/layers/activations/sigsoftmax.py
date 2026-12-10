@@ -29,7 +29,7 @@ log-probabilities were off by 3e-2, they now agree with a float64 reference to
 1e-6). The reduction widens float16 and bfloat16 to float32 and casts back,
 which keeps a float16 row of large logits off ``nan``; see
 :func:`log_sigsoftmax` for the range limits. A non-floating input is promoted
-to ``keras.config.floatx()``.
+to ``keras.config.floatx()`` by the functions and to the compute dtype by the layer.
 
 The function is not shift invariant, unlike softmax, because the sigmoid is
 not. For ``z = [1, 2, 3]``, ``sigsoftmax(z + 20)`` is ``softmax(z)`` (the
@@ -60,6 +60,7 @@ from typing import Any, Dict, Optional, Tuple
 # ---------------------------------------------------------------------
 
 from .common import (
+    as_floating,
     check_axis,
     floating_dtype_name,
     validate_axis_arg,
@@ -199,7 +200,8 @@ class SigSoftmax(keras.layers.Layer):
     COMPUTE dtype: Keras autocasts a floating input to the compute dtype
     before ``call``, so a float64 array through a default layer comes back
     float32 (``SigSoftmax(dtype="float64")`` returns float64); a non-floating
-    input is promoted to ``keras.config.floatx()``. The layer owns no
+    input is promoted to the compute dtype too (the functions promote to
+    ``keras.config.floatx()``, which is the same under the default policy). The layer owns no
     weights. The sigmoid factor makes the logarithm of the
     output non-linear in ``z``, which is what separates it from softmax.
 
@@ -299,6 +301,9 @@ class SigSoftmax(keras.layers.Layer):
             rank of ``inputs``, i.e. outside ``[-ndim, ndim - 1]`` (a
             ``ValueError``).
         """
+        # A non-floating input is promoted to the compute dtype (D-040): Keras autocasts a
+        # floating input only, and the arithmetic below needs a float.
+        inputs = as_floating(inputs, self.compute_dtype)
         axis = check_axis(self.axis, inputs.shape)
         return sigsoftmax(inputs, axis)
 

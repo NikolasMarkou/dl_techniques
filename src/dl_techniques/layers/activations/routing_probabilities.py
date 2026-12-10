@@ -140,6 +140,7 @@ from dl_techniques.utils.logger import logger
 from .common import (
     ActivationArgumentError,
     ActivationArgumentTypeError,
+    as_floating,
     axis_is_in_range,
     dtype_name,
     normalize_axis,
@@ -987,7 +988,8 @@ class RoutingProbabilitiesLayer(keras.layers.Layer):
         Follow the Architecture Overview in the class docstring.
 
         :param inputs: Input tensor. The dimension at ``axis`` must equal the
-            ``input_dim`` the layer was built for.
+            ``input_dim`` the layer was built for. A non-floating input is promoted to the compute dtype. So is the input of
+            :meth:`log_prob` and :meth:`label_log_prob`.
         :type inputs: keras.KerasTensor
         :param training: Accepted for API compatibility and unused. Both
             modes are deterministic: no dropout, no stochastic routing.
@@ -998,6 +1000,9 @@ class RoutingProbabilitiesLayer(keras.layers.Layer):
             float32 under a float16 input, the input dtype otherwise.
         :rtype: keras.KerasTensor
         """
+        # A non-floating input is promoted to the compute dtype (D-040): Keras autocasts a
+        # floating input only, and the arithmetic below needs a float.
+        inputs = as_floating(inputs, self.compute_dtype)
         z, tree_dtype = self._decision_logits(inputs)
         log_probs = self._leaf_log_probs(z, tree_dtype)
         values = keras.ops.exp(log_probs) if self.output_mode == "probs" else log_probs
@@ -1016,6 +1021,9 @@ class RoutingProbabilitiesLayer(keras.layers.Layer):
         :return: ``log p`` with ``axis`` replaced by ``output_dim``.
         :rtype: keras.KerasTensor
         """
+        # A non-floating input is promoted to the compute dtype (D-040): Keras autocasts a
+        # floating input only, and the arithmetic below needs a float.
+        inputs = as_floating(inputs, self.compute_dtype)
         z, tree_dtype = self._decision_logits(inputs)
         return self._finish(self._leaf_log_probs(z, tree_dtype), inputs)
 
@@ -1049,6 +1057,9 @@ class RoutingProbabilitiesLayer(keras.layers.Layer):
         :raises ActivationArgumentError: If the static shape of ``labels`` differs from
             ``inputs`` with ``axis`` removed.
         """
+        # A non-floating input is promoted to the compute dtype (D-040): Keras autocasts a
+        # floating input only, and the arithmetic below needs a float.
+        inputs = as_floating(inputs, self.compute_dtype)
         z, tree_dtype = self._decision_logits(inputs)
         batch_shape = tuple(z.shape[:-1])
         label_shape = tuple(labels.shape)

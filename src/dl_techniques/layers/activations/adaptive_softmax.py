@@ -33,6 +33,7 @@ from typing import Optional, Tuple, List, Dict, Any
 from dl_techniques.layers.activations.common import (
     ActivationArgumentError,
     ActivationArgumentTypeError,
+    as_floating,
     check_axis,
     dtype_name,
     require_bool,
@@ -397,7 +398,7 @@ class AdaptiveTemperatureSoftmax(keras.layers.Layer):
         the entropy was measured on, so the two are independent normalizations
         of the same logits.
 
-        :param inputs: Logits, rank at least 2.
+        :param inputs: Logits, rank at least 2. A non-floating input is promoted to the compute dtype.
         :type inputs: keras.KerasTensor
         :param training: Training or inference mode. Unused here; the layer
             behaves the same either way. Kept for API consistency.
@@ -424,6 +425,9 @@ class AdaptiveTemperatureSoftmax(keras.layers.Layer):
         # float16 / bfloat16 run in float32: the entropy sums up to C terms of
         # p * log p, and the logits are multiplied by beta (2.4 at the default
         # peak), which overflows float16 for logits above 27000.
+        # A non-floating input is promoted to the compute dtype (D-040): Keras autocasts a
+        # floating input only, and the arithmetic below needs a float.
+        inputs = as_floating(inputs, self.compute_dtype)
         input_dtype = dtype_name(inputs.dtype)
         inputs = keras.ops.cast(inputs, widened_dtype(inputs.dtype))
 

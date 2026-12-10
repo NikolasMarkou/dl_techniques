@@ -197,7 +197,8 @@ class WindowAttention(keras.layers.Layer):
     :param probability_type: Identifier for the attention probability
         distribution produced from raw scores. Forwarded to
         :class:`ProbabilityOutput`. Common values include ``'softmax'``,
-        ``'adaptive'`` (a.k.a. ``'adaptive_softmax'``), ``'sparsemax'``, and
+        ``'adaptive'`` (or its registry key ``'adaptive_temperature_softmax'``;
+        the old spelling ``'adaptive_softmax'`` is refused), ``'sparsemax'``, and
         ``'threshmax'``. Score-level routing variants
         (``'routing'`` / ``'deterministic_routing'`` /
         ``'hierarchical'`` / ``'hierarchical_routing'``) are not supported by

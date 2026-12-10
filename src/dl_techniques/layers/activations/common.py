@@ -233,6 +233,11 @@ def resolve_activation(
         # TensorFlow kernels behind both build their constant in float32, so a
         # float64 layer was off by 5.0e-9 (gelu) or 2.2e-8 relative (slope).
         # The repo forms are bit-identical to stock at float32. See D-277.
+        # NOTE 2026-12-10 (plan-2026-12-09T143156-1f87a838/D-040): the slope error is the
+        # float32 rounding of the slope, so it depends on the slope and the figure above is
+        # one slope's: slope 0.01 gives 2.2e-8 relative and slope 0.2 gives 1.5e-8 relative
+        # (the default of `keras.activations.leaky_relu` and `exact_leaky_relu`), both
+        # measured on the stock float64 op (scratch_step16_2/leaky_measure_out.txt).
         if identifier in EXTENDED_ACTIVATIONS:
             resolved = EXTENDED_ACTIVATIONS[identifier]
         else:
@@ -447,8 +452,42 @@ def floating_dtype_name(dtype: Any, default: str) -> str:
     :return: The bare dtype name for a floating dtype, else ``default``.
     :rtype: str
     """
+    # DECISION plan-2026-12-09T143156-1f87a838/D-031
+    # A non-floating input is PROMOTED to `default`, never rejected and never left alone:
+    # `default` is `keras.config.floatx()` for a function (no layer, so no policy to ask)
+    # and `self.compute_dtype` for a layer (so an integer input follows `mixed_float16`
+    # exactly as the float input does, which Keras autocasts and an integer one it does
+    # not). Do NOT hard-code "float32" (it narrows a float64 policy), do NOT cast the
+    # integer to the input's own dtype (a final cast back to an integer truncated every
+    # probability to 0, measured), and do NOT write a second promotion rule in a layer:
+    # call `as_floating`, which is this function plus the cast. See decisions.md D-031, D-040.
     name = dtype_name(dtype)
     return name if name in _FLOATING_DTYPE_NAMES else default
+
+
+def as_floating(x: Any, default: str) -> Any:
+    """
+    Return ``x`` unchanged when it is floating, else ``x`` cast to ``default``.
+
+    The one place an integer or boolean input to a normalizer becomes a float:
+    :func:`floating_dtype_name` decides the dtype, this applies it. A floating
+    ``x`` is returned as the same object, so a float32 path pays nothing.
+
+    Interface contract. Input: a tensor (or an array with a ``dtype``) and the
+    dtype name to promote to, ``keras.config.floatx()`` in a function and
+    ``self.compute_dtype`` in a layer. Returns a tensor of a floating dtype.
+    Never raises for a dtype; a value that cannot be cast fails in the backend.
+
+    :param x: Tensor or array of any dtype.
+    :type x: Any
+    :param default: Floating dtype name used when ``x`` is not floating.
+    :type default: str
+    :return: ``x`` itself when floating, else ``keras.ops.cast(x, default)``.
+    :rtype: Any
+    """
+    if dtype_name(x.dtype) in _FLOATING_DTYPE_NAMES:
+        return x
+    return keras.ops.cast(x, default)
 
 
 def require_finite(
@@ -704,6 +743,16 @@ def warn_if_unbounded_reward(
     )
     if not rewards_growth or has_ceiling:
         return False
+    # DECISION plan-2026-12-09T143156-1f87a838/D-033
+    # A `logger.warning` record, NOT `warnings.warn`: pytest runs this repo with
+    # `filterwarnings = error::UserWarning`, so a `UserWarning` raised at construction would
+    # turn every test (and every user script run under that filter) that builds a layer with
+    # the documented negative-L2 default into an exception, while the default itself is
+    # deliberate (a negative L2 on the slope is a reward that the constraint ceiling bounds).
+    # Do NOT switch it to `warnings.warn` "so it can be filtered", and do NOT raise: the
+    # configuration is legal, it is only unbounded without a finite `max_value`. Returning
+    # the bool is what lets a test assert the warning without capturing log records.
+    # See decisions.md D-033.
     logger.warning(
         f"{layer_name}: the {weight} regularizer has a negative coefficient "
         f"({regularizer!r}), which rewards a larger {weight}, and the "

@@ -44,7 +44,7 @@ from typing import Optional, Dict, Any, Tuple
 # local imports
 # ---------------------------------------------------------------------
 
-from .common import check_axis, validate_axis_arg, widened_dtype
+from .common import as_floating, check_axis, validate_axis_arg, widened_dtype
 from dl_techniques.utils.keras_registration import register_dl_technique
 
 # ---------------------------------------------------------------------
@@ -163,7 +163,7 @@ class Sparsemax(keras.layers.Layer):
     ) -> keras.KerasTensor:
         """Project each row along ``axis`` onto the probability simplex.
 
-        :param inputs: Logits, any shape and rank.
+        :param inputs: Logits, any shape and rank. A non-floating input is promoted to the compute dtype.
         :type inputs: keras.KerasTensor
         :param training: Training or inference mode. Unused; the layer
             behaves the same either way. Kept for API consistency.
@@ -175,6 +175,10 @@ class Sparsemax(keras.layers.Layer):
             rank of ``inputs``, i.e. outside ``[-ndim, ndim - 1]``. It is a
             ``ValueError``.
         """
+        # A non-floating input is promoted to the compute dtype (D-040): Keras autocasts a
+        # floating input only, and the arithmetic below needs a float.
+        inputs = as_floating(inputs, self.compute_dtype)
+
         # Store original shape for restoration
         input_shape = inputs.shape
 

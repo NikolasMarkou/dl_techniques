@@ -26,7 +26,7 @@ both. ``ssmax_logit_mask`` answers ``None`` for every strategy that does not
 count length (``ProbabilityOutput.needs_length_mask``), so a layer never spells
 a probability type to decide.
 
-``validate_head_divisibility`` (16 importers) and ``compute_attention_scale``
+``validate_head_divisibility`` (17 importers) and ``compute_attention_scale``
 (19 importers) are consolidated here. **Those two counts are MECHANICAL.
 Re-derive them before editing either**, from the repository root, with an AST
 walk over ``layers/`` matching ``ast.ImportFrom`` whose last dotted module
@@ -44,7 +44,7 @@ appear in prose (including in this docstring)::
     print(c["validate_head_divisibility"], c["compute_attention_scale"])
     PY
 
-It prints ``16 19``.
+It prints ``17 19``.
 
 ``apply_attention_mask``'s ``rescue_axis`` names the axis the CALLER's softmax
 reduces over — never inferred, for the same reason polarity is never inferred.

@@ -340,8 +340,8 @@ def coerce_include_top(include_top: Any) -> bool:
 
     Interface contract (call sites, from ``grep -rn coerce_include_top src``: the ``__init__`` of ``ResNet``,
     ``MobileNetV1``, ``MobileNetV2``, ``MobileNetV3``, ``MobileNetV4``, ``_ConvNeXtBase``, ``RADConvNet``,
-    ``CliffordNet``, ``HierarchicalCliffordNet``, ``SqueezeNetV1``, ``SqueezeNoduleNetV2``, ``DeepSortAppearanceNet``
-    and ``DepthAnything``, on their own ``include_top`` argument and before the code that builds or stores the head;
+    ``CliffordNet``, ``HierarchicalCliffordNet``, ``SqueezeNetV1``, ``SqueezeNoduleNetV2``, ``DeepSortAppearanceNet``,
+    ``DepthAnything`` and ``TabFM``, on their own ``include_top`` argument and before the code that builds or stores the head;
     not always the first statement: the constructors that refuse a shape keyword do that first, and
     the DeepSORT network calls ``super().__init__`` before it): ``bool`` and ``numpy.bool_`` (the
     type every comparison on an array yields) are accepted and coerced, so

@@ -171,6 +171,59 @@ class TestFloatingDtypeName:
         assert type(common.floating_dtype_name(tf.float32, "float32")) is str
 
 
+class TestAsFloating:
+    """``as_floating(x, default)`` is ``floating_dtype_name`` plus the cast (D-040)."""
+
+    @pytest.mark.parametrize("dtype", ["float16", "bfloat16", "float32", "float64"])
+    def test_a_floating_tensor_is_returned_as_the_same_object(self, dtype):
+        x = keras.ops.convert_to_tensor(np.ones((2, 3), "float32"), dtype=dtype)
+        assert common.as_floating(x, "float32") is x
+
+    @pytest.mark.parametrize("dtype", ["int8", "int32", "int64", "uint8", "bool"])
+    @pytest.mark.parametrize("default", ["float16", "float32", "float64"])
+    def test_anything_else_is_cast_to_the_default(self, dtype, default):
+        x = keras.ops.convert_to_tensor(np.array([[0, 1, 1]], dtype))
+        out = common.as_floating(x, default)
+        assert common.dtype_name(out.dtype) == default
+        np.testing.assert_array_equal(keras.ops.convert_to_numpy(out), np.array([[0, 1, 1]], default))
+
+    def test_it_takes_a_numpy_array_too(self):
+        out = common.as_floating(np.array([1, 2], "int32"), "float32")
+        assert common.dtype_name(out.dtype) == "float32"
+
+    def test_it_agrees_with_floating_dtype_name_for_every_dtype(self):
+        for dtype in ("float16", "bfloat16", "float32", "float64", "int32", "uint8", "bool"):
+            x = keras.ops.convert_to_tensor(np.zeros((1,), "float32"), dtype=dtype)
+            assert common.dtype_name(common.as_floating(x, "float32").dtype) == (
+                common.floating_dtype_name(x.dtype, "float32")
+            )
+
+
+class TestTheTwoHelperAnchors:
+    """The two helper edits the review found without a ``# DECISION`` anchor carry one (D-040)."""
+
+    @pytest.mark.parametrize(
+        "function, anchor, must_say",
+        [
+            (common.floating_dtype_name, "plan-2026-12-09T143156-1f87a838/D-031", ["floatx", "compute_dtype"]),
+            (common.warn_if_unbounded_reward, "plan-2026-12-09T143156-1f87a838/D-033", ["warnings.warn", "UserWarning"]),
+        ],
+    )
+    def test_the_helper_carries_its_anchor(self, function, anchor, must_say):
+        import inspect
+
+        source = inspect.getsource(function)
+        assert f"# DECISION {anchor}" in source
+        body = source.split(f"# DECISION {anchor}", 1)[1]
+        comment = " ".join(
+            line.strip().lstrip("#").strip()
+            for line in body.splitlines()[:14]
+            if line.strip().startswith("#")
+        )
+        for word in must_say:
+            assert word in comment, f"the anchor of {function.__name__} must state {word!r}"
+
+
 class TestValidateAxisArg:
     def test_accepts_a_python_int_and_returns_it(self):
         out = common.validate_axis_arg("axis", -2)

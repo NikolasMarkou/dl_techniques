@@ -48,6 +48,7 @@ from typing import Any, Dict, Optional, Tuple, Union
 
 from .common import (
     ActivationArgumentError,
+    as_floating,
     check_axis,
     dtype_name,
     normalize_axis,
@@ -81,7 +82,8 @@ def scalable_softmax(
     reduction error. Use :class:`ScalableSoftmax` for the validated form that
     owns ``scale`` and ``bias``.
 
-    :param logits: Logits ``z``, any shape and rank.
+    :param logits: Logits ``z``, any shape and rank. A non-floating input is promoted to
+        ``keras.config.floatx()``.
     :type logits: Any
     :param scale: Scale ``s``. A float, or a tensor broadcastable to ``logits``.
     :type scale: Union[float, Any]
@@ -100,10 +102,13 @@ def scalable_softmax(
         default of 1 a row with a single valid position gets multiplier
         ``b``, and a fully masked row does not reach ``log(0)``.
     :type min_length: float
-    :return: Probabilities, same shape and dtype as ``logits``. A fully
-        masked row is returned as zeros.
+    :return: Probabilities, same shape and dtype as ``logits``. A row emptied by
+        ``logit_mask`` (no kept position) is returned as zeros; ``softmax`` and ``harmax``
+        return a uniform row for it (measured, D-040).
     :rtype: Any
     """
+    # A non-floating input is promoted to ``keras.config.floatx()`` (D-040).
+    logits = as_floating(logits, keras.config.floatx())
     input_dtype = dtype_name(logits.dtype)
     reduction_dtype = widened_dtype(logits.dtype)
     x = keras.ops.cast(logits, reduction_dtype)
@@ -459,7 +464,7 @@ class ScalableSoftmax(keras.layers.Layer):
     ) -> keras.KerasTensor:
         """Apply Scalable-Softmax to the logits.
 
-        :param inputs: Logits.
+        :param inputs: Logits. A non-floating input is promoted to the compute dtype.
         :type inputs: keras.KerasTensor
         :param training: Training or inference mode. Unused; the layer
             behaves the same either way. Kept for API consistency.
@@ -471,12 +476,16 @@ class ScalableSoftmax(keras.layers.Layer):
             and never read here.
         :type logit_mask: Optional[keras.KerasTensor]
         :return: Probabilities of the same shape and dtype as ``inputs``.
-            A fully masked row is all zeros.
+            A row emptied by ``logit_mask`` is all zeros (``softmax`` and ``harmax``
+            return a uniform row for it, measured in D-040).
         :rtype: keras.KerasTensor
         :raises ActivationArgumentError: If ``axis`` or ``head_axis`` is out of range for
             the rank of ``inputs``, or the static size at ``head_axis`` is not
             the one the weights were built for.
         """
+        # A non-floating input is promoted to the compute dtype (D-040): Keras autocasts a
+        # floating input only, and the arithmetic below needs a float.
+        inputs = as_floating(inputs, self.compute_dtype)
         self._check_ranks(inputs.shape)
 
         scale = self.scale
