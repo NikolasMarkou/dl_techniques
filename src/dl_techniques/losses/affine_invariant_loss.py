@@ -61,7 +61,6 @@ References:
 """
 
 import keras
-from keras import ops
 from typing import Any
 
 # ---------------------------------------------------------------------
@@ -69,6 +68,7 @@ from typing import Any
 # ---------------------------------------------------------------------
 
 from dl_techniques.utils.logger import logger
+from dl_techniques.utils.dtype_policy import mask_sentinel
 from dl_techniques.utils.keras_registration import register_dl_technique
 
 # ---------------------------------------------------------------------
@@ -87,7 +87,7 @@ def _masked_median(values: keras.KerasTensor, mask: keras.KerasTensor) -> keras.
     # Masked-out pixels must not contribute to `max` (NaN/Inf in invalid
     # depth pixels would poison `above` for the entire batch).
     masked_values = keras.ops.where(
-        mask > 0, values, keras.ops.full_like(values, -1e30)
+        mask > 0, values, keras.ops.full_like(values, mask_sentinel(values.dtype))
     )
     above = keras.ops.stop_gradient(keras.ops.max(masked_values)) + 1.0
     ordered = keras.ops.sort(keras.ops.where(mask > 0, values, above), axis=1)
@@ -180,10 +180,10 @@ class AffineInvariantLoss(keras.losses.Loss):
             keras.ops.reshape(y_true[..., -1:], (batch_size, -1)), pred.dtype)
         # Expand mask across channels so it matches (B, H*W*C):
         # (B, H*W) -> (B, H*W, 1) -> repeat across C -> (B, H*W*C).
-        num_channels = ops.shape(pred)[-1] // ops.shape(mask)[-1]
-        mask = ops.expand_dims(mask, axis=-1)
-        mask = ops.repeat(mask, num_channels, axis=-1)
-        mask = ops.reshape(mask, (batch_size, -1))
+        num_channels = keras.ops.shape(pred)[-1] // keras.ops.shape(mask)[-1]
+        mask = keras.ops.expand_dims(mask, axis=-1)
+        mask = keras.ops.repeat(mask, num_channels, axis=-1)
+        mask = keras.ops.reshape(mask, (batch_size, -1))
         count = keras.ops.maximum(keras.ops.sum(mask, axis=1), 1.0)
 
         def normalize(d):

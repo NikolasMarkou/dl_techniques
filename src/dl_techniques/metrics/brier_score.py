@@ -35,7 +35,6 @@ from __future__ import annotations
 from typing import Any, Dict, Optional
 
 import keras
-from keras import ops
 
 # ---------------------------------------------------------------------
 # local imports
@@ -124,7 +123,7 @@ class BrierScore(keras.metrics.Metric):
             )
 
     def result(self):
-        return ops.divide_no_nan(self.sum_squared_error, self.count)
+        return keras.ops.divide_no_nan(self.sum_squared_error, self.count)
 
     def reset_state(self):
         self.sum_squared_error.assign(0.0)
@@ -209,8 +208,8 @@ class CategoricalBrierScore(keras.metrics.Metric):
             y_true_int = keras.ops.cast(y_true, "int32")
             # Squeeze trailing singleton dims (e.g. (B, 1) or (B, H, W, 1))
             # so take_along_axis receives a proper index tensor.
-            while len(ops.shape(y_true_int)) > len(ops.shape(y_pred)) - 1:
-                y_true_int = ops.squeeze(y_true_int, axis=-1)
+            while len(keras.ops.shape(y_true_int)) > len(keras.ops.shape(y_pred)) - 1:
+                y_true_int = keras.ops.squeeze(y_true_int, axis=-1)
             sum_sq_p = keras.ops.sum(
                 keras.ops.square(y_pred), axis=self.axis
             )
@@ -245,7 +244,7 @@ class CategoricalBrierScore(keras.metrics.Metric):
             )
 
     def result(self):
-        return ops.divide_no_nan(self.sum_brier, self.count)
+        return keras.ops.divide_no_nan(self.sum_brier, self.count)
 
     def reset_state(self):
         self.sum_brier.assign(0.0)

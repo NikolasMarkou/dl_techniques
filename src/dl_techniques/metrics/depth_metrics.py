@@ -30,7 +30,6 @@ References
 from typing import Any, Dict, Optional
 
 import keras
-from keras import ops
 
 # ---------------------------------------------------------------------
 # local imports
@@ -158,8 +157,8 @@ class AbsRelMetric(keras.metrics.Metric):
             y_pred: Predicted depth ``(B, H, W, 1)`` in ``[-1, 1]``.
             sample_weight: Unused (masking is via the validity channel).
         """
-        y_true_and_mask = ops.cast(y_true_and_mask, "float32")
-        y_pred = ops.cast(y_pred, "float32")
+        y_true_and_mask = keras.ops.cast(y_true_and_mask, "float32")
+        y_pred = keras.ops.cast(y_pred, "float32")
         depth_true, mask = _unpack_depth_and_mask(y_true_and_mask)
 
         dt = _to_positive_range(depth_true)
@@ -243,8 +242,8 @@ class DeltaThresholdMetric(keras.metrics.Metric):
             y_pred: Predicted depth ``(B, H, W, 1)`` in ``[-1, 1]``.
             sample_weight: Unused (masking is via the validity channel).
         """
-        y_true_and_mask = ops.cast(y_true_and_mask, "float32")
-        y_pred = ops.cast(y_pred, "float32")
+        y_true_and_mask = keras.ops.cast(y_true_and_mask, "float32")
+        y_pred = keras.ops.cast(y_pred, "float32")
         depth_true, mask = _unpack_depth_and_mask(y_true_and_mask)
 
         dt = _to_positive_range(depth_true)
@@ -317,8 +316,8 @@ class SqRelMetric(keras.metrics.Metric):
             y_pred: Predicted depth ``(B, H, W, 1)`` in ``[-1, 1]``.
             sample_weight: Unused.
         """
-        y_true_and_mask = ops.cast(y_true_and_mask, "float32")
-        y_pred = ops.cast(y_pred, "float32")
+        y_true_and_mask = keras.ops.cast(y_true_and_mask, "float32")
+        y_pred = keras.ops.cast(y_pred, "float32")
         depth_true, mask = _unpack_depth_and_mask(y_true_and_mask)
 
         dt = _to_positive_range(depth_true)
@@ -385,8 +384,8 @@ class RMSEMetric(keras.metrics.Metric):
             y_pred: Predicted depth ``(B, H, W, 1)`` in ``[-1, 1]``.
             sample_weight: Unused.
         """
-        y_true_and_mask = ops.cast(y_true_and_mask, "float32")
-        y_pred = ops.cast(y_pred, "float32")
+        y_true_and_mask = keras.ops.cast(y_true_and_mask, "float32")
+        y_pred = keras.ops.cast(y_pred, "float32")
         depth_true, mask = _unpack_depth_and_mask(y_true_and_mask)
 
         dt = _to_positive_range(depth_true)
@@ -451,8 +450,8 @@ class RMSELogMetric(keras.metrics.Metric):
             y_pred: Predicted depth ``(B, H, W, 1)`` in ``[-1, 1]``.
             sample_weight: Unused.
         """
-        y_true_and_mask = ops.cast(y_true_and_mask, "float32")
-        y_pred = ops.cast(y_pred, "float32")
+        y_true_and_mask = keras.ops.cast(y_true_and_mask, "float32")
+        y_pred = keras.ops.cast(y_pred, "float32")
         depth_true, mask = _unpack_depth_and_mask(y_true_and_mask)
 
         dt = _to_positive_range(depth_true)
