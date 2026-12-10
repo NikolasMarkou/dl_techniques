@@ -41,10 +41,10 @@ from dl_techniques.models.vision.dino.dino_v2 import (
 from tests.test_models.initializer_replay_oracle import replayed_pairs
 
 SUPPORTED = ["multi_head", "multi_head_cross", "gated", "linear", "ring",
-             "anchor", "perceiver", "performer", "rpc", "wave_field", "mean_shift"]
+             "anchor", "perceiver", "performer", "rpc", "wave_field", "mean_shift", "kimi_delta"]
 #: The types that draw independently because their LAYER clones an initializer per projection.
 LAYER_CLONES = ["gated", "linear", "ring", "anchor", "perceiver", "performer", "rpc", "wave_field",
-                "mean_shift"]
+                "mean_shift", "kimi_delta"]
 DIM, HEADS, TOKENS = 64, 4, 17
 
 
@@ -172,6 +172,8 @@ _REFUSED: Dict[str, Tuple[type, str, str]] = {
     "differential": (ValueError, "build", "Required parameters for 'differential' are missing: ['head_dim']"),
     "energy": (ValueError, "build", "unsupported parameter(s) ['dropout_rate']"),
     "fnet": (ValueError, "build", _NO_DIM_DROPOUT_HEADS),
+    # grouped_differential (registered after this table was measured) needs head_dim, measured 2026-12-10.
+    "grouped_differential": (ValueError, "build", "Required parameters: ['dim', 'num_heads', 'head_dim']"),
     "group_query": (ValueError, "build", "Required parameters for 'group_query' are missing: ['num_kv_heads']"),
     "hopfield": (ValueError, "build", "unsupported parameter(s) ['dim']"),
     "lighthouse": (ValueError, "call", "must be divisible by pooling_factor ** (num_levels - 1) = 16"),
@@ -200,7 +202,7 @@ def test_the_refused_types_and_the_supported_ones_are_every_registry_type() -> N
     known = set(SUPPORTED) | set(_REFUSED)
     assert set(ATTENTION_REGISTRY) - known == set(), sorted(set(ATTENTION_REGISTRY) - known)
     assert not set(SUPPORTED) & set(_REFUSED)
-    assert len(_REFUSED) == 25
+    assert len(_REFUSED) == 26
 
 
 @pytest.mark.parametrize("attention_type", sorted(_REFUSED))
