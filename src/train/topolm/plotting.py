@@ -71,6 +71,7 @@ from matplotlib.patches import Rectangle  # noqa: E402
 from matplotlib.ticker import MaxNLocator  # noqa: E402
 
 from dl_techniques.utils.logger import logger
+from dl_techniques.visualization.core import base_style_context
 
 __all__ = [
     "PlotScaleWarning",
@@ -342,6 +343,18 @@ def _save_and_close(fig: plt.Figure, output_path: Optional[str], what: str) -> O
     return output_path
 
 
+# Every public drawing function carries @base_style_context(), so each figure
+# is built AND saved under the whitegrid + husl look it was designed, pinned and
+# shipped in (tick-free colour bar, grey frames, husl first line, Liberation
+# Sans). Do not drop it because the figures "look fine": without it the look
+# follows the host process's rc state, which is how c28d6d69f (removing an
+# import-time plt.style.use leak, on purpose) widened every t-map by 16 px and
+# blinded figure_facts' colour-limit reader. Do not restore a global
+# plt.style.use, and do not hand-set tick lengths: the style is the one home of
+# the look. Guard: TestTheFiguresDoNotDependOnTheProcessStyle. Recorded as D-006
+# of plan-2026-12-10T072556-dd446df6, anchored at base_style_context (this
+# directory's anchors are the census of the topolm plan, test_topolm_controls).
+@base_style_context()
 def plot_t_maps(
     t_maps: Dict[str, np.ndarray],
     sig_grids: Optional[Dict[str, np.ndarray]] = None,
@@ -686,6 +699,7 @@ def _crosshair_voxel(t_map: np.ndarray, significant: Optional[np.ndarray]) -> Tu
     return tuple(int(i) for i in np.unravel_index(int(np.argmax(score)), score.shape))
 
 
+@base_style_context()
 def plot_t_maps_3d(
     t_maps: Dict[str, np.ndarray],
     sig_grids: Optional[Dict[str, np.ndarray]] = None,
@@ -976,6 +990,7 @@ def _cluster_title(title: str, n_shown: int, hidden: int) -> str:
     return label
 
 
+@base_style_context()
 def plot_cluster_overlay(
     label_grid: np.ndarray,
     output_path: Optional[str] = None,
@@ -1037,6 +1052,7 @@ def plot_cluster_overlay(
     return _save_and_close(fig, output_path, "Cluster overlay")
 
 
+@base_style_context()
 def plot_cluster_montage_3d(
     label_grid: np.ndarray,
     output_path: Optional[str] = None,
@@ -1110,6 +1126,7 @@ def plot_cluster_montage_3d(
     return _save_and_close(fig, output_path, "Cluster montage")
 
 
+@base_style_context()
 def plot_morans_i_profile(
     morans_by_tap: Dict[str, float],
     output_path: Optional[str] = None,
@@ -1337,6 +1354,7 @@ def _tick_at_whole_numbers(axis: plt.Axes) -> None:
         axis.set_ylim(low, low + 1.1)
 
 
+@base_style_context()
 def plot_topography_curve(
     rows: Sequence[Mapping[str, Any]],
     output_path: Optional[str] = None,

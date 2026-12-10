@@ -15,6 +15,8 @@ report, so these tests are about the two ways a topographic figure can lie:
   hatch covers (step 4.6, D-021).
 """
 
+import contextlib
+
 import numpy as np
 import pytest
 
@@ -25,6 +27,7 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
 from dl_techniques.metrics.topographic_selectivity import grow_clusters
+from dl_techniques.visualization.core import base_style_context
 from train.topolm.plotting import (
     _draw_boundaries,
     _shared_limit,
@@ -35,6 +38,24 @@ from train.topolm.plotting import (
 )
 
 GRID = 8
+
+
+@pytest.fixture(autouse=True)
+def _rerender_under_the_figures_own_style():
+    """A test that catches a figure and draws it AGAIN measures what was saved.
+
+    Every drawing function builds and saves its figure under
+    ``base_style_context`` (D-006 of plan-2026-12-10T072556-dd446df6), but a test
+    that re-renders a caught figure (``fig.canvas.draw()`` after the function
+    returned) does so outside it, and matplotlib resolves the generic
+    ``sans-serif`` family at DRAW time: Liberation Sans under the style, DejaVu
+    Sans (wider) outside, measured. The geometric tests would then judge a figure
+    nobody saved. Before 2026-12-03 the import-time style made both the same.
+    Inner contexts still win, so
+    :class:`TestTheFiguresDoNotDependOnTheProcessStyle` still draws under the
+    defaults and a hostile rc."""
+    with base_style_context():
+        yield
 
 
 def _t_maps(n_taps=3, seed=0):
@@ -749,6 +770,65 @@ class TestTwoDimensionalUnchangedPixels:
             output_path=str(tmp_path / "d.png"), arm="raw",
         )
         assert _pixel_digest(path) == ((462, 783, 4), "2a787e0115cb9d6c")
+
+
+class TestTheFiguresDoNotDependOnTheProcessStyle:
+    """The figures carry their own look; the host process's rc state is not an input.
+
+    Until 2026-12-03 ``dl_techniques.visualization.core`` ran
+    ``plt.style.use('seaborn-v0_8-whitegrid')`` and set the husl palette at
+    import, and every figure here (the tracked PNGs, the pixel pins above, the
+    tick-free colour bar :mod:`train.topolm.figure_facts` reads) was drawn
+    under that leak. c28d6d69f removed the leak on purpose, and the figures
+    silently changed: colour-bar tick marks appeared (the bar grew 16 px wider
+    and the colour-limit reader stopped finding labels) and the Moran line lost
+    its colour. So each figure is drawn here under three process states, the
+    old leak, matplotlib's defaults and a hostile rc, and must give the same
+    pixels in all three."""
+
+    @staticmethod
+    def _draw(kind, path):
+        maps, _ = TestTwoDimensionalUnchangedPixels._maps()
+        if kind == "t_map_row":
+            return plot_t_maps(maps, output_path=str(path))
+        return plot_morans_i_profile(
+            {k: i / 10 - 0.1 for i, k in enumerate(maps)},
+            output_path=str(path), arm="raw",
+        )
+
+    @staticmethod
+    @contextlib.contextmanager
+    def _the_deleted_import_leak():
+        """What importing ``visualization.core`` did before c28d6d69f:
+        ``plt.style.use('seaborn-v0_8-whitegrid')`` then ``sns.set_palette("husl")``,
+        here scoped so it does not leak into the session."""
+        import seaborn as sns
+        from cycler import cycler
+
+        with plt.style.context("seaborn-v0_8-whitegrid"):
+            with plt.rc_context({"axes.prop_cycle": cycler("color", sns.color_palette("husl"))}):
+                yield
+
+    @pytest.mark.parametrize("kind", ["t_map_row", "moran_profile"])
+    def test_the_old_import_leak_the_defaults_and_a_hostile_rc_draw_the_same_pixels(
+        self, tmp_path, kind
+    ):
+        from cycler import cycler
+
+        states = {
+            "the deleted import-time style": self._the_deleted_import_leak(),
+            "matplotlib defaults": plt.style.context("default"),
+            "hostile rc": plt.rc_context({
+                "ytick.major.size": 8.0,
+                "axes.prop_cycle": cycler(color=["black"]),
+                "axes.edgecolor": "red",
+            }),
+        }
+        digests = {}
+        for i, (name, state) in enumerate(states.items()):
+            with state:
+                digests[name] = _pixel_digest(self._draw(kind, tmp_path / f"{i}.png"))
+        assert len(set(digests.values())) == 1, digests
 
 
 class TestTwoDimensionalUnchangedInputValidation:

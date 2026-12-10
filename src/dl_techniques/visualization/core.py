@@ -26,8 +26,8 @@ from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Tuple, Any, Union, Callable, Type
 
 # The base look (seaborn whitegrid + husl palette) is applied by
-# ``PlotConfig.style_context`` only. Importing this module must not mutate the
-# process-wide matplotlib/seaborn state.
+# ``base_style_context`` only (``PlotConfig.style_context`` builds on it).
+# Importing this module must not mutate the process-wide matplotlib/seaborn state.
 BASE_STYLE = 'seaborn-v0_8-whitegrid'
 BASE_PALETTE = 'husl'
 
@@ -36,6 +36,30 @@ BASE_PALETTE = 'husl'
 # ---------------------------------------------------------------------
 
 from dl_techniques.utils.logger import logger
+
+
+# DECISION plan-2026-12-10T072556-dd446df6/D-006: the base look is a context, never
+# an import-time plt.style.use (c28d6d69f removed that leak on purpose: importing a
+# library must not restyle the host's figures). A figure that must keep this look
+# (train.topolm.plotting: tick-free colour bar, Liberation Sans, husl first line, all
+# pinned) wraps its own drawing in this context. Do not reintroduce the global call
+# to make such figures right again, and do not copy the style/palette pair into a
+# second helper.
+@contextlib.contextmanager
+def base_style_context():
+    """Apply the base look (``BASE_STYLE`` + the ``BASE_PALETTE`` colour cycle).
+
+    The one home of the look ``plt.style.use`` + ``sns.set_palette`` used to set
+    at import time. Callers wrap the code that builds AND saves a figure in it (or
+    decorate the drawing function with ``@base_style_context()``), so the figure
+    does not depend on the host process's rc state. Takes no arguments, yields
+    nothing, raises nothing of its own, and restores every rc value it changed on
+    exit. Users: :meth:`PlotConfig.style_context`, ``train.topolm.plotting``.
+    """
+    palette = cycler(color=sns.color_palette(BASE_PALETTE).as_hex())
+    with plt.style.context(BASE_STYLE):
+        with plt.rc_context({'axes.prop_cycle': palette}):
+            yield
 
 # ---------------------------------------------------------------------
 # Configuration Classes
@@ -201,11 +225,9 @@ class PlotConfig:
         Everything it changes (the whitegrid style, the husl palette, the style
         params) is restored on exit, so nothing leaks into the host process.
         """
-        palette = cycler(color=sns.color_palette(BASE_PALETTE).as_hex())
-        with plt.style.context(BASE_STYLE):
-            with plt.rc_context({'axes.prop_cycle': palette}):
-                with plt.rc_context(self.get_style_params()):
-                    yield
+        with base_style_context():
+            with plt.rc_context(self.get_style_params()):
+                yield
 
 
 @dataclass
