@@ -379,13 +379,21 @@ def test_the_supported_attention_types_are_exactly_these() -> None:
         "the attention_type docstring must name the supported set")
 
 
-#: Why each refused type is refused: the exception class, the stage it is raised in and a fragment of
-#: its message when ``SUPPORTED_ATTENTION_TYPES`` is patched to let the type through, on a two-stage
+#: Why each refused type is refused: the exception class, the stage it is raised in and a regex searched
+#: in its message when ``SUPPORTED_ATTENTION_TYPES`` is patched to let the type through, on a two-stage
 #: encoder with two blocks per stage (``step19_3/refused_reasons_uca.txt``). None of them is a replay: a
 #: layer fix cannot make any of them run on the encoder's tokens.
+#: ``beit`` holds a fixed ``Wh*Ww + 1 = 65`` tokens (window 8) and the encoder's first stage hands it 16, so
+#: its relative-position bias ``(1, 2, 65, 65)`` cannot be added to the ``(1, 2, 16, 16)`` logits. Since
+#: 3d2a5b0b7 (``common.split_heads`` takes the length from the input, on purpose) it fails at that add
+#: (``[Op:AddV2]``), no longer at the old static-length reshape ("requires a multiple of 1040" = 65 x 16):
+#: same reason, new op. The add's wording is per device: CPU "Incompatible shapes", GPU "required
+#: broadcastable shapes" (the two wordings recorded in ``test_the_modulate_broadcast_contract.py``).
 _REFUSED = {
     "window_zigzag": (ValueError, "call", "requires a fixed sequence length for XLA compatibility"),
-    "beit": (tf.errors.InvalidArgumentError, "call", "but the requested shape requires a multiple of 1040"),
+    "beit": (tf.errors.InvalidArgumentError, "call",
+             r"(Incompatible shapes: \[1,2,16,16\] vs\. \[1,2,65,65\]|required broadcastable shapes)"
+             r" \[Op:AddV2\]"),
     "lighthouse": (RuntimeError, "call", "requires a statically known sequence length"),
     "fnet": (ValueError, "call", "Sequence length and hidden dimension must be known at build time"),
     "multi_head_cross": (ValueError, "build", "Unknown attention type: multi_head_cross"),
@@ -430,7 +438,7 @@ def test_a_refused_type_fails_for_the_reason_the_table_gives(
         encoder = build()
         with pytest.raises(exception) as raised:
             encoder(_images(), training=False)
-    assert fragment in str(raised.value), str(raised.value)[:300]
+    assert re.search(fragment, str(raised.value)), str(raised.value)[:300]
 
 
 @pytest.mark.parametrize("attention_type", SUPPORTED_ATTENTION_TYPES)
