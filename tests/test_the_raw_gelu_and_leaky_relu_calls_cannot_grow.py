@@ -46,10 +46,16 @@ RAW_STRINGS = frozenset({"gelu", "leaky_relu"})
 
 #: Exact census over ``src/``, ``{path relative to the repo root: raw sites}``,
 #: measured on the migrated tree at Step 2.5 of plan-2026-10-14T062616-81938e81
-#: iteration 3 (D-277): 22 sites in 18 files (49 before the migration).
+#: iteration 3 (D-277): 22 sites in 18 files (49 before the migration). The table
+#: summed 20 in 17 by 2026-12-10; re-measured 21 sites in 18 files with the analyzer's
+#: isinstance row below (plan-2026-12-10T072556-dd446df6, step 3).
 RAW_GELU_LEAKY_SITES: Dict[str, int] = {
     # The one legitimate raw spelling: the exact layer's base class.
     "src/dl_techniques/layers/activations/exact_activations.py": 1,
+    # A type reference in an isinstance tuple (``_EXTRACTION_TYPES``, which layers the
+    # analyzer records); it builds nothing. ``ExactLeakyReLU`` would stop matching a
+    # stock ``keras.layers.LeakyReLU`` in a user model (c56a4438c added it on purpose).
+    "src/dl_techniques/analyzer/analyzers/information_flow_analyzer.py": 1,
     # Float32 or mixed-precision trainers: the rounding matters only at
     # float64, so these were left raw on purpose (plan Step 2, Files To Modify).
     "src/train/bfunet/train_bfcnn_denoiser.py": 1,

@@ -173,14 +173,23 @@ class TestAdaLNZeroStaticMethodDoesNotBroadcast:
         """Proof the caller really does own the broadcast: ``(2, D)`` cannot
         be applied to a ``(2, 5, D)`` tensor without an explicit expand.
 
-        The oracle is the MESSAGE, not the type. Measured on the shipped
-        TensorFlow backend the multiply raises
-        ``tensorflow.python.framework.errors_impl.InvalidArgumentError:
-        required broadcastable shapes [Op:Mul]`` -- a type that inherits from
-        ``OpError``, not from ``ValueError``, and that other Keras 3 backends do
-        not raise at all (numpy/jax report the same condition as a plain
-        ``ValueError``). So both plausible types are accepted and the substring
-        ``broadcast`` carries the discrimination. Do NOT widen this back to a
+        The oracle is the MESSAGE, not the type. On the shipped TensorFlow
+        backend the multiply raises ``InvalidArgumentError`` -- a type that
+        inherits from ``OpError``, not from ``ValueError``, and that other
+        Keras 3 backends do not raise at all (numpy/jax report the same
+        condition as a plain ``ValueError``: ``operands could not be broadcast
+        together``). TF's wording is DEVICE-DEPENDENT for the same failure:
+
+          GPU  ``required broadcastable shapes [Op:Mul]`` (recorded 2026-09-01)
+          CPU  ``Incompatible shapes: [2,5,3] vs. [2,3] [Op:Mul]``
+               (measured 2026-12-10, plan-2026-12-10T072556-dd446df6 step 3)
+
+        so the old ``match="broadcast"`` was red on every CPU run. The match is
+        a shape-mismatch phrase in either wording INSIDE the ``Mul`` op, or the
+        other backends' broadcast refusal; the same device split and the same
+        cure (match the op, not the prose) are recorded in
+        ``tests/test_models/test_the_delta_impulse_orientation_probes.py``
+        (``_SHAPE_ERROR_PHRASES``). Do NOT widen this back to a
         bare ``pytest.raises(Exception)``: that also accepts an ``ImportError``,
         an ``AttributeError`` from a renamed staticmethod or a ``TypeError``
         from a changed signature, none of which is the refusal this arm claims
@@ -197,7 +206,9 @@ class TestAdaLNZeroStaticMethodDoesNotBroadcast:
             rng.normal(size=(2, D)).astype("float32")
         )
         with pytest.raises(
-            (tf.errors.InvalidArgumentError, ValueError), match="broadcast"
+            (tf.errors.InvalidArgumentError, ValueError),
+            match=r"(Incompatible shapes|required broadcastable shapes).*\[Op:Mul\]"
+                  r"|could not be broadcast",
         ):
             keras.ops.convert_to_numpy(
                 AdaLNZeroConditionalBlock._modulate(h, shift, scale)

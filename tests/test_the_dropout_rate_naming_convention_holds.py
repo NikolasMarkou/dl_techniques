@@ -20,15 +20,23 @@ three assertions below parse each file and look at `ast.arg` and
 
 WHAT IS DELIBERATELY NOT A RATE
 -------------------------------
-One parameter contains the substring `dropout` and is NOT a rate, so the
-convention does not apply to it and it is pinned by name in
-:data:`NON_RATE_PARAMS` rather than silently skipped by a pattern:
+Three parameters contain the substring `dropout` and are NOT rates, so the
+convention does not apply to them and each is pinned by name in
+:data:`NON_RATE_PARAMS` rather than silently skipped by a pattern. All three
+receive a ``keras.layers.Dropout`` LAYER OBJECT passed by reference and are
+named ``*_layer`` so that they read as what they are:
 
 * ``DifferentialMultiHeadAttention._stream(attn_dropout_layer=)`` — typed
-  ``Optional[keras.layers.Dropout]``, a LAYER OBJECT passed by reference. It was
-  not given a ``*_dropout_rate`` suffix (it is not a rate); it was renamed from
-  ``attn_dropout`` to ``attn_dropout_layer`` so that it reads as what it is. The
-  rate it belongs to is ``self.attention_dropout_rate``, already conforming.
+  ``Optional[keras.layers.Dropout]``. It was not given a ``*_dropout_rate``
+  suffix (it is not a rate); it was renamed from ``attn_dropout`` to
+  ``attn_dropout_layer``. The rate it belongs to is
+  ``self.attention_dropout_rate``, already conforming.
+* ``GroupedDifferentialAttention._attention_map(attn_dropout_layer=)``: the
+  same shape in the grouped layer (``self.attn_dropout_1`` / ``_2`` are passed
+  in); its rate is ``attention_dropout_rate``, already conforming.
+* ``MixedSequentialBlock._residual(dropout_layer=)``: typed
+  ``keras.layers.Layer``, called with ``self.dropout1`` / ``self.dropout2``;
+  their rate is the block's ``dropout_rate``, already conforming.
 
 WHY THE EXEMPT CALL SITES ARE PINNED AS A SET AND NOT A COUNT
 -------------------------------------------------------------
@@ -113,6 +121,11 @@ NON_RATE_PARAMS: Set[Tuple[str, str, str]] = {
     (
         "src/dl_techniques/layers/attention/differential_attention.py",
         "_stream",
+        "attn_dropout_layer",
+    ),
+    (
+        "src/dl_techniques/layers/attention/grouped_differential_attention.py",
+        "_attention_map",
         "attn_dropout_layer",
     ),
     (
