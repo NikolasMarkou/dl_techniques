@@ -98,24 +98,27 @@ class FlowMatchingVelocityLoss(keras.losses.Loss):
         y_true: keras.KerasTensor,
         y_pred: keras.KerasTensor,
     ) -> keras.KerasTensor:
-        """Compute per-sample velocity MSE (reduced over the feature axis).
+        """Compute per-position velocity MSE (reduced over the feature axis).
 
         Args:
             y_true: Target velocity tensor of shape ``(..., C)``.
             y_pred: Predicted velocity tensor of shape ``(..., C)``.
 
         Returns:
-            Per-sample loss tensor of shape ``(...)`` (feature axis reduced).
-            The configured Keras reduction then collapses the remaining axes.
+            Loss tensor of shape ``(...)`` (feature axis reduced): ``(B,)`` for
+            ``(B, C)`` inputs, ``(B, H, W)`` for ``(B, H, W, C)``. A
+            ``sample_weight`` of that shape (or broadcastable to it) weights each
+            position; the configured Keras reduction then collapses the rest.
         """
         y_true = ops.cast(y_true, y_pred.dtype)
-        per_sample = ops.mean(ops.square(y_pred - y_true), axis=-1)
-        # Reduce all remaining non-batch axes so call() returns (batch,)
-        # for any input rank (e.g. (B, H, W) for 4D image velocities).
-        non_batch_axes = tuple(range(1, len(per_sample.shape)))
-        if non_batch_axes:
-            per_sample = ops.mean(per_sample, axis=non_batch_axes)
-        return self.loss_weight * per_sample
+        # DECISION plan-2026-12-10T072556-dd446df6/D-007: reduce the feature axis
+        # ONLY, like keras.losses.MeanSquaredError. Do not average the remaining
+        # axes to force a (batch,) output (507ddfc06 did): the bit_diffusion
+        # trainer sends a per-pixel (B, H, W) sample_weight, which no (B,) loss
+        # can multiply, so fit crashed. A per-sample weight on a rank-4 input is
+        # passed as (B, 1, 1); the unweighted value is the same either way.
+        per_position = ops.mean(ops.square(y_pred - y_true), axis=-1)
+        return self.loss_weight * per_position
 
     def get_config(self) -> Dict[str, Any]:
         config = super().get_config()

@@ -128,3 +128,44 @@ class TestFlowMatchingVelocityLoss:
         y = rng.normal(size=(8, 16)).astype("float32")  # velocity target
         history = model.train_on_batch(x, y, return_dict=True)
         assert np.isfinite(history["loss"])
+
+    # ------------------------------------------------------------------ #
+    # Per-position output, the shape a per-position sample_weight needs
+    # ------------------------------------------------------------------ #
+    def test_call_reduces_only_the_feature_axis(self, rng) -> None:
+        """``(B, H, W, C)`` gives ``(B, H, W)``, as ``keras.losses.MeanSquaredError``
+        does. Commit 507ddfc06 averaged every non-batch axis here, returning
+        ``(B,)``, which no ``(B, H, W)`` weight can multiply."""
+        y_true = rng.normal(size=(4, 8, 8, 3)).astype("float32")
+        y_pred = rng.normal(size=(4, 8, 8, 3)).astype("float32")
+
+        got = keras.ops.convert_to_numpy(FlowMatchingVelocityLoss().call(y_true, y_pred))
+        assert got.shape == (4, 8, 8)
+        np.testing.assert_allclose(
+            got, np.mean((y_pred - y_true) ** 2, axis=-1), rtol=0, atol=1e-6
+        )
+
+    def test_fit_takes_a_per_pixel_sample_weight(self, rng) -> None:
+        """``fit`` with a ``(B, H, W)`` weight, the shape the bit_diffusion trainer
+        sends, runs and weights each pixel: a weight that is zero on half the pixels
+        gives the weighted mean over the other half."""
+        y_true = rng.normal(size=(4, 8, 8, 3)).astype("float32")
+        y_pred = rng.normal(size=(4, 8, 8, 3)).astype("float32")
+        weight = np.zeros((4, 8, 8), dtype="float32")
+        weight[:, :4] = 2.0
+
+        got = float(FlowMatchingVelocityLoss()(y_true, y_pred, sample_weight=weight))
+        per_pixel = np.mean((y_pred - y_true) ** 2, axis=-1)
+        # sum_over_batch_size: the weighted sum over the number of loss elements
+        expected = float(np.sum(per_pixel * weight) / per_pixel.size)
+        assert got == pytest.approx(expected, abs=1e-5)
+
+        model = keras.Sequential([
+            keras.layers.Input(shape=(8, 8, 3)),
+            keras.layers.Dense(3),
+        ])
+        model.compile(optimizer="sgd", loss=FlowMatchingVelocityLoss())
+        history = model.fit(
+            y_pred, y_true, sample_weight=weight, epochs=1, batch_size=2, verbose=0
+        )
+        assert np.isfinite(history.history["loss"][0])
