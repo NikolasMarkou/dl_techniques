@@ -89,8 +89,10 @@ class TestQwen3NextModelBasic:
         assert model.embeddings.input_dim == tiny_config['vocab_size']
         assert model.embeddings.output_dim == tiny_config['hidden_size']
 
-        # Check normalization layer (should be Zero-Centered RMSNorm)
-        assert model.final_norm is not None
+        # The final norm is the (1 + scale) Qwen3-Next RMSNorm (HF Qwen3NextModel.norm)
+        from dl_techniques.layers.norms import Qwen3NextRMSNorm
+        assert model.normalization_type == "qwen3_next_rms_norm"
+        assert type(model.final_norm) is Qwen3NextRMSNorm
 
         # Check blocks are Qwen3NextBlock instances
         for i, block in enumerate(model.blocks):

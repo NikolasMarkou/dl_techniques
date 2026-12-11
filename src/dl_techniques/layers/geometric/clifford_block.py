@@ -389,6 +389,11 @@ _SEQUENCE_REDUCING_NORMS: FrozenSet[str] = frozenset({
 # substitute `from_config` puts in place of a LEGACY sequence-reducing choice.
 # Single source of truth: the sequence-mode default resolution, the
 # `CausalCliffordNetBlock` setdefault and the legacy-config repair all read it.
+# DECISION plan-2026-12-11T133644-321957aa/D-016
+# Mean-centered by choice of this library. Do NOT switch it to the Qwen3-Next
+# form `qwen3_next_rms_norm` for consistency with the Qwen models: the reference
+# code fetched on 2026-12-11 (github.com/ParaMind2025/CAN, model.py, model_hier.py,
+# gffn.py) is image-only and uses BatchNorm2d and LayerNorm2d, never a (1 + w) RMSNorm.
 _CAUSAL_SAFE_NORM: str = "mean_centered_rms_norm"
 
 
@@ -1134,7 +1139,10 @@ class CliffordNetBlock(keras.layers.Layer):
         ``BatchNorm2d`` in KIND only -- its ``epsilon`` and ``momentum``
         deviate; see note 7 in the module docstring) and
         ``"mean_centered_rms_norm"`` in sequence
-        mode, causal or not. The RESOLVED value is what ``get_config``
+        mode, causal or not. The sequence-mode choice is this library's: the
+        reference code is image-only (BatchNorm2d, LayerNorm2d) and has no
+        sequence-mode norm, Qwen3-Next form or otherwise (fetched 2026-12-11).
+        The RESOLVED value is what ``get_config``
         serializes, so this default is checkpoint-safe. Passing one of
         ``_SEQUENCE_REDUCING_NORMS`` (``"batch_norm"``,
         ``"bias_free_batch_norm"``, ``"global_response_norm"``) explicitly

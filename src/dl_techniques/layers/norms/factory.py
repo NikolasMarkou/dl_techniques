@@ -79,6 +79,7 @@ from .max_logit_norm import MaxLogitNorm, DecoupledMaxLogit, DMLPlus
 from .dynamic_tanh import DynamicTanh
 from .energy_layer_norm import EnergyLayerNorm
 from .mean_centered_rms_norm import MeanCenteredRMSNorm
+from .qwen3_next_rms_norm import Qwen3NextRMSNorm
 from .mean_centered_band_rms_norm import MeanCenteredBandRMSNorm
 from .mean_centered_adaptive_band_rms_norm import MeanCenteredAdaptiveBandRMSNorm
 
@@ -86,6 +87,7 @@ from .mean_centered_adaptive_band_rms_norm import MeanCenteredAdaptiveBandRMSNor
 
 NormalizationType = Literal[
     'layer_norm', 'batch_norm', 'bias_free_batch_norm', 'rms_norm', 'mean_centered_rms_norm',
+    'qwen3_next_rms_norm',
     'mean_centered_band_rms_norm', 'mean_centered_adaptive_band_rms_norm',
     'band_rms', 'adaptive_band_rms',
     'band_logit_norm', 'global_response_norm', 'local_response_norm',
@@ -141,6 +143,7 @@ _REGISTRY: Dict[str, _NormSpec] = {
     'bias_free_batch_norm': _NormSpec(BiasFreeBatchNorm),
     'rms_norm': _NormSpec(RMSNorm),
     'mean_centered_rms_norm': _NormSpec(MeanCenteredRMSNorm),
+    'qwen3_next_rms_norm': _NormSpec(Qwen3NextRMSNorm),
     'mean_centered_band_rms_norm': _NormSpec(MeanCenteredBandRMSNorm),
     'mean_centered_adaptive_band_rms_norm': _NormSpec(MeanCenteredAdaptiveBandRMSNorm),
     'band_rms': _NormSpec(BandRMSNorm),
@@ -354,6 +357,7 @@ def create_normalization_layer(
        ``mean_centered_band_rms_norm``,
        ``mean_centered_adaptive_band_rms_norm``
        ``rms_norm``, ``mean_centered_rms_norm``,     ``1e-6``   ``1e-6``   1x
+       ``qwen3_next_rms_norm``,
        ``bias_free_batch_norm``,
        ``global_response_norm``
        ``dynamic_tanh``, ``local_response_norm``     (not       n/a        n/a
@@ -534,6 +538,11 @@ def get_normalization_info() -> Dict[str, Dict[str, Any]]:
             'description': 'Mean-centered RMS normalization combining RMSNorm efficiency with LayerNorm stability',
             'parameters': ['axis', 'epsilon', 'use_scale', 'scale_initializer'],
             'use_case': 'Large language models and transformers requiring enhanced training stability'
+        },
+        'qwen3_next_rms_norm': {
+            'description': 'Qwen3-Next / Gemma RMS normalization: no centering, gain (1 + scale) with scale initialized to zeros',
+            'parameters': ['axis', 'epsilon', 'use_scale', 'scale_initializer'],
+            'use_case': 'Qwen3-Next decoder, final and attention q/k norms; loading Qwen3-Next or Gemma norm weights as stored'
         },
         'mean_centered_band_rms_norm': {
             'description': 'Combines mean-centering, RMS, and band constraints for maximum stability',

@@ -3,8 +3,10 @@ Gated multi-head attention with rotary position embeddings.
 
 This module defines ``GatedAttention``. Its forward pass differs from plain
 multi-head attention in three ways. Query, key and value are each normalized
-independently with mean-centered RMSNorm before the head split, value
-included, not just query and key. Partial rotary position embedding (RoPE)
+independently before the head split, value included, not just query and key:
+query and key by default with ``Qwen3NextRMSNorm`` (the ``(1 + scale)``,
+zeros-init form the Hugging Face ``Qwen3NextAttention`` uses for ``q_norm`` and
+``k_norm``), value with mean-centered RMSNorm. Partial rotary position embedding (RoPE)
 rotates only the first ``rope_percentage`` fraction of each head's
 dimensions, leaving the rest untouched. And the block gates its own output:
 a sigmoid projection of the attention output multiplies that same output
@@ -21,6 +23,8 @@ References:
     - Zhang and Sennrich, 2019. Root Mean Square Layer Normalization. (https://arxiv.org/abs/1910.07467)
     - Touvron et al., 2023. LLaMA: Open and Efficient Foundation Language
       Models. (https://arxiv.org/abs/2302.13971)
+    - Hugging Face transformers, ``Qwen3NextAttention`` and ``Qwen3NextRMSNorm``.
+      (https://github.com/huggingface/transformers/blob/main/src/transformers/models/qwen3_next/modeling_qwen3_next.py)
 """
 
 import keras
@@ -50,13 +54,14 @@ from .common import (
 @register_dl_technique("dl_techniques.layers.attention.gated_attention")
 class GatedAttention(keras.layers.Layer):
     """
-    Gated multi-head attention with Mean-Centered RMSNorm, partial RoPE, and sigmoid output gating.
+    Gated multi-head attention with Q/K/V normalization, partial RoPE, and sigmoid output gating.
 
-    Combines input linear projection, separate Q/K/V projections normalized
-    with Mean-Centered RMSNorm, partial Rotary Position Embedding on Q and K,
+    Combines input linear projection, separate Q/K/V projections, each
+    normalized (Q and K with ``qk_norm_type``, by default ``Qwen3NextRMSNorm``;
+    V with mean-centered RMSNorm), partial Rotary Position Embedding on Q and K,
     scaled dot-product attention, and a sigmoid gating mechanism. The forward
     pass computes ``output = sigma(W_gate(A')) * A'`` where
-    ``A' = Attention(RoPE(RMSNorm(Q)), RoPE(RMSNorm(K)), RMSNorm(V))``.
+    ``A' = Attention(RoPE(q_norm(Q)), RoPE(k_norm(K)), v_norm(V))``.
 
     Architecture:
 
@@ -73,9 +78,9 @@ class GatedAttention(keras.layers.Layer):
         └───────────────────────────────┬──────────────────────────────┘
                                         ▼
         ┌──────────────────────────────────────────────────────────────┐
-        │  q_norm, k_norm, v_norm — mean-centered RMSNorm on all       │
-        │  three, before the head reshape. V is normed too, which      │
-        │  the sibling layers do not do.                               │
+        │  q_norm, k_norm (qk_norm_type, default qwen3_next_rms_norm), │
+        │  v_norm (mean_centered_rms_norm), all before the head        │
+        │  reshape. V is normed too, which the sibling layers do not.  │
         └───────────────────────────────┬──────────────────────────────┘
                                         ▼
         ┌──────────────────────────────────────────────────────────────┐
@@ -177,9 +182,11 @@ class GatedAttention(keras.layers.Layer):
     :type probability_config: Dict[str, Any] or None
     :param qk_norm_type: Normalization applied independently to ``Q`` and ``K``
         before the score matmul, resolved through ``norms.factory``. Defaults to
-        ``"mean_centered_rms_norm"`` — this layer normalizes Q/K/V rather than
-        pre-normalizing the block input, so this is an architectural default, not
-        a tweak. Pass a different registered normalization name to change it.
+        ``"qwen3_next_rms_norm"``, the class the Hugging Face ``Qwen3NextAttention``
+        builds for ``q_norm`` and ``k_norm``. HF normalizes each head over
+        ``head_dim``; this layer normalizes the whole ``attention_dim`` (Q) and
+        ``kv_dim`` (K) before the head reshape. Pass a different registered
+        normalization name to change it.
     :type qk_norm_type: str
     :param qk_norm_kwargs: Optional keyword arguments forwarded to the
         QK-normalization layer's constructor. ``None`` means that layer's
@@ -226,7 +233,7 @@ class GatedAttention(keras.layers.Layer):
             bias_regularizer: Optional[keras.regularizers.Regularizer] = None,
             probability_type: str = "softmax",
             probability_config: Optional[Dict[str, Any]] = None,
-            qk_norm_type: str = "mean_centered_rms_norm",
+            qk_norm_type: str = "qwen3_next_rms_norm",
             qk_norm_kwargs: Optional[Dict[str, Any]] = None,
             gate_activation_type: str = "sigmoid",
             gate_activation_args: Optional[Dict[str, Any]] = None,
@@ -349,6 +356,11 @@ class GatedAttention(keras.layers.Layer):
             name="k_norm",
             **(self.qk_norm_kwargs or {}),
         )
+        # DECISION plan-2026-12-11T133644-321957aa/D-014
+        # V stays mean-centered while Q/K default to the Qwen3-Next form. Do NOT
+        # "make it consistent" by switching V: the fetched HF Qwen3NextAttention has
+        # no norm on V at all, so no reference shows the Qwen form here, and the
+        # plan's rule moves a default only on fetched evidence.
         self.v_norm = create_normalization_layer(
             'mean_centered_rms_norm',
             epsilon=1e-6,
@@ -653,7 +665,7 @@ class GatedAttention(keras.layers.Layer):
         k = self.k_linear(x, training=training)
         v = self.v_linear(x, training=training)
 
-        # Apply Mean-Centered RMS Normalization
+        # Normalize Q and K (qk_norm_type) and V (mean-centered)
         q_norm = self.q_norm(q, training=training)
         k_norm = self.k_norm(k, training=training)
         v_norm = self.v_norm(v, training=training)

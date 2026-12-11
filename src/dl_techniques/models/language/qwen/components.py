@@ -34,10 +34,14 @@ padding exclusion — padded positions still enter the recurrent state — so wi
 left-padded batches the summary a token sees is contaminated, while right-padding
 leaves every valid prefix's state correct.
 
-Normalization defaults to `mean_centered_rms_norm`. Plain RMS normalization divides
-by the root-mean-square without removing a mean, so a persistent additive offset in
-the residual stream survives every layer and consumes dynamic range the scale
-weights are calibrated against; the zero-centered variant subtracts it.
+Normalization defaults to `qwen3_next_rms_norm`, the norm the Hugging Face
+`Qwen3NextDecoderLayer` uses for `input_layernorm` and `post_attention_layernorm`
+(fetched source quoted in `layers/norms/qwen3_next_rms_norm.py`): RMS normalization
+with no mean subtraction and a gain stored as `1 + scale`, `scale` initialized to
+zeros. The block's `GatedAttention` uses the same form for its q/k norms. The three
+linear-attention sublayers keep their own mean-centered q/k/v norms; the reference
+linear-attention layers have no norm at that site
+(plan-2026-12-11T133644-321957aa/D-014, D-015).
 
 References:
     - Qwen Team, 2025. Qwen3 Technical Report.
@@ -74,7 +78,7 @@ class Qwen3NextBlock(keras.layers.Layer):
     Qwen3 Next transformer block implementing the exact architectural pattern.
 
     This block cascades 3 gated DeltaNet sublayers with 1 gated attention
-    sublayer. Each is preceded by zero-centered RMSNorm and followed by an
+    sublayer. Each is preceded by a Qwen3NextRMSNorm and followed by an
     optional feed-forward, a mixture of experts (`moe_config`) or one dense
     FFN (`ffn_config`), with residual connections throughout. The
     DeltaNet sublayers summarize the sequence into a fixed-size recurrent
@@ -119,9 +123,10 @@ class Qwen3NextBlock(keras.layers.Layer):
         feed-forward at all, as before this argument existed, so a block
         archive saved without one still loads. Passing both raises
         `ValueError`.
-    :param normalization_type: Type of normalization layer to use, e.g.
-        'mean_centered_rms_norm', 'layer_norm', 'rms_norm', 'band_rms'.
-        Defaults to 'mean_centered_rms_norm'.
+    :param normalization_type: Type of normalization layer to use for the four
+        pre-norms, e.g. 'qwen3_next_rms_norm', 'mean_centered_rms_norm',
+        'layer_norm', 'rms_norm', 'band_rms'. Defaults to 'qwen3_next_rms_norm'
+        (the Hugging Face Qwen3-Next form).
     :param norm_eps: Epsilon for numerical stability in normalization.
         Defaults to 1e-6.
     :param dropout_rate: Dropout rate for regularization, in [0, 1].
@@ -200,7 +205,7 @@ class Qwen3NextBlock(keras.layers.Layer):
             max_seq_len: int = 4096,
             moe_config: Optional[Any] = None,  # MoEConfig or dict
             ffn_config: Optional[Dict[str, Any]] = None,
-            normalization_type: str = "mean_centered_rms_norm",
+            normalization_type: str = "qwen3_next_rms_norm",
             norm_eps: float = 1e-6,
             dropout_rate: float = 0.0,
             use_stochastic_depth: bool = False,

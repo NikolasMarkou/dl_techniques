@@ -69,16 +69,30 @@ from dl_techniques.layers.norms._common import (
 # is never registered: the public classes keep their own names, registry keys,
 # auto-names and weight paths.
 class _RMSNormBase(_FeatureAxisMaskingMixin, keras.layers.Layer):
-    """The shared implementation of ``RMSNorm`` and ``MeanCenteredRMSNorm``.
+    """The shared implementation of ``RMSNorm``, ``MeanCenteredRMSNorm`` and
+    ``Qwen3NextRMSNorm``.
 
-    A subclass sets ``_CENTER``. When it is ``True`` the input is centered over
-    ``axis`` before the RMS is taken; that is the only branch. The parameters,
-    weights and errors are documented on the two public classes.
+    A subclass sets ``_CENTER`` and may set ``_UNIT_OFFSET``. With ``_CENTER`` the
+    input is centered over ``axis`` before the RMS is taken. With ``_UNIT_OFFSET``
+    the stored ``scale`` is the offset from 1 and the output is multiplied by
+    ``1 + scale``. Those are the only two branches. The parameters, weights and
+    errors are documented on the public classes.
     """
 
     #: Whether ``call()`` subtracts the mean over ``axis`` first. Set by each
     #: public subclass.
     _CENTER: bool
+
+    # DECISION plan-2026-12-11T133644-321957aa/D-004
+    # The Qwen3-Next form is this flag on the shared base, not a standalone class
+    # and not a subclass of RMSNorm. Do NOT copy the base into qwen3_next_rms_norm.py:
+    # every later fix (axes, exception policy) would then have to land twice, the
+    # twin drift the RMS base exists to stop. Do NOT subclass RMSNorm either: the
+    # rms_variants callbacks route on isinstance order
+    # (plan-2026-12-11T080448-328a5896/D-003, the anchor above this class).
+    #: Whether ``call()`` multiplies by ``1 + scale`` rather than ``scale``
+    #: (Qwen3-Next / Gemma form; ``scale`` then starts at zeros).
+    _UNIT_OFFSET: bool = False
 
     def __init__(
         self,
@@ -304,6 +318,10 @@ class _RMSNormBase(_FeatureAxisMaskingMixin, keras.layers.Layer):
                 scale = keras.ops.cast(
                     keras.ops.reshape(scale, self._broadcast_shape), stat_dtype
                 )
+            if self._UNIT_OFFSET:
+                # The gain is 1 + scale, formed in stat_dtype like the HF source's
+                # `output * (1.0 + self.weight.float())`.
+                scale = 1.0 + keras.ops.cast(scale, stat_dtype)
             normalized = normalized * scale
 
         # Cast back to original dtype

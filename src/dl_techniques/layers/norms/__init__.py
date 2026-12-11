@@ -8,7 +8,7 @@ What is exported
 ----------------
 
 * **RMS family** - :class:`RMSNorm`, :class:`MeanCenteredRMSNorm`,
-  :class:`BandRMSNorm`, :class:`MeanCenteredBandRMSNorm`,
+  :class:`Qwen3NextRMSNorm`, :class:`BandRMSNorm`, :class:`MeanCenteredBandRMSNorm`,
   :class:`AdaptiveBandRMSNorm`, :class:`MeanCenteredAdaptiveBandRMSNorm`.
 * **Logit family** - :class:`LogitNorm`, :class:`BandLogitNorm`,
   :class:`MaxLogitNorm`, :class:`DecoupledMaxLogit`, :class:`DMLPlus`.
@@ -71,6 +71,7 @@ non-trainable ``(C, C)`` neighbourhood band. Neither substitutes for the other.
 from .rms_norm import RMSNorm
 from .bias_free_batch_norm import BiasFreeBatchNorm
 from .mean_centered_rms_norm import MeanCenteredRMSNorm
+from .qwen3_next_rms_norm import Qwen3NextRMSNorm
 from .band_rms import BandRMSNorm
 from .adaptive_band_rms import AdaptiveBandRMSNorm
 from .band_logit_norm import BandLogitNorm
@@ -96,6 +97,7 @@ __all__ = [
     "RMSNorm",
     "BiasFreeBatchNorm",
     "MeanCenteredRMSNorm",
+    "Qwen3NextRMSNorm",
     "BandRMSNorm",
     "AdaptiveBandRMSNorm",
     "BandLogitNorm",

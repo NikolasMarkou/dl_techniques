@@ -168,7 +168,7 @@ Everything not listed as required is optional with a registry default. Read the 
 - `fnet` with `implementation='fft'` warns and falls back to the matrix DFT. `performer`'s `ortho_scaling` is a plain scalar multiply, not FAVOR+ orthogonalization. `rpc`'s `lambda_sparse` is a positive weight, not a 0-1 rate.
 - `energy` returns an update to add to the residual stream, not a contextualized value, so it is not a drop-in for `multi_head`.
 - `linear` rejects feature maps that break degree-1 homogeneity (`elu_plus_one`, `exp`, `softmax`); use `relu`, `relu_squared` or `abs`.
-- `gated` types `qk_norm_type` as `str` (no `None` option) and defaults it to `'mean_centered_rms_norm'`. `multi_head_latent` defaults to `'rms_norm'`, `hopfield` to `'layer_norm'`. `ring` supports only `qk_norm_type`, with no `probability_type`.
+- `gated` types `qk_norm_type` as `str` (no `None` option) and defaults it to `'qwen3_next_rms_norm'` (the HF `Qwen3NextAttention` q/k norm); its `v_norm` is always `'mean_centered_rms_norm'`. `multi_head_latent` defaults to `'rms_norm'`, `hopfield` to `'layer_norm'`. `ring` supports only `qk_norm_type`, with no `probability_type`.
 - `output_kernel_initializer` is declared only for `multi_head` and `multi_head_cross` (the latter also `kv_kernel_initializer`).
 - `gated` declares `num_kv_heads` as an optional factory parameter.
 - Layers that share one `kernel_initializer` across several projections give the first projection the instance and the others `clone_initializer(...)` copies, so a seeded initializer does not replay the same numbers at every projection.

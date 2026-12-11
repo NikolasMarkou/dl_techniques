@@ -1,6 +1,6 @@
 # Qwen3 Next: Mixture of Experts Language Model
 
-An implementation of the Qwen3 Next architecture featuring Mixture of Experts (MoE) with the correct block structure: 3x Gated DeltaNet + 1x Gated Attention per block, each with individual Zero-Centered RMSNorm and MoE layers.
+An implementation of the Qwen3 Next architecture featuring Mixture of Experts (MoE) with the correct block structure: 3x Gated DeltaNet + 1x Gated Attention per block, each with individual Qwen3-Next RMSNorm (`qwen3_next_rms_norm`) and MoE layers.
 
 ## Overview
 
@@ -11,9 +11,9 @@ Qwen3 Next represents an advancement in transformer architecture by incorporatin
 - **Hybrid Block Structure**: Each block contains 3x Gated DeltaNet + 1x Gated Attention layers
 - **Sparse Mixture of Experts**: `80b_a3b` has 512 experts per MoE layer with 10 routed per token (see Model Variants)
 - **Gated DeltaNet**: Linear-complexity attention alternative with delta rule mechanism
-- **Gated Attention**: Enhanced multi-head attention with Zero-Centered RMSNorm and partial RoPE
+- **Gated Attention**: Enhanced multi-head attention with Qwen3-Next RMSNorm on Q and K, mean-centered RMSNorm on V, and partial RoPE
 - **Individual Layer Processing**: Each layer has its own normalization and MoE
-- **Zero-Centered RMSNorm**: Improved training stability over standard normalization
+- **Qwen3-Next RMSNorm** (`Qwen3NextRMSNorm`): `x / rms(x) * (1 + scale)` with `scale` initialized to zeros and no mean subtraction, the Hugging Face `Qwen3NextRMSNorm` (a `GemmaRMSNorm`). "Zero-centered" in the Qwen3-Next model card means this gain stored as an offset from 1, so weight decay pulls it towards 1. It is not `MeanCenteredRMSNorm`, which subtracts the activation mean.
 
 ## Architecture Diagram
 
@@ -22,19 +22,19 @@ Input Processing:
     Token IDs (vocab_size=151k) → Token Embeddings → RoPE Position Encoding
                                         ↓
 Qwen3Next Block (repeated N times):
-    ┌─ Zero-Centered RMSNorm → Gated DeltaNet → MoE → ⊕ (residual)
-    ├─ Zero-Centered RMSNorm → Gated DeltaNet → MoE → ⊕ (residual)  
-    ├─ Zero-Centered RMSNorm → Gated DeltaNet → MoE → ⊕ (residual)
-    └─ Zero-Centered RMSNorm → Gated Attention → MoE → ⊕ (residual)
+    ┌─ Qwen3NextRMSNorm → Gated DeltaNet → MoE → ⊕ (residual)
+    ├─ Qwen3NextRMSNorm → Gated DeltaNet → MoE → ⊕ (residual)
+    ├─ Qwen3NextRMSNorm → Gated DeltaNet → MoE → ⊕ (residual)
+    └─ Qwen3NextRMSNorm → Gated Attention → MoE → ⊕ (residual)
                                         ↓
 Output Processing:
-    Final Zero-Centered RMSNorm → Linear Projection → Logits (vocab_size=151k)
+    Final Qwen3NextRMSNorm → Linear Projection → Logits (vocab_size=151k)
 ```
 
 ### Detailed Layer Structure
 
 Each Qwen3Next block contains 4 sub-layers, each following this pattern:
-1. **Zero-Centered RMSNorm** for input normalization
+1. **Qwen3NextRMSNorm** for input normalization
 2. **Core Layer** (either Gated DeltaNet or Gated Attention)
 3. **Mixture of Experts** for specialized processing
 4. **Residual Connection** back to the input
@@ -165,7 +165,7 @@ model = Qwen3Next(
     num_experts=16,
     num_experts_per_tok=4,
     moe_intermediate_size=1024,  # each expert: 256 -> 1024 -> 256
-    normalization_type="mean_centered_rms_norm",
+    normalization_type="qwen3_next_rms_norm",
     use_stochastic_depth=True,
     stochastic_depth_rate=0.1,
 )
@@ -216,7 +216,7 @@ model = Qwen3Next(
     num_experts=8,
     num_experts_per_tok=2,
     max_seq_len=4096,
-    normalization_type="mean_centered_rms_norm",
+    normalization_type="qwen3_next_rms_norm",
     dropout_rate=0.1,
     use_stochastic_depth=True,
     stochastic_depth_rate=0.05
@@ -303,7 +303,7 @@ def train_step(batch):
 ### Architecture Details
 
 - **Block Structure**: 3 Gated DeltaNet + 1 Gated Attention per block
-- **Normalization**: Zero-Centered RMS normalization throughout
+- **Normalization**: `qwen3_next_rms_norm` for the block pre-norms, the final norm and the gated-attention Q/K norms; `mean_centered_rms_norm` for the gated-attention V norm and the Gated DeltaNet Q/K/V norms, where the reference has no norm of this form
 - **Position Encoding**: Rotary Position Embeddings (RoPE) with configurable theta
 - **Expert Networks**: SwiGLU-based feed-forward networks
 - **Activation Functions**: SiLU in DeltaNet, configurable in experts
@@ -403,7 +403,7 @@ analyze_expert_usage(model)
 
 #### 2. **Enhanced Normalization**
 - **Qwen3**: Standard RMS normalization
-- **Qwen3 Next**: Zero-Centered RMS normalization for improved stability
+- **Qwen3 Next**: RMS normalization with a zero-initialized `(1 + scale)` gain
 - **Benefit**: Better training dynamics and gradient flow
 
 #### 3. **Optimized Expert Configuration**

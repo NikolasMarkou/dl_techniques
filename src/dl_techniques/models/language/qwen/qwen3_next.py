@@ -130,12 +130,12 @@ class Qwen3Next(RecordedBuildShapeMixin, keras.Model):
                │    the blocks, via RoPE in the gated-attention sublayer and
                │    the causal convolutions of the linear-attention ones)
         Qwen3NextBlock x num_layers:
-            3x [Zero-Centered RMSNorm → GatedLinearAttentionBlock → MoE → Residual]
-            1x [Zero-Centered RMSNorm → GatedAttention → MoE → Residual]
+            3x [Qwen3NextRMSNorm → GatedLinearAttentionBlock → MoE → Residual]
+            1x [Qwen3NextRMSNorm → GatedAttention → MoE → Residual]
             (num_experts=1: one dense FFN in each MoE's place)
                │
                ▼
-        Final Zero-Centered RMSNorm
+        Final Qwen3NextRMSNorm
                │
                ▼
         Linear Projection → Logits [vocab_size]
@@ -160,7 +160,10 @@ class Qwen3Next(RecordedBuildShapeMixin, keras.Model):
     :param norm_eps: Epsilon for normalization layers. Defaults to 1e-6.
     :param dropout_rate: Dropout rate for regularization. Defaults to 0.0.
     :param initializer_range: Standard deviation for weight initialization. Defaults to 0.02.
-    :param normalization_type: Type of normalization layer. Defaults to "mean_centered_rms_norm".
+    :param normalization_type: Type of normalization layer for the block
+        pre-norms and the final norm. Defaults to "qwen3_next_rms_norm": no mean
+        subtraction, gain ``1 + scale`` with ``scale`` initialized to zeros, as in
+        the Hugging Face ``Qwen3NextRMSNorm``.
     :param ffn_type: Type of feed-forward network in the experts (or the dense
         FFN). Must be a type with a `hidden_dim` argument, which receives
         `moe_intermediate_size`. Defaults to "swiglu".
@@ -265,7 +268,7 @@ class Qwen3Next(RecordedBuildShapeMixin, keras.Model):
             norm_eps: float = 1e-6,
             dropout_rate: float = 0.0,
             initializer_range: float = 0.02,
-            normalization_type: str = "mean_centered_rms_norm",
+            normalization_type: str = "qwen3_next_rms_norm",
             ffn_type: str = "swiglu",
             use_stochastic_depth: bool = False,
             stochastic_depth_rate: float = 0.1,

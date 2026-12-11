@@ -140,7 +140,14 @@ class GatedLinearAttentionBlock(keras.layers.Layer):
     :param activation: Activation function after convolutions. Defaults to 'silu'.
     :type activation: Union[str, Callable]
     :param normalization_type: Type of normalization for Q, K, V. Defaults to
-        'mean_centered_rms_norm'.
+        'mean_centered_rms_norm', by choice of this library: the references
+        fetched on 2026-12-11 put no norm of the Qwen3-Next ``(1 + scale)`` form at
+        this site (the fla-org ``gla.py`` and ``gated_deltanet.py`` layers have no
+        RMSNorm on q/k/v before the convolution and l2-normalize q/k inside the
+        kernel; the Hugging Face ``Qwen3NextGatedDeltaNet`` normalizes only its
+        output, with a ones-initialized gated RMSNorm). So it does not follow
+        ``Qwen3NextBlock``'s ``qwen3_next_rms_norm`` pre-norms
+        (plan-2026-12-11T133644-321957aa/D-015).
 
         Q and K are normalized per head: the tensor is reshaped to
         ``(batch, seq, num_heads, head_dim)``, normalized over ``head_dim``, and
@@ -150,10 +157,12 @@ class GatedLinearAttentionBlock(keras.layers.Layer):
         an intentional asymmetry.
 
         This assumes the chosen normalization reduces over the last axis only.
-        Measured for the 18 factory types on a rank-4 input: 14 reduce over the
-        last axis only (including every RMS/layer/band family member and the
-        default ``'mean_centered_rms_norm'``); ``'global_response_norm'`` also
-        reduces over the head axis by design; and ``'decoupled_max_logit'``,
+        Measured for the 20 factory types on a rank-4 input at ``training=True``:
+        14 reduce over the last axis only (including every RMS/layer/band family
+        member, the default ``'mean_centered_rms_norm'`` and
+        ``'qwen3_next_rms_norm'``); ``'global_response_norm'`` also reduces over
+        the head axis by design; ``'batch_norm'`` and ``'bias_free_batch_norm'``
+        reduce over the batch in training; and ``'decoupled_max_logit'``,
         ``'dml_plus_focal'``, ``'dml_plus_center'`` are unusable here at any rank
         (they change or drop the feature axis, which already breaks the
         convolution that follows).
@@ -268,6 +277,11 @@ class GatedLinearAttentionBlock(keras.layers.Layer):
         self.dropout_rate = dropout_rate
         self.activation = deserialize_activation(activation)
         self.normalization_type = normalization_type
+        # DECISION plan-2026-12-11T133644-321957aa/D-015
+        # The q/k/v default stays mean-centered although Qwen3NextBlock's pre-norms
+        # moved to qwen3_next_rms_norm. Do NOT switch it for consistency: no fetched
+        # reference (fla gla.py / gated_deltanet.py, HF Qwen3NextGatedDeltaNet) has
+        # any RMSNorm at this site, and the plan moves a default only on evidence.
         self.q_norm_args = q_norm_args or (
             {"epsilon": 1e-5, "use_scale": True}
             if normalization_type == "mean_centered_rms_norm"

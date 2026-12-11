@@ -56,7 +56,7 @@ Subpackages. F = has `factory.py`. Counts were measured with the registry object
 | `logic/` | Y | Fuzzy logic and arithmetic operators, circuits | 4 keys: `logic`, `arithmetic`, `neural_circuit`, `circuit_depth`. Curated (10 names) |
 | `memory/` | Y | NTM, SOM family, NeuroGrid | `create_mann` is the only MANN construction path (no standalone MANN class; the old `MannLayer` is deleted). `create_som_2d` for 2-D SOM. Curated (25 names), both factory functions exported |
 | `mixtures/` | Y | `RBFLayer`, `KMeansLayer`, `GMMLayer`, `MeanShiftLayer` | 4 keys. Curated (11 names). Non-strict factory (see invariants) |
-| `norms/` | Y | 16 normalization classes plus `PolarWeightNorm` and `GeoNorm` | 19 factory keys: 2 stock Keras, 17 local keys over 16 classes (`dml_plus_focal`, `dml_plus_center` both build `DMLPlus`). `PolarWeightNorm` and `GeoNorm` are exported (25 names in `__all__`) but not keys |
+| `norms/` | Y | 17 normalization classes plus `PolarWeightNorm` and `GeoNorm` | 20 factory keys: 2 stock Keras, 18 local keys over 17 classes (`dml_plus_focal`, `dml_plus_center` both build `DMLPlus`). `PolarWeightNorm` and `GeoNorm` are exported (26 names in `__all__`) but not keys |
 | `sequence_pooling/` | Y | `SequencePooling` (18 strategies), attention, weighted and mode pooling | 4 keys: `sequence`, `attention`, `weighted`, `mode`. Curated (14 names) |
 | `ssm/` | Y | Mamba v1 and Mamba-2 layers, `ContextMambaLayer`, residual blocks | `SSM_REGISTRY` 4 keys: `selective_ssm`, `context_mamba`, `mamba`, `mamba2`. `MambaResidualBlock` and `Mamba2ResidualBlock` are exported (15 names in `__all__`) but are not registry keys |
 | `transformers/` | Y | `TransformerLayer`, stacks, specialized blocks, `causal_stack.py` | `TRANSFORMER_BLOCK_REGISTRY` maps 12 keys to classes. Accepted and required keys are read from each class's `__init__`. `__all__` has 34 names. `Gemma3TransformerBlock`, `Ideogram4TransformerBlock`, `Ideogram4FinalLayer`, the `sd3_adaln` layers, `WeightedAdjacencyProjector` and the `causal_stack.py` helpers are not exported |
@@ -108,7 +108,7 @@ Factory entry points:
 
 | Domain | Entry point | Registry |
 | --- | --- | --- |
-| Normalization | `create_normalization_layer(normalization_type, name=None, epsilon=1e-6, **kw)` in `norms/factory.py` | 19 keys |
+| Normalization | `create_normalization_layer(normalization_type, name=None, epsilon=1e-6, **kw)` in `norms/factory.py` | 20 keys |
 | Attention | `create_attention_layer(attention_type, name=None, **kw)` in `attention/factory.py` | 38 |
 | FFN | `create_ffn_layer(ffn_type, name=None, **kw)` in `ffn/factory.py` | 22 |
 | Embedding | `create_embedding_layer(embedding_type, name=None, **kw)` in `embedding/factory.py` | 16 |
@@ -128,7 +128,7 @@ Import shape, re-derived from each `__init__.py`:
 
 | Shape | Packages |
 | --- | --- |
-| Curated re-export with `__all__` (18) | `activations` (43 names), `adapters` (13), `attention` (46), `conv_blocks` (1), `dynamic_chunking` (3), `embedding` (11), `ffn` (27), `heads` (49), `logic` (10), `memory` (25), `mixtures` (11), `moe` (5), `norms` (24), `sequence_pooling` (14), `ssm` (15), `time_series` (29), `tokenizers` (8), `transformers` (34) |
+| Curated re-export with `__all__` (18) | `activations` (43 names), `adapters` (13), `attention` (46), `conv_blocks` (1), `dynamic_chunking` (3), `embedding` (11), `ffn` (27), `heads` (49), `logic` (10), `memory` (25), `mixtures` (11), `moe` (5), `norms` (26), `sequence_pooling` (14), `ssm` (15), `time_series` (29), `tokenizers` (8), `transformers` (34) |
 | Exports nothing (17) | `acc_unet`, `blt`, `complex`, `fusion`, `generative`, `geometric`, `graphs`, `matching`, `physics`, `pooling`, `reasoning`, `regularization`, `signal_processing`, `statistics`, `structured_linear`, `tabular`, `yolo12`, and the top-level modules |
 
 Exported without a registry key: `AxialRoPE2D` (embedding), `MambaResidualBlock` and `Mamba2ResidualBlock` (ssm), `GatedAdapter` (adapters), `PolarWeightNorm` (norms), `AttentionRoutingCapsule`, `CapsuleBlockV2`, `Ideogram4Attention`, `MMDiTJointAttention` (attention). Not exported by their curated package, so import from the module or `factory`: 21 of the 24 embedding classes (14 reachable through the factory, 7 without a key), `embedding.factory.get_embedding_info`, `attention.factory.assemble_attention_config`, and the transformers and moe items in the Key files table.

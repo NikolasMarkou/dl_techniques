@@ -18,7 +18,7 @@ the promise:
 The exclusion assertions exist so that a future blanket "add ``supports_masking``
 to every norm" sweep fails loudly instead of shipping a false promise.
 
-The promise is also a property of the **axis**, not of the class. The same seven
+The promise is also a property of the **axis**, not of the class. The same eight
 classes that are token-independent at ``axis=-1`` mix tokens at ``axis=1`` - the
 measured leak on a ``(3, 5, 8)`` input runs from ``0.914`` (``BandLogitNorm``) to
 ``23.068`` (``LogitNorm``) - so the last three test groups here pin the flag per
@@ -56,6 +56,7 @@ from dl_techniques.layers.norms.mean_centered_band_rms_norm import (
     MeanCenteredBandRMSNorm,
 )
 from dl_techniques.layers.norms.mean_centered_rms_norm import MeanCenteredRMSNorm
+from dl_techniques.layers.norms.qwen3_next_rms_norm import Qwen3NextRMSNorm
 
 # ---------------------------------------------------------------------------
 # Populations
@@ -69,6 +70,7 @@ LayerFactory = Callable[[], keras.layers.Layer]
 MASK_PROPAGATING: List[Tuple[str, LayerFactory]] = [
     ("RMSNorm", RMSNorm),
     ("MeanCenteredRMSNorm", MeanCenteredRMSNorm),
+    ("Qwen3NextRMSNorm", Qwen3NextRMSNorm),
     ("BandRMSNorm", BandRMSNorm),
     ("MeanCenteredBandRMSNorm", MeanCenteredBandRMSNorm),
     ("LogitNorm", LogitNorm),
@@ -108,7 +110,7 @@ SHAPE_CHANGING_EXCLUSIONS: List[Tuple[str, LayerFactory]] = [
     ("PolarWeightNorm", lambda: PolarWeightNorm(units=6)),
 ]
 
-#: The SAME seven layers, but constructed to normalize over the TOKEN axis.
+#: The SAME eight layers, but constructed to normalize over the TOKEN axis.
 #: ``supports_masking`` is a promise about the AXIS, not about the class: when the
 #: normalized axis IS the token axis, one token's value enters every other token's
 #: statistics, so the flag must be False for these configurations even though it is
@@ -118,6 +120,7 @@ SHAPE_CHANGING_EXCLUSIONS: List[Tuple[str, LayerFactory]] = [
 TOKEN_AXIS_CONFIGURATIONS: List[Tuple[str, LayerFactory]] = [
     ("RMSNorm", lambda: RMSNorm(axis=1)),
     ("MeanCenteredRMSNorm", lambda: MeanCenteredRMSNorm(axis=1)),
+    ("Qwen3NextRMSNorm", lambda: Qwen3NextRMSNorm(axis=1)),
     ("BandRMSNorm", lambda: BandRMSNorm(axis=1)),
     ("MeanCenteredBandRMSNorm", lambda: MeanCenteredBandRMSNorm(axis=1)),
     ("LogitNorm", lambda: LogitNorm(axis=1)),
@@ -125,12 +128,13 @@ TOKEN_AXIS_CONFIGURATIONS: List[Tuple[str, LayerFactory]] = [
     ("MaxLogitNorm", lambda: MaxLogitNorm(axis=1)),
 ]
 
-#: The same seven spelled with a NON-NEGATIVE index that still names the feature
+#: The same eight spelled with a NON-NEGATIVE index that still names the feature
 #: axis of a rank-3 input. The flag must be True here, which is what forces the
 #: rule to RESOLVE the axis against the rank instead of pattern-matching ``-1``.
 FEATURE_AXIS_CONFIGURATIONS: List[Tuple[str, LayerFactory]] = [
     ("RMSNorm", lambda: RMSNorm(axis=2)),
     ("MeanCenteredRMSNorm", lambda: MeanCenteredRMSNorm(axis=2)),
+    ("Qwen3NextRMSNorm", lambda: Qwen3NextRMSNorm(axis=2)),
     ("BandRMSNorm", lambda: BandRMSNorm(axis=2)),
     ("MeanCenteredBandRMSNorm", lambda: MeanCenteredBandRMSNorm(axis=2)),
     ("LogitNorm", lambda: LogitNorm(axis=2)),

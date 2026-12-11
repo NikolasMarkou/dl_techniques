@@ -164,11 +164,34 @@ class TestQwen3NextBlock:
         assert block.num_heads == 8
         assert block.head_dim == 16  # 128 // 8
         assert block.max_seq_len == 512
-        assert block.normalization_type == "mean_centered_rms_norm"
+        assert block.normalization_type == "qwen3_next_rms_norm"
         assert block.norm_eps == 1e-6
         assert block.dropout_rate == 0.0
         assert not block.use_stochastic_depth
         assert block.moe_config is None
+
+    def test_the_default_norms_follow_the_fetched_qwen3_next_source(self, basic_config):
+        """Block pre-norms and attention q/k norms are the ``(1 + scale)`` Qwen form.
+
+        The HF ``Qwen3NextDecoderLayer`` builds ``input_layernorm`` and
+        ``post_attention_layernorm`` as ``Qwen3NextRMSNorm``, and ``Qwen3NextAttention``
+        builds ``q_norm``/``k_norm`` with the same class; HF has no norm on V and no
+        q/k/v norm in the linear-attention sublayer, so those stay mean-centered
+        (plan-2026-12-11T133644-321957aa/D-014, D-015).
+        """
+        from dl_techniques.layers.norms import MeanCenteredRMSNorm, Qwen3NextRMSNorm
+
+        block = Qwen3NextBlock(**basic_config)
+        for norm in [*block.delta_norms, block.attention_norm]:
+            assert type(norm) is Qwen3NextRMSNorm
+        attention = block.attention_layer
+        assert attention.qk_norm_type == "qwen3_next_rms_norm"
+        assert type(attention.q_norm) is Qwen3NextRMSNorm
+        assert type(attention.k_norm) is Qwen3NextRMSNorm
+        assert type(attention.v_norm) is MeanCenteredRMSNorm
+        for delta in block.delta_layers:
+            for norm in (delta.q_norm, delta.k_norm, delta.v_norm):
+                assert type(norm) is MeanCenteredRMSNorm
 
     def test_initialization_custom_head_dim(self, custom_head_config):
         """Tests initialization with custom head dimension."""

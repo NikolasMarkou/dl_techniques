@@ -401,6 +401,7 @@ _EPSILON_DEFAULTS = {
     "mean_centered_adaptive_band_rms_norm": (1e-06, 1e-07),
     "mean_centered_band_rms_norm": (1e-06, 1e-07),
     "mean_centered_rms_norm": (1e-06, 1e-06),
+    "qwen3_next_rms_norm": (1e-06, 1e-06),
 }
 
 #: ``dml_plus_focal`` / ``dml_plus_center`` cannot be constructed bare (their

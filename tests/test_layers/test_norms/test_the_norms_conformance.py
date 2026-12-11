@@ -145,6 +145,7 @@ class Case:
 CASES = [
     Case("RMSNorm", N.RMSNorm, key="rms_norm", maskable=True),
     Case("MeanCenteredRMSNorm", N.MeanCenteredRMSNorm, key="mean_centered_rms_norm", maskable=True),
+    Case("Qwen3NextRMSNorm", N.Qwen3NextRMSNorm, key="qwen3_next_rms_norm", maskable=True),
     Case("BandRMSNorm", lambda **kw: N.BandRMSNorm(max_band_width=0.1, **kw), key="band_rms", maskable=True),
     Case(
         "MeanCenteredBandRMSNorm",
@@ -383,6 +384,7 @@ C3_CASES = [c for c in CASES if c.axes is not None]
 SEQUENCE_AXIS_CASES = {
     "RMSNorm",
     "MeanCenteredRMSNorm",
+    "Qwen3NextRMSNorm",
     "BandRMSNorm",
     "MeanCenteredBandRMSNorm",
     "AdaptiveBandRMSNorm",
@@ -1079,8 +1081,9 @@ def test_b9_a_numpy_integer_axis_is_accepted_and_stored_as_int(case):
 
 
 SEQUENCE_AXIS_CASES = [CASES_BY_ID[i] for i in (
-    "RMSNorm", "MeanCenteredRMSNorm", "BandRMSNorm", "MeanCenteredBandRMSNorm",
-    "AdaptiveBandRMSNorm", "MeanCenteredAdaptiveBandRMSNorm", "DynamicTanh",
+    "RMSNorm", "MeanCenteredRMSNorm", "Qwen3NextRMSNorm", "BandRMSNorm",
+    "MeanCenteredBandRMSNorm", "AdaptiveBandRMSNorm", "MeanCenteredAdaptiveBandRMSNorm",
+    "DynamicTanh",
 )]
 
 

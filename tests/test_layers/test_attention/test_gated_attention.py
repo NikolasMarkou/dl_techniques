@@ -17,6 +17,7 @@ import tensorflow as tf
 from keras import layers, models, ops
 
 from dl_techniques.layers.attention.gated_attention import GatedAttention
+from dl_techniques.layers.norms import Qwen3NextRMSNorm
 
 
 class TestGatedAttention:
@@ -109,6 +110,19 @@ class TestGatedAttention:
         assert layer.dropout_rate == 0.0
         assert not layer.use_bias
         assert layer.attention_dim == 64  # num_heads * head_dim
+
+    def test_the_default_qk_norm_is_the_qwen3_next_form_and_v_stays_mean_centered(
+        self, layer_config
+    ):
+        """HF ``Qwen3NextAttention`` builds ``q_norm``/``k_norm`` as ``Qwen3NextRMSNorm``
+        and has no norm on V (plan-2026-12-11T133644-321957aa/D-014)."""
+        from dl_techniques.layers.norms import MeanCenteredRMSNorm, Qwen3NextRMSNorm
+
+        layer = GatedAttention(**layer_config)
+        assert layer.qk_norm_type == "qwen3_next_rms_norm"
+        assert type(layer.q_norm) is Qwen3NextRMSNorm
+        assert type(layer.k_norm) is Qwen3NextRMSNorm
+        assert type(layer.v_norm) is MeanCenteredRMSNorm
 
     def test_initialization_custom_head_dim(self, custom_head_config):
         """Tests initialization with custom head dimension."""
@@ -784,12 +798,19 @@ def _mp_layer(**kwargs):
     layer = GatedAttention(dim=_MP_D, num_heads=_MP_H, max_seq_len=128, **kwargs)
     layer.build((_MP_B, _MP_N, _MP_D))
     rng = np.random.default_rng(_MP_SEED)
+    # A Qwen3NextRMSNorm stores its gain as an offset from 1 (gain = 1 + scale), so
+    # "keep it near 1" means a scale near 0 there; assigning 1 + noise doubled the q/k
+    # gain and measured 0.0106 fp16 deviation (0.00135 with the offset kept near 0).
+    offsets = {id(norm.scale) for norm in (layer.q_norm, layer.k_norm, layer.v_norm)
+               if isinstance(norm, Qwen3NextRMSNorm)}
     for weight in layer.trainable_weights:
         shape = tuple(weight.shape)
         if len(shape) == 1 and ("bias" in weight.name or "beta" in weight.name):
             value = np.zeros(shape)
-        elif len(shape) == 1:                     # a scale / gamma: keep it near 1
+        elif len(shape) == 1:                     # a scale / gamma: keep the GAIN near 1
             value = 1.0 + 0.1 * rng.standard_normal(shape)
+            if id(weight) in offsets:
+                value = value - 1.0
         else:
             value = 0.2 * rng.standard_normal(shape)
         weight.assign(keras.ops.cast(

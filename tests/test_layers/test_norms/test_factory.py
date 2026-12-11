@@ -29,7 +29,7 @@ ALL_TYPES = [
     "mean_centered_band_rms_norm", "mean_centered_adaptive_band_rms_norm",
     "band_rms", "adaptive_band_rms", "band_logit_norm", "global_response_norm",
     "logit_norm", "max_logit_norm", "decoupled_max_logit", "dml_plus_focal",
-    "dml_plus_center", "dynamic_tanh", "energy_layer_norm",
+    "dml_plus_center", "dynamic_tanh", "energy_layer_norm", "qwen3_next_rms_norm",
 ]
 
 

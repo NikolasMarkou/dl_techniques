@@ -23,7 +23,7 @@ flowchart LR
 
 Families:
 
-- **RMS family** (`rms_norm`, `mean_centered_rms_norm`): divide by the root mean square over the axis. The mean-centered version subtracts the mean first.
+- **RMS family** (`rms_norm`, `mean_centered_rms_norm`, `qwen3_next_rms_norm`): divide by the root mean square over the axis. The mean-centered version subtracts the mean first. The Qwen3-Next version (`Qwen3NextRMSNorm`, the Hugging Face Qwen3-Next and Gemma form) does not center and multiplies by `1 + scale`, with `scale` initialized to zeros: equal to `RMSNorm(use_scale=False)` at init, different once weight decay acts or HF weights are loaded.
 - **Band family** (`band_rms`, `mean_centered_band_rms_norm`, `adaptive_band_rms`, `mean_centered_adaptive_band_rms_norm`): RMS-normalize, then multiply by a scale held inside `[1 - max_band_width, 1]`. In `band_rms` and its mean-centered twin the scale is one learned scalar. In the adaptive pair it comes from a small internal `Dense` fed with the log of the input's own RMS.
 - **Logit family** (`logit_norm`, `band_logit_norm`, `max_logit_norm`, `decoupled_max_logit`, `dml_plus_focal`, `dml_plus_center`): L2-normalize logit vectors, for calibration or OOD detection.
 - **Others**: `bias_free_batch_norm` (variance only, no mean, no beta), `global_response_norm` (ConvNeXt V2 GRN), `local_response_norm` (AlexNet LRN), `dynamic_tanh` (`weight * tanh(alpha * x) + bias`, no statistics at all), `energy_layer_norm` (scalar gamma, vector delta).
@@ -37,8 +37,9 @@ Families:
 - `factory.py` - `create_normalization_layer`, `create_normalization_from_config`, `validate_normalization_config`, `get_normalization_info`, the `NormalizationType` literal and the `_REGISTRY` of per-type specs.
 - `_common.py` - the shared argument checks: `canonical_axis`, `resolve_axes`, `require_positive`, and the two band gains.
 - `_masking.py` - `normalizes_only_the_feature_axis`, the helper that decides whether a layer may claim `supports_masking`, and `_FeatureAxisMaskingMixin`, which derives the flag from it.
-- `rms_norm.py` - `RMSNorm`, and the private base it shares with `MeanCenteredRMSNorm`.
+- `rms_norm.py` - `RMSNorm`, and the private base it shares with `MeanCenteredRMSNorm` and `Qwen3NextRMSNorm`.
 - `mean_centered_rms_norm.py` - `MeanCenteredRMSNorm`.
+- `qwen3_next_rms_norm.py` - `Qwen3NextRMSNorm`.
 - `band_rms.py` - `BandRMSNorm`, and the private base it shares with `MeanCenteredBandRMSNorm`.
 - `mean_centered_band_rms_norm.py` - `MeanCenteredBandRMSNorm`.
 - `adaptive_band_rms.py` - `AdaptiveBandRMSNorm`, and the private base it shares with `MeanCenteredAdaptiveBandRMSNorm`.
@@ -96,6 +97,7 @@ Constructor defaults worth knowing (class defaults, not factory defaults):
 | Class | Key defaults |
 | --- | --- |
 | `RMSNorm`, `MeanCenteredRMSNorm` | `axis=-1`, `epsilon=1e-6`, `use_scale=True`, `scale_initializer="ones"` |
+| `Qwen3NextRMSNorm` | `axis=-1`, `epsilon=1e-6`, `use_scale=True`, `scale_initializer="zeros"` |
 | `BandRMSNorm`, `MeanCenteredBandRMSNorm` | `max_band_width=0.1`, `epsilon=1e-7`, `band_initializer="zeros"`, `band_regularizer` falls back to L2(1e-5) |
 | `AdaptiveBandRMSNorm`, `MeanCenteredAdaptiveBandRMSNorm` | same as above, but `band_regularizer=None` stays None |
 | `BandLogitNorm` | `max_band_width=0.01`, `epsilon=1e-7` |
@@ -118,7 +120,7 @@ Constructor defaults worth knowing (class defaults, not factory defaults):
 - **`component` cannot be passed to `dml_plus_focal` or `dml_plus_center`.** The factory sets it, and the validator raises if you try.
 - **GRN and LRN are different algorithms.** GRN (`global_response_norm`) scores each channel over all spatial positions, multiplies the input by that score and adds the input back; it has a trainable scale `gamma` and a trainable offset `beta`. LRN (`local_response_norm`) divides each channel by the squared energy of neighbouring channels, and has no trainable weights; its `beta` is the fixed exponent on that denominator. LRN accepts rank 3 or 4 only; GRN accepts rank 2, 3 or 4.
 - **GRN gamma starts at ones.** The ConvNeXt V2 paper starts it at zero (identity at init). Pass `gamma_initializer='zeros'` to match the paper; `ConvNextV2Block` does, the layer's own default stays `'ones'`.
-- **Masking depends on the axis.** The classes built on `_masking._FeatureAxisMaskingMixin` claim `supports_masking` only when the normalized axis is the feature axis (the last one): `rms_norm`, `mean_centered_rms_norm`, `band_rms`, `mean_centered_band_rms_norm`, `band_logit_norm`, `logit_norm` and `max_logit_norm`. `DynamicTanh` and `EnergyLayerNorm` always claim it. The two adaptive band types (`adaptive_band_rms`, `mean_centered_adaptive_band_rms_norm`), `bias_free_batch_norm`, GRN, LRN, `decoupled_max_logit` and `dml_plus` do not claim it at all.
+- **Masking depends on the axis.** The classes built on `_masking._FeatureAxisMaskingMixin` claim `supports_masking` only when the normalized axis is the feature axis (the last one): `rms_norm`, `mean_centered_rms_norm`, `qwen3_next_rms_norm`, `band_rms`, `mean_centered_band_rms_norm`, `band_logit_norm`, `logit_norm` and `max_logit_norm`. `DynamicTanh` and `EnergyLayerNorm` always claim it. The two adaptive band types (`adaptive_band_rms`, `mean_centered_adaptive_band_rms_norm`), `bias_free_batch_norm`, GRN, LRN, `decoupled_max_logit` and `dml_plus` do not claim it at all.
 - **Adaptive band layers lock to a resolution** when a spatial or sequence axis is normalized. The internal `Dense` is sized at build time from the product of the normalized axis sizes. `axis=(1, 2)` built on 8x8 input fails on 16x16. The default `axis=-1` and the all-non-batch-axes case do not lock. Axis 0 is rejected.
 - **`BandLogitNorm`'s scale depends on the axis.** At the trailing axis its inner `LayerNormalization` runs on a length-1 axis, so its output is that inner layer's trained offset `beta` and the scale is one trained scalar, `(1 - w) + w * sigmoid(8 * beta)` with `w = max_band_width`, which starts at `1 - 0.5 * max_band_width`. At a non-trailing axis the inner layer really normalizes over the feature axis, so the scale follows the input and the output norms spread across the band. Whether that is intended is an open owner question (O5). It is kept as is because `src/train/rms_variants_train/` uses it.
 - **`BiasFreeBatchNorm` is homogeneous only at inference.** `f(a*x) = a*f(x)` holds with `training=False`. In training mode it uses batch variance and is scale-invariant instead. It has `running_var` and optional `gamma`, and no `moving_mean` or `beta`.

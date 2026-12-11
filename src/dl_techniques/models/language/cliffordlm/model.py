@@ -10,7 +10,9 @@ no causal mask to build. The optional global-context branch, which would otherwi
 the whole sequence, is replaced in causal blocks by a cumulative mean over positions
 `0..i`. `global_context_period` turns that branch on periodically (every `n`-th block)
 independent of the model-level `use_global_context` flag. Normalization defaults to
-`mean_centered_rms_norm`, a per-position norm; the causal block rejects a
+`mean_centered_rms_norm`, a per-position norm chosen by this library (the CliffordNet
+reference code is image-only, BatchNorm2d and LayerNorm2d, and was not followed to the
+Qwen3-Next `(1 + scale)` form; fetched 2026-12-11); the causal block rejects a
 sequence-reducing norm outright, since it would leak future positions past the
 convolutions' padding. Weight tying is on by default: the LM head reuses the
 transposed token-embedding matrix. `call()` returns a dict,
