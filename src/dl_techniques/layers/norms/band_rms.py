@@ -380,7 +380,9 @@ class BandRMS(_FeatureAxisMaskingMixin, keras.layers.Layer):
             keepdims=True
         )
 
-        # Clamp it for stability, protection for division by zero and sqrt(negative)
+        # Clamp the RMS from below by epsilon. It runs AFTER the sqrt, so it
+        # cannot protect against sqrt(negative), and for 0 < epsilon < 1 it never
+        # binds: sqrt(ms + epsilon) >= sqrt(epsilon) > epsilon.
         rms = ops.maximum(
             ops.sqrt(mean_square + self.epsilon),
             self.epsilon

@@ -20,12 +20,17 @@ Steps
    is ``max_band_width``.
 6. Output: ``x_normalized * scale``.
 
-The scale is constant in practice
----------------------------------
+The scale is a trained scalar, not a constant
+--------------------------------------------
 
-Step 3 normalizes a tensor whose last axis has length 1, which always yields 0.
-So ``tanh(4 * 0) = 0`` and the scale collapses to ``1 - 0.5 * max_band_width``
-for every input. Measured: with ``max_band_width`` of 0.01, 0.5 and 0.9 the
+Step 3 normalizes a tensor whose last axis has length 1, so the sublayer's
+``gamma`` multiplies a zero and contributes nothing: its output is exactly
+``beta``. ``beta`` is a TRAINABLE ``(1,)`` weight, so the scale is
+``(1 - w) + w * sigmoid(8 * beta)``, which starts at the band midpoint
+``1 - 0.5 * w`` only because ``beta`` is initialized to 0. Measured with
+``max_band_width=0.5``: the gradient of ``sum(y ** 2)`` is 6.0 on ``beta`` and
+0.0 on ``gamma``, and assigning ``beta = 0.3`` moves the output L2 norm from
+0.75 to 0.9584, which is ``(1 - w) + w * sigmoid(8 * 0.3)`` to seven digits. Measured: with ``max_band_width`` of 0.01, 0.5 and 0.9 the
 output L2 norm is exactly 0.995, 0.75 and 0.55, with no spread across rows to
 six decimals (measured spread at most ``1.51e-07`` over shapes ``(4, 32)`` to
 ``(64, 128)``, float32 rounding). The layer is L2 normalization times a
@@ -76,10 +81,13 @@ class BandLogitNorm(_FeatureAxisMaskingMixin, keras.layers.Layer):
     rank. ``build()`` then makes it exact.
 
     .. warning::
-        **The adaptive scale is inert.** ``LayerNormalization`` is applied to the
+        **The scale is a trained scalar.** ``LayerNormalization`` is applied to the
         L2-length tensor, whose last axis has length 1 (``keepdims=True``).
-        Normalizing a single-element axis always gives 0, so ``tanh(4 * 0) = 0``
-        and the scale collapses to the constant ``1 - 0.5 * max_band_width``.
+        Normalizing a single-element axis makes ``gamma`` multiply a zero, so the
+        sublayer's output is exactly its ``beta``, a trainable ``(1,)`` weight.
+        The scale is therefore ``(1 - w) + w * sigmoid(8 * beta)``, and it equals
+        ``1 - 0.5 * max_band_width`` only at initialization, where ``beta`` is 0.
+        ``gamma`` never receives gradient; it moves only under weight decay.
         Measured output L2 norms: 0.995, 0.75 and 0.55 for ``max_band_width`` of
         0.01, 0.5 and 0.9, with no spread across rows to six decimals
         (measured spread at most ``1.51e-07`` over shapes ``(4, 32)`` to
@@ -287,8 +295,9 @@ class BandLogitNorm(_FeatureAxisMaskingMixin, keras.layers.Layer):
         :type training: Optional[bool]
 
         :return: Normalized tensor, same shape as ``inputs``. Its L2 norm over
-            ``axis`` is ``1 - 0.5 * max_band_width``. See the class docstring for
-            why that value is constant rather than input-dependent.
+            ``axis`` is ``(1 - w) + w * sigmoid(8 * beta)``, which equals
+            ``1 - 0.5 * max_band_width`` at initialization and moves as the inner
+            ``beta`` trains. See the class docstring.
         :rtype: keras.KerasTensor
         """
         # Statistics dtype: the L2 length is a sum of squares, so it must not run

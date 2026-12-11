@@ -56,8 +56,8 @@ Naming trap
 algorithms**, not variants of one another. GRN (ConvNeXt V2) scores each channel
 over ALL spatial positions and *multiplies* by the score, adding the input back.
 LRN (AlexNet 2012) sums squared activations over a local window of *neighbouring
-channels* and *divides* by it. GRN has trainable ``gamma``/``beta``; LRN has no
-weights at all. Neither substitutes for the other.
+channels* and *divides* by it. GRN has trainable ``gamma``/``beta``; LRN has one
+non-trainable ``(C, C)`` neighbourhood band. Neither substitutes for the other.
 """
 
 from .rms_norm import RMSNorm

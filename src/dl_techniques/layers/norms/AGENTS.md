@@ -180,3 +180,36 @@ External: `keras` (Keras 3, `keras.ops` for math), `numpy` (only `polar_weight_n
 - **Tests** live in `tests/test_layers/test_norms/`. Per-class files: `test_geo_norm.py`, `test_rms_norm.py`, `test_zero_centered_rms_norm.py`, `test_band_rms.py`, `test_zero_centered_band_rms_norm.py`, `test_adaptive_band_rms.py`, `test_zero_centered_adaptive_band_rms_norm.py`, `test_band_logit_norm.py`, `test_logit_norm.py`, `test_max_logit_norm.py`, `test_bias_free_batch_norm.py`, `test_global_response_norm.py`, `test_local_response_norm.py`, `test_dynamic_tanh.py`, `test_energy_layer_norm.py`, `test_polar_weight_norm.py`. Cross-cutting guards: `test_factory.py`, `test_the_norm_factory_family_is_pinned.py` (pins keys and the epsilon behavior), `test_the_factory_and_class_validators_agree.py`, `test_the_norms_propagate_masks.py`, `test_the_norm_statistics_follow_the_dtype_policy.py`, `test_the_scale_broadcasts_on_a_non_trailing_axis.py`, `test_an_inner_layer_follows_the_owners_dtype.py`, `test_the_base_from_config_round_trips.py`, `test_the_negative_alpha_init_is_checkpoint_visible.py`.
 - **Running tests** (from the repo root, with the `.venv`): `.venv/bin/python -m pytest tests/test_layers/test_norms/ -q`. Scope to this directory plus the consumers you touched. Do not run the full suite (about 1.5 hours). Do not run pytest jobs in parallel.
 - **Known stale text in code**: the `factory.py` module docstring says 18 types and "sixteen" package classes, and the comment above `_TYPE_TO_CLASS` says "18 keys" (real: 19 keys, 17 of them package keys, 16 distinct package classes); the `_accepted_params` docstring quotes 113 omitted pairs while `get_normalization_info` quotes 107; the `LocalResponseNormalization` note says `count_params()` reports 0, but the layer holds a `(C, C)` non-trainable band, so it reports `C*C` (measured 256 for C=16). Fix these when touching the files.
+
+## The layer contract
+
+Every layer in this package follows the same nine rules. They are enforced by
+`tests/test_layers/test_norms/test_the_norms_conformance.py` (C1 to C10) and by
+the shared helpers in `_common.py`.
+
+1. **`__init__` validates and canonicalizes.** Store JSON-native values, and set
+   every attribute the class will ever have, including build-time ones, to
+   `None`. `LocalResponseNormalization` declares `band` and `_channel_axis` in
+   `__init__` for exactly this reason.
+2. **Errors**: `TypeError` for a wrong type, `ValueError` for a wrong value, with
+   the message `"<arg> must be <rule>, got <value!r>"`. A `bool` is not an `int`
+   here.
+3. **`build()` resolves the axis through `_common.resolve_axes`**, so an
+   out-of-range, duplicated or dynamic axis raises before a backend sees it.
+4. **`call()` does every reduction and every variable read in
+   `statistics_dtype(inputs.dtype)`** and returns `inputs.dtype`.
+5. **The epsilon form is declared per class** and never changed: `add` is
+   `sqrt(s + eps)` (RMS and band families, MaxLogit, GRN's norm, BFBN, Energy),
+   `floor` is `sqrt(max(s, eps))` (LogitNorm, BandLogitNorm, GeoNorm with
+   `eps**2`), `outside` is `sqrt(s) + eps` (PolarWeightNorm, GRN's mean). A new
+   layer uses `floor` on the sum of squares: it keeps a finite gradient at zero.
+6. **Masking is decided per call or the rank is pinned.** The seven
+   flag-carrying classes use `_FeatureAxisMaskingMixin`, which re-decides against
+   the rank of the input being processed.
+7. **Output is one tensor of the input shape and dtype.** The three exceptions
+   are declared in the registry metadata (`shape_preserving`, `output_arity`),
+   not in prose.
+8. **`get_config()` covers every constructor argument and is JSON-stable**: a
+   tuple axis serializes as a list, a numpy scalar as a float.
+9. **Type hints are complete**, and a parameter is documented once, in the class
+   docstring.

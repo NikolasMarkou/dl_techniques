@@ -113,9 +113,11 @@ class LocalResponseNormalization(keras.layers.Layer):
         claim an independence that does not hold.
 
     .. note::
-        This layer holds **no weights**. ``depth_radius``, ``bias``, ``alpha``,
+        This layer holds **one non-trainable ``(C, C)`` weight**, the
+        neighbourhood band built in ``build()``; ``count_params()`` reports
+        ``C * C``. ``depth_radius``, ``alpha``,
         ``beta`` and ``k`` are fixed hyperparameters, so ``build()`` validates the
-        input shape and creates nothing, and ``count_params()`` reports 0.
+        input shape. There is no ``bias`` hyperparameter.
 
     **Architecture Overview:**
 
@@ -239,6 +241,11 @@ class LocalResponseNormalization(keras.layers.Layer):
         self.k = float(k)
         self.data_format = data_format or keras.config.image_data_format()
 
+        # Build-time attributes, declared here so every attribute call() reads
+        # exists after __init__ and the guard below can test a real value.
+        self.band = None
+        self._channel_axis = None
+
         logger.debug(
             f"Initialized LocalResponseNormalization with depth_radius="
             f"{self.depth_radius}, alpha={self.alpha}, beta={self.beta}, k={self.k}"
@@ -316,7 +323,8 @@ class LocalResponseNormalization(keras.layers.Layer):
             f"{channels} channels, data_format={self.data_format}"
         )
 
-        # No trainable weights: every constructor argument is a fixed hyperparameter.
+        # No TRAINABLE weights: the band is non-trainable, and every constructor
+        # argument is a fixed hyperparameter.
         super().build(input_shape)
 
     def call(
@@ -338,7 +346,7 @@ class LocalResponseNormalization(keras.layers.Layer):
 
         :raises ValueError: If called before ``build()`` resolved the channel count.
         """
-        if not hasattr(self, "band"):
+        if self.band is None:
             raise ValueError(
                 "LocalResponseNormalization.call() ran before build() resolved the "
                 "channel count. Call the layer on a tensor of known shape (or call "

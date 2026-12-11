@@ -631,23 +631,7 @@ def _self_attributes_read_in_call(cls):
     return names
 
 
-def _c10_params():
-    params = []
-    for case in CASES:
-        marks = []
-        if case.id == "LocalResponseNormalization":
-            marks.append(
-                pytest.mark.xfail(
-                    strict=True,
-                    reason="B11: the band and channel-axis attributes are only set in "
-                    "build(), and call() reads them behind a hasattr guard",
-                )
-            )
-        params.append(pytest.param(case, id=case.id, marks=marks))
-    return params
-
-
-@pytest.mark.parametrize("case", _c10_params())
+@pytest.mark.parametrize("case", CASES, ids=CASE_IDS)
 def test_c10_every_attribute_read_in_call_exists_after_init(case):
     """A non-weight attribute read in ``call()`` must exist right after ``__init__``."""
     layer = case.build()
