@@ -164,8 +164,10 @@ class ZeroCenteredRMSNorm(_RMSNormBase):
         One spelling is carved out. An axis tuple that is not strictly ascending,
         such as ``(-1, -2)``, keeps the legacy broadcast rather than a corrected
         one, because ``build()`` orders the scale's dimensions by the order the
-        axes were WRITTEN. That spelling raises ``InvalidArgumentError`` on the
-        first call. Use an ascending tuple.
+        axes were WRITTEN: the stored scale multiplies the trailing dimensions.
+        Where that broadcast would fail or change the output shape, ``build()``
+        raises a ``ValueError`` naming the ascending spelling. Use an ascending
+        tuple.
     :type axis: Union[int, Tuple[int, ...]]
     :param epsilon: Constant added inside the square root for numerical
         stability. Must be positive. Typical range is [1e-8, 1e-5]. Defaults to
@@ -196,6 +198,8 @@ class ZeroCenteredRMSNorm(_RMSNormBase):
     :raises TypeError: If axis is not an int or a tuple of ints.
     :raises ValueError: If a normalized axis has a dynamic (None) dimension while
         ``use_scale=True``.
+    :raises ValueError: If a non-ascending axis tuple leaves a ``scale`` that
+        does not broadcast to the input shape, with ``use_scale=True``.
 
     Example:
 

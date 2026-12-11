@@ -204,14 +204,16 @@ class _RMSNormBase(_FeatureAxisMaskingMixin, keras.layers.Layer):
                 # scale against the trailing dimensions. Do NOT "fix" this by
                 # sorting resolved_axes.
                 # DECISION plan-2026-12-11T080448-328a5896/D-012
-                # Raise exactly where that legacy broadcast cannot work, which is
-                # where the backend used to fail on the first call. Do NOT key the
-                # raise on "the normalized sizes differ": (2, 5, 4, 5) at axis
-                # (2, 1) has sizes 4 and 5 and runs, while (2, 4, 4, 5) at axis
-                # (2, 1) has equal sizes and fails.
+                # Raise exactly where that legacy broadcast does not give back the
+                # input shape: a scale dimension that is neither 1 nor the matching
+                # trailing dimension either fails in the backend or expands a
+                # size-1 input dimension ((2, 1, 4) at axis (2, 1) returned
+                # (2, 4, 4); D-014). Do NOT key the raise on "the normalized sizes
+                # differ": (2, 5, 4, 5) at axis (2, 1) has sizes 4 and 5 and runs,
+                # while (2, 4, 4, 5) at axis (2, 1) has equal sizes and fails.
                 trailing = input_shape[rank - len(param_shape):]
                 if any(
-                    dim is not None and size not in (1, dim) and dim != 1
+                    dim is not None and size not in (1, dim)
                     for size, dim in zip(param_shape, trailing)
                 ):
                     ascending = tuple(
@@ -220,7 +222,7 @@ class _RMSNormBase(_FeatureAxisMaskingMixin, keras.layers.Layer):
                     raise ValueError(
                         f"{type(self).__name__}: axis={self.axis!r} is not in "
                         f"ascending order, and its 'scale' of shape {param_shape} "
-                        f"cannot broadcast against input_shape {tuple(input_shape)}. "
+                        f"does not broadcast to input_shape {tuple(input_shape)}. "
                         f"Use the ascending spelling axis={ascending!r}."
                     )
                 self._broadcast_shape = None
@@ -412,8 +414,9 @@ class RMSNorm(_RMSNormBase):
         such as ``(-1, -2)``, keeps the legacy broadcast rather than a corrected
         one, because ``build()`` orders the scale's dimensions by the order the
         axes were WRITTEN: the stored scale multiplies the trailing dimensions.
-        Where that broadcast cannot work, ``build()`` raises a ``ValueError``
-        naming the ascending spelling. Use an ascending tuple.
+        Where that broadcast would fail or change the output shape, ``build()``
+        raises a ``ValueError`` naming the ascending spelling. Use an ascending
+        tuple.
     :type axis: Union[int, Tuple[int, ...]]
     :param epsilon: Constant added inside the square root for numerical
         stability. Must be positive. Typical range is [1e-8, 1e-5]. Defaults to
@@ -445,7 +448,7 @@ class RMSNorm(_RMSNormBase):
     :raises ValueError: If a normalized axis has a dynamic (None) dimension while
         ``use_scale=True``.
     :raises ValueError: If a non-ascending axis tuple leaves a ``scale`` that
-        cannot broadcast against the input, with ``use_scale=True``.
+        does not broadcast to the input shape, with ``use_scale=True``.
 
     Example:
 

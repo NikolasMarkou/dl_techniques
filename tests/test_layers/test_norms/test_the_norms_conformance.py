@@ -905,23 +905,32 @@ def test_a_zero_centered_twin_is_a_sibling_not_a_subclass(plain, centered):
 
 RMS_PAIR = [N.RMSNorm, N.ZeroCenteredRMSNorm]
 
-# (input shape, axis, ascending spelling). Each failed in the backend before step 5
-# ("Incompatible shapes: [2,4,8] vs. [8,4]"): the stored scale cannot broadcast.
-# The rank-4 (2, 1) case has EQUAL normalized sizes and fails all the same (the
-# D-012 anchor of plan-2026-12-11T080448-328a5896 in rms_norm.py).
+# (input shape, axis, ascending spelling). The first four failed in the backend
+# before step 5 ("Incompatible shapes: [2,4,8] vs. [8,4]"): the stored scale cannot
+# broadcast. The rank-4 (2, 1) case has EQUAL normalized sizes and fails all the
+# same (the D-012 anchor of plan-2026-12-11T080448-328a5896 in rms_norm.py). The
+# last three ran before step 5.1 and returned the WRONG shape: the scale broadcast
+# expands a size-1 input dimension, (2, 1, 4) at axis (2, 1) came back (2, 4, 4).
 B6_NON_ASCENDING_REFUSED = [
     ((2, 4, 8), (2, 1), (1, 2)),
     ((2, 4, 8), (-1, -2), (-2, -1)),
     ((2, 3, 4, 5), (3, 1), (1, 3)),
     ((2, 4, 4, 5), (2, 1), (1, 2)),
+    ((2, 1, 4), (2, 1), (1, 2)),
+    ((2, 1, 4), (-1, -2), (-2, -1)),
+    ((2, 3, 1, 3), (3, 1), (1, 3)),
 ]
 
 # (input shape, axis, use_scale). Each ran before step 5 and must keep running with
-# the same numbers: the stored scale broadcasts against the trailing dimensions.
+# the same numbers: the stored scale broadcasts against the trailing dimensions and
+# the output keeps the input shape. The size-1 cases broadcast a size-1 SCALE
+# dimension, which never changes the shape.
 B6_NON_ASCENDING_KEPT = [
     ((2, 4, 4), (2, 1), True),
     ((2, 4, 8), (2, 1), False),
     ((2, 5, 4, 5), (2, 1), True),
+    ((2, 3, 1, 3), (2, 1), True),
+    ((2, 1, 4), (2, 1), False),
 ]
 
 
@@ -931,7 +940,8 @@ B6_NON_ASCENDING_KEPT = [
     ids=[f"{s}-{a}" for s, a, _ in B6_NON_ASCENDING_REFUSED],
 )
 def test_c6_a_non_ascending_axis_whose_scale_cannot_broadcast_is_refused(cls, shape, axis, ascending):
-    """The layer names the ascending spelling instead of failing in the backend."""
+    """The layer names the ascending spelling instead of failing in the backend or
+    returning a shape other than the input's (the scale cannot broadcast TO it)."""
     data = np.random.default_rng(0).normal(size=shape).astype("float32")
     with pytest.raises(ValueError) as excinfo:
         cls(axis=axis)(data)
