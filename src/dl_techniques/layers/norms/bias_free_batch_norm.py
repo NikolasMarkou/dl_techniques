@@ -291,14 +291,17 @@ class BiasFreeBatchNorm(keras.layers.Layer):
             raise ValueError(f"epsilon must be positive, got {epsilon}")
         if not (0.0 <= momentum <= 1.0):
             raise ValueError(f"momentum must be in [0, 1], got {momentum}")
-        if not isinstance(axis, int):
-            raise TypeError(f"axis must be an int, got {type(axis)}")
+        if isinstance(axis, bool) or not isinstance(axis, int):
+            raise TypeError(f"axis must be an int, got {type(axis).__name__}: {axis!r}")
 
         # Store ALL configuration parameters - required for get_config().
         self.axis = axis
         self.epsilon = epsilon
         self.momentum = momentum
         self.use_scale = use_scale
+        # Resolved against the input rank in build(); call() reads it rather than
+        # re-deriving it, so a rank change cannot silently pick another axis.
+        self._channel_axis = None
 
         # Weights created in build().
         self.running_var = None
@@ -324,7 +327,16 @@ class BiasFreeBatchNorm(keras.layers.Layer):
             return
 
         ndims = len(input_shape)
+        # Resolve ONCE, here, and refuse anything outside the rank. `%` used to
+        # wrap silently: measured on a rank-4 input, axis=5 built running_var (4,)
+        # (axis 1), axis=-6 gave (6,) and axis=7 gave (8,), with no error at all.
+        if not -ndims <= self.axis < ndims:
+            raise ValueError(
+                f"axis must satisfy -{ndims} <= axis < {ndims} for a rank-{ndims} "
+                f"input, got axis={self.axis!r} with input_shape={input_shape}"
+            )
         channel_axis = self.axis % ndims
+        self._channel_axis = channel_axis
         dim = input_shape[channel_axis]
 
         if dim is None:
@@ -375,6 +387,10 @@ class BiasFreeBatchNorm(keras.layers.Layer):
 
         logger.debug(f"Built BiasFreeBatchNorm weights for channel dim {dim}")
 
+        # Pin the rank and the channel size. A layer reused at another rank would
+        # otherwise read a channel_axis resolved against the rank it was built on.
+        self.input_spec = keras.layers.InputSpec(ndim=ndims, axes={channel_axis: dim})
+
         # Always call parent build at the end.
         super().build(input_shape)
 
@@ -410,7 +426,7 @@ class BiasFreeBatchNorm(keras.layers.Layer):
         inputs_fp32 = ops.cast(inputs, stat_dtype)
 
         ndims = len(inputs.shape)
-        channel_axis = self.axis % ndims
+        channel_axis = self._channel_axis
         reduction_axes = [i for i in range(ndims) if i != channel_axis]
 
         running_var = ops.cast(self.running_var, stat_dtype)

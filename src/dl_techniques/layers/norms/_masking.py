@@ -35,7 +35,9 @@ See ``decisions.md`` D-012 of plan ``plan-2026-08-25T195813-d5a035ab``.
 
 from typing import Optional, Sequence, Union
 
-__all__ = ["normalizes_only_the_feature_axis"]
+from dl_techniques.utils.logger import logger
+
+__all__ = ["normalizes_only_the_feature_axis", "_FeatureAxisMaskingMixin"]
 
 # DECISION plan-2026-08-25T195813-d5a035ab/D-012
 # Decide supports_masking in build(), from the axis resolved against the rank.
@@ -122,3 +124,66 @@ def normalizes_only_the_feature_axis(
 
     resolved = {ax + rank if ax < 0 else ax for ax in axes}
     return resolved == {rank - 1}
+
+
+class _FeatureAxisMaskingMixin:
+    """Re-decide the mask on every call instead of freezing it at the first build.
+
+    ``supports_masking`` is a promise about the axis, and Keras freezes it: it is
+    estimated in ``__init__``, refined once in ``build()``, and never revisited.
+    A layer built at one rank and reused at another therefore keeps the promise
+    it made at the FIRST rank. Measured: ``LogitNorm(axis=1)`` built on ``(4, 10)``
+    reports ``True``, and reused on ``(4, 5, 10)`` it still propagates the mask
+    while perturbing token 4 moves token 0 by 18.30.
+
+    This mixin overrides :meth:`compute_mask` so the decision is taken against the
+    rank of the input actually being processed. Keras consults ``compute_mask``
+    whenever ``supports_masking`` is ``True``, which is exactly the stale case; a
+    layer whose flag is ``False`` still has its mask destroyed by Keras itself,
+    with its own warning, and never reaches this method.
+
+    The flag itself is left alone on purpose. ``test_the_norms_propagate_masks.py``
+    asserts that a token-axis configuration does NOT advertise ``supports_masking``
+    after build, so the honest per-call decision belongs here and not in a
+    blanket ``supports_masking = True``.
+
+    Keras does not emit its "this layer does not support masking" warning when
+    ``compute_mask`` returns ``None`` (measured on Keras 3.8), so this mixin logs
+    its own, once per layer instance.
+    """
+
+    #: Set on the instance the first time a mask is dropped, so the log does not
+    #: repeat on every batch. A class attribute keeps it readable before __init__.
+    _mask_drop_warned = False
+
+    def compute_mask(self, inputs, mask=None):
+        """Return ``mask`` only when ``axis`` is the feature axis at THIS rank.
+
+        :param inputs: The tensor being normalized.
+        :type inputs: keras.KerasTensor
+        :param mask: The mask travelling with ``inputs``, or ``None``.
+        :type mask: Optional[keras.KerasTensor]
+
+        :return: ``mask`` when the normalized axis is the trailing axis of this
+            input, otherwise ``None``.
+        :rtype: Optional[keras.KerasTensor]
+        """
+        if mask is None:
+            return None
+
+        rank = len(inputs.shape)
+        if normalizes_only_the_feature_axis(self.axis, rank=rank):
+            return mask
+
+        if not self._mask_drop_warned:
+            self._mask_drop_warned = True
+            logger.warning(
+                "%s(axis=%r) was called on a rank-%d input, where that axis is not "
+                "the feature axis. The mask is dropped instead of propagated. "
+                "Normalizing across positions couples tokens, so a mask would be a "
+                "false promise here.",
+                type(self).__name__,
+                self.axis,
+                rank,
+            )
+        return None

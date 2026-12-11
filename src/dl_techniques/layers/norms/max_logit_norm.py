@@ -46,14 +46,16 @@ from typing import Optional, Tuple, Dict, Any, Union, Literal
 from dl_techniques.utils.logger import logger
 from dl_techniques.layers.norms._masking import (
     normalizes_only_the_feature_axis,
+    _FeatureAxisMaskingMixin,
 )
 from dl_techniques.utils.keras_registration import register_dl_technique
+from dl_techniques.utils.dtype_policy import statistics_dtype
 
 # ---------------------------------------------------------------------
 
 
 @register_dl_technique("dl_techniques.layers.norms.max_logit_norm")
-class MaxLogitNorm(keras.layers.Layer):
+class MaxLogitNorm(_FeatureAxisMaskingMixin, keras.layers.Layer):
     """Divide logits by their L2 norm along ``axis``.
 
     The layer computes ``inputs / sqrt(sum(inputs^2, axis) + epsilon)``. The
@@ -220,17 +222,21 @@ class MaxLogitNorm(keras.layers.Layer):
             along ``axis``.
         :rtype: keras.KerasTensor
         """
-        # Cast inputs to computation dtype for numerical stability
-        inputs = keras.ops.cast(inputs, self.compute_dtype)
+        # Statistics dtype: the reduction must not run in the compute dtype. Under
+        # mixed_float16 a 1000-class input at RMS 9 overflows sum(x**2) (fp16 max is
+        # 65504), the norm becomes inf and the output collapses to exactly zero.
+        out_dtype = inputs.dtype
+        stat_dtype = statistics_dtype(out_dtype)
+        x_stat = keras.ops.cast(inputs, stat_dtype)
 
         # Compute L2 norm with numerical stability
-        squared = keras.ops.square(inputs)
+        squared = keras.ops.square(x_stat)
         norm = keras.ops.sqrt(
             keras.ops.sum(squared, axis=self.axis, keepdims=True) + self.epsilon
         )
 
         # L2 normalize
-        return inputs / norm
+        return keras.ops.cast(x_stat / norm, out_dtype)
 
     def compute_output_shape(self, input_shape: Tuple[Optional[int], ...]) -> Tuple[Optional[int], ...]:
         """Return ``input_shape`` unchanged.
@@ -431,16 +437,19 @@ class DecoupledMaxLogit(keras.layers.Layer):
             ``axis``; on a ``(4, 16)`` input all three are ``(4,)``.
         :rtype: Tuple[keras.KerasTensor, keras.KerasTensor, keras.KerasTensor]
         """
-        inputs = keras.ops.cast(inputs, self.compute_dtype)
+        # Statistics dtype: see MaxLogitNorm.call for the fp16 overflow this avoids.
+        out_dtype = inputs.dtype
+        stat_dtype = statistics_dtype(out_dtype)
+        x_stat = keras.ops.cast(inputs, stat_dtype)
 
         # Compute L2 norm with numerical stability
-        squared = keras.ops.square(inputs)
+        squared = keras.ops.square(x_stat)
         norm = keras.ops.sqrt(
             keras.ops.sum(squared, axis=self.axis, keepdims=True) + self.epsilon
         )
 
         # Compute normalized features (cosine)
-        normalized = inputs / norm
+        normalized = x_stat / norm
 
         # Get maximum cosine similarity (remove keepdims for final output)
         max_cosine = keras.ops.max(normalized, axis=self.axis)
@@ -452,7 +461,11 @@ class DecoupledMaxLogit(keras.layers.Layer):
         # Combine with the fixed decoupling constant (a hyperparameter, not a weight)
         output = self.constant * max_cosine + max_norm
 
-        return output, max_cosine, max_norm
+        return (
+            keras.ops.cast(output, out_dtype),
+            keras.ops.cast(max_cosine, out_dtype),
+            keras.ops.cast(max_norm, out_dtype),
+        )
 
     def compute_output_shape(
             self,
@@ -670,26 +683,29 @@ class DMLPlus(keras.layers.Layer):
             the reduced axis at size 1.
         :rtype: Union[keras.KerasTensor, Tuple[keras.KerasTensor, keras.KerasTensor]]
         """
-        inputs = keras.ops.cast(inputs, self.compute_dtype)
+        # Statistics dtype: see MaxLogitNorm.call for the fp16 overflow this avoids.
+        out_dtype = inputs.dtype
+        stat_dtype = statistics_dtype(out_dtype)
+        x_stat = keras.ops.cast(inputs, stat_dtype)
 
         # Compute L2 norm with numerical stability
-        squared = keras.ops.square(inputs)
+        squared = keras.ops.square(x_stat)
         norm = keras.ops.sqrt(
             keras.ops.sum(squared, axis=self.axis, keepdims=True) + self.epsilon
         )
 
         # Compute normalized features. Only the "focal" branch below reads this;
         # the "center" branch discards it and reads `norm` instead.
-        normalized = inputs / norm
+        normalized = x_stat / norm
 
         if self.model_type == "focal":
             # Focal model returns MaxCosine
-            return keras.ops.max(normalized, axis=self.axis)
+            return keras.ops.cast(keras.ops.max(normalized, axis=self.axis), out_dtype)
         else:
             # Center model returns MaxNorm and norm factor. ops.max over the
             # keepdims=True `norm` already drops the reduced axis.
             max_norm = keras.ops.max(norm, axis=self.axis)
-            return max_norm, norm
+            return keras.ops.cast(max_norm, out_dtype), keras.ops.cast(norm, out_dtype)
 
     def compute_output_shape(
             self,

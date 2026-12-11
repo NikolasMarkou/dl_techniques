@@ -61,13 +61,14 @@ from dl_techniques.utils.logger import logger
 from dl_techniques.utils.dtype_policy import statistics_dtype
 from dl_techniques.layers.norms._masking import (
     normalizes_only_the_feature_axis,
+    _FeatureAxisMaskingMixin,
 )
 from dl_techniques.utils.keras_registration import register_dl_technique
 
 # ---------------------------------------------------------------------
 
 @register_dl_technique("dl_techniques.layers.norms.zero_centered_rms_norm")
-class ZeroCenteredRMSNorm(keras.layers.Layer):
+class ZeroCenteredRMSNorm(_FeatureAxisMaskingMixin, keras.layers.Layer):
     """Center over the normalization axis, then normalize by the root mean square.
 
     Subtracts the mean over ``axis``, divides by ``sqrt(mean(centered ** 2) +

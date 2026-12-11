@@ -44,14 +44,16 @@ from typing import Any, Dict, Optional
 from dl_techniques.utils.logger import logger
 from dl_techniques.layers.norms._masking import (
     normalizes_only_the_feature_axis,
+    _FeatureAxisMaskingMixin,
 )
 from dl_techniques.utils.keras_registration import register_dl_technique
+from dl_techniques.utils.dtype_policy import statistics_dtype
 
 
 # ---------------------------------------------------------------------
 
 @register_dl_technique("dl_techniques.layers.norms.band_logit_norm")
-class BandLogitNorm(keras.layers.Layer):
+class BandLogitNorm(_FeatureAxisMaskingMixin, keras.layers.Layer):
     """L2-normalize the input, then rescale it into a narrow band.
 
     Divides the input by its own L2 length, then multiplies by a scale taken from
@@ -280,20 +282,29 @@ class BandLogitNorm(keras.layers.Layer):
             why that value is constant rather than input-dependent.
         :rtype: keras.KerasTensor
         """
-        x = inputs
+        # Statistics dtype: the L2 length is a sum of squares, so it must not run
+        # in the compute dtype. Under mixed_float16 a 1000-class input at RMS 9
+        # overflows fp16 (max 65504) and the output becomes NaN. The sublayer
+        # returns its own compute dtype, so its output is cast back to stat_dtype
+        # before the multiply (the D-005 pattern).
+        out_dtype = inputs.dtype
+        stat_dtype = statistics_dtype(out_dtype)
+        x_stat = keras.ops.cast(inputs, stat_dtype)
 
         # Step 1: L2 length along axis. maximum() floors the squared sum, so
         # sqrt never sees a value below epsilon. keepdims=True keeps the rank.
-        x_squared = keras.ops.square(x)
+        x_squared = keras.ops.square(x_stat)
         x_sum_squared = keras.ops.maximum(keras.ops.sum(x_squared, axis=self.axis, keepdims=True), self.epsilon)
         x_length = keras.ops.sqrt(x_sum_squared)
 
         # Step 2: unit L2 norm.
-        x_normalized = x / x_length
+        x_normalized = x_stat / x_length
 
         # Step 3: normalize the length tensor. Its last axis has length 1, so the
         # result is always 0. See the class docstring.
-        x_length_normalized = self.norm(x_length, training=training)
+        x_length_normalized = keras.ops.cast(
+            self.norm(x_length, training=training), stat_dtype
+        )
 
         # Step 4: bound the result to [-1, +1].
         x_length_normalized = keras.activations.tanh(4 * x_length_normalized)
@@ -304,7 +315,7 @@ class BandLogitNorm(keras.layers.Layer):
         scale = (1.0 - self.max_band_width) + self.max_band_width * scale
 
         # Step 6: rescale the unit-normalized tensor.
-        return x_normalized * scale
+        return keras.ops.cast(x_normalized * scale, out_dtype)
 
     def compute_output_shape(self, input_shape) -> tuple:
         """Return the output shape, which equals the input shape.

@@ -41,14 +41,16 @@ from typing import Any, Dict, Optional, Tuple
 from dl_techniques.utils.logger import logger
 from dl_techniques.layers.norms._masking import (
     normalizes_only_the_feature_axis,
+    _FeatureAxisMaskingMixin,
 )
 from dl_techniques.utils.keras_registration import register_dl_technique
+from dl_techniques.utils.dtype_policy import statistics_dtype
 
 # ---------------------------------------------------------------------
 
 
 @register_dl_technique("dl_techniques.layers.norms.logit_norm")
-class LogitNorm(keras.layers.Layer):
+class LogitNorm(_FeatureAxisMaskingMixin, keras.layers.Layer):
     """L2-normalize logits, then divide by a fixed temperature.
 
     Reduces ``sum(x ** 2)`` over ``axis``, floors it at ``epsilon``, takes the
@@ -224,13 +226,20 @@ class LogitNorm(keras.layers.Layer):
         :return: Normalized logits, same shape as ``inputs``.
         :rtype: keras.KerasTensor
         """
+        # Statistics dtype: the reduction must not run in the compute dtype. Under
+        # mixed_float16 a 1000-class input at RMS 9 overflows sum(x**2) (fp16 max is
+        # 65504), the norm becomes inf and the output collapses to exactly zero.
+        out_dtype = inputs.dtype
+        stat_dtype = statistics_dtype(out_dtype)
+        x_stat = keras.ops.cast(inputs, stat_dtype)
+
         # maximum() floors the squared norm, so sqrt never sees a value below
         # epsilon.
-        norm_squared = keras.ops.sum(keras.ops.square(inputs), axis=self.axis, keepdims=True)
+        norm_squared = keras.ops.sum(keras.ops.square(x_stat), axis=self.axis, keepdims=True)
         norm = keras.ops.sqrt(keras.ops.maximum(norm_squared, self.epsilon))
 
         # Dividing by temperature controls how sharp the following softmax is.
-        return inputs / (norm * self.temperature)
+        return keras.ops.cast(x_stat / (norm * self.temperature), out_dtype)
 
     def compute_output_shape(self, input_shape: Tuple[Optional[int], ...]) -> Tuple[Optional[int], ...]:
         """Return the output shape, which equals the input shape.

@@ -50,13 +50,14 @@ from dl_techniques.utils.logger import logger
 from dl_techniques.utils.dtype_policy import statistics_dtype
 from dl_techniques.layers.norms._masking import (
     normalizes_only_the_feature_axis,
+    _FeatureAxisMaskingMixin,
 )
 from dl_techniques.utils.keras_registration import register_dl_technique
 
 # ---------------------------------------------------------------------
 
 @register_dl_technique("dl_techniques.layers.norms.rms_norm")
-class RMSNorm(keras.layers.Layer):
+class RMSNorm(_FeatureAxisMaskingMixin, keras.layers.Layer):
     """Normalize by the root mean square, then apply an optional learnable scale.
 
     Computes ``rms = sqrt(mean(x ** 2) + epsilon)`` over ``axis`` and returns

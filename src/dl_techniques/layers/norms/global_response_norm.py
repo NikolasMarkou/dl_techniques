@@ -53,6 +53,7 @@ from typing import Any, Dict, Optional, Union, Tuple
 
 from dl_techniques.utils.logger import logger
 from dl_techniques.utils.keras_registration import register_dl_technique
+from dl_techniques.utils.dtype_policy import statistics_dtype
 
 # ---------------------------------------------------------------------
 
@@ -285,7 +286,15 @@ class GlobalResponseNormalization(keras.layers.Layer):
         :return: Tensor of the same shape as ``inputs``.
         :rtype: keras.KerasTensor
         """
-        rank = keras.ops.ndim(inputs)
+        # Statistics dtype: the channel scores are sums of squares over every
+        # spatial position. Under mixed_float16 a 56x56 map at RMS 5 overflows
+        # fp16 (max 65504) and the output becomes inf/inf. The weights are cast
+        # to the same dtype so the reweighting does not drag the result back down.
+        out_dtype = inputs.dtype
+        stat_dtype = statistics_dtype(out_dtype)
+        x_stat = keras.ops.cast(inputs, stat_dtype)
+
+        rank = keras.ops.ndim(x_stat)
 
         # Step 1: L2 norm over the spatial or sequence axes.
         # Rank 3 (batch, seq, features) reduces axis (1,).
@@ -296,7 +305,7 @@ class GlobalResponseNormalization(keras.layers.Layer):
         axes_to_reduce = tuple(range(1, rank - 1))
         norm = keras.ops.sqrt(
             keras.ops.sum(
-                keras.ops.square(inputs),
+                keras.ops.square(x_stat),
                 axis=axes_to_reduce,
                 keepdims=True) + self.eps
         )
@@ -307,12 +316,12 @@ class GlobalResponseNormalization(keras.layers.Layer):
 
         # Step 3: reweight, then add the input back. norm, gamma and beta all
         # broadcast against the input shape.
-        transformed = self.gamma * (inputs * normalized_norm)
+        transformed = keras.ops.cast(self.gamma, stat_dtype) * (x_stat * normalized_norm)
         if self.beta is not None:
-            transformed = transformed + self.beta
-        output = inputs + transformed
+            transformed = transformed + keras.ops.cast(self.beta, stat_dtype)
+        output = x_stat + transformed
 
-        return output
+        return keras.ops.cast(output, out_dtype)
 
     def compute_output_shape(
             self,

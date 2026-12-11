@@ -59,6 +59,7 @@ from dl_techniques.utils.logger import logger
 from dl_techniques.utils.dtype_policy import statistics_dtype
 from dl_techniques.layers.norms._masking import (
     normalizes_only_the_feature_axis,
+    _FeatureAxisMaskingMixin,
 )
 from dl_techniques.utils.keras_registration import register_dl_technique
 
@@ -67,7 +68,7 @@ from dl_techniques.utils.keras_registration import register_dl_technique
 
 
 @register_dl_technique("dl_techniques.layers.norms.zero_centered_band_rms_norm")
-class ZeroCenteredBandRMSNorm(keras.layers.Layer):
+class ZeroCenteredBandRMSNorm(_FeatureAxisMaskingMixin, keras.layers.Layer):
     """Center over the axis, normalize by the root mean square, then scale in a band.
 
     Subtracts the mean over ``axis``, divides by

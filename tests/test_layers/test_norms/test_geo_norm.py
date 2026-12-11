@@ -567,3 +567,86 @@ class TestPrecisionArms2:
         got = np.linalg.norm(keras.ops.convert_to_numpy(y).astype("float64"), axis=-1)
         want = np.linalg.norm(x.astype("float16").astype("float64"), axis=-1)
         assert np.abs(got / want - 1.0).max() < 2e-3
+
+
+# ---------------------------------------------------------------------
+
+
+class TestThePostDecayClamp:
+    """Appendix D clamps a SECOND time after the step decay, in its linear and
+    sqrt branches only; its harmonic branch computes that clamp and discards it.
+
+    The post-decay clamp cannot bind while ``alpha <= 1``: ``decay <= 1`` for all
+    three schedules and the pre-decay clamp already caps the ratio, so
+    ``theta_pre <= clamp``. That is why every pre-existing test in this file,
+    all of which use ``alpha <= 2`` on harmonic or ``alpha = 1`` on linear/sqrt,
+    still matches the single-clamp oracle in ``_oracle``.
+    """
+
+    @pytest.mark.parametrize("schedule,total", [("linear", 8), ("sqrt", None)])
+    def test_it_caps_the_angle_when_alpha_exceeds_one(self, schedule, total):
+        x, s = _pair(scale_s=1e4)
+        layer = GeoNorm(schedule=schedule, total_layers=total, alpha=4.0)
+        angle = _angle(x, _run(layer, x, s, layer_idx=0))
+        np.testing.assert_allclose(angle, math.pi / 4, rtol=1e-4)
+
+    def test_harmonic_is_not_clamped_a_second_time(self):
+        """alpha=4, k=0, harmonic: theta = 4 * 1 * pi/4 = pi, so the state flips."""
+        x, s = _pair(scale_s=1e4)
+        layer = GeoNorm(schedule="harmonic", alpha=4.0)
+        angle = _angle(x, _run(layer, x, s, layer_idx=0))
+        np.testing.assert_allclose(angle, math.pi, rtol=1e-4)
+
+    def test_clamp_none_disables_both_clamps(self):
+        x, s = _pair(scale_s=1e4)
+        layer = GeoNorm(schedule="linear", total_layers=8, alpha=4.0, clamp=None)
+        angle = _angle(x, _run(layer, x, s, layer_idx=0))
+        assert angle.mean() > math.pi / 4 + 0.1
+
+
+class TestReorthogonalization:
+
+    @pytest.mark.parametrize("flag,bound", [(False, 1e-3), (True, 1e-6)])
+    def test_the_norm_invariant_holds_for_a_near_radial_update(self, flag, bound):
+        """One Gram-Schmidt pass leaves a radial residue when s is nearly parallel
+        to x. Measured at c=1000: 1.9e-04 relative with one pass, about 3e-08 with
+        two. The bounds are set from that measurement, not from the dtype."""
+        x, _ = _pair()
+        noise = np.random.default_rng(1).normal(size=x.shape).astype("float32")
+        s = 1000.0 * x + noise
+        y = _run(GeoNorm(reorthogonalize=flag), x, s)
+        want = np.linalg.norm(x.astype("float64"), axis=-1)
+        got = np.linalg.norm(y, axis=-1)
+        assert np.max(np.abs(got / want - 1.0)) < bound
+
+    def test_it_is_off_by_default(self):
+        assert GeoNorm().reorthogonalize is False
+        assert GeoNorm().get_config()["reorthogonalize"] is False
+
+
+class TestStepStats:
+
+    def test_it_reports_the_angle_ratio_and_saturation(self):
+        x, s = _pair(scale_s=1e4)
+        stats = GeoNorm().step_stats([x, s], layer_idx=0)
+        assert set(stats) == {"theta", "ratio", "saturated"}
+        theta = np.asarray(keras.ops.convert_to_numpy(stats["theta"]))
+        saturated = np.asarray(keras.ops.convert_to_numpy(stats["saturated"]))
+        np.testing.assert_allclose(theta, math.pi / 4, rtol=1e-4)
+        assert saturated.all(), "at scale 1e4 every token must saturate the clamp"
+
+    def test_it_is_not_serialized(self):
+        assert "step_stats" not in GeoNorm().get_config()
+
+
+class TestTheStepSizeWarning:
+
+    def test_alpha_times_clamp_above_half_pi_warns(self, caplog):
+        with caplog.at_level("WARNING", logger="dl"):
+            GeoNorm(alpha=4.0)
+        assert any("exceeds pi/2" in record.getMessage() for record in caplog.records)
+
+    def test_the_default_does_not_warn(self, caplog):
+        with caplog.at_level("WARNING", logger="dl"):
+            GeoNorm()
+        assert not any("exceeds pi/2" in record.getMessage() for record in caplog.records)

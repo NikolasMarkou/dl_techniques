@@ -44,6 +44,15 @@ The angular ``clamp`` (default ``pi / 4``, the paper's best) caps the raw ratio
 the maximum rotation at block ``k`` is therefore ``alpha * clamp / (k + 1)``.
 Setting ``clamp=None`` disables clamping.
 
+A SECOND clamp is applied after the decay, and only under the ``linear`` and
+``sqrt`` schedules, because that is where the paper's Appendix D listing applies
+one. Its harmonic branch computes the same clamp and then discards it, so
+``harmonic`` is single-clamped. The second clamp cannot bind while ``alpha <= 1``:
+``decay(k) <= 1`` for all three schedules and the pre-decay clamp already caps
+the ratio, so ``alpha * decay * min(ratio, clamp) <= clamp``. It exists to bound
+the rotation when ``alpha_k > 1``, where the step would otherwise wrap around the
+sphere and lose the direction of ``s`` entirely.
+
 Factory Exclusion & Paper Notes
 -------------------------------
 Because ``call([x, s], layer_idx)`` takes two tensors instead of one,
@@ -51,11 +60,13 @@ Because ``call([x, s], layer_idx)`` takes two tensors instead of one,
 :func:`~dl_techniques.layers.norms.factory.create_normalization_layer` (alongside
 :class:`PolarWeightNorm`, which also breaks the single-tensor norm contract).
 
-This implementation follows the paper's prose rather than its Appendix D code
-listing, which does not run as printed (its ``clamp`` argument is unused, its
-harmonic branch assigns to ``theta_attn`` so no decay applies, its default
-method name is misspelled, and it creates integer ``scale``/``bias`` parameters
-despite the text stating that GeoNorm adds no trainable parameters).
+Equations (3) and (5) as published carry NO clamp at all. The clamp appears only
+in Appendix C's table and in the Appendix D listing, which does not run as
+printed: its ``clamp`` argument is unused, its harmonic branch assigns to
+``theta_attn`` so no decay ever applies, its default method name is misspelled,
+and it creates integer ``scale``/``bias`` parameters despite the text stating
+that GeoNorm adds no trainable parameters. This layer follows the equations for
+the update and the listing for the two clamps described above.
 
 References:
     - Zheng et al., 2026. *GeoNorm: Unify Pre-Norm and Post-Norm with Geodesic
@@ -63,6 +74,7 @@ References:
 """
 
 import math
+import numbers
 import keras
 from typing import Any, Dict, List, Optional, Tuple, Union
 
@@ -110,16 +122,24 @@ class GeoNorm(keras.layers.Layer):
         1e-6, the paper's Appendix D floor on the radius (``clamp(R, min=1e-6)``). The
         same listing floors the tangent norm at 1e-8; this layer floors both at
         ``epsilon``, which changes the result only for a step with
-        ``||v|| < epsilon``, below the float32 resolution of ``x`` (measured in
-        ``test_geo_norm.py``).
+        ``||v|| < epsilon``. Below the floor the step reduces to ``x + alpha_k * v``,
+        which is correct to first order.
     :type epsilon: float
+    :param reorthogonalize: Run a second Gram-Schmidt pass on the tangent
+        projection. One pass leaves a radial residue in float32 when ``s`` is
+        nearly parallel to ``x``, which breaks ``||out|| == ||x||``. Defaults to
+        ``False``, which keeps the float32 output bit-identical to the
+        single-pass layer.
+    :type reorthogonalize: bool
     :param kwargs: Additional keyword arguments for the ``Layer`` base class.
     :type kwargs: Any
 
     :raises ValueError: If ``schedule`` is unknown, ``alpha`` or ``epsilon`` is not
-        positive, ``clamp`` is not a positive number or ``None``, ``total_layers``
-        is not a positive integer, or ``schedule='linear'`` has no
-        ``total_layers``.
+        positive or not finite, ``clamp`` is not a positive finite number or
+        ``None``, ``total_layers`` is not a positive integer, or
+        ``schedule='linear'`` has no ``total_layers``.
+    :raises TypeError: If ``reorthogonalize`` is not a bool, or ``layer_idx`` is a
+        bool, a float, or any other non-tensor that is not an integer.
 
     Input shape:
         A list ``[x, s]`` of two tensors of identical shape ``(..., features)``.
@@ -136,7 +156,16 @@ class GeoNorm(keras.layers.Layer):
     Note:
         ``layer_idx`` is a call argument and is absent from ``get_config()``. A
         stack must pass its own depth, or every block runs at ``k = 0``, the largest
-        step.
+        step. A static int is range-checked: negative indices and, under ``linear``,
+        indices at or beyond ``total_layers`` raise ``ValueError``. A tensor index
+        cannot be checked at trace time; its decay is clamped at zero so it can
+        never reverse the rotation.
+
+    Note:
+        The clamp is silent. Once ``||v|| / ||x||`` exceeds ``clamp``, theta is
+        constant and the magnitude of ``s`` receives no gradient. With
+        ``x, s ~ N(0, I)`` every token saturates at d=768. Call :meth:`step_stats`
+        to see how often a block is pinned there.
     """
 
     def __init__(
@@ -146,6 +175,7 @@ class GeoNorm(keras.layers.Layer):
         clamp: Optional[float] = DEFAULT_CLAMP,
         total_layers: Optional[int] = None,
         epsilon: float = 1e-6,
+        reorthogonalize: bool = False,
         **kwargs: Any
     ) -> None:
         super().__init__(**kwargs)
@@ -154,27 +184,51 @@ class GeoNorm(keras.layers.Layer):
             raise ValueError(
                 f"schedule must be one of {GEO_NORM_SCHEDULES}, got {schedule!r}"
             )
+        # The comparison is left first on purpose: a non-number still raises
+        # TypeError from it, which is the exception type this class has always
+        # raised for a wrong TYPE. Only the value checks below are new.
         if not alpha > 0:
             raise ValueError(f"alpha must be positive, got {alpha}")
-        if clamp is not None and not clamp > 0:
-            raise ValueError(f"clamp must be positive or None, got {clamp}")
+        if not math.isfinite(alpha):
+            raise ValueError(f"alpha must be finite, got {alpha!r}")
+        if clamp is not None:
+            if not clamp > 0:
+                raise ValueError(f"clamp must be positive or None, got {clamp}")
+            if not math.isfinite(clamp):
+                raise ValueError(f"clamp must be finite or None, got {clamp!r}")
         if not epsilon > 0:
             raise ValueError(f"epsilon must be positive, got {epsilon}")
+        if not math.isfinite(epsilon):
+            raise ValueError(f"epsilon must be finite, got {epsilon!r}")
         if total_layers is not None and (
             isinstance(total_layers, bool) or not isinstance(total_layers, int) or total_layers <= 0
         ):
             raise ValueError(f"total_layers must be a positive integer or None, got {total_layers!r}")
         if schedule == "linear" and total_layers is None:
             raise ValueError("schedule='linear' needs total_layers: its decay is (T - k) / T")
+        if not isinstance(reorthogonalize, bool):
+            raise TypeError(f"reorthogonalize must be a bool, got {type(reorthogonalize).__name__}")
 
         self.schedule = schedule
         self.alpha = alpha
         self.clamp = clamp
         self.total_layers = total_layers
         self.epsilon = epsilon
+        self.reorthogonalize = reorthogonalize
+
+        if clamp is not None and alpha * clamp > math.pi / 2:
+            logger.warning(
+                "GeoNorm: alpha * clamp = %.4f exceeds pi/2, so a saturated token "
+                "rotates past the hemisphere and the direction of s is lost. Lower "
+                "alpha or clamp, or read step_stats() to see how often the clamp "
+                "binds.",
+                alpha * clamp,
+            )
 
         logger.debug(
-            f"GeoNorm: schedule={schedule}, alpha={alpha}, clamp={clamp}, total_layers={total_layers}"
+            "GeoNorm: schedule=%s, alpha=%s, clamp=%s, total_layers=%s, epsilon=%s, "
+            "reorthogonalize=%s",
+            schedule, alpha, clamp, total_layers, epsilon, reorthogonalize,
         )
 
     def build(self, input_shape: List[Tuple[Optional[int], ...]]) -> None:
@@ -185,9 +239,6 @@ class GeoNorm(keras.layers.Layer):
         :raises ValueError: If it is not two shapes of equal rank and compatible
             static dimensions.
         """
-        if self.built:
-            return
-
         if not isinstance(input_shape, (list, tuple)) or len(input_shape) != 2:
             raise ValueError(
                 f"GeoNorm takes [x, sublayer_output], got input_shape={input_shape}"
@@ -205,6 +256,11 @@ class GeoNorm(keras.layers.Layer):
     def decay(self, layer_idx: Union[int, keras.KerasTensor], dtype: str) -> keras.KerasTensor:
         """Step decay ``decay(k)`` for a 0-based block index ``k``.
 
+        A static Python int is range-checked by :meth:`call` before it reaches
+        here. A TENSOR index cannot be range-checked at trace time, so its decay
+        is clamped at zero: a negative decay would reverse the rotation, which is
+        never what a caller means.
+
         :param layer_idx: 0-based index of the transformer block.
         :type layer_idx: Union[int, keras.KerasTensor]
         :param dtype: dtype of the returned scalar.
@@ -214,11 +270,15 @@ class GeoNorm(keras.layers.Layer):
         """
         k = keras.ops.cast(layer_idx, dtype)
         if self.schedule == "harmonic":
-            return 1.0 / (k + 1.0)
-        if self.schedule == "sqrt":
-            return 1.0 / keras.ops.sqrt(k + 1.0)
-        total = float(self.total_layers)
-        return (total - k) / total
+            value = 1.0 / (k + 1.0)
+        elif self.schedule == "sqrt":
+            value = 1.0 / keras.ops.sqrt(k + 1.0)
+        else:
+            total = float(self.total_layers)
+            value = (total - k) / total
+        if not isinstance(layer_idx, numbers.Integral):
+            value = keras.ops.maximum(value, 0.0)
+        return value
 
     def call(
         self,
@@ -246,8 +306,69 @@ class GeoNorm(keras.layers.Layer):
             raise ValueError(
                 f"state and sublayer output must have the same shape, got {tuple(x.shape)} and {tuple(update.shape)}"
             )
+
+        self._validate_layer_idx(layer_idx)
         out_dtype = x.dtype
-        stat_dtype = statistics_dtype(out_dtype)
+        terms = self._terms(x, update, layer_idx)
+
+        output = (
+            keras.ops.cos(terms["theta"]) * terms["x"]
+            + terms["radius"] * keras.ops.sin(terms["theta"]) * (terms["tangent"] / terms["tangent_norm"])
+        )
+        return keras.ops.cast(output, out_dtype)
+
+    def _validate_layer_idx(self, layer_idx: Any) -> None:
+        """Range-check a static index; a tensor index is documented, not checked.
+
+        Measured before this guard: ``harmonic`` at ``k=-1`` divided by zero and
+        returned NaN, ``linear`` at ``k=T`` was a silent identity, and ``k>T``
+        reversed the rotation. ``2.5`` and ``True`` were accepted.
+
+        :param layer_idx: The index passed to :meth:`call`.
+        :type layer_idx: Any
+
+        :raises TypeError: If ``layer_idx`` is a bool, a float, or any other
+            non-integer that is not a tensor.
+        :raises ValueError: If it is negative, or at least ``total_layers`` under
+            the ``linear`` schedule.
+        """
+        if isinstance(layer_idx, bool):
+            raise TypeError(f"layer_idx must be an int or a tensor, got {layer_idx!r}")
+        if isinstance(layer_idx, numbers.Integral):
+            k = int(layer_idx)
+            if k < 0:
+                raise ValueError(f"layer_idx must be >= 0, got {k}")
+            if self.schedule == "linear" and k >= self.total_layers:
+                raise ValueError(
+                    f"layer_idx must be < total_layers={self.total_layers} under the "
+                    f"linear schedule, got {k}"
+                )
+            return
+        if not keras.ops.is_tensor(layer_idx):
+            raise TypeError(
+                f"layer_idx must be an int or a tensor, got "
+                f"{type(layer_idx).__name__}: {layer_idx!r}"
+            )
+
+    def _terms(self, x: keras.KerasTensor, update: keras.KerasTensor, layer_idx: Any) -> Dict[str, Any]:
+        """Compute the per-token terms of one geodesic step.
+
+        Shared by :meth:`call` and :meth:`step_stats` so the diagnostic can never
+        drift from the forward pass.
+
+        :param x: The state.
+        :type x: keras.KerasTensor
+        :param update: The sublayer output.
+        :type update: keras.KerasTensor
+        :param layer_idx: 0-based block index, already validated.
+        :type layer_idx: Any
+
+        :return: ``x`` (in the statistics dtype), ``radius``, ``tangent``,
+            ``tangent_norm``, ``ratio`` (after the pre-decay clamp), ``raw_ratio``
+            (before it) and ``theta``.
+        :rtype: Dict[str, Any]
+        """
+        stat_dtype = statistics_dtype(x.dtype)
         x = keras.ops.cast(x, stat_dtype)
         update = keras.ops.cast(update, stat_dtype)
 
@@ -262,20 +383,68 @@ class GeoNorm(keras.layers.Layer):
         # Tangent projection: remove the component of s along x.
         along = keras.ops.sum(x * update, axis=-1, keepdims=True) / radius_sq
         tangent = update - along * x
+        if self.reorthogonalize:
+            # A second Gram-Schmidt pass. One pass leaves a radial residue in float32
+            # when s is nearly parallel to x: measured relative norm error 1.7e-06
+            # at c=10, 2e-05 at c=100, 1.9e-04 at c=1000, against 3e-08 with the
+            # second pass.
+            along_again = keras.ops.sum(x * tangent, axis=-1, keepdims=True) / radius_sq
+            tangent = tangent - along_again * x
         tangent_norm = keras.ops.sqrt(keras.ops.maximum(
             keras.ops.sum(tangent * tangent, axis=-1, keepdims=True), floor_sq
         ))
 
-        ratio = tangent_norm / radius
+        raw_ratio = tangent_norm / radius
+        ratio = raw_ratio
         if self.clamp is not None:
-            ratio = keras.ops.minimum(ratio, keras.ops.cast(self.clamp, stat_dtype))
+            ratio = keras.ops.minimum(ratio, self.clamp)
+
         theta = self.alpha * self.decay(layer_idx, stat_dtype) * ratio
 
-        output = (
-            keras.ops.cos(theta) * x
-            + radius * keras.ops.sin(theta) * (tangent / tangent_norm)
+        # The paper's Appendix D listing clamps a SECOND time, after the decay, in
+        # its linear and sqrt branches; its harmonic branch computes that clamp and
+        # then throws the result away. Adopting it here bounds the rotation when
+        # alpha_k > 1. It cannot bind while alpha <= 1, because decay <= 1 and the
+        # pre-decay clamp already caps the ratio.
+        if self.clamp is not None and self.schedule in ("linear", "sqrt"):
+            theta = keras.ops.minimum(theta, self.clamp)
+
+        return {
+            "x": x,
+            "radius": radius,
+            "tangent": tangent,
+            "tangent_norm": tangent_norm,
+            "ratio": ratio,
+            "raw_ratio": raw_ratio,
+            "theta": theta,
+        }
+
+    def step_stats(self, inputs: List[keras.KerasTensor], layer_idx: int = 0) -> Dict[str, keras.KerasTensor]:
+        """Per-token diagnostics for one step. Never called by ``call()``.
+
+        The clamp is silent by design: once ``||v|| / ||x||`` exceeds ``clamp``,
+        theta is constant and the MAGNITUDE of ``s`` receives no gradient. Measured
+        with ``x, s ~ N(0, I)``: 96% of tokens saturated at d=64 and 100% at d=768.
+        Use this method to see whether a block is pinned there.
+
+        :param inputs: ``[x, s]``, the state and the sublayer output.
+        :type inputs: List[keras.KerasTensor]
+        :param layer_idx: 0-based index of the transformer block.
+        :type layer_idx: int
+
+        :return: ``theta`` (the rotation angle), ``ratio`` (the raw
+            ``||v|| / ||x||``) and ``saturated`` (``True`` where the clamp bound).
+        :rtype: Dict[str, keras.KerasTensor]
+        """
+        x, update = inputs
+        self._validate_layer_idx(layer_idx)
+        terms = self._terms(x, update, layer_idx)
+        saturated = (
+            keras.ops.less(terms["ratio"], terms["raw_ratio"])
+            if self.clamp is not None
+            else keras.ops.zeros_like(terms["raw_ratio"], dtype="bool")
         )
-        return keras.ops.cast(output, out_dtype)
+        return {"theta": terms["theta"], "ratio": terms["raw_ratio"], "saturated": saturated}
 
     def compute_output_shape(
         self, input_shape: List[Tuple[Optional[int], ...]]
@@ -304,6 +473,7 @@ class GeoNorm(keras.layers.Layer):
             "clamp": self.clamp,
             "total_layers": self.total_layers,
             "epsilon": self.epsilon,
+            "reorthogonalize": self.reorthogonalize,
         })
         return config
 

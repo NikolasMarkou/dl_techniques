@@ -242,37 +242,12 @@ def _expected_shapes(case, layer, input_shape):
 C1_CASES = list(CASES)
 C1_IDS = [c.id for c in C1_CASES]
 
-# The classes whose reductions run in the compute dtype (B1), pinned to the
-# (case, shape) pairs that actually overflow at rms 20. The logit family reduces
-# the last axis, so only the 1000-class shape overflows there; GRN reduces the
-# spatial axes, so both shapes do. Measured on this tree.
-B1_C1_BAD = {
-    ("GlobalResponseNormalization", "classes"),
-    ("GlobalResponseNormalization", "map"),
-    ("LogitNorm", "classes"),
-    ("MaxLogitNorm", "classes"),
-    ("BandLogitNorm", "classes"),
-    ("DecoupledMaxLogit", "classes"),
-    ("DMLPlus-focal", "classes"),
-    ("DMLPlus-center", "classes"),
-}
-
-
 def _c1_params():
     params = []
     for case in C1_CASES:
         for shape_index, shape_name in ((0, "classes"), (1, "map")):
             for rms, rms_name in ((1.0, "rms1"), (20.0, "rms20")):
                 marks = []
-                if rms == 20.0 and (case.id, shape_name) in B1_C1_BAD:
-                    marks.append(
-                        pytest.mark.xfail(
-                            strict=True,
-                            reason="B1: the reductions run in the compute dtype, so "
-                            "sum(x**2) overflows fp16 (max 65504) and the output is "
-                            "zero, inf or NaN",
-                        )
-                    )
                 if case.id == "PolarWeightNorm":
                     marks.append(
                         pytest.mark.xfail(
@@ -492,7 +467,7 @@ C6_KNOWN_BAD = {
     "DecoupledMaxLogit": {"bool", "duplicate", "float", "str", "out_of_range_negative", "out_of_range_positive"},
     "DMLPlus-focal": {"bool", "duplicate", "float", "str", "out_of_range_negative", "out_of_range_positive"},
     "DMLPlus-center": {"bool", "duplicate", "float", "str", "out_of_range_negative", "out_of_range_positive"},
-    "BiasFreeBatchNorm": {"bool", "out_of_range_negative", "out_of_range_positive"},
+    "BiasFreeBatchNorm": set(),
     "DynamicTanh": {"bool", "duplicate", "float", "str"},
 }
 
@@ -550,12 +525,6 @@ def test_c7_the_mask_is_dropped_when_the_axis_is_not_the_feature_axis(case):
     )
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="B4: supports_masking is set in __init__ and refined once in build(), so a "
-    "layer built at rank 2 keeps its promise at rank 3, where axis 1 is not the "
-    "feature axis",
-)
 def test_c7_a_layer_built_at_one_rank_does_not_keep_its_masking_promise_at_another():
     """The B4 repro: build on (4, 10), reuse on (4, 5, 10)."""
     layer = N.LogitNorm(axis=1)
@@ -719,11 +688,6 @@ B1_CASES = [
 ]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="B1: reductions run in the compute dtype; fp16 max is 65504, so sum(x**2) "
-    "overflows and the output is non-finite or exactly zero",
-)
 @pytest.mark.parametrize("name,builder,shape,scale", B1_CASES, ids=[c[0] for c in B1_CASES])
 def test_b1_the_statistics_do_not_overflow_in_half_precision(
     mixed_float16_policy, name, builder, shape, scale
@@ -753,10 +717,6 @@ def test_b1_the_float32_answer_is_unchanged(name, builder, shape, scale):
 # ---------------------------------------------------------------------
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="B2: build() resolves the axis with %, so an out-of-range axis wraps silently",
-)
 @pytest.mark.parametrize("axis", [5, -6, 7, True], ids=["5", "minus6", "7", "True"])
 def test_b2_an_out_of_range_axis_is_refused(axis):
     """A rank-4 input must refuse axis 5, -6 and 7, and must refuse a bool."""
@@ -779,10 +739,6 @@ def test_b2_a_legal_axis_is_unchanged(axis):
 # ---------------------------------------------------------------------
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="B3: layer_idx is unchecked, so k=-1 divides by zero and k>=T reverses the step",
-)
 @pytest.mark.parametrize(
     "schedule,total,k",
     [
@@ -801,10 +757,6 @@ def test_b3_an_out_of_range_layer_idx_is_refused(schedule, total, k):
     assert "layer_idx" in str(excinfo.value)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="B3: a bool or float layer_idx is accepted",
-)
 @pytest.mark.parametrize("k", [2.5, True], ids=["float", "bool"])
 def test_b3_a_non_integer_layer_idx_is_refused(k):
     layer = N.GeoNorm()
