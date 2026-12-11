@@ -391,7 +391,9 @@ class TransformerLayer(keras.layers.Layer):
         :class:`~dl_techniques.layers.norms.GeoNorm` geodesic update of ``x`` along the
         sublayer output (arXiv:2601.22095). Both sublayers of a block use the
         ``layer_idx`` passed to :meth:`call` for the layer-wise step decay, so
-        a stack must pass its own depth (``BERT`` and ``DistilBERT`` do). With
+        a stack must pass its own depth (``BERT`` and ``DistilBERT`` do) or set
+        ``layer_idx`` in both norm args; with neither, each ``GeoNorm`` logs one
+        warning and steps at ``k = 0``. With
         ``'geo'`` the ``normalization_type`` is not used: ``attention_norm`` and
         ``output_norm`` are :class:`GeoNorm` instances configured by
         ``attention_norm_args`` and ``ffn_norm_args`` (``schedule``, ``alpha``, ``clamp``,
@@ -999,7 +1001,7 @@ class TransformerLayer(keras.layers.Layer):
             self,
             inputs: keras.KerasTensor,
             attention_mask: Optional[keras.KerasTensor] = None,
-            layer_idx: int = 0,
+            layer_idx: Optional[int] = None,
             training: Optional[bool] = None
     ) -> keras.KerasTensor:
         """Forward pass of the transformer layer.
@@ -1022,20 +1024,27 @@ class TransformerLayer(keras.layers.Layer):
             results for those three. See each layer's own docstring for the
             measured cost of its missing mask.
         :type attention_mask: Optional[keras.KerasTensor]
-        :param layer_idx: Layer index (used by differential and grouped differential attention).
-        :type layer_idx: int
+        :param layer_idx: Layer index (used by differential and grouped differential
+            attention, and by the ``'geo'`` step decay). ``None`` gives the attention
+            index 0 and reaches each ``GeoNorm`` as ``None``, where a constructor
+            ``layer_idx`` from the norm args applies, or else one warning and ``k = 0``.
+        :type layer_idx: Optional[int]
         :param training: Training mode flag.
         :type training: Optional[bool]
         :return: Output tensor ``(batch, seq_len, hidden_size)``.
         :rtype: keras.KerasTensor
         """
         residual = inputs
+        # DECISION plan-2026-12-11T133644-321957aa/D-012: do NOT default layer_idx to 0
+        # here; GeoNorm must see None to use its constructor value or warn. Only the
+        # attention index falls back to 0 (numbers unchanged).
+        attention_idx = 0 if layer_idx is None else layer_idx
 
         if self.normalization_position == 'pre':
             # 1. Attention block
             x = self.attention_norm(inputs, training=training)
             if self.attention_type in self._LAYER_IDX_ATTENTION_TYPES:
-                x = self.attention(x, attention_mask=attention_mask, layer_idx=layer_idx, training=training)
+                x = self.attention(x, attention_mask=attention_mask, layer_idx=attention_idx, training=training)
             elif self.attention_type in self._MASKLESS_ATTENTION_TYPES:
                 x = self.attention(x, training=training)
             else:
@@ -1062,7 +1071,7 @@ class TransformerLayer(keras.layers.Layer):
                 x = self.attention(
                     inputs,
                     attention_mask=attention_mask,
-                    layer_idx=layer_idx,
+                    layer_idx=attention_idx,
                     training=training)
             elif self.attention_type in self._MASKLESS_ATTENTION_TYPES:
                 x = self.attention(inputs, training=training)
@@ -1091,7 +1100,7 @@ class TransformerLayer(keras.layers.Layer):
                 x = self.attention(
                     inputs,
                     attention_mask=attention_mask,
-                    layer_idx=layer_idx,
+                    layer_idx=attention_idx,
                     training=training)
             elif self.attention_type in self._MASKLESS_ATTENTION_TYPES:
                 x = self.attention(inputs, training=training)

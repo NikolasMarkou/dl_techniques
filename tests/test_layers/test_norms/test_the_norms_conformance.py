@@ -720,7 +720,7 @@ _C11_KIND = {
     "alpha_init_value": "positive",
     "momentum": "closed_unit",
     "max_band_width": "open_unit",
-    "depth_radius": "int", "units": "int", "total_layers": "int",
+    "depth_radius": "int", "units": "int", "total_layers": "int", "layer_idx": "int",
     "use_scale": "bool", "use_beta": "bool", "use_bias": "bool", "reorthogonalize": "bool",
     "component": "choice", "schedule": "choice", "data_format": "choice",
     "activation": "keras_spec",
@@ -811,10 +811,11 @@ def test_c11_a_numpy_bool_is_accepted_and_stored_as_bool(cls, name):
 
 
 @pytest.mark.parametrize("cls,name", [
-    (N.GeoNorm, "clamp"), (N.GeoNorm, "total_layers"), (N.LocalResponseNormalization, "data_format"),
+    (N.GeoNorm, "clamp"), (N.GeoNorm, "total_layers"), (N.GeoNorm, "layer_idx"),
+    (N.LocalResponseNormalization, "data_format"),
 ])
 def test_c11_none_stays_legal_where_the_signature_documents_it(cls, name):
-    """``None`` is a documented value of these three, so the checker is skipped for it."""
+    """``None`` is a documented value of these four, so the checker is skipped for it."""
     cls(**{name: None})
 
 

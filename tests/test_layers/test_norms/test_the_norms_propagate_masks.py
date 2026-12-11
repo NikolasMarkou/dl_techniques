@@ -32,6 +32,7 @@ configuration: ``False`` on the token axis, ``True`` on the feature axis however
 is spelled, and still ``True`` at the default after ``build()`` has refined it.
 """
 
+import warnings
 from typing import Any, Callable, Dict, List, Tuple
 
 import keras
@@ -46,6 +47,7 @@ from dl_techniques.layers.norms.band_rms import BandRMSNorm
 from dl_techniques.layers.norms.bias_free_batch_norm import BiasFreeBatchNorm
 from dl_techniques.layers.norms.dynamic_tanh import DynamicTanh
 from dl_techniques.layers.norms.energy_layer_norm import EnergyLayerNorm
+from dl_techniques.layers.norms.geo_norm import GeoNorm
 from dl_techniques.layers.norms.global_response_norm import (
     GlobalResponseNormalization,
 )
@@ -678,3 +680,60 @@ def test_masked_statistics_the_embedding_mask_reaches_the_statistics(
         f"by {diff:.3e} (rounding bound {atol:.3e}), so the propagated mask did "
         f"not reach the statistics"
     )
+
+
+# ---------------------------------------------------------------------------
+# GeoNorm: two inputs, keeps the mask of its state x (owner items O4 / #14)
+# ---------------------------------------------------------------------------
+#
+# Keras hands a list-input layer the mask list ``[mask_x, mask_s]``. GeoNorm is
+# token-independent (``test_geo_norm.py::TestRobustness``), so it may claim the
+# flag; ``compute_mask`` returns the mask of the state ``x``, whose positions the
+# output keeps. Before O4 Keras warned that the layer destroys the mask.
+
+GEO_PADDED = np.array([[3, 5, 7, 0, 0, 0], [2, 4, 6, 8, 9, 0]], dtype="int32")
+
+
+def _geo_model() -> keras.Model:
+    """``Embedding(mask_zero=True)`` -> ``GeoNorm([e, Dense(e)])`` -> masked pooling."""
+    tokens = keras.Input(shape=(None,), dtype="int32")
+    embedded = keras.layers.Embedding(VOCAB, FEATURES, mask_zero=True)(tokens)
+    update = keras.layers.Dense(FEATURES)(embedded)
+    stepped = GeoNorm(name="geo")([embedded, update], layer_idx=1)
+    pooled = keras.layers.GlobalAveragePooling1D()(stepped)
+    return keras.Model(tokens, [stepped, pooled])
+
+
+def test_geo_norm_declares_supports_masking() -> None:
+    assert GeoNorm().supports_masking is True
+
+
+def test_geo_norm_keeps_the_mask_of_x_without_a_warning() -> None:
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        model = _geo_model()
+        embedded = keras.layers.Embedding(VOCAB, FEATURES, mask_zero=True)(GEO_PADDED)
+        eager = GeoNorm()([embedded, embedded * 0.5], layer_idx=1)
+    destroyed = [str(w.message) for w in caught if "destroy the mask" in str(w.message)]
+    assert destroyed == [], destroyed
+    assert getattr(model.get_layer("geo").output, "_keras_mask", None) is not None
+    np.testing.assert_array_equal(_np(eager._keras_mask), GEO_PADDED != 0)
+
+
+def test_geo_norm_a_mask_on_s_alone_is_not_the_output_mask() -> None:
+    state = keras.Input(shape=(None, FEATURES))
+    tokens = keras.Input(shape=(None,), dtype="int32")
+    update = keras.layers.Embedding(VOCAB, FEATURES, mask_zero=True)(tokens)
+    assert getattr(GeoNorm()([state, update], layer_idx=1), "_keras_mask", None) is None
+
+
+def test_geo_norm_downstream_pooling_reads_the_mask_and_survives_a_round_trip(tmp_path) -> None:
+    model = _geo_model()
+    stepped, pooled = (_np(t) for t in model(GEO_PADDED))
+    real = (GEO_PADDED != 0)[..., None].astype("float32")
+    masked_mean = (stepped * real).sum(1) / real.sum(1)
+    np.testing.assert_allclose(pooled, masked_mean, rtol=0, atol=1e-6)
+    assert np.abs(stepped.mean(1) - masked_mean).max() > 1e-3     # the plain mean differs
+    path = str(tmp_path / "geo_mask.keras")
+    model.save(path)
+    np.testing.assert_array_equal(_np(keras.models.load_model(path)(GEO_PADDED)[1]), pooled)

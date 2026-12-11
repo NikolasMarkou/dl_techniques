@@ -15,7 +15,8 @@ step along the great circle of radius ``||x||`` in the tangent direction of
 
 Norms are computed per token along the last axis. By construction, ``out`` lies
 on the same sphere as ``x`` (``||out|| == ||x||``) when ``||x||`` and ``||v||``
-exceed ``epsilon``, and the layer owns no trainable weights.
+exceed ``epsilon``, and the layer owns no trainable weights. A token with
+``||x|| <= epsilon`` (an exact zero included) is returned unchanged.
 
 Transformer Block Usage
 -----------------------
@@ -25,6 +26,11 @@ replace ``Norm(x + sublayer(x))`` with::
     x = geo_norm([x, attention(x)], layer_idx=k)
     x = geo_norm([x, ffn(x)], layer_idx=k)
 
+``k`` can instead be fixed at construction, ``GeoNorm(layer_idx=k)``; a call
+argument overrides it. A layer given neither logs one warning and steps at ``k = 0``.
+The output carries the Keras mask of ``x``: the step is per token, so a padded
+position never reaches a real one.
+
 Unlike LayerNorm or RMSNorm, ``GeoNorm`` neither centers features across the
 hidden dimension nor rescales ``||x||`` to ``sqrt(d)`` or ``1``. Whatever L2
 norm each token has upon entering the first block is preserved across depth, so
@@ -33,7 +39,7 @@ input embeddings (or an initial stem norm) set the operating sphere radius.
 Step-Size Decay and Clamping
 ----------------------------
 The effective step scale ``alpha_k = alpha * decay(k)`` decays with block depth
-``k`` (shared by both sublayers of block ``k``; defaults to ``k = 0`` if omitted)::
+``k`` (shared by both sublayers of block ``k``; ``k = 0``, with a warning, if never given)::
 
     harmonic   1 / (k + 1)          (paper default / best)
     sqrt       1 / sqrt(k + 1)
@@ -168,24 +174,32 @@ class GeoNorm(keras.layers.Layer):
         ``False``, which keeps the float32 output bit-identical to the
         single-pass layer.
     :type reorthogonalize: bool
+    :param layer_idx: 0-based block index ``k`` used when :meth:`call` gets none;
+        serialized. ``None`` (the default) and no call argument logs one warning per
+        layer and steps at ``k = 0``, the largest step. Range-checked like the call
+        argument.
+    :type layer_idx: Optional[int]
     :param kwargs: Additional keyword arguments for the ``Layer`` base class.
     :type kwargs: Any
 
     :raises ValueError: If ``schedule`` is unknown, ``alpha``, ``epsilon`` or
         ``clamp`` (when not ``None``) is not positive or not finite,
-        ``total_layers`` is below 1, or ``schedule='linear'`` has no
-        ``total_layers``.
+        ``total_layers`` is below 1, ``schedule='linear'`` has no
+        ``total_layers``, or ``layer_idx`` is negative or, under ``linear``, at
+        least ``total_layers``.
     :raises TypeError: If ``schedule`` is not a str, ``alpha``, ``epsilon`` or
         ``clamp`` is not a real number (a bool or a 0-d array included),
-        ``total_layers`` is not an int, ``reorthogonalize`` is not a bool, or if
-        ``layer_idx`` is a bool, a float (Python or NumPy), or any other non-tensor
-        that is not an integer.
+        ``total_layers`` or ``layer_idx`` is not an int, ``reorthogonalize`` is not a
+        bool, or if a call's ``layer_idx`` is a bool, a float (Python or NumPy), or
+        any other non-tensor that is not an integer.
 
     Input shape:
         A list ``[x, s]`` of two tensors of identical shape ``(..., features)``.
 
     Output shape:
-        The shape of ``x``, with the norm of ``x`` along the last axis.
+        The shape of ``x``, with the norm of ``x`` along the last axis. The output
+        mask is the mask of ``x`` (Keras passes ``[mask_x, mask_s]``); a mask on
+        ``s`` alone is not propagated.
 
     Example:
         >>> geo = GeoNorm()
@@ -194,9 +208,9 @@ class GeoNorm(keras.layers.Layer):
         >>> y = geo([x, s], layer_idx=3)      # ||y|| == ||x|| per token
 
     Note:
-        ``layer_idx`` is a call argument and is absent from ``get_config()``. A
-        stack must pass its own depth, or every block runs at ``k = 0``, the largest
-        step. A static int, or a NumPy integer scalar or 0-d array, is range-checked:
+        A stack must give each block its own depth, at construction or per call,
+        or every block runs at ``k = 0``, the largest step, and each layer logs one
+        warning. A static int, or a NumPy integer scalar or 0-d array, is range-checked:
         negative indices and, under ``linear``,
         indices at or beyond ``total_layers`` raise ``ValueError``. A tensor index
         cannot be checked at trace time; its decay is clamped at zero so it can
@@ -217,6 +231,7 @@ class GeoNorm(keras.layers.Layer):
         total_layers: Optional[int] = None,
         epsilon: float = 1e-6,
         reorthogonalize: bool = False,
+        layer_idx: Optional[int] = None,
         **kwargs: Any
     ) -> None:
         super().__init__(**kwargs)
@@ -236,6 +251,12 @@ class GeoNorm(keras.layers.Layer):
         self.reorthogonalize = require_bool("reorthogonalize", reorthogonalize)
         if schedule == "linear" and total_layers is None:
             raise ValueError("schedule='linear' needs total_layers: its decay is (T - k) / T")
+        self.layer_idx = None if layer_idx is None else require_int("layer_idx", layer_idx, minimum=0)
+        if self.layer_idx is not None:
+            self._validate_layer_idx(self.layer_idx)
+        self._warned_no_layer_idx = False
+        # Per token, so the mask of x stays valid on the output (owner item O4).
+        self.supports_masking = True
 
         if self.clamp is not None and self.alpha * self.clamp > math.pi / 2:
             logger.warning(
@@ -248,8 +269,8 @@ class GeoNorm(keras.layers.Layer):
 
         logger.debug(
             "GeoNorm: schedule=%s, alpha=%s, clamp=%s, total_layers=%s, epsilon=%s, "
-            "reorthogonalize=%s",
-            schedule, alpha, clamp, total_layers, epsilon, reorthogonalize,
+            "reorthogonalize=%s, layer_idx=%s",
+            schedule, alpha, clamp, total_layers, epsilon, reorthogonalize, layer_idx,
         )
 
     # DECISION plan-2026-12-11T080448-328a5896/D-008
@@ -331,16 +352,19 @@ class GeoNorm(keras.layers.Layer):
     def call(
         self,
         inputs: List[keras.KerasTensor],
-        layer_idx: int = 0,
+        layer_idx: Optional[int] = None,
         training: Optional[bool] = None,
     ) -> keras.KerasTensor:
         """Take one geodesic step from ``x`` along the tangent part of ``s``.
 
+        A token with ``||x|| <= epsilon`` is returned unchanged.
+
         :param inputs: ``[x, s]``, the state and the sublayer output.
         :type inputs: List[keras.KerasTensor]
         :param layer_idx: 0-based index of the transformer block, selecting the
-            step decay. Defaults to 0.
-        :type layer_idx: int
+            step decay. ``None`` uses the constructor's ``layer_idx`` (see
+            :meth:`_resolve_layer_idx`).
+        :type layer_idx: Optional[int]
         :param training: Unused; the layer behaves identically in both modes.
         :type training: Optional[bool]
         :return: The updated state, same shape and dtype as ``x``.
@@ -355,6 +379,7 @@ class GeoNorm(keras.layers.Layer):
                 f"state and sublayer output must have the same shape, got {tuple(x.shape)} and {tuple(update.shape)}"
             )
 
+        layer_idx = self._resolve_layer_idx(layer_idx)
         self._validate_layer_idx(layer_idx)
         out_dtype = x.dtype
         terms = self._terms(x, update, layer_idx)
@@ -363,7 +388,34 @@ class GeoNorm(keras.layers.Layer):
             keras.ops.cos(terms["theta"]) * terms["x"]
             + terms["radius"] * keras.ops.sin(terms["theta"]) * (terms["tangent"] / terms["tangent_norm"])
         )
+        # Owner item #15: below the floor there is no sphere to step on, and the
+        # floored radius would lift an exact zero to norm ~epsilon. Return the token
+        # as it came. The floors above still run, so both branches have finite
+        # gradients: the identity for x and zero for s at such a token.
+        output = keras.ops.where(terms["live"], output, terms["x"])
         return keras.ops.cast(output, out_dtype)
+
+    def _resolve_layer_idx(self, layer_idx: Any) -> Any:
+        """Return the call's index, else the constructor's, else 0 with one warning.
+
+        :param layer_idx: The index passed to :meth:`call` or :meth:`step_stats`.
+        :type layer_idx: Any
+        :return: The index to step at.
+        :rtype: Any
+        """
+        if layer_idx is not None:
+            return layer_idx
+        if self.layer_idx is not None:
+            return self.layer_idx
+        # DECISION plan-2026-12-11T133644-321957aa/D-012: warn, do NOT raise. A raise
+        # breaks every functional archive and test whose node omitted the index.
+        if not self._warned_no_layer_idx:
+            logger.warning(
+                "GeoNorm '%s': no layer_idx at construction or call; every call steps "
+                "at k=0, the largest step. Pass the block depth.", self.name,
+            )
+            self._warned_no_layer_idx = True
+        return 0
 
     def _validate_layer_idx(self, layer_idx: Any) -> None:
         """Range-check a static index; a tensor index is documented, not checked.
@@ -411,9 +463,9 @@ class GeoNorm(keras.layers.Layer):
         :param layer_idx: 0-based block index, already validated.
         :type layer_idx: Any
 
-        :return: ``x`` (in the statistics dtype), ``radius``, ``tangent``,
-            ``tangent_norm``, ``ratio`` (after the pre-decay clamp), ``raw_ratio``
-            (before it) and ``theta``.
+        :return: ``x`` (in the statistics dtype), ``live`` (``||x||^2`` above the
+            floor), ``radius``, ``tangent``, ``tangent_norm``, ``ratio`` (after the
+            pre-decay clamp), ``raw_ratio`` (before it) and ``theta``.
         :rtype: Dict[str, Any]
         """
         stat_dtype = statistics_dtype(x.dtype)
@@ -423,9 +475,8 @@ class GeoNorm(keras.layers.Layer):
         # Floors act on the sum of squares: the gradient of sqrt at an exact zero is
         # not finite, and maximum() routes it to the constant floor instead.
         floor_sq = stability_floor(stat_dtype, self.epsilon ** 2)
-        radius_sq = keras.ops.maximum(
-            keras.ops.sum(x * x, axis=-1, keepdims=True), floor_sq
-        )
+        sum_sq = keras.ops.sum(x * x, axis=-1, keepdims=True)
+        radius_sq = keras.ops.maximum(sum_sq, floor_sq)
         radius = keras.ops.sqrt(radius_sq)
 
         # Tangent projection: remove the component of s along x.
@@ -459,6 +510,7 @@ class GeoNorm(keras.layers.Layer):
 
         return {
             "x": x,
+            "live": keras.ops.greater(sum_sq, floor_sq),
             "radius": radius,
             "tangent": tangent,
             "tangent_norm": tangent_norm,
@@ -467,7 +519,9 @@ class GeoNorm(keras.layers.Layer):
             "theta": theta,
         }
 
-    def step_stats(self, inputs: List[keras.KerasTensor], layer_idx: int = 0) -> Dict[str, keras.KerasTensor]:
+    def step_stats(
+        self, inputs: List[keras.KerasTensor], layer_idx: Optional[int] = None
+    ) -> Dict[str, keras.KerasTensor]:
         """Per-token diagnostics for one step. Never called by ``call()``.
 
         The clamp is silent by design: once ``||v|| / ||x||`` exceeds ``clamp``,
@@ -477,14 +531,16 @@ class GeoNorm(keras.layers.Layer):
 
         :param inputs: ``[x, s]``, the state and the sublayer output.
         :type inputs: List[keras.KerasTensor]
-        :param layer_idx: 0-based index of the transformer block.
-        :type layer_idx: int
+        :param layer_idx: 0-based index of the transformer block; ``None`` resolves
+            as in :meth:`call`.
+        :type layer_idx: Optional[int]
 
         :return: ``theta`` (the rotation angle), ``ratio`` (the raw
             ``||v|| / ||x||``) and ``saturated`` (``True`` where the clamp bound).
         :rtype: Dict[str, keras.KerasTensor]
         """
         x, update = inputs
+        layer_idx = self._resolve_layer_idx(layer_idx)
         self._validate_layer_idx(layer_idx)
         terms = self._terms(x, update, layer_idx)
         saturated = (
@@ -493,6 +549,20 @@ class GeoNorm(keras.layers.Layer):
             else keras.ops.zeros_like(terms["raw_ratio"], dtype="bool")
         )
         return {"theta": terms["theta"], "ratio": terms["raw_ratio"], "saturated": saturated}
+
+    def compute_mask(self, inputs: List[Any], mask: Optional[Any] = None) -> Optional[Any]:
+        """Return the mask of ``x``; Keras passes ``[mask_x, mask_s]``.
+
+        :param inputs: ``[x, s]``.
+        :type inputs: List[Any]
+        :param mask: ``None`` or the list of the two input masks.
+        :type mask: Optional[Any]
+        :return: The mask of ``x``, or ``None``.
+        :rtype: Optional[Any]
+        """
+        if isinstance(mask, (list, tuple)):
+            return mask[0]
+        return mask
 
     def compute_output_shape(
         self, input_shape: List[Tuple[Optional[int], ...]]
@@ -509,8 +579,6 @@ class GeoNorm(keras.layers.Layer):
     def get_config(self) -> Dict[str, Any]:
         """Return the configuration, covering every constructor argument.
 
-        ``layer_idx`` is a ``call`` argument and is absent.
-
         :return: Configuration dictionary.
         :rtype: Dict[str, Any]
         """
@@ -522,6 +590,7 @@ class GeoNorm(keras.layers.Layer):
             "total_layers": self.total_layers,
             "epsilon": self.epsilon,
             "reorthogonalize": self.reorthogonalize,
+            "layer_idx": self.layer_idx,
         })
         return config
 

@@ -28,6 +28,7 @@ default policy), and was repaired after that injection exposed it.
 """
 
 import inspect
+import json
 import math
 import os
 import tempfile
@@ -741,3 +742,124 @@ class TestNumpyArguments:
     def test_a_bool_hyperparameter_is_refused(self, arg, flag):
         with pytest.raises(TypeError, match=arg):
             GeoNorm(**{arg: flag})
+
+
+# ---------------------------------------------------------------------
+# Owner item #13: a constructor ``layer_idx``, serialized; the call argument overrides it.
+# ---------------------------------------------------------------------
+
+_NO_INDEX = "no layer_idx"
+
+
+def _index_warnings(caplog):
+    return [r for r in caplog.records if _NO_INDEX in r.getMessage()]
+
+
+class TestConstructorLayerIdx:
+
+    def test_a_constructor_index_equals_the_call_index_bit_for_bit(self):
+        x, s = _pair()
+        np.testing.assert_array_equal(_run(GeoNorm(layer_idx=3), x, s), _run(GeoNorm(), x, s, layer_idx=3))
+
+    def test_the_call_index_overrides_the_constructor(self):
+        x, s = _pair()
+        layer = GeoNorm(layer_idx=3)
+        np.testing.assert_array_equal(_run(layer, x, s, layer_idx=0), _run(GeoNorm(), x, s, layer_idx=0))
+        assert np.abs(_run(layer, x, s, layer_idx=0) - _run(layer, x, s)).max() > 1e-3
+
+    def test_neither_set_warns_once_and_steps_at_zero(self, caplog):
+        x, s = _pair()
+        layer = GeoNorm()
+        with caplog.at_level("WARNING", logger="dl"):
+            first = _run(layer, x, s)
+            _run(layer, x, s)
+        assert len(_index_warnings(caplog)) == 1
+        np.testing.assert_array_equal(first, _run(GeoNorm(), x, s, layer_idx=0))
+
+    def test_an_index_given_either_way_does_not_warn(self, caplog):
+        x, s = _pair()
+        with caplog.at_level("WARNING", logger="dl"):
+            _run(GeoNorm(layer_idx=2), x, s)
+            _run(GeoNorm(), x, s, layer_idx=2)
+        assert _index_warnings(caplog) == []
+
+    def test_it_is_serialized(self, tmp_path):
+        layer = GeoNorm(layer_idx=np.int64(4), name="geo")
+        config = layer.get_config()
+        assert type(config["layer_idx"]) is int and config["layer_idx"] == 4
+        assert GeoNorm.from_config(json.loads(json.dumps(config))).layer_idx == 4
+        x_in, s_in = keras.Input((L, D)), keras.Input((L, D))
+        model = keras.Model([x_in, s_in], layer([x_in, s_in]))
+        path = os.path.join(str(tmp_path), "geo_ctor_idx.keras")
+        model.save(path)
+        x, s = _pair()
+        np.testing.assert_array_equal(
+            keras.models.load_model(path).predict([x, s], verbose=0), _run(GeoNorm(), x, s, layer_idx=4))
+
+    def test_a_config_without_the_key_loads_as_none(self):
+        config = GeoNorm().get_config()
+        config.pop("layer_idx")
+        assert GeoNorm.from_config(config).layer_idx is None
+
+    @pytest.mark.parametrize("bad,error", [(-1, ValueError), (True, TypeError), (2.5, TypeError)])
+    def test_a_bad_constructor_index_is_refused(self, bad, error):
+        with pytest.raises(error, match="^layer_idx must be "):
+            GeoNorm(layer_idx=bad)
+
+    def test_linear_refuses_a_constructor_index_at_total_layers(self):
+        with pytest.raises(ValueError, match="^layer_idx must be "):
+            GeoNorm(schedule="linear", total_layers=4, layer_idx=4)
+        assert GeoNorm(schedule="linear", total_layers=4, layer_idx=3).layer_idx == 3
+
+    def test_step_stats_reads_the_constructor_index(self):
+        x, s = _pair()
+        np.testing.assert_array_equal(
+            keras.ops.convert_to_numpy(GeoNorm(layer_idx=3).step_stats([x, s])["theta"]),
+            keras.ops.convert_to_numpy(GeoNorm().step_stats([x, s], layer_idx=3)["theta"]))
+
+
+# ---------------------------------------------------------------------
+# Owner item #15: a token at or below the epsilon floor passes through unchanged.
+# Measured at the parent, d=768: a zero token came out with norm 7.07e-07, a
+# 2.8e-07 token with 7.34e-07, and the gradient wrt s at a zero token was 7.8e-08.
+# ---------------------------------------------------------------------
+
+class TestAVanishingTokenPassesThrough:
+
+    @staticmethod
+    def _tokens(dtype="float32"):
+        rng = np.random.default_rng(7)
+        x = rng.normal(size=(2, 4, 768))
+        x[0, 0] = 0.0
+        tiny = rng.normal(size=768)
+        x[0, 1] = tiny / np.linalg.norm(tiny) * 2.8e-7
+        s = rng.normal(size=(2, 4, 768))
+        return x.astype(dtype), s.astype(dtype)
+
+    def test_a_zero_token_stays_zero_and_a_tiny_one_keeps_its_value(self):
+        x, s = self._tokens()
+        y = _run(GeoNorm(), x, s, layer_idx=0)
+        assert np.all(y[0, 0] == 0.0), np.linalg.norm(y[0, 0])
+        np.testing.assert_array_equal(y[0, 1], x[0, 1])
+
+    def test_live_tokens_are_untouched_by_a_vanishing_neighbour(self):
+        """Same shape on both sides: a sliced input reduces in a different order (4.8e-07 apart)."""
+        x, s = self._tokens()
+        live = x.copy()
+        live[0, :2] = np.random.default_rng(9).normal(size=(2, 768))
+        y = _run(GeoNorm(), x, s, layer_idx=0)
+        reference = _run(GeoNorm(), live, s, layer_idx=0)
+        np.testing.assert_array_equal(y[0, 2:], reference[0, 2:])
+        np.testing.assert_array_equal(y[1], reference[1])
+        assert np.abs(y[:, 2:] - x[:, 2:]).max() > 1e-2           # the live tokens did move
+
+    def test_the_gradient_passes_x_straight_through_and_ignores_s(self):
+        x, s = (tf.constant(a) for a in self._tokens())
+        weights = tf.constant(np.random.default_rng(8).normal(size=x.shape).astype("float32"))
+        with tf.GradientTape() as tape:
+            tape.watch([x, s])
+            loss = tf.reduce_sum(weights * GeoNorm()([x, s], layer_idx=1))
+        gx, gs = (g.numpy() for g in tape.gradient(loss, [x, s]))
+        assert np.isfinite(gx).all() and np.isfinite(gs).all()
+        np.testing.assert_array_equal(gx[0, :2], weights.numpy()[0, :2])
+        assert np.all(gs[0, :2] == 0.0)
