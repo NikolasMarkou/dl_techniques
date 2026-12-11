@@ -164,7 +164,8 @@ class MeanCenteredBandRMSNorm(_BandRMSBase):
         middle of the band. Defaults to "zeros".
     :type band_initializer: Union[str, initializers.Initializer]
     :param band_regularizer: Regularizer for ``band_param``, which keeps it from
-        saturating at either end of the band. When None, L2(1e-5) is used.
+        saturating at either end of the band. Omitted, it is L2(1e-5); an
+        explicit ``None`` means no regularizer (owner item O2).
     :type band_regularizer: Optional[regularizers.Regularizer]
     :param kwargs: Additional keyword arguments for ``keras.layers.Layer``.
     :type kwargs: Any
@@ -177,8 +178,9 @@ class MeanCenteredBandRMSNorm(_BandRMSBase):
     :vartype epsilon: float
     :ivar band_initializer: The resolved initializer for ``band_param``.
     :vartype band_initializer: initializers.Initializer
-    :ivar band_regularizer: The resolved regularizer for ``band_param``.
-    :vartype band_regularizer: regularizers.Regularizer
+    :ivar band_regularizer: The resolved regularizer for ``band_param``, or
+        ``None``.
+    :vartype band_regularizer: Optional[regularizers.Regularizer]
     :ivar band_param: The scalar learnable weight, or None until ``build()``
         runs.
     :vartype band_param: Optional[keras.Variable]

@@ -70,10 +70,14 @@ def build_norm_kwargs(
     :param epsilon: Numerical-stability epsilon. Aligned across the matrix at
         ``1e-6`` (the default of the three RMSNorm-family variants — BandRMSNorm's
         in-source default of ``1e-7`` is overridden here for matrix consistency).
-    :param band_regularizer_l2: BandRMSNorm variants only — L2 coefficient on the
-        scalar ``band_param``. ``None`` (default) disables the layer's silent
-        in-source ``L2(1e-5)`` default to eliminate double-regularization with
-        AdamW weight decay (LESSONS L91 footgun).
+    :param band_regularizer_l2: Band variants only — L2 coefficient on the
+        band weight. ``None`` (default) passes ``band_regularizer=None``, which
+        disables the band twins' in-source ``L2(1e-5)`` default to eliminate
+        double-regularization with AdamW weight decay (LESSONS L91 footgun).
+        Before owner item O2 (plan-2026-12-11T133644-321957aa, step 10) the
+        ``band_rms`` and ``mean_centered_band_rms_norm`` classes replaced that
+        ``None`` by ``L2(1e-5)``, so those arms carried the regularizer anyway;
+        the adaptive pair always honoured it.
     """
     if norm_type in ("rms_norm", "mean_centered_rms_norm"):
         return {
@@ -87,8 +91,6 @@ def build_norm_kwargs(
         }
         if band_regularizer_l2 is None:
             # Explicitly disable the layer's default L2 regularizer.
-            import keras  # local import — avoid cost at module load
-            del keras
             kwargs["band_regularizer"] = None
         else:
             import keras

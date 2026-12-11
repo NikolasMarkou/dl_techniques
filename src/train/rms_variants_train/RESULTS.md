@@ -18,6 +18,13 @@
 > error is proportional to the band width). `norm_internal.csv`
 > rows written before this commit carry the inner `gamma` L2 and a NaN scale; later rows carry the
 > raw `band_param` and the post-tanh scale.
+>
+> **The band arms carried L2(1e-5) despite their config (fixed in the same plan, step 10).** The
+> config passes `band_regularizer=None` to ask for no regularizer, but until owner item O2 the
+> `band_rms` and `mean_centered_band_rms_norm` classes replaced that `None` by `L2(1e-5)` on
+> `band_param`. Every `band_rms` and `zero_centered_band_rms_norm` row below therefore trained with
+> that L2 term; the adaptive variants did not. Nothing was re-run, and `results/rms_variants_train/`
+> no longer exists in this checkout.
 
 ## TL;DR
 

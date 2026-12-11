@@ -68,8 +68,8 @@ def test_initialization_defaults() -> None:
     assert norm.axis == -1
     assert norm.epsilon == 1e-7
     assert isinstance(norm.band_initializer, keras.initializers.Zeros)
-    # Default regularizer is L2(1e-5) when None is passed
-    assert norm.band_regularizer is not None
+    # An omitted band_regularizer is L2(1e-5) (owner item O2)
+    assert isinstance(norm.band_regularizer, keras.regularizers.L2)
 
 
 def test_initialization_custom(default_params: Dict[str, Any]) -> None:
@@ -77,8 +77,8 @@ def test_initialization_custom(default_params: Dict[str, Any]) -> None:
     assert norm.max_band_width == default_params["max_band_width"]
     assert norm.axis == default_params["axis"]
     assert norm.epsilon == default_params["epsilon"]
-    # None override is replaced by default L2(1e-5)
-    assert norm.band_regularizer is not None
+    # An explicit None means no regularizer (owner item O2)
+    assert norm.band_regularizer is None
 
 
 def test_initialization_multi_axis() -> None:
@@ -452,7 +452,8 @@ def test_differs_from_band_rms_on_nonzero_mean(sample_inputs_non_zero_mean) -> N
 
 class TestZCBandRMSRegularizerRoundTrip:
     """Pins B3 (plan_2026-06-15_2485b951): custom band_regularizer survives
-    deserialization as a Regularizer object; None still defaults to L2."""
+    deserialization as a Regularizer object; an omitted argument still defaults
+    to L2(1e-5)."""
 
     def test_custom_regularizer_double_roundtrip(self):
         x = np.random.randn(4, 32).astype("float32")
@@ -463,7 +464,7 @@ class TestZCBandRMSRegularizerRoundTrip:
         assert isinstance(rebuilt.band_regularizer, keras.regularizers.Regularizer)
         assert rebuilt.get_config()["band_regularizer"] is not None
 
-    def test_none_defaults_to_l2(self):
+    def test_an_omitted_regularizer_defaults_to_l2(self):
         assert isinstance(
             MeanCenteredBandRMSNorm().band_regularizer, keras.regularizers.L2
         )

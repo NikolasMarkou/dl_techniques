@@ -14,8 +14,9 @@ gets ``1e-6`` unless the caller passes one. For most bare-constructible types
 that is not the class's own default. Rewriting
 ``keras.layers.BatchNormalization()`` as ``create_normalization_layer('batch_norm')``
 divides epsilon by 1000. The full measured table and the reasoning are in
-``create_normalization_layer``'s own ``.. warning::``. Instantiate the class
-directly if you want its own default.
+``create_normalization_layer``'s own ``.. warning::``. Pass
+``epsilon="class_default"`` (or instantiate the class directly) to get the
+class's own default.
 
 **2. Not every type is shape-preserving, and not every type returns a single
 tensor.** ``_REGISTRY`` records both per type, and ``get_normalization_info()``
@@ -57,7 +58,7 @@ import functools
 import inspect
 import math
 from types import MappingProxyType
-from typing import Optional, Dict, Any, Literal, Mapping
+from typing import Optional, Dict, Any, Literal, Mapping, Union
 
 # ---------------------------------------------------------------------
 # local imports
@@ -199,6 +200,10 @@ _EPSILON_FREE_TYPES = frozenset(
 
 _FACTORY_LEVEL_PARAMS = frozenset({'name', 'epsilon'})
 
+#: The one string ``epsilon`` accepts: build the class with its own default
+#: (owner item O3, ``plan-2026-12-11T133644-321957aa/D-010``).
+_CLASS_DEFAULT = 'class_default'
+
 # Base `keras.layers.Layer` kwargs. Every target class takes `**kwargs` and forwards them,
 # so these genuinely build; the validator must not reject what the builder accepts.
 _KERAS_BASE_PARAMS = frozenset({'name', 'dtype', 'trainable', 'activity_regularizer', 'autocast'})
@@ -251,10 +256,33 @@ def _accepted_params(normalization_type: str) -> frozenset:
 
 # ---------------------------------------------------------------------
 
+def _wants_class_default(epsilon: Any) -> bool:
+    """Tell whether an ``epsilon`` argument asks for the class's own default.
+
+    Shared by :func:`create_normalization_layer` and
+    :func:`validate_normalization_config`, so the two read the request the same
+    way.
+
+    :param epsilon: The caller's ``epsilon``: a number, ``None`` or a str.
+    :type epsilon: Any
+    :return: ``True`` for the string ``"class_default"``, ``False`` for any
+        non-str value (numbers and ``None`` are checked elsewhere).
+    :rtype: bool
+    :raises TypeError: For any other str, before any layer is built.
+    """
+    if not isinstance(epsilon, str):
+        return False
+    if epsilon != _CLASS_DEFAULT:
+        raise TypeError(
+            f"epsilon must be a real number, None or {_CLASS_DEFAULT!r}, got {epsilon!r}"
+        )
+    return True
+
+
 def _construct(
         normalization_type: str,
         name: Optional[str],
-        epsilon: float,
+        epsilon: Optional[float],
         kwargs: Mapping[str, Any],
 ) -> keras.layers.Layer:
     """Instantiate one registered type. The single construction path.
@@ -267,8 +295,9 @@ def _construct(
     :type normalization_type: str
     :param name: Optional layer name.
     :type name: Optional[str]
-    :param epsilon: The factory's stabilizer, already defaulted.
-    :type epsilon: float
+    :param epsilon: The factory's stabilizer, already defaulted, or ``None`` to
+        bind nothing so the class's own default applies (``"class_default"``).
+    :type epsilon: Optional[float]
     :param kwargs: The caller's keyword arguments, unvalidated.
     :type kwargs: Mapping[str, Any]
 
@@ -279,7 +308,7 @@ def _construct(
     layer_kwargs = dict(kwargs)
     if name is not None:
         layer_kwargs['name'] = name
-    if spec.epsilon_kwarg is not None:
+    if spec.epsilon_kwarg is not None and epsilon is not None:
         layer_kwargs.setdefault(spec.epsilon_kwarg, epsilon)
         # Checked here as well as in each package class: the two stock Keras
         # classes accept nan and inf. The checked float is what is forwarded, so
@@ -293,7 +322,7 @@ def _construct(
 def create_normalization_layer(
         normalization_type: NormalizationType,
         name: Optional[str] = None,
-        epsilon: Optional[float] = None,
+        epsilon: Optional[Union[float, str]] = None,
         **kwargs: Any
 ) -> keras.layers.Layer:
     """Build one registered normalization layer.
@@ -320,9 +349,10 @@ def create_normalization_layer(
                                     │
                                     ▼
         ┌─────────────────────────────────────────────────────────┐
-        │ epsilon None -> 1e-6; a finite value given for a type   │
-        │ with no stabilizer logs a warning and is not passed,    │
-        │ and a nan or inf there raises                           │
+        │ epsilon None -> 1e-6; "class_default" -> bind nothing   │
+        │ (any other str raises TypeError); a finite value given  │
+        │ for a type with no stabilizer logs a warning and is not │
+        │ passed, and a nan or inf there raises                   │
         │ an unregistered type raises, naming every supported one │
         └───────────────────────────┬─────────────────────────────┘
                                     │
@@ -330,7 +360,8 @@ def create_normalization_layer(
         ┌─────────────────────────────────────────────────────────┐
         │ _construct: spec = _REGISTRY[type]                      │
         │   name set only when given                              │
-        │   spec.epsilon_kwarg ('epsilon' or None):               │
+        │   spec.epsilon_kwarg ('epsilon' or None), unless        │
+        │   "class_default":                                      │
         │     setdefault(epsilon_kwarg, epsilon), then            │
         │     require_positive on the bound value                 │
         │   spec.forced_kwargs applied (dml_plus_* component)     │
@@ -374,10 +405,27 @@ def create_normalization_layer(
        ``tests/test_layers/test_norms/test_the_norm_factory_family_is_pinned.py::
        TestTheFactoryEpsilonIsNotTheLayerDefault``.
 
-       If you want a layer's own default, **instantiate the class directly**.
-       ``epsilon=None`` means the factory default 1e-6, never the class default. That
-       was proposed and rejected; ``plan-2026-08-22T035419-a11304c8/D-202`` records
-       why.
+       ``epsilon=None`` (omitted) still means the factory default 1e-6, never
+       the class default; that silent default is unchanged and the guard above
+       still pins it. If you want a layer's own default, pass
+       ``epsilon="class_default"`` (or instantiate the class directly): the
+       factory then binds nothing, the class's own default applies, and the
+       built layer's config stores that float, never the string. The two types
+       with no stabilizer treat it as omitted. ``"class_default"`` is the one
+       faithful factory spelling of ``keras.layers.BatchNormalization()``.
+
+       ``plan-2026-08-22T035419-a11304c8/D-202`` rejected a class-default
+       request on three grounds; owner item O3
+       (``plan-2026-12-11T133644-321957aa/D-010``) answers them. (a) The
+       divergence D-202 surfaced is the silent one, an omitted epsilon becoming
+       1e-6, and that is unchanged; ``"class_default"`` is written at the call
+       site, so it cannot happen by accident, and at a site whose type is a
+       variable the reader sees the intent though not the number. (b) "18
+       setdefault branches" is obsolete: ``_REGISTRY`` holds each type's
+       ``epsilon_kwarg``, so the opt-out is one branch. (c) "Instantiate the
+       class directly" is not available where the type is a variable, which is
+       most call sites outside this package; there the class default was
+       reachable only by copying the table above.
 
     :param normalization_type: Which registered type to build. The names are the
         ``NormalizationType`` literal, the key set of ``_REGISTRY``. Use
@@ -390,7 +438,9 @@ def create_normalization_layer(
     :type name: Optional[str]
     :param epsilon: Constant for numerical stability. ``None`` (the default) means
         the factory default 1e-6. It binds to the class's own ``epsilon`` keyword
-        with ``setdefault``.
+        with ``setdefault``. The string ``"class_default"`` binds nothing, so the
+        class's own default applies (a no-op for the two types with no
+        stabilizer); any other str raises ``TypeError``.
         This 1e-6 is the FACTORY's choice and differs from most classes' own
         defaults. Read the warning above before relying on it. A NumPy scalar
         (``np.float64(1e-5)``) behaves exactly like a Python float. A 0-d
@@ -398,7 +448,7 @@ def create_normalization_layer(
         type that takes an epsilon raises ``TypeError`` ("must be a real number"),
         while ``dynamic_tanh`` and ``local_response_norm`` log it as ignored and
         drop it like any finite value. Pass ``float(epsilon)``.
-    :type epsilon: Optional[float]
+    :type epsilon: Optional[Union[float, str]]
     :param kwargs: Keyword arguments forwarded to the target class. Common ones are
         ``axis``, ``center``, ``scale``, ``use_scale``, ``momentum`` (batch_norm and
         bias_free_batch_norm), ``max_band_width``, ``temperature``,
@@ -430,6 +480,7 @@ def create_normalization_layer(
     :raises ValueError: If ``epsilon`` is nan or inf, for every type, including
         the two that drop a finite one.
     :raises TypeError: If the target class rejects a kwarg's type.
+    :raises TypeError: If ``epsilon`` is a str other than ``"class_default"``.
 
     Example:
 
@@ -439,7 +490,9 @@ def create_normalization_layer(
 
         norm = create_normalization_layer('rms_norm', epsilon=1e-8, use_scale=True)
         keras_ln = create_normalization_layer('layer_norm', epsilon=1e-3)
+        keras_bn = create_normalization_layer('batch_norm', epsilon='class_default')
     """
+    class_default = _wants_class_default(epsilon)
     # DECISION plan-2026-08-18T140459-7991552f/D-017
     # The builder must call the validator. `validate_normalization_config` sat in this
     # module for two plans with no caller, so the only thing between a caller and a
@@ -465,16 +518,23 @@ def create_normalization_layer(
     # `epsilon=None` means "not given". A type with no epsilon says so when one was
     # given; every other type falls back to the factory default, 1e-6. A nan or inf
     # is never a valid request, so it raises here as the direct validator call does.
-    if epsilon is not None and normalization_type in _EPSILON_FREE_TYPES:
+    if epsilon is not None and not class_default and normalization_type in _EPSILON_FREE_TYPES:
         if not math.isfinite(epsilon):
             raise ValueError(f"epsilon must be finite, got {epsilon!r}")
         logger.warning(
             f"create_normalization_layer: '{normalization_type}' has no epsilon; "
             f"epsilon={epsilon} is ignored."
         )
-    if epsilon is None:
+    # DECISION plan-2026-12-11T133644-321957aa/D-010
+    # "class_default" binds no epsilon, so the class's own default applies. DO NOT
+    # make an omitted epsilon (None) mean the class default as well: that would
+    # silently re-tune every call site that leaves epsilon out (the 1000x trap of
+    # plan-2026-08-22T035419-a11304c8/D-202, pinned by
+    # TestTheFactoryEpsilonIsNotTheLayerDefault). The opt-out is explicit only.
+    if class_default:
+        epsilon = None
+    elif epsilon is None:
         epsilon = 1e-6
-
 
     if normalization_type not in _REGISTRY:
         raise ValueError(
@@ -675,9 +735,18 @@ def validate_normalization_config(
     :raises ValueError: If any key is outside the accepted set for the type. The
         message lists both the offending keys and the sorted accepted set.
     :raises ValueError: If a type-specific value check fails.
+    :raises TypeError: If ``epsilon`` is a str other than ``"class_default"``,
+        which is accepted for every type, as the builder accepts it.
     """
     if normalization_type not in _TYPE_TO_CLASS:
         raise ValueError(f"Unknown normalization type: {normalization_type}")
+
+    # "class_default" is the same request as leaving epsilon out, for the key
+    # check too (the two types with no epsilon accept it), and binds nothing below.
+    call_kwargs = dict(kwargs)
+    class_default = _wants_class_default(call_kwargs.get('epsilon'))
+    if class_default:
+        del call_kwargs['epsilon']
 
     # DERIVED from the target class's real signature — NOT from
     # `get_normalization_info()['parameters']`, which is a curated documentation list and
@@ -686,7 +755,7 @@ def validate_normalization_config(
     # The invariant, pinned by `TestValidatorAgreesWithBuilder`:
     #     anything the BUILDER accepts, the VALIDATOR must accept.
     valid_params = _accepted_params(normalization_type)
-    provided_params = set(kwargs.keys())
+    provided_params = set(call_kwargs)
 
     # Check for invalid parameters
     invalid_params = provided_params - valid_params
@@ -704,8 +773,13 @@ def validate_normalization_config(
     # kwarg, and forwarding it to the class would reject a configuration the
     # builder accepts (`dynamic_tanh` and `local_response_norm` have no epsilon).
     # Bind it the way the builder does.
-    call_kwargs = dict(kwargs)
     explicit_epsilon = call_kwargs.pop('epsilon', None)
+    if class_default:
+        bound_epsilon = None
+    elif explicit_epsilon is None:
+        bound_epsilon = 1e-6
+    else:
+        bound_epsilon = explicit_epsilon
     # DECISION plan-2026-12-11T080448-328a5896/D-002
     # The throwaway layer gets a fixed private name unless the caller gave one. An
     # unnamed construction takes a Keras auto-name uid, so every unnamed factory layer
@@ -717,7 +791,7 @@ def validate_normalization_config(
     _construct(
         normalization_type,
         None if 'name' in call_kwargs else '_normalization_config_probe',
-        1e-6 if explicit_epsilon is None else explicit_epsilon,
+        bound_epsilon,
         call_kwargs,
     )
 

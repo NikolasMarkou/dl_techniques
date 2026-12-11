@@ -14,6 +14,7 @@ BandRMSNorm contract:
   fp32 explicitly (DECISION plan_2026-05-14_3764496e/D-002 at band_rms.py:266).
 """
 
+import json
 import os
 import tempfile
 from typing import Any, Dict, Tuple
@@ -25,6 +26,8 @@ import tensorflow as tf
 from keras import ops
 
 from dl_techniques.layers.norms.band_rms import BandRMSNorm
+from dl_techniques.layers.norms.factory import create_normalization_layer
+from dl_techniques.layers.norms.mean_centered_band_rms_norm import MeanCenteredBandRMSNorm
 from dl_techniques.utils.logger import logger
 
 
@@ -93,8 +96,8 @@ class TestBandRMS:
         assert layer.axis == -1
         assert layer.epsilon == 1e-7
         assert isinstance(layer.band_initializer, keras.initializers.Zeros)
-        # When None is passed, BandRMSNorm substitutes L2(1e-5).
-        assert layer.band_regularizer is not None
+        # An omitted band_regularizer is L2(1e-5); an explicit None is none (O2).
+        assert isinstance(layer.band_regularizer, keras.regularizers.L2)
         assert layer.band_param is None  # created in build()
 
     def test_initialization_custom(self, custom_params):
@@ -429,8 +432,11 @@ class TestBandRMS:
         out = layer(input_tensor_2d)
         assert tuple(out.shape) == input_tensor_2d.shape
         if regularizer is None:
-            # BandRMSNorm substitutes L2(1e-5) when None is passed.
-            assert layer.band_regularizer is not None
+            # An explicit None means no regularizer (owner item O2).
+            assert layer.band_regularizer is None
+            assert layer.losses == []
+        else:
+            assert len(layer.losses) == 1
 
     # -------------------------------------------------------------------------
     # DYNAMIC SHAPES / NUMERICS
@@ -592,7 +598,7 @@ class TestBandRMSEdgeCases:
 class TestBandRMSRegularizerRoundTrip:
     """Pins B1->B3 (plan_2026-06-15_2485b951): a custom band_regularizer must be
     deserialized back into a Regularizer object (was stored as a dict, breaking
-    a second get_config). None must still default to L2."""
+    a second get_config). An omitted argument still defaults to L2(1e-5)."""
 
     def test_custom_regularizer_double_roundtrip(self):
         x = ops.convert_to_tensor(np.random.randn(4, 32).astype("float32"))
@@ -604,9 +610,50 @@ class TestBandRMSRegularizerRoundTrip:
         # second get_config must not raise (the bug serialized a dict here)
         assert rebuilt.get_config()["band_regularizer"] is not None
 
-    def test_none_defaults_to_l2(self):
+    def test_an_omitted_regularizer_defaults_to_l2(self):
         layer = BandRMSNorm()
         assert isinstance(layer.band_regularizer, keras.regularizers.L2)
+
+
+@pytest.mark.parametrize("cls", [BandRMSNorm, MeanCenteredBandRMSNorm])
+class TestAnExplicitNoneMeansNoRegularizer:
+    """Owner item O2: in both band twins an omitted ``band_regularizer`` keeps the
+    L2(1e-5) default, and an explicit ``None`` means no regularizer, as it already
+    did in the adaptive pair. Before the fix ``None`` was replaced by L2(1e-5), so
+    a caller asking for none (the rms_variants trainer) got the hidden L2."""
+
+    def test_omitted_gives_l2_and_one_loss(self, cls):
+        layer = cls()
+        layer(np.ones((2, 8), dtype="float32"))
+        assert isinstance(layer.band_regularizer, keras.regularizers.L2)
+        assert float(layer.band_regularizer.l2) == pytest.approx(1e-5)
+        assert len(layer.losses) == 1
+        assert layer.get_config()["band_regularizer"]["class_name"] == "L2"
+
+    def test_explicit_none_gives_no_loss_and_a_none_config(self, cls):
+        layer = cls(band_regularizer=None)
+        layer(np.ones((2, 8), dtype="float32"))
+        assert layer.band_regularizer is None
+        assert layer.losses == []
+        assert layer.get_config()["band_regularizer"] is None
+
+    def test_explicit_none_survives_a_json_round_trip(self, cls):
+        config = json.loads(json.dumps(cls(band_regularizer=None).get_config()))
+        rebuilt = cls.from_config(config)
+        rebuilt(np.ones((2, 8), dtype="float32"))
+        assert rebuilt.band_regularizer is None
+        assert rebuilt.losses == []
+
+    def test_the_factory_passes_none_through(self, cls):
+        key = {BandRMSNorm: "band_rms",
+               MeanCenteredBandRMSNorm: "mean_centered_band_rms_norm"}[cls]
+        explicit = create_normalization_layer(key, band_regularizer=None)
+        omitted = create_normalization_layer(key)
+        x = np.ones((2, 8), dtype="float32")
+        explicit(x)
+        omitted(x)
+        assert explicit.losses == []
+        assert len(omitted.losses) == 1
 
 
 if __name__ == "__main__":

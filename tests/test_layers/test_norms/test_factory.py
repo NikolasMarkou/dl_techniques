@@ -133,6 +133,91 @@ class TestEpsilonOnTypesThatHaveNone:
             validate_normalization_config("local_response_norm", epsilon=1e-6)
 
 
+def _registry_keys():
+    from dl_techniques.layers.norms.factory import _REGISTRY
+
+    return sorted(_REGISTRY)
+
+
+def _own_epsilon(norm_type):
+    """The class's own default for the keyword the factory binds, read from the
+    class signature (so the two DML+ keys, which cannot be built bare, count too).
+    ``None`` for a type with no stabilizer."""
+    import inspect
+
+    from dl_techniques.layers.norms.factory import _REGISTRY
+
+    spec = _REGISTRY[norm_type]
+    if spec.epsilon_kwarg is None:
+        return None
+    return inspect.signature(spec.cls.__init__).parameters[spec.epsilon_kwarg].default
+
+
+class TestTheClassDefaultEpsilonOptOut:
+    """Owner item O3 (plan-2026-12-11T133644-321957aa/D-010): ``epsilon="class_default"``
+    builds every key with the class's own default epsilon. The omitted epsilon still
+    means the factory's 1e-6 (``TestTheFactoryEpsilonIsNotTheLayerDefault``)."""
+
+    def test_every_registry_key_is_covered(self):
+        assert len(_registry_keys()) == 20
+
+    @pytest.mark.parametrize("norm_type", _registry_keys())
+    def test_class_default_gives_the_class_own_epsilon(self, norm_type, monkeypatch):
+        from dl_techniques.layers.norms import factory as factory_module
+
+        messages = []
+        monkeypatch.setattr(
+            factory_module.logger, "warning",
+            lambda message, *args, **kwargs: messages.append(str(message)),
+        )
+        layer = create_normalization_layer(norm_type, epsilon="class_default")
+        own = _own_epsilon(norm_type)
+        config = layer.get_config()
+        if own is None:
+            # No stabilizer: the same as leaving epsilon out, and nothing logged.
+            omitted = create_normalization_layer(norm_type)
+            config.pop("name")
+            expected = omitted.get_config()
+            expected.pop("name")
+            assert config == expected
+            assert messages == []
+            return
+        assert isinstance(own, float) and own > 0
+        stored = config["epsilon"]
+        assert type(stored) is float and stored == own
+        json.dumps(config)
+
+    @pytest.mark.parametrize("norm_type", _registry_keys())
+    def test_the_validator_accepts_class_default(self, norm_type):
+        assert validate_normalization_config(norm_type, epsilon="class_default") is True
+
+    @pytest.mark.parametrize(
+        "norm_type,own", [("batch_norm", 1e-3), ("layer_norm", 1e-3),
+                          ("energy_layer_norm", 1e-5), ("band_rms", 1e-7),
+                          ("rms_norm", 1e-6)],
+    )
+    def test_the_keras_and_package_defaults_are_the_measured_ones(self, norm_type, own):
+        assert create_normalization_layer(norm_type, epsilon="class_default").epsilon == own
+
+    def test_a_json_config_can_ask_for_the_class_default(self):
+        config = json.loads(json.dumps({"type": "batch_norm", "epsilon": "class_default"}))
+        layer = create_normalization_from_config(config)
+        assert layer.epsilon == 1e-3
+        assert layer.get_config()["epsilon"] == 1e-3
+
+    @pytest.mark.parametrize("norm_type", _registry_keys())
+    @pytest.mark.parametrize("bad", ["bogus", "", "CLASS_DEFAULT"])
+    def test_any_other_string_is_a_type_error(self, norm_type, bad):
+        with pytest.raises(TypeError, match="epsilon must be"):
+            create_normalization_layer(norm_type, epsilon=bad)
+        with pytest.raises(TypeError, match="epsilon must be"):
+            validate_normalization_config(norm_type, epsilon=bad)
+
+    def test_the_omitted_epsilon_is_still_the_factory_default(self):
+        assert create_normalization_layer("batch_norm").epsilon == 1e-6
+        assert create_normalization_layer("band_rms").epsilon == 1e-6
+
+
 class TestEnergyLayerNormGammaConstraint:
     """G-03: the validator and the BUILDER must agree about the layer's own signature.
 

@@ -5,8 +5,8 @@ Covers:
 - ``param_matched`` mode actually drops the per-feature scale weight from
   RMSNorm / MeanCenteredRMSNorm (the headline correctness claim for the
   parameter-matched comparison).
-- BandRMSNorm variants emit ``band_regularizer=None`` by default (silent default
-  L2 disabled).
+- BandRMSNorm variants emit ``band_regularizer=None`` by default, and the layer
+  built from those kwargs really has no regularization loss (owner item O2).
 - ``ExperimentConfig`` round-trips ``to_dict`` and ``norm_kwargs``.
 """
 from __future__ import annotations
@@ -121,6 +121,37 @@ def test_build_kwargs_mean_centered_band_rms_norm_default() -> None:
     kw = build_norm_kwargs("mean_centered_band_rms_norm")
     assert kw["max_band_width"] == 0.1
     assert kw["band_regularizer"] is None
+
+
+_BAND_VARIANTS = [
+    "band_rms",
+    "mean_centered_band_rms_norm",
+    "adaptive_band_rms",
+    "mean_centered_adaptive_band_rms_norm",
+]
+
+
+@pytest.mark.parametrize("variant", _BAND_VARIANTS)
+def test_the_layer_built_from_the_default_kwargs_has_no_regularization_loss(
+    variant: str,
+) -> None:
+    """Owner item O2: the kwargs dict saying ``band_regularizer=None`` is not
+    enough; the band twins used to replace that None by L2(1e-5), so the
+    campaign's band arms trained with a regularizer their config disabled."""
+    layer = create_normalization_layer(variant, **build_norm_kwargs(variant))
+    layer(keras.ops.ones((2, 64)))
+    assert layer.losses == []
+
+
+@pytest.mark.parametrize("variant", _BAND_VARIANTS)
+def test_the_layer_built_with_an_l2_coefficient_has_one_regularization_loss(
+    variant: str,
+) -> None:
+    layer = create_normalization_layer(
+        variant, **build_norm_kwargs(variant, band_regularizer_l2=1e-4)
+    )
+    layer(keras.ops.ones((2, 64)))
+    assert len(layer.losses) == 1
 
 
 def test_build_kwargs_band_with_explicit_regularizer() -> None:

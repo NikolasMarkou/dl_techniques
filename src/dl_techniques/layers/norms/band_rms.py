@@ -68,6 +68,16 @@ from dl_techniques.layers.norms._common import (
 
 # ---------------------------------------------------------------------
 
+# DECISION plan-2026-12-11T133644-321957aa/D-010
+# The signature default of ``band_regularizer`` in both band twins means "not
+# given" and resolves to L2(1e-5); an explicit ``None`` means no regularizer
+# (owner item O2). DO NOT make ``None`` the default: every caller who omits the
+# argument would silently lose the L2. DO NOT map ``None`` back to L2: the
+# rms_variants trainer passes ``None`` to ask for none. An identity object, like
+# ``energy_layer_norm._DEFAULT_CONSTRAINT``: a string sentinel could come back
+# from a JSON round trip and reach ``keras.regularizers.get``.
+_DEFAULT_BAND_REGULARIZER = object()
+
 
 class _BandRMSBase(_FeatureAxisMaskingMixin, keras.layers.Layer):
     """The shared implementation of ``BandRMSNorm`` and ``MeanCenteredBandRMSNorm``.
@@ -89,7 +99,7 @@ class _BandRMSBase(_FeatureAxisMaskingMixin, keras.layers.Layer):
         axis: AxisSpec = -1,
         epsilon: float = 1e-7,
         band_initializer: Union[str, keras.initializers.Initializer] = "zeros",
-        band_regularizer: Optional[keras.regularizers.Regularizer] = None,
+        band_regularizer: Any = _DEFAULT_BAND_REGULARIZER,
         **kwargs: Any
     ) -> None:
         """Initialize the layer.
@@ -104,8 +114,8 @@ class _BandRMSBase(_FeatureAxisMaskingMixin, keras.layers.Layer):
         :type epsilon: float
         :param band_initializer: Initializer for the scalar ``band_param``.
         :type band_initializer: Union[str, keras.initializers.Initializer]
-        :param band_regularizer: Regularizer for ``band_param``. When None,
-            L2(1e-5) is used.
+        :param band_regularizer: Regularizer for ``band_param``. Omitted gives
+            L2(1e-5); an explicit ``None`` gives no regularizer.
         :type band_regularizer: Optional[keras.regularizers.Regularizer]
         :param kwargs: Additional keyword arguments for ``keras.layers.Layer``.
         :type kwargs: Any
@@ -128,12 +138,16 @@ class _BandRMSBase(_FeatureAxisMaskingMixin, keras.layers.Layer):
             require_keras_spec("band_initializer", band_initializer)
         )
 
-        # Default regularizer if none provided. Pass through keras.regularizers.get()
-        # so a serialized regularizer dict (from from_config) is rebuilt into a
-        # Regularizer object, keeping get_config/from_config round-trips correct.
-        self.band_regularizer = keras.regularizers.get(
-            require_keras_spec("band_regularizer", band_regularizer)
-        ) or keras.regularizers.L2(1e-5)
+        # Omitted -> L2(1e-5); anything else, an explicit None included, goes
+        # through keras.regularizers.get(), which also rebuilds a serialized dict
+        # from from_config. get_config() stores the resolved value, so a reload
+        # keeps what was built.
+        self.band_regularizer = (
+            keras.regularizers.L2(1e-5)
+            if band_regularizer is _DEFAULT_BAND_REGULARIZER
+            else keras.regularizers.get(
+                require_keras_spec("band_regularizer", band_regularizer))
+        )
 
         # Initialize weight attributes - created in build()
         self.band_param = None
@@ -403,8 +417,9 @@ class BandRMSNorm(_BandRMSBase):
     :param band_initializer: Initializer for the scalar ``band_param`` weight.
         Defaults to "zeros", which starts the scale at the middle of the band.
     :type band_initializer: Union[str, keras.initializers.Initializer]
-    :param band_regularizer: Regularizer for ``band_param``. When None, L2(1e-5)
-        is used.
+    :param band_regularizer: Regularizer for ``band_param``. Omitted, it is
+        L2(1e-5); an explicit ``None`` means no regularizer (owner item O2; before
+        it, ``None`` was replaced by L2(1e-5)), as in the adaptive pair.
     :type band_regularizer: Optional[keras.regularizers.Regularizer]
     :param kwargs: Additional keyword arguments for ``keras.layers.Layer``.
     :type kwargs: Any
@@ -417,8 +432,9 @@ class BandRMSNorm(_BandRMSBase):
     :vartype epsilon: float
     :ivar band_initializer: The resolved initializer for ``band_param``.
     :vartype band_initializer: keras.initializers.Initializer
-    :ivar band_regularizer: The resolved regularizer for ``band_param``.
-    :vartype band_regularizer: keras.regularizers.Regularizer
+    :ivar band_regularizer: The resolved regularizer for ``band_param``, or
+        ``None``.
+    :vartype band_regularizer: Optional[keras.regularizers.Regularizer]
     :ivar band_param: The scalar learnable weight, or None until ``build()``
         runs.
     :vartype band_param: Optional[keras.Variable]
