@@ -49,7 +49,9 @@ from typing import Optional, Tuple, Dict, Any, Union, Literal
 from dl_techniques.utils.logger import logger
 from dl_techniques.layers.norms._masking import _FeatureAxisMaskingMixin
 from dl_techniques.utils.keras_registration import register_dl_technique
-from dl_techniques.layers.norms._common import canonical_axis, require_positive, resolve_axes
+from dl_techniques.layers.norms._common import (
+    canonical_axis, require_choice, require_positive, resolve_axes,
+)
 from dl_techniques.utils.dtype_policy import statistics_dtype
 
 # ---------------------------------------------------------------------
@@ -673,12 +675,13 @@ class DMLPlus(keras.layers.Layer):
         :param epsilon: Constant added inside the square root.
         :type epsilon: float
 
+        :raises TypeError: If ``component`` is not a str or ``epsilon`` is not a
+            real number.
         :raises ValueError: If ``component`` is neither ``"focal"`` nor
             ``"center"``.
         :raises ValueError: If ``epsilon`` is not strictly positive.
         """
-        if component not in ["focal", "center"]:
-            raise ValueError(f"component must be 'focal' or 'center', got {component}")
+        require_choice("component", component, ("focal", "center"))
         require_positive("epsilon", epsilon)
 
     def build(self, input_shape: Tuple[Optional[int], ...]) -> None:

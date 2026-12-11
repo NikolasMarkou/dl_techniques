@@ -16,7 +16,6 @@ That is why ``supports_masking`` is set ``True`` unconditionally here, while the
 RMS-family layers in this package have to decide it from the axis.
 """
 
-import numbers
 import keras
 from typing import Optional, Union, Dict, Any, List, Tuple
 
@@ -26,7 +25,9 @@ from typing import Optional, Union, Dict, Any, List, Tuple
 
 from dl_techniques.utils.logger import logger
 from dl_techniques.utils.keras_registration import register_dl_technique
-from dl_techniques.layers.norms._common import canonical_axis, resolve_axes
+from dl_techniques.layers.norms._common import (
+    canonical_axis, require_keras_spec, require_positive, resolve_axes,
+)
 
 # ---------------------------------------------------------------------
 
@@ -185,18 +186,15 @@ class DynamicTanh(keras.layers.Layer):
         :param kwargs: Forwarded to ``keras.layers.Layer``.
         :type kwargs: Any
 
-        :raises ValueError: If ``alpha_init_value`` is not a number.
-        :raises ValueError: If ``alpha_init_value`` is not strictly positive.
+        :raises TypeError: If ``alpha_init_value`` is not a real number, or an
+            initializer, regularizer or constraint is not a Keras identifier type.
+        :raises ValueError: If ``alpha_init_value`` is not strictly positive and finite.
         """
         super().__init__(**kwargs)
 
-        # Validate alpha initialization value
-        if isinstance(alpha_init_value, bool) or not isinstance(alpha_init_value, numbers.Real):
-            raise ValueError(f"alpha_init_value must be a number, got {type(alpha_init_value)}")
-        # Sign check mirrored from validate_normalization_config's 'dynamic_tanh'
-        # branch in factory.py (same message). A non-positive alpha flips the
+        # Validate alpha initialization value. A non-positive alpha flips the
         # transform's sign, and alpha == 0 makes the layer the constant-zero map
-        # tanh(0 * x); the factory has always refused both.
+        # tanh(0 * x); the factory, which constructs the class, refuses both.
         #
         # DECISION plan-2026-08-25T195813-d5a035ab/D-014
         # Checkpoint-visible, accepted knowingly: get_config() writes alpha_init_value,
@@ -211,8 +209,7 @@ class DynamicTanh(keras.layers.Layer):
         # exist to pin this guard. If a real checkpoint ever turns up, DELETE this
         # guard - do not weaken it silently. Pinned by
         # tests/test_layers/test_norms/test_the_negative_alpha_init_is_checkpoint_visible.py
-        if alpha_init_value <= 0:
-            raise ValueError("alpha_init_value must be a positive number")
+        require_positive("alpha_init_value", alpha_init_value)
 
         # Store ALL configuration parameters. self.axis keeps the constructor value
         # verbatim (never mutated by build) so get_config is build-state-independent;
@@ -227,12 +224,18 @@ class DynamicTanh(keras.layers.Layer):
         self.alpha_init_value = float(alpha_init_value)
 
         # Store serializable initializers/regularizers/constraints
-        self.weight_initializer = keras.initializers.get(weight_initializer)
-        self.bias_initializer = keras.initializers.get(bias_initializer)
-        self.weight_regularizer = keras.regularizers.get(weight_regularizer)
-        self.bias_regularizer = keras.regularizers.get(bias_regularizer)
-        self.weight_constraint = keras.constraints.get(weight_constraint)
-        self.bias_constraint = keras.constraints.get(bias_constraint)
+        self.weight_initializer = keras.initializers.get(
+            require_keras_spec("weight_initializer", weight_initializer))
+        self.bias_initializer = keras.initializers.get(
+            require_keras_spec("bias_initializer", bias_initializer))
+        self.weight_regularizer = keras.regularizers.get(
+            require_keras_spec("weight_regularizer", weight_regularizer))
+        self.bias_regularizer = keras.regularizers.get(
+            require_keras_spec("bias_regularizer", bias_regularizer))
+        self.weight_constraint = keras.constraints.get(
+            require_keras_spec("weight_constraint", weight_constraint))
+        self.bias_constraint = keras.constraints.get(
+            require_keras_spec("bias_constraint", bias_constraint))
 
         # Initialize weight attributes - created in build()
         self.alpha = None

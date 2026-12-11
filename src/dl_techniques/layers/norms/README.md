@@ -35,7 +35,7 @@ Families:
 
 - `__init__.py` - exports the layer classes, `polar_encode`, `polar_decode`, the factory functions and the `NormalizationType` alias.
 - `factory.py` - `create_normalization_layer`, `create_normalization_from_config`, `validate_normalization_config`, `get_normalization_info`, the `NormalizationType` literal and the `_REGISTRY` of per-type specs.
-- `_common.py` - the shared argument checks: `canonical_axis`, `resolve_axes`, `require_positive`, and the two band gains.
+- `_common.py` - the shared argument checks: `canonical_axis`, `resolve_axes`, the constructor-argument checkers (`require_positive`, `require_int`, `require_open_unit`, `require_bool`, `require_choice`, `require_keras_spec`), and the two band gains. Every constructor argument of every class goes through one of them: a wrong type raises `TypeError`, a wrong value `ValueError`, with the message `"<arg> must be <rule>, got <value!r>"`.
 - `_masking.py` - `normalizes_only_the_feature_axis`, the helper that decides whether a layer may claim `supports_masking`, and `_FeatureAxisMaskingMixin`, which derives the flag from it.
 - `rms_norm.py` - `RMSNorm`, and the private base it shares with `MeanCenteredRMSNorm` and `Qwen3NextRMSNorm`.
 - `mean_centered_rms_norm.py` - `MeanCenteredRMSNorm`.
@@ -87,7 +87,7 @@ Check what a type accepts before building:
 ```python
 from dl_techniques.layers.norms import validate_normalization_config
 
-validate_normalization_config('band_rms', axis=-1, max_band_width=0.1)  # returns True, or raises ValueError
+validate_normalization_config('band_rms', axis=-1, max_band_width=0.1)  # returns True, or raises ValueError (TypeError for a wrong type)
 ```
 
 Registered factory keys: the `NormalizationType` literal in `factory.py`.

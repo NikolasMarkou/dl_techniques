@@ -83,10 +83,10 @@ class TestDynamicTanh:
 
     def test_invalid_parameters(self):
         """Test that invalid parameters raise appropriate errors."""
-        with pytest.raises(ValueError, match="alpha_init_value must be a number"):
+        with pytest.raises(TypeError, match="alpha_init_value must be a real number"):
             DynamicTanh(alpha_init_value="invalid")
 
-        with pytest.raises(ValueError, match="alpha_init_value must be a number"):
+        with pytest.raises(TypeError, match="alpha_init_value must be a real number"):
             DynamicTanh(alpha_init_value=None)
 
     def test_build_process_single_axis(self, input_tensor):

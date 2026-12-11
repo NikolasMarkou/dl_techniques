@@ -498,25 +498,27 @@ class TestTheShapeIsPreservedAndComputedStatically:
 
 
 class TestConstructionValidatesEarly:
-    """Every rejected configuration raises ``ValueError`` naming the argument."""
+    """Every rejected configuration raises naming the argument: ``TypeError`` for a
+    wrong type, ``ValueError`` for a wrong value (owner item O7)."""
 
     @pytest.mark.parametrize(
-        "kwargs,expected_fragment",
+        "kwargs,expected_fragment,error",
         [
-            ({"depth_radius": -1}, "depth_radius"),
-            ({"depth_radius": 2.5}, "depth_radius"),
-            ({"depth_radius": True}, "depth_radius"),
-            ({"alpha": 0.0}, "alpha"),
-            ({"alpha": -1e-4}, "alpha"),
-            ({"beta": 0.0}, "beta"),
-            ({"beta": -0.5}, "beta"),
-            ({"k": 0.0}, "k"),
-            ({"k": -1.0}, "k"),
-            ({"data_format": "channels_middle"}, "data_format"),
+            ({"depth_radius": -1}, "depth_radius", ValueError),
+            ({"depth_radius": 2.5}, "depth_radius", TypeError),
+            ({"depth_radius": True}, "depth_radius", TypeError),
+            ({"alpha": 0.0}, "alpha", ValueError),
+            ({"alpha": -1e-4}, "alpha", ValueError),
+            ({"beta": 0.0}, "beta", ValueError),
+            ({"beta": -0.5}, "beta", ValueError),
+            ({"k": 0.0}, "k", ValueError),
+            ({"k": -1.0}, "k", ValueError),
+            ({"data_format": "channels_middle"}, "data_format", ValueError),
+            ({"data_format": 1}, "data_format", TypeError),
         ],
     )
-    def test_it_rejects_bad_arguments(self, kwargs, expected_fragment):
-        with pytest.raises(ValueError) as excinfo:
+    def test_it_rejects_bad_arguments(self, kwargs, expected_fragment, error):
+        with pytest.raises(error) as excinfo:
             LocalResponseNormalization(**kwargs)
         assert expected_fragment in str(excinfo.value)
 

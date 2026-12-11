@@ -143,7 +143,9 @@ from dl_techniques.utils.dtype_policy import statistics_dtype
 from dl_techniques.utils.logger import logger
 from dl_techniques.utils.keras_registration import register_dl_technique
 from dl_techniques.utils.tensors import is_power_of_two
-from dl_techniques.layers.norms._common import require_positive
+from dl_techniques.layers.norms._common import (
+    require_bool, require_int, require_keras_spec, require_positive,
+)
 
 # ---------------------------------------------------------------------
 # Recursive Cartesian <-> Polar transform (paper Definition 1 / Algorithm 1)
@@ -519,10 +521,12 @@ class PolarWeightNorm(keras.layers.Layer):
         ``False`` or ``build()`` has not run.
     :vartype bias: Optional[keras.Variable]
 
-    :raises ValueError: If ``units`` is not a positive ``int``. Measured:
-        ``units=0`` raises ``units must be a positive integer, got 0``, and
-        ``units=3.0`` raises the same message with ``3.0``, because a ``float`` is
-        rejected too. Raised in ``__init__``.
+    :raises TypeError: If ``units`` is not an ``int`` (a bool or a whole ``float``
+        such as ``3.0`` included), ``use_bias`` is not a bool, or ``activation`` or
+        an initializer or regularizer is not a Keras identifier type. Raised in
+        ``__init__``.
+    :raises ValueError: If ``units`` is below 1. Measured: ``units=0`` raises
+        ``units must be an int >= 1, got 0``. Raised in ``__init__``.
     :raises ValueError: If ``epsilon`` is not strictly positive. Measured:
         ``epsilon=0.0`` raises ``epsilon must be positive, got 0.0``. Raised in
         ``__init__``.
@@ -590,20 +594,26 @@ class PolarWeightNorm(keras.layers.Layer):
         :param kwargs: Additional keyword arguments for ``keras.layers.Layer``.
         :type kwargs: Any
 
-        :raises ValueError: If ``units`` is not a positive ``int``.
+        :raises TypeError: If an argument has the wrong type.
+        :raises ValueError: If ``units`` is below 1.
         :raises ValueError: If ``epsilon`` is not strictly positive.
         """
         super().__init__(**kwargs)
         self._validate_config(units, epsilon)
 
         self.units = int(units)
-        self.activation = resolve_activation(activation)
-        self.use_bias = use_bias
-        self.kernel_initializer = keras.initializers.get(kernel_initializer)
-        self.bias_initializer = keras.initializers.get(bias_initializer)
-        self.radius_regularizer = keras.regularizers.get(radius_regularizer)
-        self.angle_regularizer = keras.regularizers.get(angle_regularizer)
-        self.bias_regularizer = keras.regularizers.get(bias_regularizer)
+        self.activation = resolve_activation(require_keras_spec("activation", activation))
+        self.use_bias = require_bool("use_bias", use_bias)
+        self.kernel_initializer = keras.initializers.get(
+            require_keras_spec("kernel_initializer", kernel_initializer))
+        self.bias_initializer = keras.initializers.get(
+            require_keras_spec("bias_initializer", bias_initializer))
+        self.radius_regularizer = keras.regularizers.get(
+            require_keras_spec("radius_regularizer", radius_regularizer))
+        self.angle_regularizer = keras.regularizers.get(
+            require_keras_spec("angle_regularizer", angle_regularizer))
+        self.bias_regularizer = keras.regularizers.get(
+            require_keras_spec("bias_regularizer", bias_regularizer))
         self.epsilon = float(epsilon)
 
         # Weight placeholders. All three are created in build(), which is the
@@ -623,7 +633,7 @@ class PolarWeightNorm(keras.layers.Layer):
 
         The ``units`` check is an integer-type test (a NumPy integer passes and is
         stored as ``int``), so a ``float`` is rejected even when it is whole and a
-        ``bool`` is rejected outright. Measured: ``units=3.0`` raises.
+        ``bool`` is rejected outright, both with ``TypeError``.
 
         :param units: The candidate output width.
         :type units: int
@@ -631,11 +641,12 @@ class PolarWeightNorm(keras.layers.Layer):
         :type epsilon: float
         :return: ``None``. Reports failure by raising.
         :rtype: None
-        :raises ValueError: If ``units`` is not a positive ``int``.
+        :raises TypeError: If ``units`` is not an ``int`` or ``epsilon`` is not a
+            real number.
+        :raises ValueError: If ``units`` is below 1.
         :raises ValueError: If ``epsilon`` is not strictly positive.
         """
-        if isinstance(units, bool) or not isinstance(units, numbers.Integral) or units <= 0:
-            raise ValueError(f"units must be a positive integer, got {units}")
+        require_int("units", units, minimum=1)
         require_positive("epsilon", epsilon)
 
     def build(self, input_shape: Tuple[Optional[int], ...]) -> None:

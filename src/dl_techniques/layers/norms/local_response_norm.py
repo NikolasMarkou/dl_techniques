@@ -86,7 +86,6 @@ References
     Global Response Normalization (GRN).
 """
 
-import numbers
 import keras
 from typing import Any, Dict, Optional, Tuple
 
@@ -97,7 +96,7 @@ from typing import Any, Dict, Optional, Tuple
 from dl_techniques.utils.logger import logger
 from dl_techniques.utils.keras_registration import register_dl_technique
 from dl_techniques.utils.dtype_policy import statistics_dtype
-from dl_techniques.layers.norms._common import require_positive
+from dl_techniques.layers.norms._common import require_choice, require_int, require_positive
 
 # ---------------------------------------------------------------------
 
@@ -217,31 +216,21 @@ class LocalResponseNormalization(keras.layers.Layer):
         :param kwargs: Additional keyword arguments for ``keras.layers.Layer``.
         :type kwargs: Any
 
-        :raises ValueError: If ``depth_radius`` is negative or not an ``int``.
+        :raises TypeError: If ``depth_radius`` is not an ``int``, ``alpha``, ``beta``
+            or ``k`` is not a real number, or ``data_format`` is neither a str nor None.
+        :raises ValueError: If ``depth_radius`` is negative.
         :raises ValueError: If ``alpha``, ``beta`` or ``k`` is not positive.
         :raises ValueError: If ``data_format`` is not a recognised layout.
         """
         super().__init__(**kwargs)
 
-        if isinstance(depth_radius, bool) or not isinstance(depth_radius, numbers.Integral):
-            raise ValueError(
-                f"depth_radius must be an int, got {depth_radius!r} of type "
-                f"{type(depth_radius).__name__}"
-            )
-        if depth_radius < 0:
-            raise ValueError(
-                f"depth_radius must be non-negative, got {depth_radius}"
-            )
+        self.depth_radius = require_int("depth_radius", depth_radius, minimum=0)
         require_positive("alpha", alpha)
         require_positive("beta", beta)
         require_positive("k", k)
-        if data_format not in (None, "channels_last", "channels_first"):
-            raise ValueError(
-                f"data_format must be 'channels_last', 'channels_first' or None, "
-                f"got {data_format!r}"
-            )
+        if data_format is not None:
+            require_choice("data_format", data_format, ("channels_last", "channels_first"))
 
-        self.depth_radius = int(depth_radius)
         self.alpha = float(alpha)
         self.beta = float(beta)
         self.k = float(k)

@@ -1,6 +1,6 @@
 """Conformance suite for every exported class and every factory key in ``layers/norms``.
 
-Ten criteria, each parametrized over the whole public surface rather than over one
+Eleven criteria, each parametrized over the whole public surface rather than over one
 family, so a new layer cannot join the package without meeting them:
 
 ======  ==========================================================================
@@ -23,6 +23,9 @@ C8      ``validate(t, **kw)`` raises if and only if ``create(t, **kw)`` raises.
 C9      An all-zero input gives a finite output and a finite gradient.
 C10     Every attribute read in ``call()`` exists after ``__init__``, unless it is a
         weight or a sublayer created in ``build()``.
+C11     Every constructor argument of every exported class, read off the signature:
+        a wrong type raises ``TypeError``, a wrong value ``ValueError``, with the
+        message ``"<arg> must be <rule>, got <value!r>"`` (owner items O7, #16).
 ======  ==========================================================================
 
 **Metric note (C1).** The audit asked for "2e-3 relative to float32". A per-element
@@ -85,6 +88,7 @@ import ast
 import inspect
 import json
 import math
+import re
 import textwrap
 
 import keras
@@ -460,8 +464,8 @@ def test_c3_a_numpy_hyperparameter_is_stored_json_native(cls, name, default):
 @pytest.mark.parametrize("flag", [True, False], ids=["True", "False"])
 @pytest.mark.parametrize("cls,name,default", _numeric_hyperparameters())
 def test_c3_a_bool_numeric_hyperparameter_is_refused(cls, name, default, flag):
-    """``True`` is the number 1 to Python and never what a caller meant."""
-    with pytest.raises((TypeError, ValueError), match=name):
+    """``True`` is the number 1 to Python and never what a caller meant: a wrong TYPE."""
+    with pytest.raises(TypeError, match=name):
         cls(**_kwargs(cls, name, flag))
 
 
@@ -516,29 +520,33 @@ def test_c5_compute_output_shape_matches_the_real_output(case):
 # ---------------------------------------------------------------------
 
 BAD_AXES = [
-    ("out_of_range_positive", 3),
-    ("out_of_range_negative", -4),
-    ("duplicate", (-1, -1)),
-    ("bool", True),
-    ("str", "a"),
-    ("float", 1.5),
+    ("out_of_range_positive", 3, ValueError),
+    ("out_of_range_negative", -4, ValueError),
+    ("duplicate", (-1, -1), ValueError),
+    ("bool", True, TypeError),
+    ("str", "a", TypeError),
+    ("float", 1.5, TypeError),
 ]
 
 def _c6_params():
     params = []
     for case in C5_CASES:
-        for name, axis in BAD_AXES:
-            int_only = ("LogitNorm", "MaxLogitNorm", "BiasFreeBatchNorm")
+        for name, axis, expected in BAD_AXES:
+            int_only = ("LogitNorm", "MaxLogitNorm", "BiasFreeBatchNorm", "DecoupledMaxLogit",
+                        "DMLPlus-focal", "DMLPlus-center")
             if isinstance(axis, tuple) and case.id in int_only:
-                continue  # these classes document an int-only axis
-            params.append(pytest.param(case, axis, id=f"{case.id}-{name}"))
+                expected = TypeError  # these classes document an int-only axis
+            params.append(pytest.param(case, axis, expected, id=f"{case.id}-{name}"))
     return params
 
 
-@pytest.mark.parametrize("case,axis", _c6_params())
-def test_c6_a_bad_axis_is_refused_by_the_layer(case, axis):
-    """A refusal must come from the layer, name ``axis``, and never be a backend error."""
-    with pytest.raises((TypeError, ValueError)) as excinfo:
+@pytest.mark.parametrize("case,axis,expected", _c6_params())
+def test_c6_a_bad_axis_is_refused_by_the_layer(case, axis, expected):
+    """A refusal must come from the layer, name ``axis``, and never be a backend error.
+
+    A wrong type is a ``TypeError`` and an axis this rank cannot have a ``ValueError`` (C11).
+    """
+    with pytest.raises(expected) as excinfo:
         layer = case.build(axis=axis)
         case.call(layer, case.make_input(case.probe))
     assert "axis" in str(excinfo.value).lower(), (
@@ -694,6 +702,119 @@ def test_c10_every_attribute_read_in_call_exists_after_init(case):
         f"{case.id}: call() reads {unbuilt} but they are neither set in __init__ "
         f"nor created as a weight or sublayer in build()"
     )
+
+
+# ---------------------------------------------------------------------
+# C11: one exception policy for every constructor argument
+# ---------------------------------------------------------------------
+
+# The rule each argument follows, by name. An argument whose name ends in one of
+# ``_C11_KERAS_SUFFIXES`` is a Keras identifier. A new argument with neither gets an
+# UNCLASSIFIED row that fails until it is added here, so it cannot slip past C11.
+_C11_KERAS_SUFFIXES = ("_initializer", "_regularizer", "_constraint")
+_C11_KIND = {
+    "axis": "axis",
+    "epsilon": "positive", "temperature": "positive", "cosine_weight": "positive",
+    "alpha": "positive", "beta": "positive", "k": "positive", "clamp": "positive",
+    "alpha_init_value": "positive",
+    "momentum": "closed_unit",
+    "max_band_width": "open_unit",
+    "depth_radius": "int", "units": "int", "total_layers": "int",
+    "use_scale": "bool", "use_beta": "bool", "use_bias": "bool", "reorthogonalize": "bool",
+    "component": "choice", "schedule": "choice", "data_format": "choice",
+    "activation": "keras_spec",
+}
+# (wrong types, wrong values) per kind. ``True`` where a number is expected, ``1``
+# where a bool is, ``2.5`` where an int is, ``'a'`` where a number is. An axis VALUE
+# needs the input rank, so C6 covers it; an unknown Keras identifier string is the
+# right type, and Keras' own ``ValueError`` message stands.
+_C11_PROBES = {
+    "positive": ([True, "a", np.array(0.5)], [-1.0, 0.0, float("nan")]),
+    "int": ([True, 2.5, "a"], [-1]),
+    "open_unit": ([True, "a"], [0.0, 1.5]),
+    "closed_unit": ([True, "a"], [1.5]),
+    "bool": ([1, "a", None], []),
+    "choice": ([1, True], ["not_a_choice"]),
+    "keras_spec": ([True, 1.5], ["not_a_keras_identifier"]),
+    "axis": ([True, "a", 1.5], []),
+}
+_EXPORTED_CLASSES = [
+    getattr(N, name) for name in N.__all__ if inspect.isclass(getattr(N, name))
+]
+
+
+def _c11_kind(name):
+    if name in _C11_KIND:
+        return _C11_KIND[name]
+    return "keras_spec" if name.endswith(_C11_KERAS_SUFFIXES) else None
+
+
+def _c11_arguments():
+    """Every (class, constructor argument) of every exported class, from the signature."""
+    for cls in _EXPORTED_CLASSES:
+        for p in inspect.signature(cls.__init__).parameters.values():
+            if p.name not in ("self", "kwargs"):
+                yield cls, p.name, _c11_kind(p.name)
+
+
+def _c11_params():
+    params = []
+    for cls, name, kind in _c11_arguments():
+        if kind is None:
+            params.append(pytest.param(cls, name, None, None, id=f"{cls.__name__}-{name}-UNCLASSIFIED"))
+            continue
+        wrong_types, wrong_values = _C11_PROBES[kind]
+        for exc, values in ((TypeError, wrong_types), (ValueError, wrong_values)):
+            for value in values:
+                params.append(pytest.param(
+                    cls, name, exc, value,
+                    id=f"{cls.__name__}-{name}-{exc.__name__}-{value!r}",
+                ))
+    return params
+
+
+@pytest.mark.parametrize("cls,name,expected,value", _c11_params())
+def test_c11_a_bad_constructor_argument_raises_by_the_policy(cls, name, expected, value):
+    """Wrong type -> ``TypeError``, wrong value -> ``ValueError``, at construction,
+    with the message ``"<arg> must be <rule>, got <value!r>"``."""
+    assert expected is not None, (
+        f"{cls.__name__}.{name} has no C11 rule: add it to _C11_KIND"
+    )
+    with pytest.raises((TypeError, ValueError)) as excinfo:
+        cls(**_kwargs(cls, name, value))
+    other = ValueError if expected is TypeError else TypeError
+    assert isinstance(excinfo.value, expected) and not isinstance(excinfo.value, other), (
+        f"{cls.__name__}({name}={value!r}) raised {type(excinfo.value).__name__}, "
+        f"expected {expected.__name__}: {excinfo.value}"
+    )
+    if expected is ValueError and _c11_kind(name) == "keras_spec":
+        return  # Keras' own message for an unknown identifier
+    assert re.match(
+        rf"{re.escape(name)} must be .+, got .*{re.escape(repr(value))}",
+        str(excinfo.value), re.S,
+    ), f"{cls.__name__}.{name}: message off the package shape: {excinfo.value}"
+
+
+_BOOL_ARGUMENTS = [
+    pytest.param(cls, name, id=f"{cls.__name__}-{name}")
+    for cls, name, kind in _c11_arguments() if kind == "bool"
+]
+
+
+@pytest.mark.parametrize("cls,name", _BOOL_ARGUMENTS)
+def test_c11_a_numpy_bool_is_accepted_and_stored_as_bool(cls, name):
+    """The edge case of the bool rule: ``np.bool_`` is a bool, stored as Python ``bool``."""
+    config = cls(**_kwargs(cls, name, np.bool_(False))).get_config()
+    assert type(config[name]) is bool and config[name] is False
+    json.dumps(config)
+
+
+@pytest.mark.parametrize("cls,name", [
+    (N.GeoNorm, "clamp"), (N.GeoNorm, "total_layers"), (N.LocalResponseNormalization, "data_format"),
+])
+def test_c11_none_stays_legal_where_the_signature_documents_it(cls, name):
+    """``None`` is a documented value of these three, so the checker is skipped for it."""
+    cls(**{name: None})
 
 
 # ---------------------------------------------------------------------

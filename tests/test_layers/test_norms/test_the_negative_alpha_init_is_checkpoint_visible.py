@@ -57,7 +57,7 @@ def test_the_constructor_refuses_a_non_positive_alpha_with_a_value_error(
     alpha_init_value,
 ):
     """Constructed from source, the guard raises its own ``ValueError``."""
-    with pytest.raises(ValueError, match="alpha_init_value must be a positive number"):
+    with pytest.raises(ValueError, match="alpha_init_value must be positive"):
         DynamicTanh(alpha_init_value=alpha_init_value)
 
 
@@ -75,7 +75,7 @@ def test_a_legacy_config_with_a_non_positive_alpha_no_longer_deserializes(
     config = _legacy_config_with(alpha_init_value)
     with pytest.raises(TypeError) as excinfo:
         DynamicTanh.from_config(config)
-    assert "alpha_init_value must be a positive number" in str(excinfo.value)
+    assert "alpha_init_value must be positive" in str(excinfo.value)
     assert "DynamicTanh" in str(excinfo.value)
 
 
@@ -87,7 +87,7 @@ def test_the_refusal_survives_a_full_keras_deserialization_round_trip():
     serialized["config"]["alpha_init_value"] = -0.5
     with pytest.raises(TypeError) as excinfo:
         keras.saving.deserialize_keras_object(serialized)
-    assert "alpha_init_value must be a positive number" in str(excinfo.value)
+    assert "alpha_init_value must be positive" in str(excinfo.value)
 
 
 def test_a_negative_LEARNED_alpha_still_saves_and_loads_exactly(tmp_path):

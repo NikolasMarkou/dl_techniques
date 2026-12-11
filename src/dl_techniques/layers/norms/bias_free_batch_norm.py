@@ -125,7 +125,7 @@ from typing import Optional, Any, Dict, Tuple
 from dl_techniques.utils.logger import logger
 from dl_techniques.utils.dtype_policy import statistics_dtype
 from dl_techniques.utils.keras_registration import register_dl_technique
-from dl_techniques.layers.norms._common import require_positive
+from dl_techniques.layers.norms._common import require_bool, require_positive
 
 # ---------------------------------------------------------------------
 
@@ -291,6 +291,7 @@ class BiasFreeBatchNorm(keras.layers.Layer):
         :raises ValueError: If ``momentum`` is outside ``[0, 1]``.
         :raises TypeError: If ``momentum`` is a bool or not a real number.
         :raises TypeError: If ``axis`` is not an ``int``.
+        :raises TypeError: If ``use_scale`` is not a bool.
         """
         super().__init__(**kwargs)
 
@@ -301,7 +302,7 @@ class BiasFreeBatchNorm(keras.layers.Layer):
                 f"momentum must be a real number, got {type(momentum).__name__}: {momentum!r}"
             )
         if not (0.0 <= momentum <= 1.0):
-            raise ValueError(f"momentum must be in [0, 1], got {momentum}")
+            raise ValueError(f"momentum must be in [0, 1], got {momentum!r}")
         if isinstance(axis, bool) or not isinstance(axis, numbers.Integral):
             raise TypeError(f"axis must be an int, got {type(axis).__name__}: {axis!r}")
 
@@ -310,7 +311,7 @@ class BiasFreeBatchNorm(keras.layers.Layer):
         self.axis = int(axis)
         self.epsilon = epsilon
         self.momentum = float(momentum)
-        self.use_scale = use_scale
+        self.use_scale = require_bool("use_scale", use_scale)
         # Resolved against the input rank in build(); call() reads it rather than
         # re-deriving it, so a rank change cannot silently pick another axis.
         self._channel_axis = None

@@ -2,15 +2,17 @@
 
 The module holds the axis type check (``canonical_axis``), the axis resolver
 that ``build()`` runs against the input rank (``resolve_axes``), the
-positive-and-finite check for stabilizers and the other strictly positive
-hyperparameters (``require_positive``) and the two gains the band families
-apply before their sigmoid or tanh.
+constructor-argument checkers (``require_positive``, ``require_int``,
+``require_open_unit``, ``require_bool``, ``require_choice``,
+``require_keras_spec``) and the two gains the band families apply before their
+sigmoid or tanh.
 
 Everything here is deliberately small and free of layer state. Each helper
-raises before a backend ever sees the value. ``canonical_axis`` and
-``require_positive`` use the package's message shape,
-``"<arg> must be <rule>, got <value!r>"``; ``resolve_axes`` prefixes its
-messages with the owning class name.
+raises before a backend ever sees the value. The package's exception policy
+(owner item O7): a wrong TYPE raises ``TypeError``, a wrong VALUE raises
+``ValueError``, and the message reads ``"<arg> must be <rule>, got <value!r>"``.
+A bool is a wrong type wherever a number is expected. ``resolve_axes``
+prefixes its messages with the owning class name.
 
 The decision that created the module is ``plan-2026-12-11T070325-3daebcd6/D-006``.
 """
@@ -19,6 +21,8 @@ import math
 import numbers
 from typing import Any, Sequence, Tuple, Union
 
+import numpy as np
+
 from dl_techniques.utils.logger import logger
 
 __all__ = [
@@ -26,6 +30,11 @@ __all__ = [
     "canonical_axis",
     "resolve_axes",
     "require_positive",
+    "require_int",
+    "require_open_unit",
+    "require_bool",
+    "require_choice",
+    "require_keras_spec",
     "BAND_SIGMOID_GAIN",
     "BAND_TANH_GAIN",
 ]
@@ -149,6 +158,15 @@ def resolve_axes(
     return tuple(sorted(resolved)) if sort else tuple(resolved)
 
 
+def _require_real(name: str, value: Any) -> float:
+    """Return ``float(value)`` for a real number; a bool, a 0-d array or a str is a TypeError."""
+    if isinstance(value, bool) or not isinstance(value, numbers.Real):
+        raise TypeError(
+            f"{name} must be a real number, got {type(value).__name__}: {value!r}"
+        )
+    return float(value)
+
+
 def require_positive(name: str, value: Any) -> float:
     """Return ``value`` as a float after checking it is a positive, finite real.
 
@@ -163,13 +181,131 @@ def require_positive(name: str, value: Any) -> float:
     :raises TypeError: If the value is a bool or not a real number.
     :raises ValueError: If the value is not strictly positive, or is nan or inf.
     """
-    if isinstance(value, bool) or not isinstance(value, numbers.Real):
-        raise TypeError(
-            f"{name} must be a real number, got {type(value).__name__}: {value!r}"
-        )
-    result = float(value)
+    result = _require_real(name, value)
     if not result > 0:
         raise ValueError(f"{name} must be positive, got {value!r}")
     if not math.isfinite(result):
         raise ValueError(f"{name} must be finite, got {value!r}")
     return result
+
+
+def require_int(name: str, value: Any, *, minimum: int) -> int:
+    """Return ``value`` as an ``int`` after checking it is an integer ``>= minimum``.
+
+    A NumPy integer passes; a bool, a float (even a whole one) or a str does not.
+
+    :param name: Argument name, used in the error message.
+    :type name: str
+    :param value: The value to check.
+    :type value: Any
+    :param minimum: The smallest legal value.
+    :type minimum: int
+
+    :return: ``int(value)``.
+    :rtype: int
+
+    :raises TypeError: If the value is a bool or not an integer.
+    :raises ValueError: If the value is below ``minimum``.
+    """
+    if isinstance(value, bool) or not isinstance(value, numbers.Integral):
+        raise TypeError(f"{name} must be an int, got {type(value).__name__}: {value!r}")
+    if value < minimum:
+        raise ValueError(f"{name} must be an int >= {minimum}, got {value!r}")
+    return int(value)
+
+
+def require_open_unit(name: str, value: Any) -> float:
+    """Return ``value`` as a float after checking ``0 < value < 1``.
+
+    :param name: Argument name, used in the error message.
+    :type name: str
+    :param value: The value to check.
+    :type value: Any
+
+    :return: ``float(value)``.
+    :rtype: float
+
+    :raises TypeError: If the value is a bool or not a real number.
+    :raises ValueError: If the value is not strictly between 0 and 1 (nan included).
+    """
+    result = _require_real(name, value)
+    if not 0.0 < result < 1.0:
+        raise ValueError(f"{name} must be between 0 and 1 exclusive, got {value!r}")
+    return result
+
+
+# DECISION plan-2026-12-11T133644-321957aa/D-008
+# Do NOT swap these checkers for layers/activations/common.py's require_bool /
+# require_finite: they raise ActivationArgumentTypeError, which subclasses BOTH
+# ValueError and TypeError so old `except ValueError` handlers keep catching a
+# wrong type. That is a compatibility bridge the owner's no-legacy-compat rule
+# rejects, and it makes the TypeError/ValueError contract ambiguous. Keep plain
+# TypeError here; conformance C11 asserts the exception is NOT also a ValueError.
+def require_bool(name: str, value: Any) -> bool:
+    """Return ``value`` as a Python ``bool``; a ``numpy.bool_`` passes, ``1`` does not.
+
+    :param name: Argument name, used in the error message.
+    :type name: str
+    :param value: The value to check.
+    :type value: Any
+
+    :return: ``bool(value)``.
+    :rtype: bool
+
+    :raises TypeError: If the value is neither a ``bool`` nor a ``numpy.bool_``.
+    """
+    if not isinstance(value, (bool, np.bool_)):
+        raise TypeError(f"{name} must be a bool, got {type(value).__name__}: {value!r}")
+    return bool(value)
+
+
+def require_choice(name: str, value: Any, choices: Sequence[str]) -> str:
+    """Return ``value`` after checking it is one of the string ``choices``.
+
+    :param name: Argument name, used in the error message.
+    :type name: str
+    :param value: The value to check.
+    :type value: Any
+    :param choices: The legal strings.
+    :type choices: Sequence[str]
+
+    :return: ``value`` unchanged.
+    :rtype: str
+
+    :raises TypeError: If the value is not a ``str``.
+    :raises ValueError: If the value is a ``str`` outside ``choices``.
+    """
+    if not isinstance(value, str):
+        raise TypeError(
+            f"{name} must be a str, one of {tuple(choices)!r}, got "
+            f"{type(value).__name__}: {value!r}"
+        )
+    if value not in choices:
+        raise ValueError(f"{name} must be one of {tuple(choices)!r}, got {value!r}")
+    return value
+
+
+def require_keras_spec(name: str, value: Any) -> Any:
+    """Check the TYPE of a Keras identifier before ``keras.<module>.get`` resolves it.
+
+    Legal types: ``None``, a ``str`` name, a serialized ``dict`` or a callable (an
+    instance or a class). Keras' ``get`` raises ``ValueError`` for ``True`` or ``1.5``;
+    this check turns those into a ``TypeError``. An unknown string is the right type
+    with a wrong value, so it still reaches Keras and its ``ValueError``.
+
+    :param name: Argument name, used in the error message.
+    :type name: str
+    :param value: An initializer, regularizer, constraint or activation spec.
+    :type value: Any
+
+    :return: ``value`` unchanged, for the caller's ``keras.<module>.get``.
+    :rtype: Any
+
+    :raises TypeError: If the value is none of the legal types.
+    """
+    if value is None or isinstance(value, (str, dict)) or callable(value):
+        return value
+    raise TypeError(
+        f"{name} must be None, a str, a dict or a callable, got "
+        f"{type(value).__name__}: {value!r}"
+    )

@@ -21,7 +21,7 @@ from dl_techniques.utils.logger import logger
 from dl_techniques.utils.dtype_policy import statistics_dtype
 from dl_techniques.constraints.value_range_constraint import ValueRangeConstraint
 from dl_techniques.utils.keras_registration import register_dl_technique
-from dl_techniques.layers.norms._common import require_positive
+from dl_techniques.layers.norms._common import require_keras_spec, require_positive
 
 # ---------------------------------------------------------------------
 
@@ -314,6 +314,8 @@ class EnergyLayerNorm(keras.layers.Layer):
         :type kwargs: Any
 
         :raises ValueError: If ``epsilon`` is not a positive number.
+        :raises TypeError: If ``epsilon`` is not a real number, or an initializer or
+            ``gamma_constraint`` is not a Keras identifier type.
         """
         super().__init__(**kwargs)
 
@@ -321,8 +323,10 @@ class EnergyLayerNorm(keras.layers.Layer):
         # A bool is an int subclass, so `epsilon=True` used to be accepted as 1.0,
         # while a numpy scalar was rejected even though it is a real number.
         self.epsilon = require_positive("epsilon", epsilon)
-        self.gamma_initializer = keras.initializers.get(gamma_initializer)
-        self.delta_initializer = keras.initializers.get(delta_initializer)
+        self.gamma_initializer = keras.initializers.get(
+            require_keras_spec("gamma_initializer", gamma_initializer))
+        self.delta_initializer = keras.initializers.get(
+            require_keras_spec("delta_initializer", delta_initializer))
 
         # DECISION plan_2026-07-13_57c9833e/D-010
         # ON BY DEFAULT. Do NOT flip this default to `None` "because the paper does not
@@ -343,7 +347,7 @@ class EnergyLayerNorm(keras.layers.Layer):
         self.gamma_constraint = (
             ValueRangeConstraint(min_value=_GAMMA_FLOOR)
             if gamma_constraint is self._DEFAULT_CONSTRAINT
-            else keras.constraints.get(gamma_constraint)
+            else keras.constraints.get(require_keras_spec("gamma_constraint", gamma_constraint))
         )
 
         # ----- weights are created in build() -----

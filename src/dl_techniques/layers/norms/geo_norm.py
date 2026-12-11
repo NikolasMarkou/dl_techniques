@@ -95,6 +95,9 @@ from typing import Any, Dict, List, Optional, Tuple, Union
 from dl_techniques.utils.logger import logger
 from dl_techniques.utils.dtype_policy import stability_floor, statistics_dtype
 from dl_techniques.utils.keras_registration import register_dl_technique
+from dl_techniques.layers.norms._common import (
+    require_bool, require_choice, require_int, require_positive,
+)
 
 # ---------------------------------------------------------------------
 
@@ -128,19 +131,6 @@ def _python_layer_idx(layer_idx: Any) -> Any:
         f"layer_idx must be an int or a tensor, got "
         f"{type(layer_idx).__name__} of dtype {layer_idx.dtype}: {layer_idx!r}"
     )
-
-
-def _refuse_bool(name: str, value: Any) -> None:
-    """Refuse a Python or NumPy bool, which ``> 0`` would otherwise accept as 1.
-
-    :param name: Argument name, used in the error message.
-    :type name: str
-    :param value: The value to check.
-    :type value: Any
-    :raises TypeError: If ``value`` is a ``bool`` or ``np.bool_``.
-    """
-    if isinstance(value, (bool, np.bool_)):
-        raise TypeError(f"{name} must be a real number, got {type(value).__name__}: {value!r}")
 
 
 @register_dl_technique("dl_techniques.layers.norms.geo_norm")
@@ -181,13 +171,15 @@ class GeoNorm(keras.layers.Layer):
     :param kwargs: Additional keyword arguments for the ``Layer`` base class.
     :type kwargs: Any
 
-    :raises ValueError: If ``schedule`` is unknown, ``alpha`` or ``epsilon`` is not
-        positive or not finite, ``clamp`` is not a positive finite number or
-        ``None``, ``total_layers`` is not a positive integer, or
-        ``schedule='linear'`` has no ``total_layers``.
-    :raises TypeError: If ``alpha``, ``epsilon`` or ``clamp`` is a bool, if
-        ``reorthogonalize`` is not a bool, or if ``layer_idx`` is a bool, a float
-        (Python or NumPy), or any other non-tensor that is not an integer.
+    :raises ValueError: If ``schedule`` is unknown, ``alpha``, ``epsilon`` or
+        ``clamp`` (when not ``None``) is not positive or not finite,
+        ``total_layers`` is below 1, or ``schedule='linear'`` has no
+        ``total_layers``.
+    :raises TypeError: If ``schedule`` is not a str, ``alpha``, ``epsilon`` or
+        ``clamp`` is not a real number (a bool or a 0-d array included),
+        ``total_layers`` is not an int, ``reorthogonalize`` is not a bool, or if
+        ``layer_idx`` is a bool, a float (Python or NumPy), or any other non-tensor
+        that is not an integer.
 
     Input shape:
         A list ``[x, s]`` of two tensors of identical shape ``(..., features)``.
@@ -229,56 +221,29 @@ class GeoNorm(keras.layers.Layer):
     ) -> None:
         super().__init__(**kwargs)
 
-        if schedule not in GEO_NORM_SCHEDULES:
-            raise ValueError(
-                f"schedule must be one of {GEO_NORM_SCHEDULES}, got {schedule!r}"
-            )
-        # The comparison is left first on purpose: a non-number still raises
-        # TypeError from it, which is the exception type this class has always
-        # raised for a wrong TYPE. Only the value checks below are new.
-        _refuse_bool("alpha", alpha)
-        _refuse_bool("epsilon", epsilon)
-        _refuse_bool("clamp", clamp)
-        if not alpha > 0:
-            raise ValueError(f"alpha must be positive, got {alpha}")
-        if not math.isfinite(alpha):
-            raise ValueError(f"alpha must be finite, got {alpha!r}")
-        if clamp is not None:
-            if not clamp > 0:
-                raise ValueError(f"clamp must be positive or None, got {clamp}")
-            if not math.isfinite(clamp):
-                raise ValueError(f"clamp must be finite or None, got {clamp!r}")
-        if not epsilon > 0:
-            raise ValueError(f"epsilon must be positive, got {epsilon}")
-        if not math.isfinite(epsilon):
-            raise ValueError(f"epsilon must be finite, got {epsilon!r}")
-        if total_layers is not None and (
-            isinstance(total_layers, bool)
-            or not isinstance(total_layers, numbers.Integral)
-            or total_layers <= 0
-        ):
-            raise ValueError(f"total_layers must be a positive integer or None, got {total_layers!r}")
+        # The package checkers (owner items O7, #16): a wrong type is a TypeError, a
+        # wrong value a ValueError. They return Python floats, ints and bools, so a
+        # NumPy scalar argument survives json.dumps(get_config()). None is a
+        # documented value of clamp and total_layers, so it skips the check.
+        self.schedule = require_choice("schedule", schedule, GEO_NORM_SCHEDULES)
+        self.alpha = require_positive("alpha", alpha)
+        self.clamp = None if clamp is None else require_positive("clamp", clamp)
+        self.total_layers = (
+            None if total_layers is None
+            else require_int("total_layers", total_layers, minimum=1)
+        )
+        self.epsilon = require_positive("epsilon", epsilon)
+        self.reorthogonalize = require_bool("reorthogonalize", reorthogonalize)
         if schedule == "linear" and total_layers is None:
             raise ValueError("schedule='linear' needs total_layers: its decay is (T - k) / T")
-        if not isinstance(reorthogonalize, bool):
-            raise TypeError(f"reorthogonalize must be a bool, got {type(reorthogonalize).__name__}")
 
-        self.schedule = schedule
-        # Stored as Python floats, so a NumPy scalar argument survives
-        # json.dumps(get_config()).
-        self.alpha = float(alpha)
-        self.clamp = None if clamp is None else float(clamp)
-        self.total_layers = None if total_layers is None else int(total_layers)
-        self.epsilon = float(epsilon)
-        self.reorthogonalize = reorthogonalize
-
-        if clamp is not None and alpha * clamp > math.pi / 2:
+        if self.clamp is not None and self.alpha * self.clamp > math.pi / 2:
             logger.warning(
                 "GeoNorm: alpha * clamp = %.4f exceeds pi/2, so a saturated token "
                 "rotates past the hemisphere and the direction of s is lost. Lower "
                 "alpha or clamp, or read step_stats() to see how often the clamp "
                 "binds.",
-                alpha * clamp,
+                self.alpha * self.clamp,
             )
 
         logger.debug(

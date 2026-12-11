@@ -67,7 +67,8 @@ from dl_techniques.utils.dtype_policy import statistics_dtype
 from dl_techniques.utils.keras_registration import register_dl_technique
 from dl_techniques.layers.norms._common import BAND_SIGMOID_GAIN
 from dl_techniques.layers.norms._common import (
-    AxisSpec, canonical_axis, require_positive, resolve_axes,
+    AxisSpec, canonical_axis, require_keras_spec, require_open_unit, require_positive,
+    resolve_axes,
 )
 from dl_techniques.layers.norms._masking import mask_weights, masked_mean
 
@@ -116,7 +117,8 @@ class _AdaptiveBandRMSBase(keras.layers.Layer):
         :type kwargs: Any
 
         :raises ValueError: If max_band_width or epsilon is out of range.
-        :raises TypeError: If axis is not an int or a sequence of ints.
+        :raises TypeError: If axis is not an int or a sequence of ints, or another
+            argument has the wrong type (a bool where a number is expected).
         """
         super().__init__(**kwargs)
 
@@ -127,8 +129,12 @@ class _AdaptiveBandRMSBase(keras.layers.Layer):
         self.max_band_width = float(max_band_width)
         self.axis = canonical_axis(axis, allow_sequence=True)
         self.epsilon = epsilon
-        self.band_initializer = keras.initializers.get(band_initializer)
-        self.band_regularizer = keras.regularizers.get(band_regularizer)
+        self.band_initializer = keras.initializers.get(
+            require_keras_spec("band_initializer", band_initializer)
+        )
+        self.band_regularizer = keras.regularizers.get(
+            require_keras_spec("band_regularizer", band_regularizer)
+        )
 
         # Shape computation results (set in build)
         self._param_shape = None
@@ -161,13 +167,11 @@ class _AdaptiveBandRMSBase(keras.layers.Layer):
         :param epsilon: Epsilon value to validate.
         :type epsilon: float
 
+        :raises TypeError: If max_band_width or epsilon is not a real number.
         :raises ValueError: If max_band_width is not strictly between 0 and 1.
         :raises ValueError: If epsilon is not positive.
         """
-        if not 0 < max_band_width < 1:
-            raise ValueError(
-                f"max_band_width must be between 0 and 1, got {max_band_width}"
-            )
+        require_open_unit("max_band_width", max_band_width)
         require_positive("epsilon", epsilon)
 
     def _compute_param_shape_and_axes(

@@ -96,13 +96,13 @@ class TestAlphaInitValueSignAgreement:
     @pytest.mark.parametrize("alpha", NON_POSITIVE)
     def test_class_rejects_non_positive_alpha(self, alpha):
         """RED at HEAD: DynamicTanh(alpha_init_value=-0.5) constructed successfully."""
-        with pytest.raises(ValueError, match="alpha_init_value must be a positive number"):
+        with pytest.raises(ValueError, match="alpha_init_value must be positive"):
             DynamicTanh(alpha_init_value=alpha)
 
     @pytest.mark.parametrize("alpha", NON_POSITIVE)
     def test_validate_rejects_non_positive_alpha(self, alpha):
         """Control (GREEN at HEAD): the factory-side rule this pass copies downward."""
-        with pytest.raises(ValueError, match="alpha_init_value must be a positive number"):
+        with pytest.raises(ValueError, match="alpha_init_value must be positive"):
             validate_normalization_config('dynamic_tanh', alpha_init_value=alpha)
 
     @pytest.mark.parametrize("alpha", NON_POSITIVE)
@@ -119,9 +119,9 @@ class TestAlphaInitValueSignAgreement:
 
     @pytest.mark.parametrize("bad", ["invalid", None, [0.5]])
     def test_a_non_numeric_alpha_still_reports_the_type_error(self, bad):
-        """The pre-existing type check keeps its own distinct message (pinned by
-        ``test_dynamic_tanh.py`` and reached BEFORE the new sign check)."""
-        with pytest.raises(ValueError, match="alpha_init_value must be a number"):
+        """A wrong type is a ``TypeError`` (owner item O7), reached BEFORE the sign
+        check, with its own message (pinned by ``test_dynamic_tanh.py`` too)."""
+        with pytest.raises(TypeError, match="alpha_init_value must be a real number"):
             DynamicTanh(alpha_init_value=bad)
 
 

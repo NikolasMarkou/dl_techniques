@@ -62,7 +62,8 @@ from dl_techniques.layers.norms._masking import _FeatureAxisMaskingMixin
 from dl_techniques.utils.keras_registration import register_dl_technique
 from dl_techniques.layers.norms._common import BAND_SIGMOID_GAIN
 from dl_techniques.layers.norms._common import (
-    AxisSpec, canonical_axis, require_positive, resolve_axes,
+    AxisSpec, canonical_axis, require_keras_spec, require_open_unit, require_positive,
+    resolve_axes,
 )
 
 # ---------------------------------------------------------------------
@@ -111,7 +112,8 @@ class _BandRMSBase(_FeatureAxisMaskingMixin, keras.layers.Layer):
 
         :raises ValueError: If max_band_width is not strictly between 0 and 1.
         :raises ValueError: If epsilon is not positive.
-        :raises TypeError: If axis is not an int or a tuple of ints.
+        :raises TypeError: If axis is not an int or a tuple of ints, or another
+            argument has the wrong type (a bool where a number is expected).
         """
         super().__init__(**kwargs)
 
@@ -122,12 +124,16 @@ class _BandRMSBase(_FeatureAxisMaskingMixin, keras.layers.Layer):
         self.max_band_width = float(max_band_width)
         self.axis = canonical_axis(axis, allow_sequence=True)
         self.epsilon = epsilon
-        self.band_initializer = keras.initializers.get(band_initializer)
+        self.band_initializer = keras.initializers.get(
+            require_keras_spec("band_initializer", band_initializer)
+        )
 
         # Default regularizer if none provided. Pass through keras.regularizers.get()
         # so a serialized regularizer dict (from from_config) is rebuilt into a
         # Regularizer object, keeping get_config/from_config round-trips correct.
-        self.band_regularizer = keras.regularizers.get(band_regularizer) or keras.regularizers.L2(1e-5)
+        self.band_regularizer = keras.regularizers.get(
+            require_keras_spec("band_regularizer", band_regularizer)
+        ) or keras.regularizers.L2(1e-5)
 
         # Initialize weight attributes - created in build()
         self.band_param = None
@@ -147,13 +153,11 @@ class _BandRMSBase(_FeatureAxisMaskingMixin, keras.layers.Layer):
         :param epsilon: Epsilon value to validate.
         :type epsilon: float
 
+        :raises TypeError: If max_band_width or epsilon is not a real number.
         :raises ValueError: If max_band_width is not strictly between 0 and 1.
         :raises ValueError: If epsilon is not positive.
         """
-        if not 0 < max_band_width < 1:
-            raise ValueError(
-                f"max_band_width must be between 0 and 1, got {max_band_width}"
-            )
+        require_open_unit("max_band_width", max_band_width)
         require_positive("epsilon", epsilon)
 
     def build(self, input_shape: Tuple[Optional[int], ...]) -> None:

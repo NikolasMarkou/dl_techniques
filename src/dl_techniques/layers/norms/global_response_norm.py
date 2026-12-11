@@ -68,7 +68,9 @@ from typing import Any, Dict, Optional, Union, Tuple
 from dl_techniques.utils.logger import logger
 from dl_techniques.utils.keras_registration import register_dl_technique
 from dl_techniques.utils.dtype_policy import statistics_dtype
-from dl_techniques.layers.norms._common import require_positive
+from dl_techniques.layers.norms._common import (
+    require_bool, require_keras_spec, require_positive,
+)
 from dl_techniques.layers.norms._masking import mask_weights
 
 # ---------------------------------------------------------------------
@@ -212,21 +214,31 @@ class GlobalResponseNormalization(keras.layers.Layer):
         :type kwargs: Any
 
         :raises ValueError: If epsilon is not positive.
+        :raises TypeError: If epsilon is not a real number, use_beta is not a bool,
+            or an initializer or regularizer is not a Keras identifier type.
         """
         # activity_regularizer is a base-Layer constructor argument, so it is
         # forwarded rather than assigned afterwards. Plain assignment also works,
         # through the inherited property setter, but forwarding is the idiom the
-        # rest of this package uses.
-        super().__init__(activity_regularizer=activity_regularizer, **kwargs)
+        # rest of this package uses. Its type is checked first: the base Layer would
+        # report a bool as Keras' ValueError.
+        super().__init__(
+            activity_regularizer=require_keras_spec("activity_regularizer", activity_regularizer),
+            **kwargs,
+        )
 
         require_positive("epsilon", epsilon)
 
         self.epsilon = epsilon
-        self.use_beta = use_beta
-        self.gamma_initializer = keras.initializers.get(gamma_initializer)
-        self.beta_initializer = keras.initializers.get(beta_initializer)
-        self.gamma_regularizer = keras.regularizers.get(gamma_regularizer)
-        self.beta_regularizer = keras.regularizers.get(beta_regularizer)
+        self.use_beta = require_bool("use_beta", use_beta)
+        self.gamma_initializer = keras.initializers.get(
+            require_keras_spec("gamma_initializer", gamma_initializer))
+        self.beta_initializer = keras.initializers.get(
+            require_keras_spec("beta_initializer", beta_initializer))
+        self.gamma_regularizer = keras.regularizers.get(
+            require_keras_spec("gamma_regularizer", gamma_regularizer))
+        self.beta_regularizer = keras.regularizers.get(
+            require_keras_spec("beta_regularizer", beta_regularizer))
 
         self.gamma = None
         self.beta = None

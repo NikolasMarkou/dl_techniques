@@ -50,7 +50,9 @@ from dl_techniques.utils.logger import logger
 from dl_techniques.layers.norms._masking import _FeatureAxisMaskingMixin
 from dl_techniques.utils.keras_registration import register_dl_technique
 from dl_techniques.layers.norms._common import BAND_TANH_GAIN
-from dl_techniques.layers.norms._common import canonical_axis, require_positive, resolve_axes
+from dl_techniques.layers.norms._common import (
+    canonical_axis, require_open_unit, require_positive, resolve_axes,
+)
 from dl_techniques.utils.dtype_policy import statistics_dtype
 
 
@@ -172,6 +174,7 @@ class BandLogitNorm(_FeatureAxisMaskingMixin, keras.layers.Layer):
 
         :raises ValueError: If max_band_width is not in (0, 1).
         :raises ValueError: If epsilon is not positive.
+        :raises TypeError: If an argument has the wrong type.
         """
         super().__init__(**kwargs)
 
@@ -201,13 +204,11 @@ class BandLogitNorm(_FeatureAxisMaskingMixin, keras.layers.Layer):
         :param epsilon: Epsilon to validate.
         :type epsilon: float
 
+        :raises TypeError: If max_band_width or epsilon is not a real number.
         :raises ValueError: If max_band_width is not in (0, 1).
         :raises ValueError: If epsilon is not positive.
         """
-        if not 0 < max_band_width < 1:
-            raise ValueError(
-                f"max_band_width must be between 0 and 1, got {max_band_width}"
-            )
+        require_open_unit("max_band_width", max_band_width)
         require_positive("epsilon", epsilon)
 
     def build(self, input_shape) -> None:

@@ -99,11 +99,22 @@ class TestConstruction:
         dict(alpha=0.0), dict(alpha=-1.0),
         dict(clamp=0.0), dict(clamp=-0.5),
         dict(epsilon=0.0),
-        dict(total_layers=0), dict(total_layers=-3), dict(total_layers=2.5), dict(total_layers=True),
+        dict(total_layers=0), dict(total_layers=-3),
         dict(schedule="linear"),
     ])
     def test_invalid_configuration_raises(self, bad):
         with pytest.raises(ValueError):
+            GeoNorm(**bad)
+
+    @pytest.mark.parametrize("bad", [
+        dict(total_layers=2.5), dict(total_layers=True), dict(schedule=1),
+        dict(reorthogonalize=1), dict(alpha="a"), dict(clamp="a"), dict(epsilon="a"),
+        # #16: a 0-d array is refused like everywhere else in the package
+        dict(alpha=np.array(0.5)), dict(clamp=np.array(0.5)), dict(epsilon=np.array(1e-6)),
+    ])
+    def test_a_wrong_type_raises_type_error(self, bad):
+        (name,) = bad
+        with pytest.raises(TypeError, match=f"^{name} must be "):
             GeoNorm(**bad)
 
     def test_clamp_can_be_switched_off(self):

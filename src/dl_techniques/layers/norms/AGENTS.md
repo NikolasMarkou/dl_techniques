@@ -47,7 +47,7 @@ Layer families and their computation:
 | --- | --- | --- |
 | `__init__.py` | Public surface | `__all__`: the layer classes (including `PolarWeightNorm` and `GeoNorm`, which are not factory types), `polar_encode`, `polar_decode`, the factory functions and `NormalizationType` |
 | `factory.py` | Factory, validator, `_REGISTRY`, info | the registry is the single source for the keys, classes and per-type factory behaviour |
-| `_common.py` | `canonical_axis`, `resolve_axes`, `require_positive`, `AxisSpec`, the band gains | small, stateless argument checks; `resolve_axes` warns on axis 0 unless `forbid_batch` |
+| `_common.py` | `canonical_axis`, `resolve_axes`, the constructor-argument checkers (`require_positive`, `require_int`, `require_open_unit`, `require_bool`, `require_choice`, `require_keras_spec`), `AxisSpec`, the band gains | small, stateless argument checks; `resolve_axes` warns on axis 0 unless `forbid_batch` |
 | `_masking.py` | `normalizes_only_the_feature_axis(axis, rank=None)`, `_FeatureAxisMaskingMixin`, `mask_weights(mask, x)`, `masked_mean(values, weights, axis)` | `rank=None` (before `build()`): True only if every entry is `-1`. With a rank (after `build()`): rank < 2 gives False, else resolved axes must equal `{rank-1}`. The mixin's `supports_masking` property and per-call `compute_mask` are its only callers; imported by `rms_norm`, `band_rms`, `band_logit_norm`, `logit_norm` and `max_logit_norm`. `mask_weights` broadcasts a Keras mask to 0/1 weights of the input's shape and returns the mask's rank; `masked_mean` is `sum(t*w)/max(sum(w), 1)`; both serve the masked statistics of `adaptive_band_rms` and `global_response_norm` |
 | `rms_norm.py` | `RMSNorm`, private `_RMSNormBase` | the base holds the code of `RMSNorm`, `MeanCenteredRMSNorm` and `Qwen3NextRMSNorm`; `_CENTER` (subtract the mean) and `_UNIT_OFFSET` (gain `1 + scale`) are the only branches. `scale` stored at `param_shape` (one dim per normalized axis), reshaped in `call()` only for non-trailing ascending axes |
 | `mean_centered_rms_norm.py` | `MeanCenteredRMSNorm` | `_RMSNormBase` with `_CENTER = True`; a sibling of `RMSNorm`, never a subclass (isinstance routing in `rms_variants_train/callbacks.py`) |
@@ -81,7 +81,7 @@ get_normalization_info() -> Dict[str, Dict[str, Any]]   # keys: 'description', '
 
 - `create_normalization_layer` raises `ValueError` for an unknown type (message lists supported types), for a kwarg outside `_accepted_params` (message `Invalid parameters for <type>: {...}. Valid parameters: [...]`), and for a failed value check. It raises `TypeError` if the class rejects a kwarg type.
 - `create_normalization_from_config` copies the dict, pops `'type'`, forwards the rest. Missing `'type'` raises `KeyError("Configuration dictionary must contain 'type' key")`. The caller's dict is not mutated.
-- `validate_normalization_config` returns `True` or raises `ValueError`. After the key check it constructs the layer through `_construct`, the builder's own path, so every value check the target class makes applies (for example `max_band_width` in the open interval (0, 1)), plus `require_positive` (positive and finite) on the bound stabilizer of every type that has one.
+- `validate_normalization_config` returns `True` or raises: `ValueError` for a bad key or value, the class's `TypeError` for a wrong type. After the key check it constructs the layer through `_construct`, the builder's own path, so every value check the target class makes applies (for example `max_band_width` in the open interval (0, 1)), plus `require_positive` (positive and finite) on the bound stabilizer of every type that has one.
 
 Factory keys: the `NormalizationType` literal in `factory.py`, which holds the same keys as `_REGISTRY`.
 
@@ -100,10 +100,10 @@ Class constructors (defaults as in code):
 - `BandLogitNorm(max_band_width=0.01, axis=-1, epsilon=1e-7)` (`axis` an int or a tuple of ints), `LogitNorm(temperature=0.04, axis=-1, epsilon=1e-7)`, `MaxLogitNorm(axis=-1, epsilon=1e-7)`, `DecoupledMaxLogit(cosine_weight=1.0, axis=-1, epsilon=1e-7)` (`cosine_weight` is the fixed weight on the cosine term), `DMLPlus(component, axis=-1, epsilon=1e-7)` (`component` required: which component it returns, `"focal"` the cosine or `"center"` the magnitude).
 - `BiasFreeBatchNorm(axis=-1, epsilon=1e-6, momentum=0.99, use_scale=True)`: `axis` must be an `int` (`TypeError`), channel dim static.
 - `GlobalResponseNormalization(epsilon=1e-6, gamma_initializer='ones', beta_initializer='zeros', gamma_regularizer=None, beta_regularizer=None, activity_regularizer=None, use_beta=True)`.
-- `LocalResponseNormalization(depth_radius=2, alpha=1e-4, beta=0.75, k=1.0, data_format=None)`: `depth_radius` a non-negative non-bool integer (a NumPy integer is stored as `int`); `alpha`, `beta`, `k` > 0 (`beta` is the exponent on the denominator, not a weight); `data_format` in `None`, `'channels_last'`, `'channels_first'` (`None` resolves to `keras.config.image_data_format()`); `channels_first` needs rank 4.
+- `LocalResponseNormalization(depth_radius=2, alpha=1e-4, beta=0.75, k=1.0, data_format=None)`: `depth_radius` a non-negative non-bool integer (a NumPy integer is stored as `int`); `alpha`, `beta`, `k` > 0 (`beta` is the exponent on the denominator, not a weight); `data_format` in `None`, `'channels_last'`, `'channels_first'` (a non-str is a `TypeError`; `None` resolves to `keras.config.image_data_format()`); `channels_first` needs rank 4.
 - `DynamicTanh(axis=-1, alpha_init_value=0.5, weight_initializer='ones', bias_initializer='zeros', weight_regularizer=None, bias_regularizer=None, weight_constraint=None, bias_constraint=None)`: `axis` int or list; stored as a list.
 - `EnergyLayerNorm(epsilon=1e-5, gamma_initializer='ones', delta_initializer='zeros', gamma_constraint=<sentinel>)`.
-- `GeoNorm(schedule="harmonic", alpha=1.0, clamp=pi/4, total_layers=None, epsilon=1e-6, reorthogonalize=False)`, called as `GeoNorm()([x, s], layer_idx=0)`. `schedule` is `harmonic` (`1/(k+1)`), `sqrt` (`1/sqrt(k+1)`) or `linear` (`(T-k)/T`, needs `total_layers`); `clamp=None` turns the angle clamp off, and a large update then wraps around the sphere. Not a factory key: the factory's contract is one tensor in, one out.
+- `GeoNorm(schedule="harmonic", alpha=1.0, clamp=pi/4, total_layers=None, epsilon=1e-6, reorthogonalize=False)`, called as `GeoNorm()([x, s], layer_idx=0)`. `schedule` is `harmonic` (`1/(k+1)`), `sqrt` (`1/sqrt(k+1)`) or `linear` (`(T-k)/T`, needs `total_layers`); `clamp=None` turns the angle clamp off, and a large update then wraps around the sphere. `alpha`, `epsilon` and `clamp` go through `require_positive` (a bool, a str or a 0-d array is a `TypeError`), `total_layers` through `require_int`, `reorthogonalize` through `require_bool`. Not a factory key: the factory's contract is one tensor in, one out.
 - `PolarWeightNorm(units, activation=None, use_bias=True, kernel_initializer="glorot_uniform", bias_initializer="zeros", radius_regularizer=None, angle_regularizer=None, bias_regularizer=None, epsilon=1e-12)`.
 - `polar_encode(x: (N, d), fan_in=None) -> (radius (N, 1), angles (N, d-1))`, `d` a statically known power of two; `polar_decode(radius, angles, fan_in=None) -> (N, d)`. `fan_in` (`1 <= fan_in <= d`, else `ValueError`; a non-integer `TypeError`) marks coordinates `fan_in` and above as padding: encode ignores them, decode returns them as exactly zero. `None` forces no node.
 
@@ -172,7 +172,8 @@ External: `keras` (Keras 3, `keras.ops` for math), `numpy` (only `polar_weight_n
 - `RMSNorm` / `MeanCenteredRMSNorm` / `Qwen3NextRMSNorm` with `use_scale=True` and a dynamic normalized dimension: `ValueError` in `build()`.
 - `BiasFreeBatchNorm`, `EnergyLayerNorm`, `GlobalResponseNormalization`, `LocalResponseNormalization`, `PolarWeightNorm` with an undefined channel / last dimension: `ValueError` in `build()`. GRN on a rank-1 input: `ValueError` in `build()`.
 - Axis 0 or out of range in the adaptive pair: `ValueError` in `build()`.
-- `DMLPlus` with an unknown `component`: `ValueError`. `DMLPlus` without `component`: `TypeError` (required argument).
+- `DMLPlus` with an unknown `component`: `ValueError`; a non-str `component`: `TypeError`. `DMLPlus` without `component`: `TypeError` (required argument).
+- Any constructor argument of the wrong type (a bool or a str where a number is expected, `1` where a bool is, `2.5` where an int is, `True` for an initializer): `TypeError` from the `_common.py` checkers, before Keras sees it.
 - Swapping a shape-preserving norm for `decoupled_max_logit` / `dml_plus_*` through a config: downstream shape or unpacking errors, not a factory error.
 
 ## Working here
@@ -187,7 +188,7 @@ External: `keras` (Keras 3, `keras.ops` for math), `numpy` (only `polar_weight_n
 ## The layer contract
 
 The rules every layer in this package is held to. They are enforced by
-`tests/test_layers/test_norms/test_the_norms_conformance.py` (C1 to C10) and by
+`tests/test_layers/test_norms/test_the_norms_conformance.py` (C1 to C11) and by
 the shared helpers in `_common.py`. Where a class departs today, the rule names
 it: a departure is a defect to fix or an open owner question, never a precedent.
 
@@ -196,13 +197,18 @@ it: a departure is a defect to fix or an open owner question, never a precedent.
    `None`. `LocalResponseNormalization` declares `band` and `_channel_axis` in
    `__init__` for exactly this reason. The masking mixin's build-time
    `_masking_rank` is declared as a class attribute instead.
-2. **Errors**: `TypeError` for a wrong type, `ValueError` for a wrong value. A
-   `bool` is not an `int` here. Constructor checks use the message
-   `"<arg> must be <rule>, got <value!r>"`; axis errors from `resolve_axes` are
-   prefixed with the class name instead. Older messages that follow neither
-   shape remain (`DynamicTanh`'s `alpha_init_value`, the dynamic-axis messages
-   of the RMS and adaptive bases, `BiasFreeBatchNorm`'s axis range); changing
-   exception types is owner item O7.
+2. **Errors**: `TypeError` for a wrong type, `ValueError` for a wrong value, for
+   every constructor argument of every exported class. A `bool` is not a number
+   here and `1` is not a bool; a `numpy.bool_` is a bool and is stored as `bool`.
+   Every constructor argument goes through a `_common.py` checker
+   (`require_positive`, `require_int`, `require_open_unit`, `require_bool`,
+   `require_choice`, `require_keras_spec`, or `canonical_axis` for `axis`), whose
+   message is `"<arg> must be <rule>, got <value!r>"`. An initializer,
+   regularizer, constraint or activation of a non-identifier type is a
+   `TypeError`; an unknown identifier string keeps Keras' own `ValueError`.
+   Errors raised in `build()` (axis range from `resolve_axes`, prefixed with the
+   class name; dynamic dimensions) are value errors. Conformance C11 reads every
+   constructor signature, so a new argument fails C11 until it has a rule.
 3. **`build()` resolves the axis through `_common.resolve_axes`**, so an
    out-of-range or duplicated axis raises before a backend sees it, and axis 0
    logs a warning (or raises, in the adaptive pair). `BiasFreeBatchNorm` checks

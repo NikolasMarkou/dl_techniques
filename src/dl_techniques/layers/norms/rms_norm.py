@@ -53,7 +53,8 @@ from dl_techniques.utils.dtype_policy import statistics_dtype
 from dl_techniques.layers.norms._masking import _FeatureAxisMaskingMixin
 from dl_techniques.utils.keras_registration import register_dl_technique
 from dl_techniques.layers.norms._common import (
-    AxisSpec, canonical_axis, require_positive, resolve_axes,
+    AxisSpec, canonical_axis, require_bool, require_keras_spec, require_positive,
+    resolve_axes,
 )
 
 # ---------------------------------------------------------------------
@@ -116,7 +117,9 @@ class _RMSNormBase(_FeatureAxisMaskingMixin, keras.layers.Layer):
         :type kwargs: Any
 
         :raises ValueError: If epsilon is not positive.
-        :raises TypeError: If axis is not an int or a tuple of ints.
+        :raises TypeError: If axis is not an int or a tuple of ints, epsilon is not a
+            real number, use_scale is not a bool, or scale_initializer is not a
+            Keras identifier type.
         """
         super().__init__(**kwargs)
 
@@ -126,8 +129,10 @@ class _RMSNormBase(_FeatureAxisMaskingMixin, keras.layers.Layer):
         # Store ALL configuration parameters - required for get_config()
         self.axis = canonical_axis(axis, allow_sequence=True)
         self.epsilon = epsilon
-        self.use_scale = use_scale
-        self.scale_initializer = keras.initializers.get(scale_initializer)
+        self.use_scale = require_bool("use_scale", use_scale)
+        self.scale_initializer = keras.initializers.get(
+            require_keras_spec("scale_initializer", scale_initializer)
+        )
 
         # Initialize weight attributes - created in build()
         self.scale = None
