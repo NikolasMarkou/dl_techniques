@@ -30,6 +30,10 @@ float32 rounding. Both ends of the band are reachable during training: a
 ``Dense`` bias of ``-5`` or ``+5`` puts the output RMS within float32 rounding
 of ``1 - max_band_width`` or ``1``.
 
+With a Keras mask the centering mean, the mean square and ``rms_stats`` are
+taken over the real positions only, exactly as in ``AdaptiveBandRMSNorm``
+(owner item O11).
+
 Centering is what makes the statistics dtype matter here. Statistics run in
 ``statistics_dtype(input_dtype)`` (defined in
 ``dl_techniques.utils.dtype_policy``), which is float64 under a float64 policy.
@@ -87,23 +91,13 @@ class MeanCenteredAdaptiveBandRMSNorm(_AdaptiveBandRMSBase):
     float64 under a float64 policy. The result is cast back to the input dtype
     before it is returned.
 
-    .. warning::
-        **This layer does not support masking.** ``supports_masking`` stays
-        ``False``. The aggregate RMS that drives the ``Dense`` is reduced over
-        every non-batch axis, so ONE scale rescales all of a sample's positions
-        together. Any position's value reaches every other position's output as
-        soon as the ``Dense`` kernel is non-zero, which is the trained regime. A
-        propagated Keras mask would be invalid on the output.
-
-        **A default-constructed probe cannot see this.** The default
-        ``band_initializer="zeros"`` pins the ``Dense`` output to a constant, so
-        a leak probe on a fresh layer reads exactly ``0.0`` and the flag looks
-        safe for the wrong reason. With a non-zero ``Dense`` kernel (the
-        ``_make_nontrivial`` helper in
-        ``tests/test_layers/test_norms/test_the_norms_propagate_masks.py``),
-        perturbing one ``(sample, token)`` slot moves the other positions
-        (``test_the_token_coupled_exclusions_really_leak``). With the untouched
-        default kernel the leak is exactly ``0.0``.
+    **Masking.** The aggregate RMS that drives the ``Dense`` is reduced over
+    every non-batch axis, so without a mask any position reaches every other
+    position's output once the ``Dense`` kernel is non-zero
+    (``test_the_token_coupled_exclusions_really_leak``). Given a Keras mask,
+    ``call()`` centers, normalizes and aggregates over the real positions only,
+    so ``supports_masking`` is ``True`` at every axis and the mask is handed on
+    (``test_the_norms_propagate_masks.py::test_masked_statistics_*``).
 
     .. warning::
         **Resolution lock.** ``build()`` sizes the internal ``Dense`` from the

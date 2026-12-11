@@ -1,4 +1,4 @@
-"""Global Response Normalization (GRN), generalized to rank 2, 3 and 4 inputs.
+"""Global Response Normalization (GRN), generalized to any input rank from 2 upward.
 
 GRN comes from ConvNeXt V2. It makes channels compete. Each channel is scored by
 its own magnitude. That score is divided by the mean score across channels, and
@@ -8,7 +8,9 @@ are amplified.
 Computation
 -----------
 
-For an input ``X`` of rank ``N``, with the channel axis last:
+For an input ``X`` of rank ``N >= 2``, with the channel axis last (rank 5 and up,
+video or volumetric maps, reduce every axis between batch and channels the same
+way; owner item O12):
 
 1. Per-channel score, reduced over axes ``1 .. N - 2``::
 
@@ -27,6 +29,17 @@ tuple, and summing over no axis is the identity. ``norm_c`` therefore becomes
 float32 on the input ``[[3.0, -4.0]]``: ``norm_c`` is ``[[3.0, 4.0]]``. The
 layer OUTPUT on that input is ``[[5.571428, -8.571427]]``, because ``gamma``
 initializes to ones and the residual ``X`` is added back.
+
+Masking
+-------
+
+``call(inputs, mask=...)`` takes a Keras mask over the leading axes (``(B, T)``
+for ``(B, T, C)``, ``(B, H, W)`` for ``(B, H, W, C)``). The score of step 1 then
+sums the real positions only, so padding content does not move a real
+position, and a masked sample's real positions equal the run on its real part
+alone (owner item O11, ``plan-2026-12-11T133644-321957aa/D-013``). The mask is
+handed on unchanged. Without a mask the computation is the one above, bit for
+bit.
 
 Weights
 -------
@@ -56,13 +69,14 @@ from dl_techniques.utils.logger import logger
 from dl_techniques.utils.keras_registration import register_dl_technique
 from dl_techniques.utils.dtype_policy import statistics_dtype
 from dl_techniques.layers.norms._common import require_positive
+from dl_techniques.layers.norms._masking import mask_weights
 
 # ---------------------------------------------------------------------
 
 
 @register_dl_technique("dl_techniques.layers.norms.global_response_norm")
 class GlobalResponseNormalization(keras.layers.Layer):
-    """Global Response Normalization for rank 2, 3 and 4 inputs.
+    """Global Response Normalization for any input rank from 2 upward.
 
     Scores each channel by its L2 magnitude over the spatial or sequence axes.
     That score is divided by the mean score across channels, and the input is
@@ -73,14 +87,13 @@ class GlobalResponseNormalization(keras.layers.Layer):
 
     The output has the same shape as the input.
 
-    .. warning::
-        **This layer does not support masking.** ``supports_masking`` is left
-        ``False``, because the per-channel score is reduced over the spatial or
-        sequence axes. Changing one ``(sample, token)`` slot moves the other
-        positions of that sample
-        (``test_the_norms_propagate_masks.py::test_the_token_coupled_exclusions_really_leak``).
-        A propagated Keras mask would claim the output is independent of
-        the padding when it is not, which is worse than having no mask.
+    **Masking.** The per-channel score is reduced over the spatial or sequence
+    axes, so without a mask changing one ``(sample, token)`` slot moves the other
+    positions of that sample
+    (``test_the_norms_propagate_masks.py::test_the_token_coupled_exclusions_really_leak``).
+    Given a Keras mask, ``call()`` sums only the real positions, so
+    ``supports_masking`` is ``True`` and the mask is handed on
+    (``test_masked_statistics_padding_content_moves_no_real_position``).
 
     **Architecture Overview:**
 
@@ -152,7 +165,7 @@ class GlobalResponseNormalization(keras.layers.Layer):
     :vartype beta: Optional[keras.Variable]
 
     :raises ValueError: If epsilon is not positive.
-    :raises ValueError: If the input rank is not 2, 3 or 4.
+    :raises ValueError: If the input rank is below 2.
     :raises ValueError: If the channel dimension is undefined.
 
     Example:
@@ -218,6 +231,10 @@ class GlobalResponseNormalization(keras.layers.Layer):
         self.gamma = None
         self.beta = None
 
+        # With a mask, call() sums the real positions only (owner item O11), so
+        # the mask stays valid on the output.
+        self.supports_masking = True
+
         logger.debug(f"Initialized GlobalResponseNormalization with epsilon={epsilon}")
 
     def build(self, input_shape: Tuple[Optional[int], ...]) -> None:
@@ -226,17 +243,17 @@ class GlobalResponseNormalization(keras.layers.Layer):
         :param input_shape: Shape tuple of the input tensor.
         :type input_shape: Tuple[Optional[int], ...]
 
-        :raises ValueError: If the input rank is not 2, 3 or 4.
+        :raises ValueError: If the input rank is below 2.
         :raises ValueError: If the channel dimension is undefined.
         """
         if self.built:
             return
 
         rank = len(input_shape)
-        if rank not in [2, 3, 4]:
+        if rank < 2:
             raise ValueError(
-                f"Input rank must be 2, 3, or 4 (batch, [dims...], channels), "
-                f"but got rank {rank}"
+                f"Input rank must be at least 2 (batch, [dims...], channels), "
+                f"got rank {rank}"
             )
 
         channels = input_shape[-1]
@@ -276,7 +293,8 @@ class GlobalResponseNormalization(keras.layers.Layer):
     def call(
         self,
         inputs: keras.KerasTensor,
-        training: Optional[bool] = None
+        training: Optional[bool] = None,
+        mask: Optional[keras.KerasTensor] = None,
     ) -> keras.KerasTensor:
         """Apply global response normalization.
 
@@ -285,6 +303,11 @@ class GlobalResponseNormalization(keras.layers.Layer):
         :param training: Training-mode flag. Unused; the layer behaves the same
             in both modes and the argument is kept for API compatibility.
         :type training: Optional[bool]
+        :param mask: Keras mask marking the real positions, shaped like a
+            leading prefix of the input, or ``None``. With a mask the channel
+            score sums the real positions only. ``None`` runs the unmasked
+            computation unchanged.
+        :type mask: Optional[keras.KerasTensor]
 
         :return: Tensor of the same shape as ``inputs``.
         :rtype: keras.KerasTensor
@@ -306,9 +329,13 @@ class GlobalResponseNormalization(keras.layers.Layer):
         # is the identity, so norm becomes sqrt(x ** 2 + epsilon), the element's own
         # absolute value.
         axes_to_reduce = tuple(range(1, rank - 1))
+        squares = keras.ops.square(x_stat)
+        if mask is not None:
+            # Padding contributes an exact 0 to every channel score.
+            squares = squares * mask_weights(mask, x_stat)[0]
         norm = keras.ops.sqrt(
             keras.ops.sum(
-                keras.ops.square(x_stat),
+                squares,
                 axis=axes_to_reduce,
                 keepdims=True) + self.epsilon
         )

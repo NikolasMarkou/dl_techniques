@@ -18,6 +18,12 @@ the promise:
 The exclusion assertions exist so that a future blanket "add ``supports_masking``
 to every norm" sweep fails loudly instead of shipping a false promise.
 
+A third group keeps the promise by a different route: the adaptive band pair and
+GRN reduce across positions, so they take the mask in ``call()`` and compute every
+statistic over the real positions only (owner item O11). The ``test_masked_statistics_*``
+tests at the end measure that padding moves no real position and that a masked
+sample equals the run on its real part.
+
 The promise is also a property of the **axis**, not of the class. The same eight
 classes that are token-independent at ``axis=-1`` mix tokens at ``axis=1`` - the
 measured leak on a ``(3, 5, 8)`` input runs from ``0.914`` (``BandLogitNorm``) to
@@ -31,6 +37,8 @@ from typing import Any, Callable, Dict, List, Tuple
 import keras
 import numpy as np
 import pytest
+
+from tests.numerics import reassociation_atol
 
 from dl_techniques.layers.norms.adaptive_band_rms import AdaptiveBandRMSNorm
 from dl_techniques.layers.norms.band_logit_norm import BandLogitNorm
@@ -87,14 +95,20 @@ MASK_PROPAGATING: List[Tuple[str, LayerFactory]] = [
 #: pass through while the statistics behind it had already been contaminated.
 #: The per-layer reason is asserted by ``test_the_token_coupled_exclusions_really_leak``.
 TOKEN_COUPLED_EXCLUSIONS: List[Tuple[str, LayerFactory]] = [
-    # Aggregates RMS over EVERY non-batch axis (incl. the token axis) to drive an
-    # internal Dense whose output rescales all tokens of the sample.
-    ("AdaptiveBandRMSNorm", AdaptiveBandRMSNorm),
-    ("MeanCenteredAdaptiveBandRMSNorm", MeanCenteredAdaptiveBandRMSNorm),
-    # Reduces over axes (1, ..., rank-2) - i.e. the token/spatial axes - by design.
-    ("GlobalResponseNormalization", GlobalResponseNormalization),
     # Training mode computes the batch variance over all non-channel axes.
     ("BiasFreeBatchNorm", BiasFreeBatchNorm),
+]
+
+#: Token-coupled WITHOUT a mask, honest WITH one (owner item O11,
+#: ``plan-2026-12-11T133644-321957aa/D-013``). The adaptive pair aggregates its RMS
+#: over every non-batch axis to drive one ``Dense`` scale per sample; GRN reduces
+#: over axes ``1 .. rank-2``. Given a Keras mask, every such reduction runs over the
+#: real positions only, so these layers claim ``supports_masking`` and the
+#: ``test_masked_statistics_*`` tests below measure that padding moves nothing.
+MASKED_STATISTICS: List[Tuple[str, LayerFactory]] = [
+    ("AdaptiveBandRMSNorm", AdaptiveBandRMSNorm),
+    ("MeanCenteredAdaptiveBandRMSNorm", MeanCenteredAdaptiveBandRMSNorm),
+    ("GlobalResponseNormalization", GlobalResponseNormalization),
 ]
 
 #: Not shape-preserving at all: the first two reduce the feature ``axis`` away,
@@ -339,12 +353,17 @@ def test_the_excluded_norms_do_not_claim_masking(
 
 
 @pytest.mark.parametrize(
-    "name,factory", TOKEN_COUPLED_EXCLUSIONS, ids=lambda v: v
+    "name,factory", TOKEN_COUPLED_EXCLUSIONS + MASKED_STATISTICS, ids=lambda v: v
 )
 def test_the_token_coupled_exclusions_really_leak(
     name: str, factory: LayerFactory
 ) -> None:
-    """Document WHY each token-coupled exclusion is excluded, by measurement."""
+    """Document WHY each token-coupled layer is excluded or needs masked statistics.
+
+    For the ``MASKED_STATISTICS`` members this is also the precondition of the
+    padding tests below: without a mask the coupling is real, so their ``0.0``
+    with a mask is the mask at work, not a probe that cannot see.
+    """
     leak = max(
         _cross_token_leak(factory, training=False),
         _cross_token_leak(factory, training=True),
@@ -472,4 +491,190 @@ def test_the_default_axis_still_claims_masking_after_build(
     assert _flag_after_build(factory) is True, (
         f"{name} lost supports_masking during build() at the DEFAULT axis, which "
         f"is the configuration the flag was measured honest for"
+    )
+
+
+# ---------------------------------------------------------------------------
+# Masked statistics (owner item O11, plan-2026-12-11T133644-321957aa/D-013)
+# ---------------------------------------------------------------------------
+
+#: Real length per sample along axis 1. Sample 0 is the one compared against its
+#: truncated run; sample 1 keeps the batch from being a single row.
+_REAL_LENGTHS = (3, 5)
+
+#: ``(id, factory, input shape)``. The rank-4 GRN case carries a ``(B, H, W)`` mask.
+#: ``axis=(1, 2)`` on a rank-3 input is the adaptive pair's global spelling
+#: (``units == 1``), so the truncated run can be fed to the SAME built layer.
+MASKED_CASES: List[Tuple[str, LayerFactory, Tuple[int, ...]]] = [
+    ("AdaptiveBandRMSNorm-axis-1", lambda: AdaptiveBandRMSNorm(axis=-1), (2, 6, 8)),
+    ("AdaptiveBandRMSNorm-axis12", lambda: AdaptiveBandRMSNorm(axis=(1, 2)), (2, 6, 8)),
+    ("MeanCenteredAdaptiveBandRMSNorm-axis-1",
+     lambda: MeanCenteredAdaptiveBandRMSNorm(axis=-1), (2, 6, 8)),
+    ("MeanCenteredAdaptiveBandRMSNorm-axis12",
+     lambda: MeanCenteredAdaptiveBandRMSNorm(axis=(1, 2)), (2, 6, 8)),
+    ("GlobalResponseNormalization-rank3", GlobalResponseNormalization, (2, 6, 8)),
+    ("GlobalResponseNormalization-rank4", GlobalResponseNormalization, (2, 6, 4, 8)),
+]
+_MASKED_IDS = [case[0] for case in MASKED_CASES]
+
+
+def _masked_inputs(shape: Tuple[int, ...]) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Build ``x``, its mask over every axis but the last, and ``x`` with padding x10.
+
+    :param shape: Input shape, rank 3 or 4, batch 2.
+    :type shape: Tuple[int, ...]
+    :return: ``(x, mask, x_padding_scaled)``; ``mask`` has shape ``shape[:-1]``
+        and marks the first ``_REAL_LENGTHS[b]`` entries of axis 1 as real.
+    :rtype: Tuple[np.ndarray, np.ndarray, np.ndarray]
+    """
+    rng = np.random.default_rng(7)
+    x = rng.normal(size=shape).astype("float32")
+    mask = np.zeros(shape[:-1], dtype=bool)
+    for b, length in enumerate(_REAL_LENGTHS):
+        mask[b, :length] = True
+    scaled = x.copy()
+    scaled[~mask] *= 10.0
+    return x, mask, scaled
+
+
+def _built_nontrivial(factory: LayerFactory, shape: Tuple[int, ...]) -> keras.layers.Layer:
+    """Build a layer and draw every weight from a normal, so no statistic is pinned.
+
+    A zero ``Dense`` kernel (the adaptive pair's default) or a constant gamma would
+    make the scale independent of the statistics, and a padding probe would read
+    ``0.0`` for the wrong reason.
+
+    :param factory: Zero-argument callable returning a fresh layer.
+    :type factory: LayerFactory
+    :param shape: Input shape to build at.
+    :type shape: Tuple[int, ...]
+    :return: The built layer.
+    :rtype: keras.layers.Layer
+    """
+    layer = factory()
+    layer.build(shape)
+    rng = np.random.default_rng(3)
+    layer.set_weights(
+        [rng.normal(scale=0.5, size=w.shape).astype("float32") for w in layer.get_weights()]
+    )
+    return layer
+
+
+def _np(t: Any) -> np.ndarray:
+    return keras.ops.convert_to_numpy(t)
+
+
+@pytest.mark.parametrize("name,factory", MASKED_STATISTICS, ids=lambda v: v)
+def test_masked_statistics_norms_declare_supports_masking(
+    name: str, factory: LayerFactory
+) -> None:
+    """The flag: the mask is consumed by the statistics, then handed on."""
+    assert factory().supports_masking is True, (
+        f"{name} must claim supports_masking: with a mask its statistics ignore "
+        f"the padding (owner item O11)"
+    )
+
+
+@pytest.mark.parametrize("case_id,factory,shape", MASKED_CASES, ids=_MASKED_IDS)
+def test_masked_statistics_padding_content_moves_no_real_position(
+    case_id: str, factory: LayerFactory, shape: Tuple[int, ...]
+) -> None:
+    """Scaling the padding content x10 moves no real position by a single bit.
+
+    The same perturbation without the mask moves real positions (the
+    precondition, asserted first), so the ``0.0`` is the mask at work.
+    """
+    x, mask, scaled = _masked_inputs(shape)
+    layer = _built_nontrivial(factory, shape)
+
+    unmasked_move = float(np.max(np.abs(_np(layer(x)) - _np(layer(scaled)))[mask]))
+    assert unmasked_move > 1e-3, (
+        f"{case_id}: precondition failed, padding moves real positions by only "
+        f"{unmasked_move:.3e} without a mask, so this probe cannot see a leak"
+    )
+
+    masked_move = float(np.max(np.abs(
+        _np(layer(x, mask=mask)) - _np(layer(scaled, mask=mask))
+    )[mask]))
+    assert masked_move == 0.0, (
+        f"{case_id}: with a mask, padding content still moves real positions by "
+        f"{masked_move:.3e}"
+    )
+
+
+@pytest.mark.parametrize("case_id,factory,shape", MASKED_CASES, ids=_MASKED_IDS)
+def test_masked_statistics_equal_the_truncated_run(
+    case_id: str, factory: LayerFactory, shape: Tuple[int, ...]
+) -> None:
+    """A masked sample's real positions equal the unmasked run on its real part alone.
+
+    This is what pins the COUNT: a masked sum divided by the padded length would
+    pass the padding test above and miss here by far more than rounding. The
+    bound is rounding only: the two runs reduce tensors of different shapes, so
+    the backend groups the same real summands differently. Measured on CPU
+    (2026-12-11): 0.0 for the five rank-3 cases, 2.4e-07 (one float32 ulp at the
+    output scale) for GRN at rank 4, whose score sums 24 entries against 12.
+    """
+    x, mask, _ = _masked_inputs(shape)
+    layer = _built_nontrivial(factory, shape)
+
+    length = _REAL_LENGTHS[0]
+    masked = _np(layer(x, mask=mask))[0, :length]
+    truncated = _np(layer(x[:1, :length]))[0]
+    diff = float(np.max(np.abs(masked - truncated)))
+    atol = reassociation_atol(
+        [int(np.prod(shape[1:]))], num_steps=2, scale=float(np.max(np.abs(truncated)))
+    )
+    assert diff <= atol, (
+        f"{case_id}: masked output differs from the truncated run by {diff:.3e} "
+        f"(rounding bound {atol:.3e})"
+    )
+
+
+@pytest.mark.parametrize("case_id,factory,shape", MASKED_CASES, ids=_MASKED_IDS)
+def test_masked_statistics_an_all_padding_sample_stays_finite(
+    case_id: str, factory: LayerFactory, shape: Tuple[int, ...]
+) -> None:
+    """A sample with no real position falls back to finite statistics."""
+    x, mask, _ = _masked_inputs(shape)
+    mask[0] = False
+    layer = _built_nontrivial(factory, shape)
+    out = _np(layer(x, mask=mask))
+    assert np.isfinite(out).all(), f"{case_id}: an all-padding sample gave a non-finite output"
+
+
+@pytest.mark.parametrize("name,factory", MASKED_STATISTICS, ids=lambda v: v)
+def test_masked_statistics_the_embedding_mask_reaches_the_statistics(
+    name: str, factory: LayerFactory
+) -> None:
+    """Functional ``Embedding(mask_zero=True)``: the mask survives and is USED.
+
+    Survival alone could be a flag with no effect, so the padded batch's real
+    tokens are also compared with the same model run on the real tokens only.
+    """
+    inputs = keras.Input(shape=(None,), dtype="int32")
+    embedded = keras.layers.Embedding(
+        input_dim=VOCAB, output_dim=FEATURES, mask_zero=True
+    )(inputs)
+    layer = factory()
+    outputs = layer(embedded)
+    assert getattr(outputs, "_keras_mask", None) is not None, (
+        f"{name} destroyed the Keras mask"
+    )
+    model = keras.Model(inputs, outputs)
+    rng = np.random.default_rng(5)
+    for weight in layer.weights:
+        weight.assign(rng.normal(scale=0.5, size=weight.shape).astype("float32"))
+
+    padded = np.array([[3, 5, 7, 0, 0, 0], [2, 4, 6, 8, 9, 0]], dtype="int32")
+    real = padded[:1, :3]
+    unpadded = _np(model(real))[0]
+    diff = float(np.max(np.abs(_np(model(padded))[0, :3] - unpadded)))
+    atol = reassociation_atol(
+        [TOKENS * FEATURES], num_steps=2, scale=float(np.max(np.abs(unpadded)))
+    )
+    assert diff <= atol, (
+        f"{name}: the real tokens of a padded batch differ from the unpadded run "
+        f"by {diff:.3e} (rounding bound {atol:.3e}), so the propagated mask did "
+        f"not reach the statistics"
     )

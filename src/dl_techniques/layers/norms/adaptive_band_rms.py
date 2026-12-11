@@ -23,6 +23,13 @@ The log transform is applied to the aggregate RMS before the ``Dense``. RMS
 magnitudes are long-tailed, and taking the log compresses that tail into a range
 a linear projection handles well.
 
+With a Keras mask (``call(inputs, mask=...)``, owner item O11,
+``plan-2026-12-11T133644-321957aa/D-013``) every ``mean`` above that crosses an
+axis the mask varies along becomes ``sum(t * w) / max(sum(w), 1)`` over the real
+positions ``w``, and ``rms_stats`` averages the real positions only, falling back
+to the plain mean for a sample with no real position. Without a mask the
+computation is the one above, bit for bit.
+
 The default ``band_initializer="zeros"`` makes the ``Dense`` output zero, and
 ``sigmoid(0) = 0.5``, so the initial scale is the MIDPOINT of the band, not its
 top: the output RMS starts at ``1 - max_band_width / 2`` for every row, to
@@ -62,6 +69,7 @@ from dl_techniques.layers.norms._common import BAND_SIGMOID_GAIN
 from dl_techniques.layers.norms._common import (
     AxisSpec, canonical_axis, require_positive, resolve_axes,
 )
+from dl_techniques.layers.norms._masking import mask_weights, masked_mean
 
 # ---------------------------------------------------------------------
 
@@ -129,6 +137,10 @@ class _AdaptiveBandRMSBase(keras.layers.Layer):
         # The Dense width depends on the input shape, so the sub-layer cannot be
         # created here. build() creates and builds it.
         self.dense_layer = None
+
+        # With a mask, call() reduces over the real positions only (owner item O11),
+        # so the mask stays valid on the output.
+        self.supports_masking = True
 
         logger.debug(
             f"Initialized {type(self).__name__}: "
@@ -291,18 +303,24 @@ class _AdaptiveBandRMSBase(keras.layers.Layer):
 
     def _aggregate_rms_statistics(
         self,
-        rms_tensor: keras.KerasTensor
+        rms_tensor: keras.KerasTensor,
+        position_weights: Optional[keras.KerasTensor] = None,
     ) -> keras.KerasTensor:
         """Reduce the RMS tensor to one number per sample.
 
         The ``Dense`` takes a single statistic per sample, so the per-position
         RMS values are averaged over every non-batch axis and reshaped to
-        ``(batch, 1)``. This reduction is why the layer cannot support masking:
-        it mixes every position of a sample.
+        ``(batch, 1)``. This reduction mixes every position of a sample, which is
+        why a mask has to reach it: with ``position_weights`` the average runs
+        over the real positions only, and a sample with no real position falls
+        back to the plain average.
 
         :param rms_tensor: RMS tensor produced with ``keepdims=True``, so it has
             the same rank as the input.
         :type rms_tensor: keras.KerasTensor
+        :param position_weights: 0/1 weights of ``rms_tensor``'s shape marking
+            the positions that hold a real entry, or ``None`` without a mask.
+        :type position_weights: Optional[keras.KerasTensor]
 
         :return: Aggregated statistics of shape ``(batch, 1)``.
         :rtype: keras.KerasTensor
@@ -312,6 +330,15 @@ class _AdaptiveBandRMSBase(keras.layers.Layer):
 
         if aggregation_axes:
             rms_stats = keras.ops.mean(rms_tensor, axis=aggregation_axes, keepdims=True)
+            if position_weights is not None:
+                count = keras.ops.sum(
+                    position_weights, axis=aggregation_axes, keepdims=True
+                )
+                rms_stats = keras.ops.where(
+                    count > 0,
+                    masked_mean(rms_tensor, position_weights, aggregation_axes),
+                    rms_stats,
+                )
         else:
             # Handle edge case of 1D input (batch,)
             rms_stats = rms_tensor
@@ -338,10 +365,31 @@ class _AdaptiveBandRMSBase(keras.layers.Layer):
         target_shape = [batch_size] + list(self._param_shape)
         return keras.ops.reshape(scaling_factors, target_shape)
 
+    def _mean_over_axis(
+        self,
+        values: keras.KerasTensor,
+        weights: Optional[keras.KerasTensor],
+    ) -> keras.KerasTensor:
+        """Average ``values`` over ``axis``, over the real positions when weighted.
+
+        :param values: Tensor of the input's shape.
+        :type values: keras.KerasTensor
+        :param weights: 0/1 weights of the input's shape, or ``None`` for the
+            plain mean.
+        :type weights: Optional[keras.KerasTensor]
+
+        :return: The mean with ``keepdims=True``.
+        :rtype: keras.KerasTensor
+        """
+        if weights is None:
+            return keras.ops.mean(values, axis=self.axis, keepdims=True)
+        return masked_mean(values, weights, self.axis)
+
     def call(
         self,
         inputs: keras.KerasTensor,
-        training: Optional[bool] = None
+        training: Optional[bool] = None,
+        mask: Optional[keras.KerasTensor] = None,
     ) -> keras.KerasTensor:
         """Apply RMS normalization and the input-adaptive band scale.
 
@@ -355,6 +403,12 @@ class _AdaptiveBandRMSBase(keras.layers.Layer):
         :param training: Forwarded to the internal ``Dense``. That ``Dense`` has
             no training-dependent behaviour, so the two modes agree.
         :type training: Optional[bool]
+        :param mask: Keras mask marking the real positions, shaped like a
+            leading prefix of the input (``(B, T)`` for ``(B, T, F)``), or
+            ``None``. With a mask, every statistic is taken over the real
+            positions only, so a real position's output does not depend on the
+            padding. ``None`` runs the unmasked computation unchanged.
+        :type mask: Optional[keras.KerasTensor]
 
         :return: Normalized tensor, same shape and dtype as ``inputs``. Its RMS
             lies in ``[1 - max_band_width, 1]``, up to the epsilon floor.
@@ -374,15 +428,31 @@ class _AdaptiveBandRMSBase(keras.layers.Layer):
         stat_dtype = statistics_dtype(out_dtype)
         x_stat = keras.ops.cast(inputs, stat_dtype)
 
+        # DECISION plan-2026-12-11T133644-321957aa/D-013
+        # The masked mean is used ONLY for a reduction over an axis the mask
+        # varies along. Do NOT route every reduction through masked_mean: at
+        # axis=-1 under a (B, T) mask each mean sees one position only, so the
+        # plain mean is the exact statistic and keeps the unmasked bits.
+        # Do NOT drop the plain-mean fallback in _aggregate_rms_statistics: an
+        # all-padding sample has a masked mean of 0 and log(0) poisons the Dense.
+        axis_weights = None
+        position_weights = None
+        if mask is not None:
+            weights, mask_rank = mask_weights(mask, x_stat)
+            axes = resolve_axes(
+                self.axis, len(x_stat.shape), owner=type(self).__name__,
+                forbid_batch=True, sort=True,
+            )
+            if any(axis < mask_rank for axis in axes):
+                axis_weights = weights
+            # A position of the RMS tensor is real if any entry it reduces is.
+            position_weights = keras.ops.max(weights, axis=self.axis, keepdims=True)
+
         if self._CENTER:
-            x_stat = x_stat - keras.ops.mean(x_stat, axis=self.axis, keepdims=True)
+            x_stat = x_stat - self._mean_over_axis(x_stat, axis_weights)
 
         # Step 1: Compute RMS for normalization
-        mean_square = keras.ops.mean(
-            keras.ops.square(x_stat),
-            axis=self.axis,
-            keepdims=True
-        )
+        mean_square = self._mean_over_axis(keras.ops.square(x_stat), axis_weights)
 
         # The maximum() floor runs AFTER the sqrt, so it cannot protect against
         # sqrt(negative), and for 0 < epsilon < 1 it never binds:
@@ -397,7 +467,7 @@ class _AdaptiveBandRMSBase(keras.layers.Layer):
         normalized = x_stat / rms
 
         # Step 2: Aggregate RMS statistics for dense layer input
-        rms_stats = self._aggregate_rms_statistics(rms)
+        rms_stats = self._aggregate_rms_statistics(rms, position_weights)
 
         # Step 3: Logarithmic transformation for variance stabilization
         log_rms = keras.ops.log(rms_stats)
@@ -483,24 +553,18 @@ class AdaptiveBandRMSNorm(_AdaptiveBandRMSBase):
     float64 under a float64 policy. The result is cast back to the input dtype
     before it is returned.
 
-    .. warning::
-        **This layer does not support masking.** ``supports_masking`` stays
-        ``False``. The aggregate RMS that drives the ``Dense`` is reduced over
-        every non-batch axis, so ONE scale rescales all of a sample's positions
-        together. Any position's value reaches every other position's output as
-        soon as the ``Dense`` kernel is non-zero, which is the trained regime.
-        Propagating a Keras mask would advertise padding-independent outputs that
-        were in fact computed from the padding.
-
-        **A default-constructed probe cannot see this.** The default
-        ``band_initializer="zeros"`` pins the ``Dense`` output to a constant, so
-        a leak probe on a fresh layer reads exactly ``0.0`` and the flag looks
-        safe for the wrong reason. With a non-zero ``Dense`` kernel (the
-        ``_make_nontrivial`` helper in
-        ``tests/test_layers/test_norms/test_the_norms_propagate_masks.py``),
-        perturbing one ``(sample, token)`` slot moves the other positions
-        (``test_the_token_coupled_exclusions_really_leak``). With the untouched
-        default kernel the leak is exactly ``0.0``.
+    **Masking.** The aggregate RMS that drives the ``Dense`` is reduced over
+    every non-batch axis, so ONE scale rescales all of a sample's positions
+    together. Without a mask, any position's value reaches every other
+    position's output as soon as the ``Dense`` kernel is non-zero, which is the
+    trained regime (``test_the_token_coupled_exclusions_really_leak``; the
+    default ``band_initializer="zeros"`` pins the ``Dense`` output, so a probe on
+    a fresh layer reads ``0.0`` for the wrong reason). Given a Keras mask,
+    ``call()`` takes every statistic over the real positions only, so padding
+    content moves no real position and a masked sample equals the run on its
+    real part (``test_the_norms_propagate_masks.py::test_masked_statistics_*``).
+    ``supports_masking`` is therefore ``True`` at every axis, and the mask is
+    handed on unchanged.
 
     .. warning::
         **Resolution lock.** ``build()`` sizes the internal ``Dense`` from the

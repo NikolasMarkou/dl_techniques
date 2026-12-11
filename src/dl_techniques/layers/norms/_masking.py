@@ -25,13 +25,27 @@ The classes that inherit it are ``_RMSNormBase``, ``_BandRMSBase``,
 carry the flag for their public twins.
 
 The decision is ``plan-2026-08-25T195813-d5a035ab/D-012``.
+
+Layers whose statistics DO cross positions (``AdaptiveBandRMSNorm``,
+``MeanCenteredAdaptiveBandRMSNorm``, ``GlobalResponseNormalization``) keep the
+promise another way: they take the Keras mask in ``call()`` and reduce over the
+real positions only (owner item O11, ``plan-2026-12-11T133644-321957aa/D-013``).
+:func:`mask_weights` and :func:`masked_mean` are the two helpers they share.
 """
 
-from typing import Optional, Sequence, Union
+from typing import Optional, Sequence, Tuple, Union
+
+import keras
 
 from dl_techniques.utils.logger import logger
 
-__all__ = ["normalizes_only_the_feature_axis", "_FeatureAxisMaskingMixin"]
+__all__ = [
+    "normalizes_only_the_feature_axis",
+    "_FeatureAxisMaskingMixin",
+    "mask_weights",
+    "masked_mean",
+]
+
 
 # DECISION plan-2026-08-25T195813-d5a035ab/D-012
 # Decide supports_masking in build(), from the axis resolved against the rank.
@@ -220,3 +234,61 @@ class _FeatureAxisMaskingMixin:
                 rank,
             )
         return None
+
+
+def mask_weights(mask, x) -> Tuple[keras.KerasTensor, int]:
+    """Turn a Keras mask into 0/1 weights of ``x``'s shape and dtype.
+
+    Interface contract (callers: ``_AdaptiveBandRMSBase.call`` and
+    ``GlobalResponseNormalization.call``):
+
+    :param mask: Boolean or numeric tensor marking real positions. Its shape is a
+        leading prefix of ``x.shape``: ``(B, T)`` for a ``(B, T, F)`` input,
+        ``(B, H, W)`` for ``(B, H, W, C)``. A mask of ``x``'s full rank is used
+        as it is.
+    :type mask: keras.KerasTensor
+    :param x: The tensor the statistics are computed on, already in the
+        statistics dtype.
+    :type x: keras.KerasTensor
+
+    :return: ``(weights, mask_rank)``. ``weights`` has ``x``'s shape and dtype,
+        1 at a real position and 0 at padding. ``mask_rank`` is the mask's own
+        rank: a reduction crosses a masked axis only if it reduces an axis below
+        ``mask_rank``.
+    :rtype: Tuple[keras.KerasTensor, int]
+
+    :raises ValueError: If the mask has a higher rank than ``x``.
+    """
+    mask_rank = len(mask.shape)
+    rank = len(x.shape)
+    if mask_rank > rank:
+        raise ValueError(
+            f"mask must have rank at most {rank} (the input rank), got rank {mask_rank}"
+        )
+    weights = keras.ops.cast(mask, x.dtype)
+    for _ in range(rank - mask_rank):
+        weights = keras.ops.expand_dims(weights, -1)
+    return weights * keras.ops.ones_like(x), mask_rank
+
+
+def masked_mean(values, weights, axis) -> keras.KerasTensor:
+    """Mean of ``values`` over ``axis`` counting only the positions ``weights`` marks.
+
+    Interface contract (callers: ``_AdaptiveBandRMSBase``):
+
+    :param values: Tensor to average.
+    :type values: keras.KerasTensor
+    :param weights: 0/1 weights broadcastable to ``values`` (from
+        :func:`mask_weights`, or reduced from it with ``keepdims=True``).
+    :type weights: keras.KerasTensor
+    :param axis: Axis or axes to reduce, as ``keras.ops.sum`` takes them.
+    :type axis: Union[int, Sequence[int]]
+
+    :return: ``sum(values * weights) / max(sum(weights), 1)`` with
+        ``keepdims=True``. A slice with no real position gives 0, not NaN; a
+        caller that cannot use 0 (a log follows) must test the count itself.
+    :rtype: keras.KerasTensor
+    """
+    total = keras.ops.sum(values * weights, axis=axis, keepdims=True)
+    count = keras.ops.sum(weights, axis=axis, keepdims=True)
+    return total / keras.ops.maximum(count, 1.0)

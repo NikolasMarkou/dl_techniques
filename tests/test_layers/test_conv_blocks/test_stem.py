@@ -929,21 +929,23 @@ class TestConvStemRankThree:
             np.testing.assert_allclose(traced, eager, rtol=0.0, atol=0.0)
 
 
-# Which of the 19 factory normalization types a rank-3 stem can use, measured
-# on CPU (2026-10-27) by running ``ConvStem(filters=6, rank=3,
+# Which of the 20 factory normalization types a rank-3 stem can use, measured
+# on CPU (2026-10-27, global_response_norm and qwen3_next_rms_norm re-measured
+# 2026-12-11) by running ``ConvStem(filters=6, rank=3,
 # normalization_type=t)`` forward on a (2, 8, 12, 12, 2) input. The stem adds
 # no guard for the refused ones: each fails by itself, inside its own layer or
 # because it does not return one shape-preserving tensor, and the two pins
 # below are what notices a norm gaining or losing rank-5 support.
+# global_response_norm works since it accepts any rank >= 2 (owner item O12).
 _NORMS_THAT_WORK_AT_RANK_THREE = frozenset({
     "adaptive_band_rms", "band_logit_norm", "band_rms", "batch_norm",
-    "bias_free_batch_norm", "dynamic_tanh", "energy_layer_norm", "layer_norm",
+    "bias_free_batch_norm", "dynamic_tanh", "energy_layer_norm",
+    "global_response_norm", "layer_norm",
     "logit_norm", "max_logit_norm", "rms_norm",
     "mean_centered_adaptive_band_rms_norm", "mean_centered_band_rms_norm",
-    "mean_centered_rms_norm",
+    "mean_centered_rms_norm", "qwen3_next_rms_norm",
 })
 _NORMS_REFUSED_AT_RANK_THREE = {
-    "global_response_norm": "raises ValueError itself: it accepts input ranks 2 to 4",
     "local_response_norm": "raises ValueError itself: it accepts input ranks 3 and 4",
     "decoupled_max_logit": "returns a tuple, at every rank",
     "dml_plus_center": "returns a tuple, at every rank",
@@ -978,8 +980,8 @@ class TestConvStemRankThreeNormalizationTypes:
         assert not _NORMS_THAT_WORK_AT_RANK_THREE & set(_NORMS_REFUSED_AT_RANK_THREE)
         assert (_NORMS_THAT_WORK_AT_RANK_THREE | set(_NORMS_REFUSED_AT_RANK_THREE)
                 == set(_TYPE_TO_CLASS))
-        assert len(_NORMS_THAT_WORK_AT_RANK_THREE) == 14
-        assert len(_NORMS_REFUSED_AT_RANK_THREE) == 5
+        assert len(_NORMS_THAT_WORK_AT_RANK_THREE) == 16
+        assert len(_NORMS_REFUSED_AT_RANK_THREE) == 4
 
     def test_the_working_set_is_exactly_the_measured_one(self, rank_three_outcomes):
         measured = {t for t, (works, _) in rank_three_outcomes.items() if works}
@@ -989,12 +991,15 @@ class TestConvStemRankThreeNormalizationTypes:
         measured = {t for t, (works, _) in rank_three_outcomes.items() if not works}
         assert measured == set(_NORMS_REFUSED_AT_RANK_THREE)
 
-    @pytest.mark.parametrize("norm_type", ["global_response_norm", "local_response_norm"])
-    def test_a_response_norm_refuses_rank_five_in_its_own_layer(
-            self, norm_type, rank_three_outcomes):
-        works, error = rank_three_outcomes[norm_type]
+    def test_local_response_norm_refuses_rank_five_in_its_own_layer(
+            self, rank_three_outcomes):
+        works, error = rank_three_outcomes["local_response_norm"]
         assert not works
         assert isinstance(error, ValueError) and "rank 5" in str(error), repr(error)
+
+    def test_global_response_norm_runs_at_rank_five(self, rank_three_outcomes):
+        works, error = rank_three_outcomes["global_response_norm"]
+        assert works and error is None, repr(error)
 
 
 # ---------------------------------------------------------------------

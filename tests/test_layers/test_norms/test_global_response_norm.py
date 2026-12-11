@@ -487,6 +487,54 @@ class TestGRNUseBeta:
         np.testing.assert_allclose(y_before, y_after, rtol=1e-6, atol=1e-6)
 
 
+def _grn_float64_reference(x, gamma, beta, epsilon):
+    """GRN in float64: the score reduces every axis between batch and channels."""
+    x = np.asarray(x, np.float64)
+    axes = tuple(range(1, x.ndim - 1))
+    norm = np.sqrt((x ** 2).sum(axis=axes, keepdims=True) + epsilon)
+    ratio = norm / (norm.mean(axis=-1, keepdims=True) + epsilon)
+    return x + gamma * (x * ratio) + beta
+
+
+class TestGRNAnyRank:
+    """Owner item O12: GRN accepts any input rank from 2 upward (rank 1 raises)."""
+
+    @pytest.mark.parametrize("shape", [(2, 3, 4, 5, 16), (2, 2, 3, 3, 3, 8)],
+                             ids=["rank5", "rank6"])
+    def test_a_high_rank_input_matches_the_float64_reference(self, shape) -> None:
+        rng = np.random.default_rng(11)
+        x = rng.normal(size=shape).astype("float32")
+        layer = GlobalResponseNormalization()
+        layer.build(shape)
+        layer.set_weights([rng.normal(size=w.shape).astype("float32")
+                           for w in layer.get_weights()])
+        gamma, beta = (np.asarray(w, np.float64) for w in layer.get_weights())
+        assert gamma.shape == (1,) * (len(shape) - 1) + (shape[-1],)
+        out = keras.ops.convert_to_numpy(layer(x))
+        expected = _grn_float64_reference(x, gamma, beta, layer.epsilon)
+        np.testing.assert_allclose(out, expected, rtol=0, atol=1e-5)
+
+    def test_a_rank_five_model_round_trips_through_keras_exactly(self, tmp_path) -> None:
+        shape = (2, 3, 4, 5, 16)
+        rng = np.random.default_rng(12)
+        inputs = keras.Input(shape=shape[1:])
+        layer = GlobalResponseNormalization(name="grn5")
+        model = keras.Model(inputs, layer(inputs))
+        layer.set_weights([rng.normal(size=w.shape).astype("float32")
+                           for w in layer.get_weights()])
+        x = rng.normal(size=shape).astype("float32")
+        path = os.path.join(str(tmp_path), "grn5.keras")
+        model.save(path)
+        loaded = keras.models.load_model(path)
+        np.testing.assert_array_equal(
+            keras.ops.convert_to_numpy(model(x)), keras.ops.convert_to_numpy(loaded(x))
+        )
+
+    def test_rank_one_is_refused(self) -> None:
+        with pytest.raises(ValueError, match="at least 2"):
+            GlobalResponseNormalization()(np.ones((4,), "float32"))
+
+
 # ============================================================================
 # Debug Helper Function
 # ============================================================================
