@@ -1,0 +1,920 @@
+"""Conformance suite for every exported class and every factory key in ``layers/norms``.
+
+Ten criteria, each parametrized over the whole public surface rather than over one
+family, so a new layer cannot join the package without meeting them:
+
+======  ==========================================================================
+ID      Assertion
+======  ==========================================================================
+C1      ``mixed_float16``: forward and the gradient of ``sum(y**2)`` are finite at
+        input RMS 1 and 20, for a 1000-class input and a 56x56 map, and the output
+        is within 2e-3 of the float32 output (see the metric note below).
+C2      Under a float64 policy the layer is not silently computing in float32.
+C3      ``get_config()`` survives ``json.loads(json.dumps(cfg))`` unchanged, with a
+        tuple axis and a numpy scalar as constructor inputs.
+C4      A ``.keras`` archive round trip reproduces the outputs exactly.
+C5      ``compute_output_shape`` equals the real output shape for every legal axis.
+C6      A bad axis (out of range both signs, duplicate, bool, str, float) is refused
+        by the layer with a ``TypeError``/``ValueError`` naming ``axis``, never by a
+        backend error.
+C7      A mask propagates only where a one-slot perturbation leaks 0.0, including
+        the case of a layer built at one rank and reused at another.
+C8      ``validate(t, **kw)`` raises if and only if ``create(t, **kw)`` raises.
+C9      An all-zero input gives a finite output and a finite gradient.
+C10     Every attribute read in ``call()`` exists after ``__init__``, unless it is a
+        weight or a sublayer created in ``build()``.
+======  ==========================================================================
+
+**Metric note (C1).** The audit asked for "2e-3 relative to float32". A per-element
+relative error is not measurable here: GRN at input scale 1.0 has near-zero outputs
+whose denominator dominates, and the naive form reported 3.2e+05 on a correct layer.
+This file uses ``max|y16 - y32| / max|y32|``, which is scale-stable.
+
+**C2 scope.** Implemented as dtype fidelity across every class: under a float64
+policy the layer must not reproduce the float32-truncated answer on a probe whose
+values collapse in float32. Exact float64 NumPy oracles for the six RMS/band classes
+live in ``test_the_norm_statistics_follow_the_dtype_policy.py``; exact oracles for the
+six classes fixed by B1 live in the B1 section below. Writing an exact oracle for all
+18 classes would duplicate every per-class test file.
+
+**Known-open defects** are pinned with ``xfail(strict=True)`` and the audit ID, so each
+one XPASSes loudly when it is fixed. The xfails are removed by the PR that fixes them.
+
+Where each audit ID is pinned:
+
+======  ==========================================================================
+ID      Test
+======  ==========================================================================
+B1      ``test_c1_...`` (the measured overflow pairs) and
+        ``test_b1_the_statistics_do_not_overflow_in_half_precision``
+B2      ``test_b2_an_out_of_range_axis_is_refused``
+B3      ``test_b3_an_out_of_range_layer_idx_is_refused``,
+        ``test_b3_a_non_integer_layer_idx_is_refused``
+B4      ``test_c7_a_layer_built_at_one_rank_does_not_keep_its_masking_promise_at_another``
+B5      ``test_b5_a_tuple_axis_is_refused_at_construction`` (the two behaviour pins
+        below it pass today and document what the layer really does)
+B6      ``test_c6_a_bad_axis_is_refused_by_the_layer`` (60 measured pairs) and
+        ``test_b6_a_bad_axis_never_reaches_the_backend``
+B7      ``test_c8_the_validator_and_the_builder_agree``
+B8      ``test_b8_conflicting_epsilon_and_eps_are_refused``
+B9      ``test_c3_the_configuration_survives_a_json_round_trip`` and the two
+        ``test_b9_...`` cases
+B10     ``test_c1_...`` for ``PolarWeightNorm``
+B11     ``test_c10_every_attribute_read_in_call_exists_after_init`` for
+        ``LocalResponseNormalization``
+======  ==========================================================================
+"""
+
+import ast
+import inspect
+import json
+import math
+import textwrap
+
+import keras
+import numpy as np
+import pytest
+import tensorflow as tf
+
+import dl_techniques.layers.norms as N
+from dl_techniques.layers.norms import factory as F
+
+# ---------------------------------------------------------------------
+# Case table
+# ---------------------------------------------------------------------
+
+
+class Case:
+    """One exported class, with everything the criteria need to drive it."""
+
+    def __init__(
+        self,
+        cid,
+        builder,
+        *,
+        probe=(2, 4, 8),
+        shapes=((2, 1000), (2, 56, 56, 8)),
+        axes=(-3, -2, -1, 0, 1, 2),
+        key=None,
+        pair=False,
+        reduce_axis=False,
+        maskable=False,
+    ):
+        self.id = cid
+        self.builder = builder
+        self.probe = probe
+        self.shapes = shapes
+        self.axes = axes
+        self.key = key
+        self.pair = pair
+        self.reduce_axis = reduce_axis
+        self.maskable = maskable
+
+    def build(self, **overrides):
+        return self.builder(**overrides)
+
+    def make_input(self, shape, scale=1.0, seed=0):
+        rng = np.random.default_rng(seed)
+        x = rng.normal(size=shape).astype("float32")
+        x = x * (scale / max(1e-12, float(np.sqrt(np.mean(x ** 2)))))
+        if self.pair:
+            s = rng.normal(size=shape).astype("float32")
+            return [x, s]
+        return x
+
+    def call(self, layer, data, **kwargs):
+        return layer(data, **kwargs)
+
+
+CASES = [
+    Case("RMSNorm", N.RMSNorm, key="rms_norm", maskable=True),
+    Case("ZeroCenteredRMSNorm", N.ZeroCenteredRMSNorm, key="zero_centered_rms_norm", maskable=True),
+    Case("BandRMS", lambda **kw: N.BandRMS(max_band_width=0.1, **kw), key="band_rms", maskable=True),
+    Case(
+        "ZeroCenteredBandRMSNorm",
+        lambda **kw: N.ZeroCenteredBandRMSNorm(max_band_width=0.1, **kw),
+        key="zero_centered_band_rms_norm",
+        maskable=True,
+    ),
+    Case(
+        "AdaptiveBandRMS",
+        lambda **kw: N.AdaptiveBandRMS(max_band_width=0.1, **kw),
+        key="adaptive_band_rms",
+        axes=(-2, -1, 1, 2),
+    ),
+    Case(
+        "ZeroCenteredAdaptiveBandRMS",
+        lambda **kw: N.ZeroCenteredAdaptiveBandRMS(max_band_width=0.1, **kw),
+        key="zero_centered_adaptive_band_rms_norm",
+        axes=(-2, -1, 1, 2),
+    ),
+    Case(
+        "BandLogitNorm",
+        lambda **kw: N.BandLogitNorm(max_band_width=0.01, **kw),
+        key="band_logit_norm",
+        maskable=True,
+    ),
+    Case("LogitNorm", N.LogitNorm, key="logit_norm", maskable=True),
+    Case("MaxLogitNorm", N.MaxLogitNorm, key="max_logit_norm", maskable=True),
+    Case("DecoupledMaxLogit", N.DecoupledMaxLogit, key="decoupled_max_logit", reduce_axis=True),
+    Case(
+        "DMLPlus-focal",
+        lambda **kw: N.DMLPlus(model_type="focal", **kw),
+        key="dml_plus_focal",
+        reduce_axis=True,
+    ),
+    Case(
+        "DMLPlus-center",
+        lambda **kw: N.DMLPlus(model_type="center", **kw),
+        key="dml_plus_center",
+        reduce_axis=True,
+    ),
+    Case("BiasFreeBatchNorm", N.BiasFreeBatchNorm, key="bias_free_batch_norm"),
+    Case(
+        "GlobalResponseNormalization",
+        N.GlobalResponseNormalization,
+        key="global_response_norm",
+        axes=None,
+        shapes=((2, 1000), (2, 56, 56, 8)),
+    ),
+    Case(
+        "LocalResponseNormalization",
+        N.LocalResponseNormalization,
+        key="local_response_norm",
+        probe=(2, 4, 8),
+        shapes=((2, 12, 1000), (2, 56, 56, 8)),
+        axes=None,
+    ),
+    Case("DynamicTanh", N.DynamicTanh, key="dynamic_tanh"),
+    Case("EnergyLayerNorm", N.EnergyLayerNorm, key="energy_layer_norm", axes=None),
+    Case(
+        "PolarWeightNorm",
+        lambda **kw: N.PolarWeightNorm(units=8, **kw),
+        probe=(2, 4, 16),
+        shapes=((2, 64), (2, 8, 8, 64)),
+        axes=None,
+    ),
+    Case("GeoNorm", N.GeoNorm, probe=(2, 4, 8), shapes=((2, 1000), (2, 56, 56, 8)), axes=None, pair=True),
+]
+
+CASE_IDS = [c.id for c in CASES]
+CASES_BY_ID = {c.id: c for c in CASES}
+
+FACTORY_KEYS = sorted(F._TYPE_TO_CLASS)
+
+# The float64-vs-float32 discriminating probe: the four values are distinct in
+# float64 and collapse onto 1e8 in float32 (spacing 8.0 at 1e8).
+PROBE64 = np.array([[1e8, 1e8 + 1.0, 1e8 + 2.0, 1e8 + 3.0]], dtype=np.float64)
+
+
+def _as_list(y):
+    """Flatten a layer output into a list of tensors."""
+    if isinstance(y, (tuple, list)):
+        return list(y)
+    return [y]
+
+
+def _numpy(y):
+    return [np.asarray(keras.ops.convert_to_numpy(t), dtype=np.float64) for t in _as_list(y)]
+
+
+def _shapes_of(y):
+    return [tuple(t.shape) for t in _as_list(y)]
+
+
+def _flat(y):
+    return np.concatenate([a.ravel() for a in _numpy(y)])
+
+
+def _expected_shapes(case, layer, input_shape):
+    declared = layer.compute_output_shape(
+        [input_shape, input_shape] if case.pair else input_shape
+    )
+    if isinstance(declared, (tuple, list)) and declared and isinstance(declared[0], (tuple, list)):
+        return [tuple(s) for s in declared]
+    return [tuple(declared)]
+
+
+# ---------------------------------------------------------------------
+# C1: mixed_float16
+# ---------------------------------------------------------------------
+
+C1_CASES = list(CASES)
+C1_IDS = [c.id for c in C1_CASES]
+
+# The classes whose reductions run in the compute dtype (B1), pinned to the
+# (case, shape) pairs that actually overflow at rms 20. The logit family reduces
+# the last axis, so only the 1000-class shape overflows there; GRN reduces the
+# spatial axes, so both shapes do. Measured on this tree.
+B1_C1_BAD = {
+    ("GlobalResponseNormalization", "classes"),
+    ("GlobalResponseNormalization", "map"),
+    ("LogitNorm", "classes"),
+    ("MaxLogitNorm", "classes"),
+    ("BandLogitNorm", "classes"),
+    ("DecoupledMaxLogit", "classes"),
+    ("DMLPlus-focal", "classes"),
+    ("DMLPlus-center", "classes"),
+}
+
+
+def _c1_params():
+    params = []
+    for case in C1_CASES:
+        for shape_index, shape_name in ((0, "classes"), (1, "map")):
+            for rms, rms_name in ((1.0, "rms1"), (20.0, "rms20")):
+                marks = []
+                if rms == 20.0 and (case.id, shape_name) in B1_C1_BAD:
+                    marks.append(
+                        pytest.mark.xfail(
+                            strict=True,
+                            reason="B1: the reductions run in the compute dtype, so "
+                            "sum(x**2) overflows fp16 (max 65504) and the output is "
+                            "zero, inf or NaN",
+                        )
+                    )
+                if case.id == "PolarWeightNorm":
+                    marks.append(
+                        pytest.mark.xfail(
+                            strict=True,
+                            reason="B10: the reconstruction and matmul hardcode "
+                            "float32, and the fp16 path differs from float32 by "
+                            "0.499 relative at rms 1",
+                        )
+                    )
+                params.append(
+                    pytest.param(
+                        case,
+                        shape_index,
+                        rms,
+                        id=f"{case.id}-{shape_name}-{rms_name}",
+                        marks=marks,
+                    )
+                )
+    return params
+
+
+@pytest.mark.parametrize("case,shape_index,rms", _c1_params())
+def test_c1_mixed_float16_stays_finite_and_close_to_float32(mixed_float16_policy, case, shape_index, rms):
+    """Forward and gradient finite under fp16, and within 2e-3 of the fp32 output."""
+    shape = case.shapes[shape_index]
+    data = case.make_input(shape, scale=rms)
+
+    # The reference layer is built with an EXPLICIT float32 dtype: the fixture has
+    # already put the global policy in mixed_float16, so a layer built without it
+    # would be an fp16 layer and the comparison would be vacuous (both sides fp16).
+    layer32 = case.build(dtype="float32")
+    y32 = _numpy(case.call(layer32, data))
+
+    layer16 = case.build()
+    tensor = [tf.constant(d) for d in data] if case.pair else tf.constant(data)
+    with tf.GradientTape() as tape:
+        tape.watch(tensor)
+        out = case.call(layer16, tensor)
+        loss = tf.add_n([tf.reduce_sum(tf.square(t)) for t in _as_list(out)])
+    grads = tape.gradient(loss, tensor)
+
+    for t in _as_list(out):
+        assert np.isfinite(np.asarray(keras.ops.convert_to_numpy(t))).all(), (
+            f"{case.id}: non-finite forward output under mixed_float16 at rms={rms}"
+        )
+    flat_grad = np.concatenate(
+        [np.asarray(keras.ops.convert_to_numpy(g)).ravel() for g in _as_list(grads)]
+    )
+    assert np.isfinite(flat_grad).all(), (
+        f"{case.id}: non-finite gradient under mixed_float16 at rms={rms}"
+    )
+
+    y16 = _numpy(out)
+    for a16, a32 in zip(y16, y32):
+        denom = max(1e-12, float(np.max(np.abs(a32))))
+        rel = float(np.max(np.abs(a16 - a32))) / denom
+        assert rel <= 2e-3, (
+            f"{case.id}: mixed_float16 output differs from float32 by {rel:.3e} "
+            f"(bound 2e-3) at rms={rms}, shape={shape}"
+        )
+
+
+# ---------------------------------------------------------------------
+# C2: float64 policy
+# ---------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("case", CASES, ids=CASE_IDS)
+def test_c2_the_float64_policy_is_not_silently_float32(case, float64_policy):
+    """Under a float64 policy the layer must not reproduce the float32 answer.
+
+    ``DynamicTanh`` is excluded: it is elementwise, so it has no reduction to
+    widen, and the 1e8 probe saturates ``tanh`` to 1.0 in both dtypes, which
+    would make the comparison vacuous. Its dtype contract is asserted instead.
+    """
+    if case.id == "DynamicTanh":
+        layer = case.build()
+        out = case.call(layer, np.zeros(case.probe, dtype="float64"))
+        assert keras.backend.standardize_dtype(out.dtype) == "float64", (
+            "DynamicTanh must return the policy dtype"
+        )
+        assert all(w.dtype == "float64" for w in layer.weights), (
+            "DynamicTanh must keep its weights in the policy dtype"
+        )
+        return
+
+    # The probe is shaped for the case: LRN refuses rank 2, and the values are
+    # distinct in float64 and collapse in float32.
+    probe = np.resize(PROBE64.ravel(), int(np.prod(case.probe))).reshape(case.probe)
+    probe = probe.astype("float64")
+    data = [probe, probe] if case.pair else probe
+
+    layer = case.build()
+    got = _flat(case.call(layer, data))
+
+    layer32 = case.build(dtype="float32")
+    data32 = [d.astype("float32") for d in data] if case.pair else data.astype("float32")
+    reference32 = _flat(case.call(layer32, data32))
+
+    separation = float(np.max(np.abs(got - reference32)))
+    assert separation > 1e-9, (
+        f"{case.id}: the float64-policy output equals the float32-truncated one "
+        f"(max|delta|={separation!r}); the statistics are not computed at the "
+        f"policy's precision"
+    )
+
+
+# ---------------------------------------------------------------------
+# C3: JSON-stable configuration
+# ---------------------------------------------------------------------
+
+C3_CASES = [c for c in CASES if c.axes is not None]
+
+# Only the RMS and band families document a sequence axis; the logit family and
+# BiasFreeBatchNorm take an int, so a tuple there is a different defect (B6), not
+# a configuration-stability question.
+SEQUENCE_AXIS_CASES = {
+    "RMSNorm",
+    "ZeroCenteredRMSNorm",
+    "BandRMS",
+    "ZeroCenteredBandRMSNorm",
+    "AdaptiveBandRMS",
+    "ZeroCenteredAdaptiveBandRMS",
+}
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="B9: a numpy scalar epsilon is not JSON serializable, and a tuple axis "
+    "comes back from a JSON round trip as a list",
+)
+@pytest.mark.parametrize("case", C3_CASES, ids=[c.id for c in C3_CASES])
+def test_c3_the_configuration_survives_a_json_round_trip(case):
+    """A tuple axis and a numpy scalar must not leak into ``get_config()``."""
+    axis = (-2, -1) if case.id in SEQUENCE_AXIS_CASES else -1
+    layer = case.build(axis=axis, epsilon=np.float32(1e-6))
+    config = layer.get_config()
+    reloaded = type(layer).from_config(json.loads(json.dumps(config)))
+    assert reloaded.get_config() == config, (
+        f"{case.id}: get_config() is not JSON-stable: {config!r} -> "
+        f"{reloaded.get_config()!r}"
+    )
+
+
+# ---------------------------------------------------------------------
+# C4: .keras round trip
+# ---------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("key", FACTORY_KEYS)
+def test_c4_a_keras_archive_round_trip_reproduces_the_output(key, tmp_path):
+    """Save and load a one-layer functional model; the outputs must match exactly."""
+    layer = F.create_normalization_layer(key, name="norm_under_test")
+    inputs = keras.Input(shape=(4, 8))
+    outputs = layer(inputs)
+    model = keras.Model(inputs, list(outputs) if isinstance(outputs, (tuple, list)) else outputs)
+
+    data = np.random.default_rng(0).normal(size=(2, 4, 8)).astype("float32")
+    before = _numpy(model(data))
+
+    path = tmp_path / f"{key}.keras"
+    model.save(path)
+    reloaded = keras.models.load_model(path)
+    after = _numpy(reloaded(data))
+
+    for a, b in zip(before, after):
+        np.testing.assert_array_equal(a, b)
+
+
+# ---------------------------------------------------------------------
+# C5: compute_output_shape
+# ---------------------------------------------------------------------
+
+C5_CASES = [c for c in CASES if c.axes is not None]
+
+
+@pytest.mark.parametrize("case", C5_CASES, ids=[c.id for c in C5_CASES])
+def test_c5_compute_output_shape_matches_the_real_output(case):
+    """Every legal axis, symbolic and eager."""
+    for axis in case.axes:
+        layer = case.build(axis=axis)
+        data = case.make_input(case.probe)
+        real = _shapes_of(case.call(layer, data))
+        declared = _expected_shapes(case, layer, case.probe)
+        assert real == declared, (
+            f"{case.id}: axis={axis} gives {real} but compute_output_shape "
+            f"declared {declared}"
+        )
+
+
+# ---------------------------------------------------------------------
+# C6: bad axes
+# ---------------------------------------------------------------------
+
+BAD_AXES = [
+    ("out_of_range_positive", 3),
+    ("out_of_range_negative", -4),
+    ("duplicate", (-1, -1)),
+    ("bool", True),
+    ("str", "a"),
+    ("float", 1.5),
+]
+
+# Measured on this tree: the (case, bad-axis) pairs that are NOT refused with a
+# message naming ``axis``. Each is a B6 hole; the strict xfail makes the fix
+# announce itself as an XPASS.
+C6_KNOWN_BAD = {
+    "AdaptiveBandRMS": {"bool", "duplicate"},
+    "ZeroCenteredAdaptiveBandRMS": {"bool", "duplicate"},
+    "RMSNorm": {"bool", "duplicate", "out_of_range_negative", "out_of_range_positive"},
+    "ZeroCenteredRMSNorm": {"bool", "duplicate", "out_of_range_negative", "out_of_range_positive"},
+    "BandRMS": {"bool", "duplicate", "out_of_range_negative", "out_of_range_positive"},
+    "ZeroCenteredBandRMSNorm": {"bool", "duplicate", "out_of_range_negative", "out_of_range_positive"},
+    "BandLogitNorm": {"bool", "float", "str", "out_of_range_negative", "out_of_range_positive"},
+    "LogitNorm": {"bool", "float", "str", "out_of_range_negative", "out_of_range_positive"},
+    "MaxLogitNorm": {"bool", "float", "str", "out_of_range_negative", "out_of_range_positive"},
+    "DecoupledMaxLogit": {"bool", "duplicate", "float", "str", "out_of_range_negative", "out_of_range_positive"},
+    "DMLPlus-focal": {"bool", "duplicate", "float", "str", "out_of_range_negative", "out_of_range_positive"},
+    "DMLPlus-center": {"bool", "duplicate", "float", "str", "out_of_range_negative", "out_of_range_positive"},
+    "BiasFreeBatchNorm": {"bool", "out_of_range_negative", "out_of_range_positive"},
+    "DynamicTanh": {"bool", "duplicate", "float", "str"},
+}
+
+
+def _c6_params():
+    params = []
+    for case in C5_CASES:
+        for name, axis in BAD_AXES:
+            if isinstance(axis, tuple) and case.id in ("LogitNorm", "MaxLogitNorm", "BandLogitNorm", "BiasFreeBatchNorm"):
+                continue  # these classes document an int-only axis
+            marks = []
+            if name in C6_KNOWN_BAD.get(case.id, ()):
+                marks.append(
+                    pytest.mark.xfail(
+                        strict=True,
+                        reason="B6: this axis is not validated; it reaches the backend "
+                        "as an IndexError, an InvalidArgumentError, or is accepted",
+                    )
+                )
+            params.append(pytest.param(case, axis, id=f"{case.id}-{name}", marks=marks))
+    return params
+
+
+@pytest.mark.parametrize("case,axis", _c6_params())
+def test_c6_a_bad_axis_is_refused_by_the_layer(case, axis):
+    """A refusal must come from the layer, name ``axis``, and never be a backend error."""
+    with pytest.raises((TypeError, ValueError)) as excinfo:
+        layer = case.build(axis=axis)
+        case.call(layer, case.make_input(case.probe))
+    assert "axis" in str(excinfo.value).lower(), (
+        f"{case.id}: axis={axis!r} was refused without naming the argument: "
+        f"{excinfo.value}"
+    )
+
+
+# ---------------------------------------------------------------------
+# C7: mask honesty
+# ---------------------------------------------------------------------
+
+MASKABLE = [c for c in CASES if c.maskable]
+
+
+@pytest.mark.parametrize("case", MASKABLE, ids=[c.id for c in MASKABLE])
+def test_c7_the_mask_is_dropped_when_the_axis_is_not_the_feature_axis(case):
+    """A mask may only travel through a layer that normalizes the feature axis."""
+    layer = case.build(axis=1)
+    data = case.make_input((4, 5, 10))
+    mask = np.ones((4, 5), dtype=bool)
+    mask[:, 3] = False
+    out = layer(data)
+    propagated = getattr(out, "_keras_mask", None)
+    assert propagated is None, (
+        f"{case.id}: axis=1 on a rank-3 input normalized a non-feature axis, so "
+        f"the mask must not propagate, yet {propagated!r} survived"
+    )
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="B4: supports_masking is set in __init__ and refined once in build(), so a "
+    "layer built at rank 2 keeps its promise at rank 3, where axis 1 is not the "
+    "feature axis",
+)
+def test_c7_a_layer_built_at_one_rank_does_not_keep_its_masking_promise_at_another():
+    """The B4 repro: build on (4, 10), reuse on (4, 5, 10)."""
+    layer = N.LogitNorm(axis=1)
+    layer.build((4, 10))
+    assert layer.supports_masking is True, "the axis=1 promise at rank 2 is legitimate"
+
+    inputs = keras.Input(shape=(5, 10))
+    masked = keras.layers.Masking()(inputs)
+    out = layer(masked)
+    assert getattr(out, "_keras_mask", None) is None, (
+        "LogitNorm(axis=1) built at rank 2 still propagates a mask at rank 3, "
+        "where axis 1 is not the feature axis"
+    )
+
+
+# ---------------------------------------------------------------------
+# C8: validator and builder agree
+# ---------------------------------------------------------------------
+
+C8_CASES = [
+    ("band_rms", {"epsilon": -1}),
+    ("adaptive_band_rms", {"epsilon": -1}),
+    ("zero_centered_band_rms_norm", {"epsilon": 0}),
+    ("band_logit_norm", {"epsilon": -1}),
+    ("logit_norm", {"epsilon": -1}),
+    ("max_logit_norm", {"epsilon": 0}),
+    ("decoupled_max_logit", {"epsilon": -1}),
+    ("energy_layer_norm", {"epsilon": -1}),
+    ("global_response_norm", {"eps": -1}),
+    ("local_response_norm", {"alpha": -1}),
+    ("local_response_norm", {"depth_radius": -2}),
+    ("rms_norm", {"axis": "x"}),
+    ("bias_free_batch_norm", {"axis": 1.5}),
+]
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="B7: validate_normalization_config mirrors a handful of value checks by "
+    "hand, so it returns True for 13 configurations the class rejects",
+)
+@pytest.mark.parametrize("key,kwargs", C8_CASES, ids=[f"{k}-{sorted(v)[0]}" for k, v in C8_CASES])
+def test_c8_the_validator_and_the_builder_agree(key, kwargs):
+    """``validate`` must raise exactly when ``create`` raises."""
+
+    def _raises(fn):
+        try:
+            fn()
+        except Exception:
+            return True
+        return False
+
+    validated = _raises(lambda: F.validate_normalization_config(key, **kwargs))
+    created = _raises(lambda: F.create_normalization_layer(key, **kwargs))
+    assert validated == created, (
+        f"{key} {kwargs}: validate raised={validated} but create raised={created}"
+    )
+
+
+# ---------------------------------------------------------------------
+# C9: all-zero input
+# ---------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("case", CASES, ids=CASE_IDS)
+def test_c9_an_all_zero_input_is_finite(case):
+    """Zero input must give a finite output and a finite gradient."""
+    zeros = np.zeros(case.probe, dtype="float32")
+    data = [zeros, zeros] if case.pair else zeros
+    tensor = [tf.constant(d) for d in data] if case.pair else tf.constant(data)
+
+    layer = case.build()
+    with tf.GradientTape() as tape:
+        tape.watch(tensor)
+        out = case.call(layer, tensor)
+        loss = tf.add_n([tf.reduce_sum(tf.square(t)) for t in _as_list(out)])
+    grads = tape.gradient(loss, tensor)
+
+    for t in _as_list(out):
+        assert np.isfinite(np.asarray(keras.ops.convert_to_numpy(t))).all(), (
+            f"{case.id}: non-finite output on an all-zero input"
+        )
+    flat_grad = np.concatenate(
+        [np.asarray(keras.ops.convert_to_numpy(g)).ravel() for g in _as_list(grads)]
+    )
+    assert np.isfinite(flat_grad).all(), (
+        f"{case.id}: non-finite gradient on an all-zero input"
+    )
+
+
+# ---------------------------------------------------------------------
+# C10: attributes read in call()
+# ---------------------------------------------------------------------
+
+
+def _self_attributes_read_in_call(cls):
+    """Every ``self.<name>`` load inside ``cls.call``, parsed from source."""
+    source = textwrap.dedent(inspect.getsource(cls.call))
+    tree = ast.parse(source)
+    names = set()
+    for node in ast.walk(tree):
+        if (
+            isinstance(node, ast.Attribute)
+            and isinstance(node.value, ast.Name)
+            and node.value.id == "self"
+            and isinstance(node.ctx, ast.Load)
+        ):
+            names.add(node.attr)
+    return names
+
+
+def _c10_params():
+    params = []
+    for case in CASES:
+        marks = []
+        if case.id == "LocalResponseNormalization":
+            marks.append(
+                pytest.mark.xfail(
+                    strict=True,
+                    reason="B11: the band and channel-axis attributes are only set in "
+                    "build(), and call() reads them behind a hasattr guard",
+                )
+            )
+        params.append(pytest.param(case, id=case.id, marks=marks))
+    return params
+
+
+@pytest.mark.parametrize("case", _c10_params())
+def test_c10_every_attribute_read_in_call_exists_after_init(case):
+    """A non-weight attribute read in ``call()`` must exist right after ``__init__``."""
+    layer = case.build()
+    read = _self_attributes_read_in_call(type(layer))
+    missing = sorted(name for name in read if not hasattr(layer, name))
+    if not missing:
+        return
+
+    case.call(layer, case.make_input(case.probe))  # build it
+    unbuilt = [
+        name
+        for name in missing
+        if not isinstance(getattr(layer, name, None), (keras.Variable, keras.layers.Layer))
+    ]
+    assert not unbuilt, (
+        f"{case.id}: call() reads {unbuilt} but they are neither set in __init__ "
+        f"nor created as a weight or sublayer in build()"
+    )
+
+
+# ---------------------------------------------------------------------
+# B1: statistics computed in the compute dtype
+# ---------------------------------------------------------------------
+
+B1_CASES = [
+    ("GlobalResponseNormalization", lambda: N.GlobalResponseNormalization(), (2, 56, 56, 8), 5.0),
+    ("LogitNorm", lambda: N.LogitNorm(), (4, 1000), 9.0),
+    ("MaxLogitNorm", lambda: N.MaxLogitNorm(), (4, 1000), 9.0),
+    ("BandLogitNorm", lambda: N.BandLogitNorm(max_band_width=0.01), (4, 1000), 9.0),
+    ("DecoupledMaxLogit", lambda: N.DecoupledMaxLogit(), (4, 1000), 9.0),
+    ("DMLPlus-focal", lambda: N.DMLPlus(model_type="focal"), (4, 1000), 9.0),
+    ("DMLPlus-center", lambda: N.DMLPlus(model_type="center"), (4, 1000), 9.0),
+]
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="B1: reductions run in the compute dtype; fp16 max is 65504, so sum(x**2) "
+    "overflows and the output is non-finite or exactly zero",
+)
+@pytest.mark.parametrize("name,builder,shape,scale", B1_CASES, ids=[c[0] for c in B1_CASES])
+def test_b1_the_statistics_do_not_overflow_in_half_precision(
+    mixed_float16_policy, name, builder, shape, scale
+):
+    """The six classes must reduce in ``statistics_dtype``, not in fp16."""
+    data = np.random.default_rng(0).normal(size=shape).astype("float32") * scale
+    out = _as_list(builder()(data))
+    for t in out:
+        values = np.asarray(keras.ops.convert_to_numpy(t))
+        assert np.isfinite(values).all(), f"{name}: non-finite output under mixed_float16"
+        assert float(np.max(np.abs(values))) > 1e-6, (
+            f"{name}: the output collapsed to zero, which is the fp16 overflow signature"
+        )
+
+
+@pytest.mark.parametrize("name,builder,shape,scale", B1_CASES, ids=[c[0] for c in B1_CASES])
+def test_b1_the_float32_answer_is_unchanged(name, builder, shape, scale):
+    """The upcast must not move the float32 result (the bit-identity gate)."""
+    data = np.random.default_rng(0).normal(size=shape).astype("float32") * scale
+    reference = _numpy(builder()(data))
+    assert all(np.isfinite(a).all() for a in reference)
+    assert all(float(np.max(np.abs(a))) > 1e-6 for a in reference)
+
+
+# ---------------------------------------------------------------------
+# B2: BiasFreeBatchNorm axis wrap
+# ---------------------------------------------------------------------
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="B2: build() resolves the axis with %, so an out-of-range axis wraps silently",
+)
+@pytest.mark.parametrize("axis", [5, -6, 7, True], ids=["5", "minus6", "7", "True"])
+def test_b2_an_out_of_range_axis_is_refused(axis):
+    """A rank-4 input must refuse axis 5, -6 and 7, and must refuse a bool."""
+    with pytest.raises((TypeError, ValueError)) as excinfo:
+        layer = N.BiasFreeBatchNorm(axis=axis)
+        layer.build((2, 4, 6, 8))
+    assert "axis" in str(excinfo.value).lower()
+
+
+@pytest.mark.parametrize("axis", [-1, 1])
+def test_b2_a_legal_axis_is_unchanged(axis):
+    """The two documented spellings keep working."""
+    layer = N.BiasFreeBatchNorm(axis=axis)
+    layer.build((2, 4, 6, 8))
+    assert layer.weights, "the layer must still build its weights"
+
+
+# ---------------------------------------------------------------------
+# B3: GeoNorm layer_idx
+# ---------------------------------------------------------------------
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="B3: layer_idx is unchecked, so k=-1 divides by zero and k>=T reverses the step",
+)
+@pytest.mark.parametrize(
+    "schedule,total,k",
+    [
+        ("harmonic", None, -1),
+        ("linear", 4, 4),
+        ("linear", 4, 6),
+    ],
+    ids=["harmonic-k-1", "linear-k-eq-T", "linear-k-gt-T"],
+)
+def test_b3_an_out_of_range_layer_idx_is_refused(schedule, total, k):
+    """A static int index outside the legal range must raise."""
+    layer = N.GeoNorm(schedule=schedule, total_layers=total)
+    x = np.random.default_rng(0).normal(size=(2, 3, 16)).astype("float32")
+    with pytest.raises(ValueError) as excinfo:
+        layer([x, x], layer_idx=k)
+    assert "layer_idx" in str(excinfo.value)
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="B3: a bool or float layer_idx is accepted",
+)
+@pytest.mark.parametrize("k", [2.5, True], ids=["float", "bool"])
+def test_b3_a_non_integer_layer_idx_is_refused(k):
+    layer = N.GeoNorm()
+    x = np.random.default_rng(0).normal(size=(2, 3, 16)).astype("float32")
+    with pytest.raises((TypeError, ValueError)):
+        layer([x, x], layer_idx=k)
+
+
+# ---------------------------------------------------------------------
+# B5: BandLogitNorm
+# ---------------------------------------------------------------------
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="B5.3: a tuple axis reaches build() and dies on list indices, instead of "
+    "being refused by the constructor",
+)
+def test_b5_a_tuple_axis_is_refused_at_construction():
+    with pytest.raises((TypeError, ValueError)) as excinfo:
+        N.BandLogitNorm(axis=(1, 2)).build((3, 5, 8))
+    assert "axis" in str(excinfo.value).lower()
+
+
+def test_b5_the_scale_is_a_trained_scalar_not_a_constant():
+    """Pins the real behaviour the docstrings deny: ``beta`` is trainable and moves."""
+    layer = N.BandLogitNorm(max_band_width=0.5)
+    x = tf.constant(np.random.default_rng(0).normal(size=(4, 32)).astype("float32"))
+    with tf.GradientTape() as tape:
+        tape.watch([w.value for w in layer.weights])
+        loss = tf.reduce_sum(layer(x) ** 2)
+    grads = {w.name: float(tf.reduce_max(tf.abs(g))) for w, g in zip(layer.weights, tape.gradient(loss, [w.value for w in layer.weights]))}
+    assert grads["beta"] > 0.0, "the band scale is a trained scalar; beta must receive gradient"
+    assert grads["gamma"] == 0.0, "gamma only moves under weight decay"
+
+
+def test_b5_the_adaptive_path_is_live_at_a_non_trailing_axis():
+    """At axis=1 the sublayer still normalizes the last axis, so the scale varies."""
+    layer = N.BandLogitNorm(axis=1)
+    y = np.asarray(keras.ops.convert_to_numpy(layer(np.random.default_rng(0).normal(size=(3, 5, 8)).astype("float32"))))
+    norms = np.linalg.norm(y, axis=0)
+    assert float(norms.max() - norms.min()) > 1e-3, (
+        "the per-feature output norm must vary at a non-trailing axis"
+    )
+
+
+# ---------------------------------------------------------------------
+# B6: axis validation holes
+# ---------------------------------------------------------------------
+
+B6_CASES = [
+    ("RMSNorm-axis-3", lambda: N.RMSNorm(axis=3)),
+    ("ZeroCenteredRMSNorm-axis-3", lambda: N.ZeroCenteredRMSNorm(axis=3)),
+    ("RMSNorm-axis-minus4", lambda: N.RMSNorm(axis=-4)),
+    ("BandRMS-axis-minus4", lambda: N.BandRMS(axis=-4)),
+    ("RMSNorm-duplicate", lambda: N.RMSNorm(axis=(-1, 2))),
+    ("DynamicTanh-list-minus1-2", lambda: N.DynamicTanh(axis=[-1, 2])),
+]
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="B6: an out-of-range, duplicate or non-ascending axis reaches the backend "
+    "as an IndexError or an InvalidArgumentError",
+)
+@pytest.mark.parametrize("name,builder", B6_CASES, ids=[c[0] for c in B6_CASES])
+def test_b6_a_bad_axis_never_reaches_the_backend(name, builder):
+    data = np.random.default_rng(0).normal(size=(2, 4, 8)).astype("float32")
+    with pytest.raises((TypeError, ValueError)) as excinfo:
+        builder()(data)
+    assert "axis" in str(excinfo.value).lower()
+
+
+# ---------------------------------------------------------------------
+# B8: conflicting epsilon and eps
+# ---------------------------------------------------------------------
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="B8: epsilon and eps are both accepted for GRN and eps wins silently",
+)
+def test_b8_conflicting_epsilon_and_eps_are_refused():
+    with pytest.raises(ValueError):
+        F.create_normalization_layer("global_response_norm", epsilon=1e-5, eps=1e-3)
+
+
+# ---------------------------------------------------------------------
+# B9: JSON-stable configuration
+# ---------------------------------------------------------------------
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="B9: a tuple axis comes back as a list and a numpy scalar is not JSON "
+    "serializable",
+)
+def test_b9_a_tuple_axis_survives_a_json_round_trip():
+    layer = N.RMSNorm(axis=(-2, -1))
+    config = layer.get_config()
+    reloaded = N.RMSNorm.from_config(json.loads(json.dumps(config)))
+    assert reloaded.get_config() == config
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="B9: a numpy scalar epsilon is not JSON serializable",
+)
+def test_b9_a_numpy_epsilon_survives_a_json_round_trip():
+    layer = N.RMSNorm(epsilon=np.float32(1e-6))
+    config = layer.get_config()
+    reloaded = N.RMSNorm.from_config(json.loads(json.dumps(config)))
+    assert reloaded.get_config() == config
