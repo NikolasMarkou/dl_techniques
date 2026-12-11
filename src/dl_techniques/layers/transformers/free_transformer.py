@@ -553,7 +553,7 @@ class FreeTransformerLayer(TransformerLayer):
             self,
             inputs: keras.KerasTensor,
             attention_mask: Optional[keras.KerasTensor] = None,
-            layer_idx: int = 0,
+            layer_idx: Optional[int] = None,
             training: Optional[bool] = None
     ) -> Union[keras.KerasTensor, Tuple[keras.KerasTensor, keras.KerasTensor]]:
         """Forward pass of the Free Transformer layer.
@@ -569,8 +569,11 @@ class FreeTransformerLayer(TransformerLayer):
             causality — see the D-005 anchor in ``call``. Any other rank
             raises ``ValueError``.
         :type attention_mask: Optional[keras.KerasTensor]
-        :param layer_idx: Layer index for differential attention.
-        :type layer_idx: int
+        :param layer_idx: Layer index for differential attention and, under
+            ``normalization_position='geo'``, the ``GeoNorm`` step decay. ``None``
+            gives the attention index 0 and reaches each ``GeoNorm`` as ``None``,
+            exactly as in :meth:`TransformerLayer.call`.
+        :type layer_idx: Optional[int]
         :param training: Training mode flag. Selects the encoder path (``True``)
             or the uniform-sampling inference path (``None``/``False``), using
             plain Python truthiness.
@@ -605,6 +608,9 @@ class FreeTransformerLayer(TransformerLayer):
             )
 
         bit_logits = None  # Populated during training.
+        # Only the differential attention reads the index here, and it gets 0 when
+        # none was given; the standard path above forwards None unchanged.
+        attention_idx = 0 if layer_idx is None else layer_idx
 
         # DECISION plan-2026-07-31T042809-ddc92265/D-005: derive the encoder's
         # key-validity mask via max over query axes --
@@ -640,7 +646,7 @@ class FreeTransformerLayer(TransformerLayer):
                 attention_output = self.attention(
                     x,
                     attention_mask=attention_mask,
-                    layer_idx=layer_idx,
+                    layer_idx=attention_idx,
                     training=training
                 )
             else:
@@ -666,7 +672,7 @@ class FreeTransformerLayer(TransformerLayer):
                 x = self.attention(
                     inputs,
                     attention_mask=attention_mask,
-                    layer_idx=layer_idx,
+                    layer_idx=attention_idx,
                     training=training
                 )
             else:

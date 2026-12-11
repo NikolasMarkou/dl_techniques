@@ -783,6 +783,60 @@ class TestConstructorLayerIdx:
             _run(GeoNorm(), x, s, layer_idx=2)
         assert _index_warnings(caplog) == []
 
+    def test_the_warning_is_not_emitted_from_call(self, caplog):
+        """Completion fix 9.1: `call()` is a traced forward closure and must not log
+        (test_package_api_contract.py::TestCallClosureIsPure). The warning lives in `__call__`."""
+        x, s = _pair()
+        layer = GeoNorm()
+        with caplog.at_level("WARNING", logger="dl"):
+            layer.build([x.shape, s.shape])
+            layer.call([x, s])
+            layer._resolve_layer_idx(None)
+        assert _index_warnings(caplog) == []
+        assert layer._resolve_layer_idx(None) == 0
+
+    def test_a_positional_or_keyword_none_index_still_warns_once(self, caplog):
+        x, s = _pair()
+        layer = GeoNorm()
+        with caplog.at_level("WARNING", logger="dl"):
+            _run(layer, x, s, layer_idx=None)
+            layer([x, s], None)
+        assert len(_index_warnings(caplog)) == 1
+
+    def test_an_index_given_positionally_or_as_a_tensor_does_not_warn(self, caplog):
+        x, s = _pair()
+        with caplog.at_level("WARNING", logger="dl"):
+            GeoNorm()([x, s], 2)
+            GeoNorm()([x, s], layer_idx=np.int64(2))
+            GeoNorm()([x, s], layer_idx=keras.ops.convert_to_tensor(2))
+        assert _index_warnings(caplog) == []
+
+    def test_step_stats_without_an_index_warns_once(self, caplog):
+        x, s = _pair()
+        layer = GeoNorm()
+        with caplog.at_level("WARNING", logger="dl"):
+            layer.step_stats([x, s])
+            layer.step_stats([x, s])
+        assert len(_index_warnings(caplog)) == 1
+
+    def test_the_warning_survives_a_functional_model_a_tf_function_and_a_round_trip(self, caplog, tmp_path):
+        x, s = _pair()
+        x_in, s_in = keras.Input((L, D)), keras.Input((L, D))
+        layer = GeoNorm(name="geo_nowarn_probe")
+        with caplog.at_level("WARNING", logger="dl"):
+            # A symbolic call goes through `compute_output_shape`, never `call`, and
+            # `__call__` is where the warning is emitted: one record, at construction.
+            model = keras.Model([x_in, s_in], layer([x_in, s_in]))
+            assert len(_index_warnings(caplog)) == 1
+            expected = model.predict([x, s], verbose=0)
+            traced = tf.function(lambda a, b: layer([a, b]))
+            np.testing.assert_array_equal(traced(x, s).numpy(), expected)
+            assert len(_index_warnings(caplog)) == 1
+        np.testing.assert_array_equal(expected, _run(GeoNorm(), x, s, layer_idx=0).astype("float32"))
+        path = os.path.join(str(tmp_path), "geo_nowarn.keras")
+        model.save(path)
+        np.testing.assert_array_equal(keras.models.load_model(path).predict([x, s], verbose=0), expected)
+
     def test_it_is_serialized(self, tmp_path):
         layer = GeoNorm(layer_idx=np.int64(4), name="geo")
         config = layer.get_config()

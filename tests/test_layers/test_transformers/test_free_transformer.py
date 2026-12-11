@@ -50,6 +50,31 @@ class TestFreeTransformerLayer:
         out = self._layer(use_free_transformer=False)(x, training=False)
         assert tuple(out.shape) == (2, self.T, self.HID)
 
+    def test_geo_blocks_called_without_layer_idx_warn_like_a_transformer_layer(self, x, caplog):
+        """Completion fix 9.1: `call(layer_idx=None)` reaches each GeoNorm as None, so the
+        omitted index warns once per GeoNorm and steps at 0, as `TransformerLayer` does."""
+        layer = self._layer(use_free_transformer=False, normalization_position='geo')
+        with caplog.at_level("WARNING", logger="dl"):
+            implicit = layer(x, training=False)
+        assert sum("no layer_idx" in r.getMessage() for r in caplog.records) == 2
+        explicit = layer(x, layer_idx=0, training=False)
+        np.testing.assert_array_equal(implicit.numpy(), explicit.numpy())
+
+    @pytest.mark.parametrize("training", [True, False])
+    def test_the_differential_attention_index_still_defaults_to_zero(self, x, training):
+        """The free path forwards `layer_idx=None` to nothing but attention, which gets 0:
+        the call must run without an index and keep its output shape."""
+        layer = self._layer(attention_type='differential', use_free_transformer=True, num_latent_bits=4)
+        output, bit_logits = layer(x, training=training)
+        assert tuple(output.shape) == (2, self.T, self.HID)
+        assert tuple(bit_logits.shape) == (2, self.T, 4)
+        assert np.isfinite(output.numpy()).all()
+
+    def test_the_standard_differential_attention_index_defaults_to_zero(self, x):
+        layer = self._layer(attention_type='differential', use_free_transformer=False)
+        np.testing.assert_array_equal(
+            layer(x, training=False).numpy(), layer(x, layer_idx=0, training=False).numpy())
+
     def test_free_path_training_returns_tuple(self, x):
         """Training path returns (output, bit_logits)."""
         layer = self._layer(use_free_transformer=True, num_latent_bits=4)

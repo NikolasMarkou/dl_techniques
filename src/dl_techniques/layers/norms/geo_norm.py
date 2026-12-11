@@ -280,6 +280,13 @@ class GeoNorm(keras.layers.Layer):
     # first. Do NOT move the conversion into call(): it cannot tell a NumPy index
     # from a tensor there. Do NOT drop the override for a docstring note unless the
     # functional/.keras tests in test_geo_norm.py::TestNumpyArguments break.
+    #
+    # DECISION plan-2026-12-11T133644-321957aa/D-024: the no-layer_idx warning is
+    # emitted from HERE, not from call() or a helper call() reaches. call() runs once
+    # per trace, and the repo guard test_package_api_contract.py::TestCallClosureIsPure
+    # forbids a logger call anywhere in its closure (step 9 put it in
+    # _resolve_layer_idx and that guard went red). Do NOT move it back into
+    # _resolve_layer_idx or call(), and do NOT waive the guard.
     def __call__(self, *args: Any, **kwargs: Any) -> Any:
         """Normalize a NumPy ``layer_idx`` (keyword or positional), then call Keras.
 
@@ -298,6 +305,7 @@ class GeoNorm(keras.layers.Layer):
             # travels as a keyword.
             kwargs["layer_idx"] = _python_layer_idx(args[1])
             args = args[:1]
+        self._warn_if_no_layer_idx(kwargs.get("layer_idx"))
         return super().__call__(*args, **kwargs)
 
     def build(self, input_shape: List[Tuple[Optional[int], ...]]) -> None:
@@ -396,7 +404,11 @@ class GeoNorm(keras.layers.Layer):
         return keras.ops.cast(output, out_dtype)
 
     def _resolve_layer_idx(self, layer_idx: Any) -> Any:
-        """Return the call's index, else the constructor's, else 0 with one warning.
+        """Return the call's index, else the constructor's, else 0.
+
+        Pure: it never logs, because :meth:`call` reaches it and a ``call`` closure
+        runs at trace time. The warning for the last case is
+        :meth:`_warn_if_no_layer_idx`, emitted by ``__call__`` and :meth:`step_stats`.
 
         :param layer_idx: The index passed to :meth:`call` or :meth:`step_stats`.
         :type layer_idx: Any
@@ -407,15 +419,28 @@ class GeoNorm(keras.layers.Layer):
             return layer_idx
         if self.layer_idx is not None:
             return self.layer_idx
+        return 0
+
+    def _warn_if_no_layer_idx(self, layer_idx: Any) -> None:
+        """Log one warning per layer when neither the constructor nor the call gave an index.
+
+        Called only from ``__call__`` and :meth:`step_stats`, never from :meth:`call`
+        or a helper it reaches (see the D-024 anchor above ``__call__``). The first
+        unindexed use sets ``_warned_no_layer_idx``; an index given at construction
+        or in the call, a tensor included, never warns.
+
+        :param layer_idx: The call's ``layer_idx`` argument, ``None`` if omitted.
+        :type layer_idx: Any
+        """
+        if layer_idx is not None or self.layer_idx is not None or self._warned_no_layer_idx:
+            return
         # DECISION plan-2026-12-11T133644-321957aa/D-012: warn, do NOT raise. A raise
         # breaks every functional archive and test whose node omitted the index.
-        if not self._warned_no_layer_idx:
-            logger.warning(
-                "GeoNorm '%s': no layer_idx at construction or call; every call steps "
-                "at k=0, the largest step. Pass the block depth.", self.name,
-            )
-            self._warned_no_layer_idx = True
-        return 0
+        self._warned_no_layer_idx = True
+        logger.warning(
+            "GeoNorm '%s': no layer_idx at construction or call; every call steps "
+            "at k=0, the largest step. Pass the block depth.", self.name,
+        )
 
     def _validate_layer_idx(self, layer_idx: Any) -> None:
         """Range-check a static index; a tensor index is documented, not checked.
@@ -540,6 +565,7 @@ class GeoNorm(keras.layers.Layer):
         :rtype: Dict[str, keras.KerasTensor]
         """
         x, update = inputs
+        self._warn_if_no_layer_idx(layer_idx)
         layer_idx = self._resolve_layer_idx(layer_idx)
         self._validate_layer_idx(layer_idx)
         terms = self._terms(x, update, layer_idx)
