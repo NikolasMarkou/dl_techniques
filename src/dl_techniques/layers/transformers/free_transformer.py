@@ -666,8 +666,9 @@ class FreeTransformerLayer(TransformerLayer):
 
             attention_output = attention_output + residual
 
-        else:  # post-norm
+        else:  # post-norm or geo
             # Post-norm: Attention → Dropout → Add → Normalize
+            # Geo: Attention → Dropout → GeoNorm([state, sublayer output])
             if self.attention_type == 'differential':
                 x = self.attention(
                     inputs,
@@ -687,7 +688,16 @@ class FreeTransformerLayer(TransformerLayer):
             if self.attention_stochastic_depth is not None:
                 x = self.attention_stochastic_depth(x, training=training)
 
-            attention_output = self.attention_norm(x + residual, training=training)
+            if self.normalization_position == 'geo':
+                # DECISION plan-2026-12-11T133644-321957aa/D-025: a GeoNorm takes
+                # [state, sublayer output], never their sum. One summed tensor made it
+                # unpack the BATCH axis as the pair (inference returned (T, D) for a
+                # (B, T, D) input, training crashed in the encoder). Pass layer_idx
+                # unchanged, as TransformerLayer does, so a missing index still warns.
+                attention_output = self.attention_norm(
+                    [residual, x], layer_idx=layer_idx, training=training)
+            else:
+                attention_output = self.attention_norm(x + residual, training=training)
 
         # Encoder path (training/prefill) or uniform sampling (inference).
         # DECISION plan-2026-07-31T132403-b3f540cb/D-020: plain truthiness,
@@ -790,7 +800,7 @@ class FreeTransformerLayer(TransformerLayer):
 
             layer_output = x + residual
 
-        else:  # post-norm
+        else:  # post-norm or geo
             # Post-norm: FFN → Dropout → Add → Normalize
             x = self.ffn_layer(conditioned_kv, training=training)
             x = self.dropout(x, training=training)
@@ -798,7 +808,11 @@ class FreeTransformerLayer(TransformerLayer):
             if self.ffn_stochastic_depth is not None:
                 x = self.ffn_stochastic_depth(x, training=training)
 
-            layer_output = self.output_norm(x + residual, training=training)
+            if self.normalization_position == 'geo':
+                layer_output = self.output_norm(
+                    [residual, x], layer_idx=layer_idx, training=training)
+            else:
+                layer_output = self.output_norm(x + residual, training=training)
 
         # Output structure depends only on use_free_transformer, never on
         # training, matching compute_output_shape in both modes.

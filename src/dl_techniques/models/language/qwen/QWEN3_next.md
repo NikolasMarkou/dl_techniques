@@ -303,7 +303,7 @@ def train_step(batch):
 ### Architecture Details
 
 - **Block Structure**: 3 Gated DeltaNet + 1 Gated Attention per block
-- **Normalization**: `qwen3_next_rms_norm` for the block pre-norms, the final norm and the gated-attention Q/K norms; `mean_centered_rms_norm` for the gated-attention V norm and the Gated DeltaNet Q/K/V norms, where the reference has no norm of this form
+- **Normalization**: `qwen3_next_rms_norm` for the block pre-norms, the final norm and the gated-attention Q/K norms (per head over `head_dim`, one `(head_dim,)` weight shared by all heads, as in HF `Qwen3NextAttention`); `mean_centered_rms_norm` for the gated-attention V norm and the Gated DeltaNet Q/K/V norms, where the reference has no norm of this form
 - **Position Encoding**: Rotary Position Embeddings (RoPE) with configurable theta
 - **Expert Networks**: SwiGLU-based feed-forward networks
 - **Activation Functions**: SiLU in DeltaNet, configurable in experts

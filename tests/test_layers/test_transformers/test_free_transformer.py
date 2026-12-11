@@ -61,6 +61,42 @@ class TestFreeTransformerLayer:
         np.testing.assert_array_equal(implicit.numpy(), explicit.numpy())
 
     @pytest.mark.parametrize("training", [True, False])
+    def test_the_free_path_hands_a_geo_block_the_state_and_the_sublayer_output(self, x, training):
+        """Completion fix 3.1, Task B. Measured at 63d1bc1c5: the free path's post-norm branch
+        passed ONE tensor ``x + residual`` to ``GeoNorm`` (which takes ``[state, sublayer]``),
+        so the batch axis was unpacked as the pair: inference returned ``(T, D)`` for a ``(B, T, D)``
+        input and training crashed inside the encoder with a reshape error. The output must keep
+        its shape in both modes."""
+        layer = self._layer(use_free_transformer=True, normalization_position='geo',
+                            num_latent_bits=3)
+        output, bit_logits = layer(x, layer_idx=0, training=training)
+        assert tuple(output.shape) == (2, self.T, self.HID)
+        assert tuple(bit_logits.shape) == (2, self.T, 3)
+        assert np.isfinite(output.numpy()).all()
+
+    def test_the_free_path_geo_output_is_the_geodesic_update_of_each_sublayer(self, x):
+        """Independent oracle: with ``post_sampler_fc`` zeroed the latent contributes nothing, so
+        the inference output must be ``output_norm([a, ffn(a)])`` with
+        ``a = attention_norm([x, attention(x)])``, each ``GeoNorm`` getting the state and the
+        sublayer output, never their sum."""
+        layer = self._layer(use_free_transformer=True, normalization_position='geo',
+                            num_latent_bits=3)
+        layer(x, layer_idx=0, training=False)
+        for w in layer.post_sampler_fc.weights:
+            w.assign(np.zeros(tuple(w.shape), dtype="float32"))
+        output, _ = layer(x, layer_idx=0, training=False)
+
+        attn = layer.attention(x, attention_mask=None, training=False)
+        a = layer.attention_norm([x, attn], layer_idx=0, training=False)
+        expected = layer.output_norm(
+            [a, layer.ffn_layer(a, training=False)], layer_idx=0, training=False)
+        np.testing.assert_allclose(output.numpy(), expected.numpy(), atol=1e-6, rtol=0.0)
+        # Control: the sum form the defect used is a different tensor from the update.
+        summed = layer.output_norm([a, layer.ffn_layer(a, training=False) * 0.0],
+                                   layer_idx=0, training=False)
+        assert float(np.max(np.abs(summed.numpy() - expected.numpy()))) > 1e-3, "vacuous oracle"
+
+    @pytest.mark.parametrize("training", [True, False])
     def test_the_differential_attention_index_still_defaults_to_zero(self, x, training):
         """The free path forwards `layer_idx=None` to nothing but attention, which gets 0:
         the call must run without an index and keep its output shape."""

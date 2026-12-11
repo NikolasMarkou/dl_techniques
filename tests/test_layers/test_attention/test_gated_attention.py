@@ -1469,8 +1469,9 @@ class TestGroupedQueryAttention:
         """The narrowed weight layout, asserted rather than assumed.
 
         `k_linear`/`v_linear` project to `kv_dim`, not `attention_dim`, and
-        `k_norm`/`v_norm` are built at `kv_dim`. At the shipped Qwen3-Next
-        shape (16 heads / 4 KV heads) that is a 4x narrowing of four weights
+        `v_norm` is built at `kv_dim` (`k_norm` is per head since step 3.1 and
+        no longer follows the head count). At the shipped Qwen3-Next
+        shape (16 heads / 4 KV heads) that is a 4x narrowing of three weights
         per block -- a real checkpoint break, recorded in D-071.
         """
         layer = _ga(num_kv_heads=num_kv_heads)
@@ -1483,14 +1484,17 @@ class TestGroupedQueryAttention:
         assert layer.k_linear.kernel.shape[-1] == layer.kv_dim
         assert layer.v_linear.kernel.shape[-1] == layer.kv_dim
 
-        # The Q/K norms are per-feature over the projection width; K's must
-        # follow K's width or a GQA layer cannot even be built.
+        # The Q/K norms are PER HEAD (step 3.1, D-026): one (head_dim,) vector shared by
+        # every head, so it does not follow the head count at all. V's norm still spans
+        # the whole kv_dim, which is what the GQA narrowing of D-071 applies to.
         k_norm_w = layer.k_norm.weights
         assert k_norm_w, "k_norm has no weights; this assertion is vacuous"
         for w in k_norm_w:
-            assert w.shape[-1] == layer.kv_dim
+            assert tuple(w.shape) == (layer.head_dim,)
         for w in layer.q_norm.weights:
-            assert w.shape[-1] == layer.attention_dim
+            assert tuple(w.shape) == (layer.head_dim,)
+        for w in layer.v_norm.weights:
+            assert w.shape[-1] == layer.kv_dim
 
     def test_one_kv_head_means_every_query_head_sees_the_same_k(self):
         """At `num_kv_heads=1` the expansion must broadcast a single K/V head.
@@ -1653,9 +1657,10 @@ class TestGroupedQueryAttention:
             return a.reshape(*lead, num_heads * head_dim)
 
         # Copy every weight across by NAME-independent position, expanding the
-        # four that are narrowed under GQA.
+        # three that are narrowed under GQA. k_norm is not one of them: since step 3.1
+        # (D-026) it is a per-head (head_dim,) vector, the same shape in both layers.
         narrowed = set()
-        for sub in (gqa.k_linear, gqa.v_linear, gqa.k_norm, gqa.v_norm):
+        for sub in (gqa.k_linear, gqa.v_linear, gqa.v_norm):
             narrowed.update(id(w) for w in sub.weights)
 
         gqa_w, ref_w = gqa.weights, ref.weights
@@ -1671,8 +1676,8 @@ class TestGroupedQueryAttention:
             assert v.shape == tuple(rw.shape), (gw.path, v.shape, rw.shape)
             new_ref.append(v)
 
-        assert expanded_count == 4, (
-            f"expected exactly 4 narrowed weights under GQA, expanded "
+        assert expanded_count == 3, (
+            f"expected exactly 3 narrowed weights under GQA, expanded "
             f"{expanded_count}; the weight layout has changed"
         )
         ref.set_weights(new_ref)

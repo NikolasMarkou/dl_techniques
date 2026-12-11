@@ -3,10 +3,11 @@ Gated multi-head attention with rotary position embeddings.
 
 This module defines ``GatedAttention``. Its forward pass differs from plain
 multi-head attention in three ways. Query, key and value are each normalized
-independently before the head split, value included, not just query and key:
-query and key by default with ``Qwen3NextRMSNorm`` (the ``(1 + scale)``,
+independently, value included, not just query and key: query and key per head
+over ``head_dim`` by default with ``Qwen3NextRMSNorm`` (the ``(1 + scale)``,
 zeros-init form the Hugging Face ``Qwen3NextAttention`` uses for ``q_norm`` and
-``k_norm``), value with mean-centered RMSNorm. Partial rotary position embedding (RoPE)
+``k_norm``, one ``(head_dim,)`` weight shared by all heads), value over its whole
+width before the head split with mean-centered RMSNorm. Partial rotary position embedding (RoPE)
 rotates only the first ``rope_percentage`` fraction of each head's
 dimensions, leaving the rest untouched. And the block gates its own output:
 a sigmoid projection of the attention output multiplies that same output
@@ -57,7 +58,7 @@ class GatedAttention(keras.layers.Layer):
     Gated multi-head attention with Q/K/V normalization, partial RoPE, and sigmoid output gating.
 
     Combines input linear projection, separate Q/K/V projections, each
-    normalized (Q and K with ``qk_norm_type``, by default ``Qwen3NextRMSNorm``;
+    normalized (Q and K per head over ``head_dim`` with ``qk_norm_type``, by default ``Qwen3NextRMSNorm``;
     V with mean-centered RMSNorm), partial Rotary Position Embedding on Q and K,
     scaled dot-product attention, and a sigmoid gating mechanism. The forward
     pass computes ``output = sigma(W_gate(A')) * A'`` where
@@ -78,13 +79,15 @@ class GatedAttention(keras.layers.Layer):
         └───────────────────────────────┬──────────────────────────────┘
                                         ▼
         ┌──────────────────────────────────────────────────────────────┐
-        │  q_norm, k_norm (qk_norm_type, default qwen3_next_rms_norm), │
-        │  v_norm (mean_centered_rms_norm), all before the head        │
-        │  reshape. V is normed too, which the sibling layers do not.  │
+        │  v_norm (mean_centered_rms_norm) over kv_dim, before the     │
+        │  head reshape. V is normed too, which the sibling layers do  │
+        │  not.                                                        │
         └───────────────────────────────┬──────────────────────────────┘
                                         ▼
         ┌──────────────────────────────────────────────────────────────┐
         │  reshape   Q [B, S, H, d]      K, V [B, S, H_kv, d]          │
+        │  q_norm, k_norm (qk_norm_type, default qwen3_next_rms_norm)  │
+        │  on Q, K over head_dim d: per head, one (d,) weight          │
         └───────────────────────────────┬──────────────────────────────┘
                                         ▼
         ┌──────────────────────────────────────────────────────────────┐
@@ -183,10 +186,14 @@ class GatedAttention(keras.layers.Layer):
     :param qk_norm_type: Normalization applied independently to ``Q`` and ``K``
         before the score matmul, resolved through ``norms.factory``. Defaults to
         ``"qwen3_next_rms_norm"``, the class the Hugging Face ``Qwen3NextAttention``
-        builds for ``q_norm`` and ``k_norm``. HF normalizes each head over
-        ``head_dim``; this layer normalizes the whole ``attention_dim`` (Q) and
-        ``kv_dim`` (K) before the head reshape. Pass a different registered
-        normalization name to change it.
+        builds for ``q_norm`` and ``k_norm``. Like HF ("only on the head dim!"), the
+        norm is built for ``head_dim`` and applied to the ``(batch, seq, heads,
+        head_dim)`` tensor, so every head is its own statistic and the weight is one
+        ``(head_dim,)`` vector shared by all heads. The same rule holds for every
+        other registered name: a type that reduces over its last axis (``rms_norm``,
+        ``layer_norm``, ``mean_centered_rms_norm``) is then per head too; a type that
+        reduces over other axes of the 4D tensor (batch or spatial statistics) is not
+        meaningful here.
     :type qk_norm_type: str
     :param qk_norm_kwargs: Optional keyword arguments forwarded to the
         QK-normalization layer's constructor. ``None`` means that layer's
@@ -506,11 +513,18 @@ class GatedAttention(keras.layers.Layer):
         self.k_linear.build(linear_output_shape)
         self.v_linear.build(linear_output_shape)
 
-        # DECISION plan-2026-08-14T233721-d4f9beb2/D-071: build k_norm/v_norm at
-        # kv_shape, not qkv_shape -- qkv_shape gives scale vectors num_kv_groups times too wide and mis-scales the forward pass. See decisions.md.
-        self.q_norm.build(qkv_shape)
-        self.k_norm.build(kv_shape)
+        # DECISION plan-2026-08-14T233721-d4f9beb2/D-071: build v_norm at kv_shape,
+        # not qkv_shape -- qkv_shape gives scale vectors num_kv_groups times too wide and mis-scales the forward pass. See decisions.md.
         self.v_norm.build(kv_shape)
+        # DECISION plan-2026-12-11T133644-321957aa/D-026: q_norm and k_norm are built
+        # for the PER-HEAD tensor (B, S, heads, head_dim), the form HF Qwen3NextAttention
+        # applies them to ("only on the head dim!"): the weight is one (head_dim,) vector
+        # shared by all heads and each head is its own statistic. Do NOT build them at
+        # qkv_shape / kv_shape (the whole-width form leaked every head's scale into every
+        # other head's RMS and made the weight (attention_dim,) / (kv_dim,)). v_norm
+        # stays whole-width: no reference norms V.
+        self.q_norm.build((batch_size, seq_len, self.num_heads, self.head_dim))
+        self.k_norm.build((batch_size, seq_len, self.num_kv_heads, self.head_dim))
 
         # RoPE is built in the (B, H, S, head_dim) frame call() actually uses;
         # axis 2 must be the sequence axis.
@@ -665,16 +679,16 @@ class GatedAttention(keras.layers.Layer):
         k = self.k_linear(x, training=training)
         v = self.v_linear(x, training=training)
 
-        # Normalize Q and K (qk_norm_type) and V (mean-centered)
-        q_norm = self.q_norm(q, training=training)
-        k_norm = self.k_norm(k, training=training)
-        v_norm = self.v_norm(v, training=training)
-
         # Reshape for multi-head attention and RoPE
-        # [batch, seq, attention_dim] -> [batch, seq, num_heads, head_dim]
         # Shape: (B, S, attention_dim) -> (B, S, H, head_dim)
-        q_reshaped = keras.ops.reshape(q_norm, (batch_size, seq_len, self.num_heads, self.head_dim))
-        k_reshaped = keras.ops.reshape(k_norm, (batch_size, seq_len, self.num_kv_heads, self.head_dim))
+        q_heads = keras.ops.reshape(q, (batch_size, seq_len, self.num_heads, self.head_dim))
+        k_heads = keras.ops.reshape(k, (batch_size, seq_len, self.num_kv_heads, self.head_dim))
+
+        # Q and K are normalized PER HEAD over head_dim (see the D-026 anchor in build()),
+        # V over the whole kv_dim before its head reshape (mean-centered).
+        q_reshaped = self.q_norm(q_heads, training=training)
+        k_reshaped = self.k_norm(k_heads, training=training)
+        v_norm = self.v_norm(v, training=training)
         v_reshaped = keras.ops.reshape(v_norm, (batch_size, seq_len, self.num_kv_heads, self.head_dim))
 
         # DECISION plan-2026-08-14T233721-d4f9beb2/D-083: apply RoPE in the
