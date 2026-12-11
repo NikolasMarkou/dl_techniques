@@ -15,7 +15,7 @@ For an input ``x`` reduced over ``axis``::
 
     mu            = mean(x)
     centered      = x - mu
-    rms           = maximum(sqrt(mean(centered ** 2) + epsilon), epsilon)
+    rms           = sqrt(mean(centered ** 2) + epsilon)
     normalized    = centered / rms
     rms_stats     = mean(rms) over every non-batch axis    -> (batch, 1)
     log_rms       = log(rms_stats)
@@ -68,7 +68,7 @@ class MeanCenteredAdaptiveBandRMSNorm(_AdaptiveBandRMSBase):
     """Center, normalize by the root mean square, then scale by an adaptive band factor.
 
     Subtracts the mean over ``axis``, divides by
-    ``maximum(sqrt(mean(centered ** 2) + epsilon), epsilon)``, then multiplies by
+    ``sqrt(mean(centered ** 2) + epsilon)``, then multiplies by
     a scale confined to ``[1 - max_band_width, 1]``. The scale comes from an
     internal ``Dense`` fed with the log of the aggregate RMS, so it moves with
     the input. The output has the same shape and dtype as the input.
@@ -138,7 +138,7 @@ class MeanCenteredAdaptiveBandRMSNorm(_AdaptiveBandRMSBase):
                 ▼
         ┌────────────────────────────────────────────────────────────┐
         │ mean_square = mean(centered ** 2) over axis, keepdims=True │
-        │ rms = maximum(sqrt(mean_square + epsilon), epsilon)        │
+        │ rms = sqrt(mean_square + epsilon)                          │
         └───────┬────────────────────────────────────────────────────┘
                 │ rms: (batch, ..., 1)
                 ├─────────────────────────────────┐
@@ -198,9 +198,11 @@ class MeanCenteredAdaptiveBandRMSNorm(_AdaptiveBandRMSBase):
         -1 reduces the last dimension. Can be an int or a tuple of ints. Axis 0
         is rejected in ``build()``.
     :type axis: Union[int, Tuple[int, ...]]
-    :param epsilon: Constant added inside the square root. It is also passed
-        as an RMS floor, which never binds for ``epsilon < 1`` because
-        ``sqrt(ms + epsilon) > epsilon`` there (owner item O10). Must be positive. Defaults to 1e-7.
+    :param epsilon: Constant added inside the square root. Must be positive.
+        Until owner item O10 the RMS was also floored at ``epsilon``, which
+        changed the output only for ``epsilon > 1`` (where ``mean_square <
+        epsilon ** 2 - epsilon``); every ``epsilon`` now divides by
+        ``sqrt(mean_square + epsilon)``, as ``RMSNorm`` does. Defaults to 1e-7.
     :type epsilon: float
     :param band_initializer: Initializer for the internal ``Dense`` kernel.
         Defaults to ``"zeros"``, which starts the scale at the MIDDLE of the

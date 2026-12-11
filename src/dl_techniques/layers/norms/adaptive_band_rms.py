@@ -11,7 +11,7 @@ Computation
 
 For an input ``x`` reduced over ``axis``::
 
-    rms           = maximum(sqrt(mean(x ** 2) + epsilon), epsilon)
+    rms           = sqrt(mean(x ** 2) + epsilon)
     normalized    = x / rms
     rms_stats     = mean(rms) over every non-batch axis    -> (batch, 1)
     log_rms       = log(rms_stats)
@@ -414,7 +414,7 @@ class _AdaptiveBandRMSBase(keras.layers.Layer):
         :type mask: Optional[keras.KerasTensor]
 
         :return: Normalized tensor, same shape and dtype as ``inputs``. Its RMS
-            lies in ``[1 - max_band_width, 1]``, up to the epsilon floor.
+            lies in ``[1 - max_band_width, 1]``, up to the epsilon term.
         :rtype: keras.KerasTensor
         """
         # Store original dtype for casting back
@@ -457,14 +457,14 @@ class _AdaptiveBandRMSBase(keras.layers.Layer):
         # Step 1: Compute RMS for normalization
         mean_square = self._mean_over_axis(keras.ops.square(x_stat), axis_weights)
 
-        # The maximum() floor runs AFTER the sqrt, so it cannot protect against
-        # sqrt(negative), and for 0 < epsilon < 1 it never binds:
-        # sqrt(ms + epsilon) >= sqrt(epsilon) > epsilon. Whether to drop it is
-        # owner item O10; removing it is a no-op only for epsilon < 1.
-        rms = keras.ops.maximum(
-            keras.ops.sqrt(mean_square + self.epsilon),
-            self.epsilon
-        )
+        # DECISION plan-2026-12-11T133644-321957aa/D-021
+        # Do NOT restore maximum(sqrt(ms + epsilon), epsilon) (owner item O10): it
+        # never bound for epsilon <= 1 (sqrt(ms + epsilon) >= sqrt(epsilon) >=
+        # epsilon) and above 1 it was an undocumented floor at epsilon. It cannot
+        # guard sqrt(negative) either, since it runs after the sqrt. Without it,
+        # grappler may rewrite x / sqrt(y) as x * rsqrt(y) under tf.function: a few
+        # float32 ulp against eager, measured and declared, not a defect.
+        rms = keras.ops.sqrt(mean_square + self.epsilon)
 
         # Apply standard RMS normalization
         normalized = x_stat / rms
@@ -536,7 +536,7 @@ class _AdaptiveBandRMSBase(keras.layers.Layer):
 class AdaptiveBandRMSNorm(_AdaptiveBandRMSBase):
     """Normalize by the root mean square, then scale by an input-adaptive band factor.
 
-    Divides the input by ``maximum(sqrt(mean(x ** 2) + epsilon), epsilon)`` over
+    Divides the input by ``sqrt(mean(x ** 2) + epsilon)`` over
     ``axis``, then multiplies by a scale confined to ``[1 - max_band_width, 1]``.
     The scale comes from an internal ``Dense``
     fed with the log of the input's own aggregate RMS, so it moves with the
@@ -601,7 +601,7 @@ class AdaptiveBandRMSNorm(_AdaptiveBandRMSBase):
                 ▼
         ┌────────────────────────────────────────────────────────────┐
         │ mean_square = mean(x_stat ** 2) over axis, keepdims=True   │
-        │ rms = maximum(sqrt(mean_square + epsilon), epsilon)        │
+        │ rms = sqrt(mean_square + epsilon)                          │
         └───────┬────────────────────────────────────────────────────┘
                 │ rms: (batch, ..., 1)
                 ├─────────────────────────────────┐
@@ -661,9 +661,11 @@ class AdaptiveBandRMSNorm(_AdaptiveBandRMSBase):
         reduces the last dimension. Can be an int or a tuple of ints. Axis 0 is
         rejected in ``build()``.
     :type axis: Union[int, Tuple[int, ...]]
-    :param epsilon: Constant added inside the square root. It is also passed
-        as an RMS floor, which never binds for ``epsilon < 1`` because
-        ``sqrt(ms + epsilon) > epsilon`` there (owner item O10). Must be positive. Defaults to 1e-7.
+    :param epsilon: Constant added inside the square root. Must be positive.
+        Until owner item O10 the RMS was also floored at ``epsilon``, which
+        changed the output only for ``epsilon > 1`` (where ``mean_square <
+        epsilon ** 2 - epsilon``); every ``epsilon`` now divides by
+        ``sqrt(mean_square + epsilon)``, as ``RMSNorm`` does. Defaults to 1e-7.
     :type epsilon: float
     :param band_initializer: Initializer for the internal ``Dense`` KERNEL, the
         weight that multiplies the per-sample log-RMS. The ``Dense`` bias is

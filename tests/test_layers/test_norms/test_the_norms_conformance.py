@@ -1269,3 +1269,44 @@ def test_the_rms_pair_runs_under_mixed_float16_at_a_non_trailing_axis(
     assert np.isfinite(y16).all()
     rel = float(np.max(np.abs(y16 - y32))) / max(1e-12, float(np.max(np.abs(y32))))
     assert rel <= 2e-3, f"mixed_float16 differs from float32 by {rel:.3e}"
+
+
+BAND_FAMILY = (
+    N.BandRMSNorm,
+    N.MeanCenteredBandRMSNorm,
+    N.AdaptiveBandRMSNorm,
+    N.MeanCenteredAdaptiveBandRMSNorm,
+)
+
+
+@pytest.mark.parametrize("cls", BAND_FAMILY, ids=[c.__name__ for c in BAND_FAMILY])
+@pytest.mark.parametrize("epsilon", [1e-7, 1e-3, 0.5, 0.99999994, 1.0, 2.0])
+def test_o10_the_band_rms_is_sqrt_of_mean_square_plus_epsilon(cls, epsilon):
+    """Owner item O10: the ``maximum(sqrt(ms + epsilon), epsilon)`` floor is gone
+    (``plan-2026-12-11T133644-321957aa/D-021``).
+
+    For ``epsilon <= 1`` the floor never bound (``sqrt(ms + eps) >= sqrt(eps) >=
+    eps``), so those outputs are unchanged; at ``epsilon = 2`` and ``ms = 0.25`` it
+    bound (``sqrt(2.25) = 1.5 < 2``) and divided by 2. The band scale is pinned at
+    its midpoint ``1 - max_band_width / 2`` (zero ``band_param``, or a zero Dense in
+    the adaptive pair), so the reference is exact up to float32 rounding. The bound
+    is absolute, ``8 * eps_f32 * max(1, max|expected|)``: float32 centering cancels,
+    so a small centered entry carries the rounding of the row's magnitude (measured
+    3.1e-8 against a bound of 1.6e-6), while the bound floor at ``epsilon = 2`` was
+    a 25% error.
+    """
+    width = 0.2
+    x = (0.5 * np.random.default_rng(10).normal(size=(4, 3, 16))).astype("float32")
+    layer = cls(epsilon=epsilon, max_band_width=width)
+    layer.build(x.shape)
+    for weight in layer.weights:
+        weight.assign(np.zeros(tuple(weight.shape), dtype="float32"))
+    observed = np.asarray(layer(x), dtype=np.float64)
+
+    x64 = x.astype(np.float64)
+    if "MeanCentered" in cls.__name__:
+        x64 = x64 - x64.mean(axis=-1, keepdims=True)
+    rms = np.sqrt((x64 ** 2).mean(axis=-1, keepdims=True) + epsilon)
+    expected = x64 / rms * (1.0 - width / 2.0)
+    atol = 8.0 * float(np.finfo(np.float32).eps) * max(1.0, float(np.max(np.abs(expected))))
+    np.testing.assert_allclose(observed, expected, rtol=0, atol=atol)

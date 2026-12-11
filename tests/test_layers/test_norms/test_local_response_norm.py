@@ -20,8 +20,17 @@ tautology. Two measured facts about it shape this file:
 Measured agreement, this file's whole subject population: **2.384e-07** against
 ``tf.nn`` (float32 eps is 1.192e-07, so this is 2 ulp) and **0.0** against the
 float64 NumPy oracle, i.e. bit-exact.
+
+The layer holds no weight (owner item O1, ``plan-2026-12-11T133644-321957aa/D-011``):
+the window sum is ``2r+1`` shifted slices of the zero-padded square. The removed
+``(C, C)`` band matmul is reproduced below as ``_band_matmul_reference`` so the
+change is measured against what it replaced.
 """
 
+import io
+import zipfile
+
+import h5py
 import numpy as np
 import pytest
 import tensorflow as tf
@@ -36,6 +45,7 @@ from dl_techniques.layers.norms.factory import (
     validate_normalization_config,
 )
 from dl_techniques.layers.norms.local_response_norm import LocalResponseNormalization
+from dl_techniques.utils.dtype_policy import statistics_dtype
 
 #: The paper's hyper-parameters: Krizhevsky et al. 2012 section 4 reports
 #: ``n=5`` (so ``depth_radius=2``), ``alpha=1e-4``, ``beta=0.75``, ``k=1``.
@@ -48,7 +58,7 @@ _TF_DTYPES = ["float16", "float32"]
 #: ``tf.nn.local_response_normalization`` on GPU rejects ``depth_radius=0``:
 #: ``InvalidArgumentError: cuDNN requires depth_radius in [1, 7], got: 0``. That is
 #: a constraint of TF's fused CUDA kernel, NOT of this layer -- a zero radius is
-#: legal here (the band becomes the identity, leaving a pure per-element rescale)
+#: legal here (the window is the channel alone, leaving a pure per-element rescale)
 #: and is covered by the float64 NumPy arm and by the CPU-only TF arm below.
 #: This list is the radii the GPU TF oracle can be asked about.
 _TF_GPU_RADII = [1, 2, 5]
@@ -57,9 +67,9 @@ _TF_GPU_RADII = [1, 2, 5]
 def _numpy_reference(x, depth_radius, alpha, beta, k, axis=-1):
     """Independent float64 oracle, written as an explicit per-channel loop.
 
-    Deliberately does NOT reuse the layer's band-matrix formulation: a loop over
-    channels written from the paper's equation shares no code path with a
-    matrix multiply, so agreement is a real check on the band construction.
+    Deliberately does NOT reuse the layer's shifted-slice formulation: a loop over
+    channels written from the paper's equation shares no code path with the
+    padded slices, so agreement is a real check on the window.
 
     :param x: Input array of any rank >= 3.
     :param depth_radius: Half-width of the channel neighbourhood.
@@ -95,7 +105,7 @@ def _tf_agreement_atol(expected):
     """Bound for comparing this layer against ``tf.nn`` in float32.
 
     DERIVED, not pasted. The two implementations compute the same formula in
-    different orders -- a band matmul against TF's fused kernel -- so they differ
+    different orders -- a shifted-slice sum against TF's fused kernel -- so they differ
     only in float32 rounding, and the error is *relative*. A literal bound here is
     wrong twice over: too tight for wide outputs and needlessly slack for small
     ones. The bound is therefore ``8 * eps_f32 * max(1, max|expected|)``, with the
@@ -213,27 +223,6 @@ class TestTheMathIsThePapersEquation:
         finally:
             keras.mixed_precision.set_dtype_policy("float32")
 
-    def test_the_band_matrix_is_built_in_the_policy_compute_dtype(self):
-        """The band must follow the active compute dtype, not the global float32.
-
-        MUTATION-PROVEN. Pinning the band to ``'float32'`` (which is what
-        ``keras.backend.floatx()`` returns, and that call is NOT moved by
-        ``set_dtype_policy('float64')``) leaves every float32 test in this file
-        green -- 99 passed under the mutation -- while silently cutting a float64
-        forward pass down to float32 precision. This assertion is the guard that
-        mutation could not get past.
-        """
-        keras.mixed_precision.set_dtype_policy("float64")
-        try:
-            layer = LocalResponseNormalization()
-            layer.build((None, 1, 1, 6))
-            assert keras.backend.standardize_dtype(layer.band.dtype) == "float64", (
-                "the band matrix is float32 under a float64 policy, so a float64 "
-                "forward pass is silently truncated to float32 precision"
-            )
-        finally:
-            keras.mixed_precision.set_dtype_policy("float32")
-
     def test_a_float64_policy_does_not_truncate_the_forward_pass(self):
         """The end-to-end consequence: float64 in must mean float64 out."""
         keras.mixed_precision.set_dtype_policy("float64")
@@ -289,8 +278,8 @@ class TestTheWindowIsTruncatedNotPadded:
         """A large negative input BELOW the window must not reach channel 0.
 
         This is the guard that distinguishes truncation from zero-padding: if the
-        implementation padded the window with real taps read past the axis, or
-        symmetrized the band, channel 0's denominator would change.
+        implementation padded the window with real taps read past the axis (a
+        wrap-around), channel 0's denominator would change.
         """
         base = np.full((1, 1, 1, 5), 0.5, dtype="float32")
         bumped = base.copy()
@@ -305,7 +294,7 @@ class TestTheWindowIsTruncatedNotPadded:
         assert not np.isclose(y_base[0, 0, 0, 0], y_bumped[0, 0, 0, 0])
 
     def test_a_channel_far_outside_the_window_cannot_move_its_neighbour(self):
-        """The band has hard support: |c - j| <= depth_radius, exactly."""
+        """The window has hard support: |c - j| <= depth_radius, exactly."""
         base = np.full((1, 1, 1, 9), 0.5, dtype="float32")
         bumped = base.copy()
         bumped[0, 0, 0, 0] = 500.0  # 8 channels away from channel 8
@@ -321,97 +310,66 @@ class TestTheWindowIsTruncatedNotPadded:
         )
 
     @pytest.mark.parametrize("radius", [0, 1, 2, 3])
-    def test_the_band_matrix_has_the_exact_support_it_documents(self, radius):
-        """``band[c, j] == 1`` iff ``|c - j| <= depth_radius``."""
-        band = np.asarray(_build_band(7, radius), dtype="float64")
-        index = np.arange(7)
-        expected = (
-            np.abs(index[:, None] - index[None, :]) <= radius
-        ).astype("float64")
-        np.testing.assert_array_equal(band, expected)
+    def test_the_window_has_the_exact_support_it_documents(self, radius):
+        """Output ``c`` moves with input ``j`` iff ``|c - j| <= depth_radius``.
+
+        Every input channel is perturbed in turn, so both edges are covered: row 0
+        reaches only channels ``0 .. depth_radius``, which is the truncation.
+        """
+        channels = 7
+        base = np.full((1, 1, channels), 0.5, dtype="float64")
+        index = np.arange(channels)
+        keras.mixed_precision.set_dtype_policy("float64")
+        try:
+            layer = LocalResponseNormalization(depth_radius=radius, alpha=1.0)
+            y_base = np.asarray(layer(base))
+            moved = np.zeros((channels, channels), dtype=bool)
+            for j in range(channels):
+                bumped = base.copy()
+                bumped[0, 0, j] = 5.0
+                delta = np.asarray(layer(bumped)) - y_base
+                delta[0, 0, j] = 0.0  # its own numerator moves trivially
+                moved[:, j] = delta[0, 0] != 0.0
+        finally:
+            keras.mixed_precision.set_dtype_policy("float32")
+        expected = np.abs(index[:, None] - index[None, :]) <= radius
+        np.fill_diagonal(expected, False)
+        np.testing.assert_array_equal(moved, expected)
 
 
-def _build_band(channels, depth_radius):
-    """Build a layer over a rank-3 input and return its band matrix.
+class TestTheLayerHoldsNoWeights:
+    """LRN's hyperparameters are fixed and its window is a fixed sum, so it holds
+    no weight at all (owner item O1, ``plan-2026-12-11T133644-321957aa/D-011``).
 
-    ``build()`` receives the FULL shape including the batch axis, so a rank-3
-    channels-last input is ``(None, channels)`` padded to ``(None, 1, channels)`` --
-    passing ``(None, channels)`` is rank 2 and is correctly rejected.
-    """
-    layer = LocalResponseNormalization(depth_radius=depth_radius)
-    layer.build((None, 1, channels))
-    return layer.band
-
-
-class TestTheBandIsTruncatedAtTheEdge:
-    """The band's own rows show the truncation directly."""
-
-    def test_row_zero_covers_only_the_reachable_neighbours(self):
-        band = np.asarray(_build_band(5, 2), dtype="float64")
-        np.testing.assert_array_equal(
-            band[0], np.array([1.0, 1.0, 1.0, 0.0, 0.0])
-        )
-
-    def test_the_band_is_symmetric_so_the_matmul_orientation_does_not_matter(self):
-        band = np.asarray(_build_band(9, 3), dtype="float64")
-        np.testing.assert_array_equal(band, band.T)
-
-
-class TestTheLayerHoldsNoTrainableWeights:
-    """LRN's hyperparameters are fixed, so nothing here is learnable.
-
-    The band matrix IS stored as a non-trainable ``C x C`` weight rather than a bare
-    attribute. That is not a style choice: a bare ``keras.ops`` tensor built in
-    ``build()`` is stamped with whatever graph was active, and Keras builds a
-    sublayer inside a ``scratch_graph`` while tracing a parent, so the tensor dies on
-    first use with ``<tf.Tensor 'lrn1/Cast:0' ...> is out of scope``. Reproduced by
-    nesting this layer in ``models/vision/alexnet``.
-
-    ``count_params()`` therefore reports ``C * C`` while
-    ``trainable_parameters`` reports ``0``, and both facts are pinned below.
+    An earlier version stored the window as a non-trainable ``(C, C)`` band and
+    ``count_params()`` reported ``C * C`` for it (74,752 in AlexNet).
     """
 
-    def test_it_reports_zero_TRAINABLE_parameters(self):
+    def test_it_holds_no_weight_and_counts_no_parameter(self):
         layer = LocalResponseNormalization()
         layer.build((None, 8, 8, 16))
-        assert layer.trainable_variables == []
-        assert layer.trainable_weights == []
-        assert layer.count_params() == 16 * 16, "the 16 x 16 band is counted"
+        assert layer.weights == []
+        assert layer.count_params() == 0
 
-    def test_the_band_is_non_trainable_but_counted(self):
-        """The exact split, since "zero parameters" is now false."""
+    def test_build_keeps_no_band_attribute(self):
+        """The ``band`` handle and its ``neighbourhood_band`` weight are gone."""
         layer = LocalResponseNormalization(depth_radius=2)
         layer.build((None, 1, 1, 6))
-        assert layer.count_params() == 36, "6 x 6 band"
-        assert list(layer.non_trainable_weights) == [layer.band]
-
-    def test_the_band_has_one_attribute_and_keeps_its_weight_name(self):
-        """B11: ``self.band`` is the only handle; the ``_band_weight`` alias is gone.
-
-        The weight name is checkpoint-visible, so it is pinned as well.
-        """
-        layer = LocalResponseNormalization(depth_radius=2)
-        assert layer.band is None, "declared in __init__, filled by build()"
-        layer.build((None, 1, 1, 6))
+        assert not hasattr(layer, "band")
         assert not hasattr(layer, "_band_weight")
-        assert layer.band.name == "neighbourhood_band"
-        assert [w.name for w in layer.weights] == ["neighbourhood_band"]
 
     def test_it_creates_no_trainable_variables_in_a_model(self):
         inputs = keras.Input((8, 8, 16))
         model = keras.Model(inputs, LocalResponseNormalization()(inputs))
         assert model.trainable_variables == []
 
-    def test_the_band_survives_repeated_and_retraced_calls(self):
-        """The graph-safety regression this weight exists for.
+    def test_it_survives_repeated_and_retraced_calls(self):
+        """The graph-safety regression of the removed band.
 
-        Built bare, the band was stamped with the graph active at build time and died
-        on the NEXT call with ``<tf.Tensor 'lrn1/Cast:0' ...> is out of scope and
-        cannot be used here`` -- reproduced by nesting this layer in a parent model.
-
-        The layer is built OUTSIDE the tf.function (a variable created inside one is a
-        separate TF error), then called twice eagerly and once through a traced
-        wrapper, which is the sequence that used to fail.
+        A bare band tensor built in ``build()`` was stamped with the graph active at
+        build time and died on the NEXT call with ``<tf.Tensor 'lrn1/Cast:0' ...> is
+        out of scope and cannot be used here``. ``build()`` now creates nothing, and
+        this sequence (two eager calls, one traced) stays pinned.
         """
         layer = LocalResponseNormalization()
         layer.build((None, 4, 4, 8))
@@ -542,7 +500,7 @@ class TestConstructionValidatesEarly:
         assert "channel dimension" in str(excinfo.value)
 
     def test_calling_call_directly_before_build_raises_rather_than_guessing(self):
-        """A silently-empty band would divide by ``k`` and look merely wrong.
+        """An unknown channel count would leave the window undefined.
 
         ``layer(x)`` cannot reach this guard, because Keras 3 builds a layer
         automatically on first ``__call__``. It is reachable by calling ``call()``
@@ -725,14 +683,141 @@ class TestGradientsFlow:
         assert np.all(np.isfinite(grad.numpy()))
         assert np.abs(grad.numpy()).max() > 0
 
-    def test_the_band_matrix_receives_no_gradient(self):
-        """It is a constant, so it must not appear in any tape."""
+
+
+def _band_matmul_forward(x, depth_radius, alpha=1e-4, beta=0.75, k=1.0, channel_axis=-1):
+    """The window sum this layer used before owner item O1, as a parity oracle.
+
+    The same ops in the same order as the removed ``call()``: channels moved last,
+    flattened to ``(N, C)``, cast to the statistics dtype, squared, multiplied by the
+    0/1 band ``|c - j| <= depth_radius``, then ``x / (k + alpha * S) ** beta`` cast
+    back. Only the band's storage (a weight then, a constant here) differs.
+
+    :return: A tensor shaped like ``x``, in ``x``'s dtype.
+    """
+    x = keras.ops.convert_to_tensor(x)
+    out_dtype = x.dtype
+    stat_dtype = statistics_dtype(out_dtype)
+    moved = keras.ops.moveaxis(x, channel_axis, -1)
+    channels = moved.shape[-1]
+    flat = keras.ops.cast(keras.ops.reshape(moved, (-1, channels)), stat_dtype)
+    index = np.arange(channels)
+    band = keras.ops.cast(np.abs(index[:, None] - index[None, :]) <= depth_radius, stat_dtype)
+    summed = keras.ops.matmul(keras.ops.square(flat), band)
+    denominator = keras.ops.power(k + alpha * summed, beta)
+    normalized = keras.ops.cast(keras.ops.divide(flat, denominator), out_dtype)
+    restored = keras.ops.reshape(normalized, keras.ops.shape(moved))
+    return keras.ops.moveaxis(restored, -1, channel_axis)
+
+
+def _band_matmul_reference(x, depth_radius, channel_axis=-1):
+    """:func:`_band_matmul_forward` at the paper's constants, as a NumPy array."""
+    return keras.ops.convert_to_numpy(
+        _band_matmul_forward(x, depth_radius, channel_axis=channel_axis)
+    )
+
+
+def _max_ulp(observed, expected):
+    """Largest ``|observed - expected|`` in units of the spacing at ``expected``."""
+    observed, expected = np.asarray(observed), np.asarray(expected)
+    assert observed.dtype == expected.dtype
+    diff = np.abs(observed.astype(np.float64) - expected.astype(np.float64))
+    return float(np.max(diff / np.spacing(np.abs(expected)).astype(np.float64)))
+
+
+def _bits(a):
+    a = np.asarray(a)
+    return a.view({2: np.uint16, 4: np.uint32, 8: np.uint64}[a.dtype.itemsize])
+
+
+class TestTheWindowSumEqualsTheRemovedBandMatmul:
+    """Owner item O1 (``plan-2026-12-11T133644-321957aa/D-011``, ``D-021``): the
+    shifted slices replace the band matmul without changing the result beyond
+    float32 summation order.
+
+    Measured at step 11 over 12 seeds and input scales 1, 3 and 10: no element
+    differs at 96 channels; at 8, 16, 512 and 2048 channels the backend matmul adds
+    the window in another order for a few elements (up to 189 of 4.2 million at 512)
+    and they differ by up to 2 ulp, never more.
+    """
+
+    def test_it_is_bit_identical_at_the_first_alexnet_width(self):
+        x = (10.0 * np.random.default_rng(96).normal(size=(4, 13, 13, 96))).astype("float32")
+        observed = np.asarray(LocalResponseNormalization()(x))
+        np.testing.assert_array_equal(_bits(observed), _bits(_band_matmul_reference(x, 2)))
+
+    @pytest.mark.parametrize("channels", [8, 16, 512, 2048])
+    def test_it_stays_within_two_ulp_where_the_summation_order_differs(self, channels):
+        x = (10.0 * np.random.default_rng(channels).normal(size=(4, 13, 13, channels))).astype("float32")
+        observed = np.asarray(LocalResponseNormalization()(x))
+        expected = _band_matmul_reference(x, 2)
+        assert _max_ulp(observed, expected) <= 2.0
+        assert float(np.max(np.abs(observed - expected))) <= 2.4e-7 * max(1.0, float(np.max(np.abs(expected))))
+
+    @pytest.mark.parametrize("radius", [0, 1, 2, 5])
+    @pytest.mark.parametrize("layout", ["channels_last", "channels_first"])
+    @pytest.mark.parametrize("dtype", ["float32", "float64", "float16"])
+    def test_it_is_bit_identical_at_every_radius_layout_and_dtype(self, dtype, layout, radius):
+        """``float16`` runs under ``mixed_float16``: float16 in and out, statistics
+        in float32, the same as the removed band."""
+        policy = {"float32": "float32", "float64": "float64", "float16": "mixed_float16"}[dtype]
+        axis = 1 if layout == "channels_first" else -1
+        shape = (2, 16, 6, 7) if axis == 1 else (2, 6, 7, 16)
+        x = (3.0 * np.random.default_rng(radius).normal(size=shape)).astype(dtype)
+        keras.mixed_precision.set_dtype_policy(policy)
+        try:
+            observed = np.asarray(
+                LocalResponseNormalization(depth_radius=radius, data_format=layout)(x)
+            )
+            expected = _band_matmul_reference(x, radius, channel_axis=axis)
+        finally:
+            keras.mixed_precision.set_dtype_policy("float32")
+        assert observed.dtype == np.dtype(dtype)
+        np.testing.assert_array_equal(_bits(observed), _bits(expected))
+
+    def test_the_gradient_matches_the_removed_band(self):
+        x = tf.constant((10.0 * np.random.default_rng(3).normal(size=(2, 13, 13, 96))).astype("float32"))
         layer = LocalResponseNormalization()
-        layer.build((None, 4, 4, 8))
-        x = tf.constant(np.random.default_rng(6).normal(size=(2, 4, 4, 8)), "float32")
-        with tf.GradientTape() as tape:
-            loss = tf.reduce_sum(layer(x) ** 2)
-        assert tape.gradient(loss, layer.band) is None
+        with tf.GradientTape(persistent=True) as tape:
+            tape.watch(x)
+            new = tf.reduce_sum(layer(x) ** 2)
+            old = tf.reduce_sum(_band_matmul_forward(x, 2) ** 2)
+        observed = tape.gradient(new, x).numpy()
+        expected = tape.gradient(old, x).numpy()
+        np.testing.assert_allclose(observed, expected, rtol=0, atol=2.4e-7 * max(1.0, float(np.max(np.abs(expected)))))
+
+    def test_an_archive_holding_the_band_weight_does_not_load(self, tmp_path):
+        """No load shim (owner rule, ``plan-2026-12-11T133644-321957aa/D-011``): an
+        archive written before O1 carries ``neighbourhood_band`` and fails strictly.
+        ``load_weights(..., skip_mismatch=True)`` is the documented recovery."""
+        inputs = keras.Input((2, 2, 6))
+        model = keras.Model(inputs, LocalResponseNormalization()(inputs))
+        path = tmp_path / "lrn.keras"
+        model.save(path)
+        old = tmp_path / "lrn_with_band.keras"
+        index = np.arange(6)
+        band = (np.abs(index[:, None] - index[None, :]) <= 2).astype("float32")
+        with zipfile.ZipFile(path) as src, zipfile.ZipFile(old, "w") as dst:
+            for name in src.namelist():
+                data = src.read(name)
+                if name == "model.weights.h5":
+                    buffer = io.BytesIO(data)
+                    with h5py.File(buffer, "r+") as weights:
+                        group = weights.require_group(
+                            "layers/local_response_normalization/vars"
+                        )
+                        if "0" in group:
+                            del group["0"]
+                        group.create_dataset("0", data=band)
+                    data = buffer.getvalue()
+                dst.writestr(name, data)
+        with pytest.raises(ValueError, match="expected 0 variables, but received 1"):
+            keras.models.load_model(old)
+        x = np.random.default_rng(17).normal(size=(1, 2, 2, 6)).astype("float32")
+        before = np.asarray(model(x))
+        with pytest.warns(UserWarning, match="could not be loaded"):
+            model.load_weights(old, skip_mismatch=True)
+        np.testing.assert_array_equal(np.asarray(model(x)), before)
 
 
 class TestTheGuardFailsWhenTheLayerIsBroken:
@@ -744,7 +829,7 @@ class TestTheGuardFailsWhenTheLayerIsBroken:
     prove the probe runs, not that it would catch this defect.
     """
 
-    def test_swapping_the_band_to_the_identity_would_be_caught(self):
+    def test_dropping_the_neighbours_from_the_window_would_be_caught(self):
         """Removing the neighbourhood must break the TF comparison."""
         rng = np.random.default_rng(7)
         x = rng.normal(size=(2, 4, 4, 8)).astype("float32")
@@ -752,15 +837,15 @@ class TestTheGuardFailsWhenTheLayerIsBroken:
         layer.build(x.shape)
 
         honest = np.asarray(layer(x), dtype="float64")
-        layer.band = tf.eye(8, dtype=layer.band.dtype)  # the defect
+        layer.depth_radius = 0  # the defect: a window of the channel alone
         broken = np.asarray(layer(x), dtype="float64")
 
         assert not np.allclose(honest, broken), (
-            "the identity band reproduces the correct output, so this probe "
-            "cannot detect a missing neighbourhood"
+            "a window without neighbours reproduces the correct output, so this "
+            "probe cannot detect a missing neighbourhood"
         )
         # The mutated layer should now agree with the r=0 equation instead, which
-        # is what confirms the identity band really is the defect.
+        # is what confirms the missing neighbourhood really is the defect.
         x64 = x.astype("float64")
         np.testing.assert_allclose(
             broken, x64 / (1.0 + 1e-4 * x64 ** 2) ** 0.75, rtol=0, atol=1e-6

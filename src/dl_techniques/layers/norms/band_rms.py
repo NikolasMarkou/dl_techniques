@@ -11,7 +11,7 @@ Computation
 
 For an input ``x`` reduced over ``axis``::
 
-    rms = maximum(sqrt(mean(x ** 2) + epsilon), epsilon)
+    rms = sqrt(mean(x ** 2) + epsilon)
     s   = (1 - max_band_width) + max_band_width * sigmoid(5.0 * band_param)
     output = (x / rms) * s
 
@@ -109,8 +109,7 @@ class _BandRMSBase(_FeatureAxisMaskingMixin, keras.layers.Layer):
         :type max_band_width: float
         :param axis: Axis or axes reduced by the statistics.
         :type axis: AxisSpec
-        :param epsilon: Constant added inside the square root and used as the RMS
-            floor. Must be positive.
+        :param epsilon: Constant added inside the square root. Must be positive.
         :type epsilon: float
         :param band_initializer: Initializer for the scalar ``band_param``.
         :type band_initializer: Union[str, keras.initializers.Initializer]
@@ -226,7 +225,7 @@ class _BandRMSBase(_FeatureAxisMaskingMixin, keras.layers.Layer):
 
         :return: Normalized tensor, same shape and dtype as ``inputs``. Its RMS
             lies in ``[1 - max_band_width, 1]`` and its L2 norm therefore lies in
-            ``[(1 - max_band_width) * sqrt(D), sqrt(D)]``, up to the epsilon floor.
+            ``[(1 - max_band_width) * sqrt(D), sqrt(D)]``, up to the epsilon term.
         :rtype: keras.KerasTensor
         """
         # Store original dtype for casting back
@@ -253,14 +252,14 @@ class _BandRMSBase(_FeatureAxisMaskingMixin, keras.layers.Layer):
             keepdims=True
         )
 
-        # The maximum() floor runs AFTER the sqrt, so it cannot protect against
-        # sqrt(negative), and for 0 < epsilon < 1 it never binds:
-        # sqrt(ms + epsilon) >= sqrt(epsilon) > epsilon. Whether to drop it is
-        # owner item O10; removing it is a no-op only for epsilon < 1.
-        rms = keras.ops.maximum(
-            keras.ops.sqrt(mean_square + self.epsilon),
-            self.epsilon
-        )
+        # DECISION plan-2026-12-11T133644-321957aa/D-021
+        # Do NOT restore maximum(sqrt(ms + epsilon), epsilon) (owner item O10): it
+        # never bound for epsilon <= 1 (sqrt(ms + epsilon) >= sqrt(epsilon) >=
+        # epsilon) and above 1 it was an undocumented floor at epsilon. It cannot
+        # guard sqrt(negative) either, since it runs after the sqrt. Without it,
+        # grappler may rewrite x / sqrt(y) as x * rsqrt(y) under tf.function: a few
+        # float32 ulp against eager, measured and declared, not a defect.
+        rms = keras.ops.sqrt(mean_square + self.epsilon)
 
         # Normalize by RMS: this sets RMS=1 and L2_norm≈sqrt(D)
         # This scaling is dimension-independent, unlike L2 normalization
@@ -328,7 +327,7 @@ class _BandRMSBase(_FeatureAxisMaskingMixin, keras.layers.Layer):
 class BandRMSNorm(_BandRMSBase):
     """Normalize by the root mean square, then scale inside a learnable band.
 
-    Divides the input by ``maximum(sqrt(mean(x ** 2) + epsilon), epsilon)`` over
+    Divides the input by ``sqrt(mean(x ** 2) + epsilon)`` over
     ``axis``, then multiplies by one learnable scalar ``s`` constrained to
     ``[1 - max_band_width, 1]``. ``s`` comes from a single scalar weight through
     a sigmoid, so it is one number for the whole tensor. The output has the same
@@ -374,8 +373,7 @@ class BandRMSNorm(_BandRMSBase):
                                   │ (batch, ..., 1)
                                   ▼
           ┌───────────────────────────────────────────────┐
-          │ rms = maximum(sqrt(mean_square + epsilon),    │
-          │               epsilon)                        │
+          │ rms = sqrt(mean_square + epsilon)             │
           └───────────────────────┬───────────────────────┘
                                   │ (batch, ..., 1)
                                   ▼
@@ -410,9 +408,11 @@ class BandRMSNorm(_BandRMSBase):
     :param axis: Axis or axes reduced by the RMS statistic. The default -1
         reduces the last dimension. Can be an int or a tuple of ints.
     :type axis: Union[int, Tuple[int, ...]]
-    :param epsilon: Constant added inside the square root. It is also passed
-        as an RMS floor, which never binds for ``epsilon < 1`` because
-        ``sqrt(ms + epsilon) > epsilon`` there (owner item O10). Must be positive. Defaults to 1e-7.
+    :param epsilon: Constant added inside the square root. Must be positive.
+        Until owner item O10 the RMS was also floored at ``epsilon``, which
+        changed the output only for ``epsilon > 1`` (where ``mean_square <
+        epsilon ** 2 - epsilon``); every ``epsilon`` now divides by
+        ``sqrt(mean_square + epsilon)``, as ``RMSNorm`` does. Defaults to 1e-7.
     :type epsilon: float
     :param band_initializer: Initializer for the scalar ``band_param`` weight.
         Defaults to "zeros", which starts the scale at the middle of the band.

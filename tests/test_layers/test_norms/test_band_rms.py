@@ -252,9 +252,7 @@ class TestBandRMS:
         out = keras.ops.convert_to_numpy(layer(input_tensor_2d))
 
         x = input_tensor_2d
-        rms = np.maximum(
-            np.sqrt(np.mean(x ** 2, axis=-1, keepdims=True) + eps), eps
-        )
+        rms = np.sqrt(np.mean(x ** 2, axis=-1, keepdims=True) + eps)
         normalized = x / rms
         scale = (1.0 - alpha) + alpha * 0.5  # sigmoid(0)=0.5
         expected = normalized * scale

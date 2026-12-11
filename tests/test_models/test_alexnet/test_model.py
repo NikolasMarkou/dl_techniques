@@ -243,21 +243,20 @@ class TestTheLocalResponseNormalizationIsWiredIn:
         }
 
     def test_removing_lrn_changes_the_output(self):
-        """If it did not, the layers would be dead weight in the graph."""
-        with_lrn = AlexNet()
-        _ = with_lrn(_sample(batch=1, seed=1))
-        y_with = np.asarray(with_lrn(_sample(batch=1, seed=1)))
+        """If it did not, the layers would be dead weight in the graph.
 
-        zeroed = AlexNet()
-        _ = zeroed(_sample(batch=1, seed=1))  # build, so `band` exists
-        for layer in zeroed.layers:
-            if isinstance(layer, LocalResponseNormalization):
-                layer.band.assign(
-                    keras.ops.convert_to_tensor(
-                        np.eye(96 if layer.name == "lrn1" else 256, dtype="float32")
-                    )
-                )
-        y_without = np.asarray(zeroed(_sample(batch=1, seed=1)))
+        ``depth_radius=0`` drops every neighbour from the window, which is what the
+        identity band used to do before owner item O1 removed the band weight. The
+        two models share every weight, so only the window differs.
+        """
+        x = _sample(batch=1, seed=1)
+        with_lrn = AlexNet()
+        y_with = np.asarray(with_lrn(x))
+
+        zeroed = AlexNet(lrn_hyperparameters={**LRN_HYPERPARAMETERS, "depth_radius": 0})
+        _ = zeroed(x)
+        zeroed.set_weights(with_lrn.get_weights())
+        y_without = np.asarray(zeroed(x))
         assert not np.allclose(y_with, y_without)
 
     def test_custom_lrn_hyperparameters_reach_the_layers(self):
@@ -405,8 +404,9 @@ class TestGradientsReachEveryStage:
             keras.ops.convert_to_numpy(model.classification_head.dense_blocks[0].dense.kernel)
         ), "first dense block received no gradient"
 
-    def test_the_lrn_band_is_not_updated_by_training(self):
-        """It is a constant; a gradient step must leave it untouched."""
+    def test_the_lrn_layers_hold_no_weights(self):
+        """LRN's window is a fixed sum (owner item O1): nothing for a fit to update,
+        before or after one."""
         model = create_alexnet(num_classes=4)
         model.compile(
             optimizer="sgd",
@@ -414,29 +414,29 @@ class TestGradientsReachEveryStage:
         )
         rng = np.random.default_rng(5)
         _ = model(rng.normal(size=(1, 227, 227, 3)).astype("float32"))
-        before = keras.ops.convert_to_numpy(model.lrn1.band).copy()
+        assert model.lrn1.weights == [] and model.lrn2.weights == []
         model.fit(
             rng.normal(size=(4, 227, 227, 3)).astype("float32"),
             rng.integers(0, 4, size=4),
             epochs=1,
             verbose=0,
         )
-        np.testing.assert_array_equal(
-            before, keras.ops.convert_to_numpy(model.lrn1.band)
-        )
+        assert model.lrn1.weights == [] and model.lrn2.weights == []
 
 
 class TestParameterAccounting:
     def test_the_total_matches_the_documented_figure(self):
-        """The docstring prints 61,039,976; this keeps it honest.
+        """The docstring prints 60,965,224; this keeps it honest.
 
-        Re-derived 2026-10-14 (plan-2026-10-14T062616-81938e81 step 3) with
-        ``create_alexnet().build((None, 227, 227, 3)); count_params()``: the
-        paper's 60,965,224 learnable values plus the two LRN bands' 74,752.
+        The paper's learnable values and nothing else: the two LRN bands' 74,752
+        non-trainable values left with owner item O1
+        (``plan-2026-12-11T133644-321957aa/D-011``), so the total and the trainable
+        count are the same number.
         """
         model = AlexNet()
         _ = model(_sample(batch=1))
-        assert model.count_params() == 61_039_976
+        assert model.count_params() == 60_965_224
+        assert sum(int(np.prod(w.shape)) for w in model.trainable_weights) == 60_965_224
 
     def test_the_breakdown_matches_the_documented_table(self):
         model = AlexNet()
@@ -464,16 +464,14 @@ class TestParameterAccounting:
         )
         assert dense / model.count_params() > 0.96
 
-    def test_the_lrn_bands_are_non_trainable(self):
+    def test_the_lrn_layers_add_no_parameters(self):
         model = AlexNet()
         _ = model(_sample(batch=1))
         # `layer.trainable` is a Keras flag and stays True even when a layer holds no
-        # trainable weights, so the meaningful assertion is on the weights themselves.
-        assert model.lrn1.trainable_weights == []
-        assert model.lrn2.trainable_weights == []
-        assert len(model.lrn1.non_trainable_weights) == 1
-        assert model.lrn1.count_params() == 96 * 96
-        assert model.lrn2.count_params() == 256 * 256
+        # weights, so the meaningful assertion is on the weights themselves.
+        assert model.lrn1.weights == [] and model.lrn2.weights == []
+        assert model.lrn1.count_params() == 0
+        assert model.lrn2.count_params() == 0
 
     def test_dropout_and_pools_add_no_parameters(self):
         model = AlexNet()
@@ -488,9 +486,9 @@ class TestParameterAccounting:
     def test_the_include_top_model_is_much_smaller(self):
         model = create_alexnet(include_top=False)
         _ = model(_sample(batch=1))
-        # The five convs (2,334,080) plus the two LRN bands (74,752), nothing else:
-        # under 4% of the 61,039,976-parameter headed model.
-        assert model.count_params() == 2_334_080 + 74_752
+        # The five convs (2,334,080), nothing else: under 4% of the
+        # 60,965,224-parameter headed model.
+        assert model.count_params() == 2_334_080
 
 
 class TestSerialization:

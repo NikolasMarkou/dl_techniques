@@ -30,6 +30,17 @@ fewer neighbours rather than reading past the axis. So the boundary channels are
 not divided by the same denominator as the interior ones, and this layer reproduces
 ``tf.nn.local_response_normalization`` at its default ``pad='SAME'``.
 
+The window sum is ``2 * depth_radius + 1`` shifted slices of the squared input,
+zero-padded by ``depth_radius`` on the channel axis, added in the statistics dtype.
+The padding adds exact zeros, which is the truncation. The layer holds no weight
+(owner item O1): an earlier version stored a non-trainable ``(C, C)`` band matrix,
+``neighbourhood_band``, and summed by matmul. The backend matmul does not always add
+the window left to right, so a few elements differ: measured over inputs of scale 1
+to 10, the two agree bit for bit at 96 channels and within two float32 ulp at every
+other width tried (8, 16, 512, 2048). A ``.keras`` archive that holds the band fails
+to load (``ValueError``); ``load_weights(..., skip_mismatch=True)`` reads the rest of
+such an archive.
+
 AlexNet's values are ``depth_radius=2`` (``n=5``), ``alpha=1e-4``, ``beta=0.75``
 and ``k=1``, which are the defaults here.
 
@@ -60,8 +71,8 @@ is the other "response normalization" in this package and is **not** a substitut
 Neighbourhood **local**, across channels     **global**, over all positions
 Operation     **divides** by a denominator    **multiplies** by a score, then
                                               adds the input back
-Weights       one non-trainable ``(C, C)``     trainable scale ``gamma`` and offset
-              band, ``neighbourhood_band``    ``beta`` (not LRN's exponent)
+Weights       none                            trainable scale ``gamma`` and offset
+                                              ``beta`` (not LRN's exponent)
 Rank support  3 or 4                          2, 3 or 4
 Paper         Krizhevsky et al. 2012 [1]      Woo et al. 2023 [3]
 ============  ==============================  ==============================
@@ -121,11 +132,10 @@ class LocalResponseNormalization(keras.layers.Layer):
         claim an independence that does not hold.
 
     .. note::
-        This layer holds **one non-trainable ``(C, C)`` weight**, the
-        neighbourhood band built in ``build()``; ``count_params()`` reports
-        ``C * C``. ``depth_radius``, ``alpha``,
-        ``beta`` and ``k`` are fixed hyperparameters, so ``build()`` validates the
-        input shape. There is no ``bias`` hyperparameter.
+        This layer holds **no weight**; ``count_params()`` reports 0.
+        ``depth_radius``, ``alpha``, ``beta`` and ``k`` are fixed hyperparameters,
+        so ``build()`` only validates the input shape and records the channel
+        count. There is no ``bias`` hyperparameter.
 
     **Architecture Overview:**
 
@@ -238,7 +248,7 @@ class LocalResponseNormalization(keras.layers.Layer):
 
         # Build-time attributes, declared here so every attribute call() reads
         # exists after __init__ and the guard below can test a real value.
-        self.band = None
+        self._channels = None
         self._channel_axis = None
 
         logger.debug(
@@ -247,30 +257,11 @@ class LocalResponseNormalization(keras.layers.Layer):
         )
 
     def build(self, input_shape: Tuple[Optional[int], ...]) -> None:
-        """Resolve the channel axis and build the neighbourhood band matrix.
+        """Resolve the channel axis and record the channel count.
 
-        The band matrix is this layer's one weight: a non-trainable ``(C, C)``
-        weight named ``neighbourhood_band``. It is derived entirely from
-        ``depth_radius`` and the channel count and holds no learned value. It is
-        created with ``add_weight(trainable=False)`` rather than as a bare tensor,
-        for two reasons that were both measured:
-
-        * **Graph safety.** A bare ``keras.ops`` tensor built inside ``build()`` is
-          created in whatever graph is active at the time. Keras builds a sublayer
-          inside a ``scratch_graph`` while tracing a parent model, so the tensor is
-          stamped with that graph and then dies on first use:
-          ``<tf.Tensor 'lrn1/Cast:0' ...> is out of scope and cannot be used here``
-          (reproduced by nesting this layer in ``models/vision/alexnet``).
-          ``add_weight`` attaches the value to the layer's own variables, which
-          survive the graph that produced them.
-        * **Precision.** It is built in ``self.compute_dtype``, NOT in
-          ``keras.backend.floatx()``. ``floatx()`` reports the process-wide default
-          ``'float32'`` and is not moved by
-          ``keras.mixed_precision.set_dtype_policy('float64')``, so reading it
-          pinned the band to float32 and dragged a float64 forward pass back down to
-          float32 precision, on an input the caller had explicitly asked to be
-          computed in float64 (``test_the_norms_conformance.py::
-          test_c2_the_float64_policy_is_not_silently_float32`` catches it).
+        Nothing is created here: the window sum in ``call()`` needs only the channel
+        count, so no tensor is stamped with the graph that is active while a parent
+        model traces this layer.
 
         :param input_shape: Shape tuple of the input tensor.
         :type input_shape: Tuple[Optional[int], ...]
@@ -303,22 +294,14 @@ class LocalResponseNormalization(keras.layers.Layer):
                 f"defined for LocalResponseNormalization."
             )
 
-        # A non-trainable weight, not a variable in `self.trainable_variables`.
-        self.band = self.add_weight(
-            name="neighbourhood_band",
-            shape=(int(channels), int(channels)),
-            dtype=self.compute_dtype,
-            initializer=_NeighbourhoodBandInitializer(self.depth_radius),
-            trainable=False,
-        )
+        self._channels = int(channels)
 
         logger.debug(
             f"Building LocalResponseNormalization for rank {rank}, "
             f"{channels} channels, data_format={self.data_format}"
         )
 
-        # No TRAINABLE weights: the band is non-trainable, and every constructor
-        # argument is a fixed hyperparameter.
+        # No weights: every constructor argument is a fixed hyperparameter.
         super().build(input_shape)
 
     def call(
@@ -340,36 +323,32 @@ class LocalResponseNormalization(keras.layers.Layer):
 
         :raises ValueError: If called before ``build()`` resolved the channel count.
         """
-        if self.band is None:
+        if self._channels is None:
             raise ValueError(
                 "LocalResponseNormalization.call() ran before build() resolved the "
                 "channel count. Call the layer on a tensor of known shape (or call "
                 "build(input_shape)) first."
             )
 
-        # keras.ops.moveaxis reads inputs.ndim, which a tf.Variable does not expose
-        # ('ResourceVariable' object has no attribute 'ndim', measured). Converting
-        # first makes the layer work when it is called directly inside a
-        # GradientTape on a variable, which is how gradients are usually probed.
+        # This converts an array-like passed to call() directly. It returns a
+        # tf.Variable unchanged, so a variable whose dtype already matches the layer
+        # reaches moveaxis, which reads `.ndim` and raises (measured). Keras'
+        # __call__ only turns a variable into a tensor when it autocasts its dtype.
         inputs = keras.ops.convert_to_tensor(inputs)
 
-        # Move channels to the last axis so one matmul handles every data_format,
-        # then move them back so the output shape matches the input exactly.
+        # Move channels to the last axis so one window sum handles every
+        # data_format, then move them back so the output shape matches the input.
         moved = keras.ops.moveaxis(inputs, self._channel_axis, -1)
-        # The channel count comes from the BAND, which is square by construction, so
-        # this stays correct even when `moved`'s static last axis is None.
+        # The channel count comes from build(), so this stays correct even when
+        # `moved`'s static last axis is None.
         # The window sum runs in the statistics dtype: under mixed_float16 one squared
         # activation at input RMS 50 is already near fp16's 65504, so a window of five
-        # overflowed and the output lost most of its value. The band weight is stored
-        # in compute_dtype and cast here.
+        # overflowed and the output lost most of its value.
         out_dtype = inputs.dtype
         stat_dtype = statistics_dtype(out_dtype)
-        flat = keras.ops.cast(keras.ops.reshape(moved, (-1, self.band.shape[0])), stat_dtype)
-        band = keras.ops.cast(self.band, stat_dtype)
+        flat = keras.ops.cast(keras.ops.reshape(moved, (-1, self._channels)), stat_dtype)
 
-        # S[n, c] = sum over the window of squared[c] -> flat @ band, with band
-        # symmetric in (row, column) so this orientation sums over columns.
-        summed = keras.ops.matmul(keras.ops.square(flat), band)
+        summed = self._window_sum(keras.ops.square(flat))
 
         denominator = keras.ops.power(
             self.k + self.alpha * summed, self.beta
@@ -388,6 +367,33 @@ class LocalResponseNormalization(keras.layers.Layer):
         # (2, 6, 8, 7) logical input, i.e. the spatial axes silently transposed.
         restored = keras.ops.reshape(normalized, keras.ops.shape(moved))
         return keras.ops.moveaxis(restored, -1, self._channel_axis)
+
+    def _window_sum(self, squared: keras.KerasTensor) -> keras.KerasTensor:
+        """Sum ``squared`` over the window ``|j - c| <= depth_radius`` of each channel.
+
+        :param squared: ``(N, C)`` tensor of squared activations.
+        :type squared: keras.KerasTensor
+        :return: ``(N, C)`` tensor, ``S[n, c] = sum_{|j - c| <= r} squared[n, j]``,
+            with the window truncated at both edges.
+        :rtype: keras.KerasTensor
+        """
+        # DECISION plan-2026-12-11T133644-321957aa/D-011
+        # Do NOT bring back a (C, C) band weight summed by matmul: it stored a
+        # constant as a weight, counted C * C parameters (74,752 in AlexNet) and was
+        # slower at wide C. The slices give the same sum in the statistics dtype, up
+        # to summation order: <= 2 float32 ulp, measured (D-021).
+        radius = self.depth_radius
+        if radius == 0:
+            return squared
+        # Zero padding makes the truncation exact: an out-of-range tap adds 0.0.
+        # Python slices with static bounds, not keras.ops.slice: the TensorFlow
+        # backend forwards that op's None ("to the end") to tf.slice, which rejects it.
+        padded = keras.ops.pad(squared, [[0, 0], [radius, radius]])
+        channels = self._channels
+        total = padded[:, 0:channels]
+        for offset in range(1, 2 * radius + 1):
+            total = total + padded[:, offset:offset + channels]
+        return total
 
     def compute_output_shape(
             self,
@@ -418,72 +424,3 @@ class LocalResponseNormalization(keras.layers.Layer):
             "data_format": self.data_format,
         })
         return config
-
-
-# ---------------------------------------------------------------------
-# private helpers
-# ---------------------------------------------------------------------
-
-
-@keras.saving.register_keras_serializable(package="dl_techniques.layers.norms.local_response_norm")
-class _NeighbourhoodBandInitializer(keras.initializers.Initializer):
-    """Initialize a weight to the ``(C, C)`` local-response band matrix.
-
-    Row ``c`` is 1 in every column ``j`` with ``|c - j| <= depth_radius``, so
-    ``x @ band`` sums ``x`` over the truncated window centred on each channel. The
-    truncation falls out of the matrix itself: row 0 is 1 in columns
-    ``0 .. depth_radius`` only, which is exactly the window clamped at the edge
-    rather than padded with out-of-range taps.
-
-    This exists as an ``Initializer`` subclass rather than a closure because
-    ``keras.initializers.Constant`` accepts **scalars only** (measured:
-    ``TypeError: Initializer() takes no arguments`` when handed a callable), and the
-    band matrix is not a scalar.
-
-    Built from an index comparison rather than from slices, because
-    ``keras.ops.slice`` advertises ``None`` as "to the end" but the TensorFlow
-    backend forwards it to ``tf.slice``, which rejects it outright and the NumPy
-    backend computes ``arange(start, start + None)``. A pure elementwise comparison
-    sidesteps that broken contract and is static-shape-safe.
-
-    :param depth_radius: Half-width of the window. ``0`` yields the identity.
-    :type depth_radius: int
-    """
-
-    def __init__(self, depth_radius: int) -> None:
-        """Initialize the initializer.
-
-        :param depth_radius: Half-width of the channel neighbourhood.
-        :type depth_radius: int
-        """
-        super().__init__()
-        self.depth_radius = depth_radius
-
-    def __call__(
-            self,
-            shape: Tuple[int, ...],
-            dtype: Any = None,
-    ) -> keras.KerasTensor:
-        """Produce the band matrix for ``shape``.
-
-        :param shape: Must be a 2-tuple; only its first entry is used, since the
-            matrix is square by construction.
-        :type shape: Tuple[int, ...]
-        :param dtype: Target dtype. ``None`` falls back to ``float32``.
-        :type dtype: Any
-        :return: The band matrix.
-        :rtype: keras.KerasTensor
-        """
-        channels = int(shape[0])
-        target = dtype if dtype is not None else "float32"
-        index = keras.ops.arange(channels, dtype=target)
-        distance = keras.ops.abs(index[:, None] - index[None, :])
-        return keras.ops.cast(distance <= float(self.depth_radius), target)
-
-    def get_config(self) -> Dict[str, Any]:
-        """Return the configuration needed to rebuild this initializer.
-
-        :return: Dictionary carrying ``depth_radius``.
-        :rtype: Dict[str, Any]
-        """
-        return {"depth_radius": self.depth_radius}

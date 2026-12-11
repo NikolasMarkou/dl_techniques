@@ -211,7 +211,7 @@ def test_mathematical_correctness_at_init(sample_inputs_non_zero_mean) -> None:
     x_np = sample_inputs_non_zero_mean.numpy().astype(np.float32)
     mean = np.mean(x_np, axis=-1, keepdims=True)
     centered = x_np - mean
-    rms = np.maximum(np.sqrt(np.mean(centered ** 2, axis=-1, keepdims=True) + 1e-7), 1e-7)
+    rms = np.sqrt(np.mean(centered ** 2, axis=-1, keepdims=True) + 1e-7)
     normalized = centered / rms
     # band_param=0 → sigmoid(0)=0.5
     scale = (1.0 - alpha) + alpha * 0.5

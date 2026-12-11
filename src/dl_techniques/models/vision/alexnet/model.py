@@ -35,9 +35,10 @@ pool -- is exactly what produces the paper's figure.
 Parameter count
 ---------------
 
-Measured **61,039,976** at the default ``input_shape=(227, 227, 3)`` and
-``num_classes=1000``: 2,334,080 convolutional, 74,752 of non-trainable LRN band
-weights, and 58,631,144 in fc6-fc8. The **60,965,224** trainable parameters are
+Measured **60,965,224** at the default ``input_shape=(227, 227, 3)`` and
+``num_classes=1000``: 2,334,080 convolutional and 58,631,144 in fc6-fc8, every one
+trainable. LRN holds no weight (owner item O1); before it, each LRN stored a
+non-trainable ``C x C`` band and the total read 61,039,976. The 60,965,224 are
 exactly the paper's layer list summed by hand (conv1 11x11x3x96, conv2
 5x5x48x256, conv3 3x3x256x384, conv4 3x3x192x384, conv5 3x3x192x256, fc
 9216-4096-4096-1000, every layer with a bias). **96%** of the total sits in the
@@ -188,10 +189,10 @@ class AlexNet(keras.Model):
         layer          output shape              params
         -------------  ------------------------  -----------
         conv1          (None, 56, 56, 96)            34,944
-        lrn1           (None, 56, 56, 96)             9,216
+        lrn1           (None, 56, 56, 96)                 0
         pool1          (None, 28, 28, 96)                 0
         conv2          (None, 26, 26, 256)          307,456
-        lrn2           (None, 26, 26, 256)            65,536
+        lrn2           (None, 26, 26, 256)                0
         pool2          (None, 13, 13, 256)                 0
         conv3          (None, 13, 13, 384)          885,120
         conv4          (None, 13, 13, 384)          663,936
@@ -202,19 +203,16 @@ class AlexNet(keras.Model):
         fc7 dense_block_1  (None, 4096)           16,781,312
         fc8 classifier     (None, 1000)            4,097,000
         ----------------------------------------------------
-        Total                                     61,039,976
+        Total                                     60,965,224
 
     ``conv3`` reads 885,120 (384 filters x 256 input channels x 9 + bias): it is
     the one convolution after conv1 that the paper connects to every kernel map
     of the layer before. conv2, conv4 and conv5 are grouped, so their kernels
     read half the preceding width.
 
-    ``lrn1`` and ``lrn2`` are not free. Each LRN holds its neighbourhood band as a
-    non-trainable ``C x C`` weight -- 96² for lrn1 and 256² for lrn2 -- because a
-    bare tensor built in ``build()`` does not survive being built inside a parent's
-    ``scratch_graph``. Those are 74,752 of the total and they are **not**
-    learnable; ``count_params()`` counts them, ``trainable_parameters`` does not.
-    Everything else is trainable: 60,965,224 values.
+    ``lrn1`` and ``lrn2`` hold no weight: the window sum over neighbouring channels
+    is a fixed computation on the input (owner item O1), so ``count_params()`` of
+    each is 0 and every one of the 60,965,224 values is trainable.
     """
 
     def __init__(

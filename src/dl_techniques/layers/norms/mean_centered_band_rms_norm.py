@@ -12,7 +12,7 @@ For an input ``x`` reduced over ``axis``::
 
     mean = mean(x)
     centered = x - mean
-    rms = maximum(sqrt(mean(centered ** 2) + epsilon), epsilon)
+    rms = sqrt(mean(centered ** 2) + epsilon)
     s = (1 - max_band_width) + max_band_width * sigmoid(5.0 * band_param)
     output = (centered / rms) * s
 
@@ -65,7 +65,7 @@ class MeanCenteredBandRMSNorm(_BandRMSBase):
     """Center over the axis, normalize by the root mean square, then scale in a band.
 
     Subtracts the mean over ``axis``, divides by
-    ``maximum(sqrt(mean(centered ** 2) + epsilon), epsilon)``, then multiplies by
+    ``sqrt(mean(centered ** 2) + epsilon)``, then multiplies by
     one learnable scalar ``s`` confined to ``[1 - max_band_width, 1]``. ``s``
     comes from a single scalar weight through a sigmoid, so it is one number for
     the whole tensor. The output has the same shape and dtype as the input.
@@ -116,8 +116,7 @@ class MeanCenteredBandRMSNorm(_BandRMSBase):
                                   │ (batch, ..., 1)
                                   ▼
           ┌───────────────────────────────────────────────┐
-          │ rms = maximum(sqrt(mean_square + epsilon),    │
-          │               epsilon)                        │
+          │ rms = sqrt(mean_square + epsilon)             │
           └───────────────────────┬───────────────────────┘
                                   │ (batch, ..., 1)
                                   ▼
@@ -154,9 +153,11 @@ class MeanCenteredBandRMSNorm(_BandRMSBase):
         -1 reduces the last dimension. Pass a tuple for multi-axis normalization,
         for example ``(-2, -1)``.
     :type axis: Union[int, Tuple[int, ...]]
-    :param epsilon: Constant added inside the square root. It is also passed
-        as an RMS floor, which never binds for ``epsilon < 1`` because
-        ``sqrt(ms + epsilon) > epsilon`` there (owner item O10). Must be positive.
+    :param epsilon: Constant added inside the square root. Must be positive.
+        Until owner item O10 the RMS was also floored at ``epsilon``, which
+        changed the output only for ``epsilon > 1`` (where ``mean_square <
+        epsilon ** 2 - epsilon``); every ``epsilon`` now divides by
+        ``sqrt(mean_square + epsilon)``, as ``RMSNorm`` does.
         Typical range is [1e-8, 1e-5]. Defaults to 1e-7.
     :type epsilon: float
     :param band_initializer: Initializer for the scalar ``band_param`` weight,

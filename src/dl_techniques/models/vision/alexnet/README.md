@@ -81,10 +81,10 @@ each one matches it.
 | Layer | Output shape | Parameters |
 |---|---|---:|
 | `conv1` | (None, 56, 56, 96) | 34,944 |
-| `lrn1` | (None, 56, 56, 96) | 9,216 |
+| `lrn1` | (None, 56, 56, 96) | 0 |
 | `pool1` | (None, 28, 28, 96) | 0 |
 | `conv2` | (None, 26, 26, 256) | 307,456 |
-| `lrn2` | (None, 26, 26, 256) | 65,536 |
+| `lrn2` | (None, 26, 26, 256) | 0 |
 | `pool2` | (None, 13, 13, 256) | 0 |
 | `conv3` | (None, 13, 13, 384) | 885,120 |
 | `conv4` | (None, 13, 13, 384) | 663,936 |
@@ -94,13 +94,14 @@ each one matches it.
 | `fc6` (`dense_block`) | (None, 4096) | 37,752,832 |
 | `fc7` (`dense_block_1`) | (None, 4096) | 16,781,312 |
 | `fc8` (`classifier`) | (None, 1000) | 4,097,000 |
-| **Total** | | **61,039,976** |
+| **Total** | | **60,965,224** |
 
 Re-derive with `m = create_alexnet(); m.build((None, 227, 227, 3)); m.count_params()`
 and each layer's `count_params()` (the fc rows are
 `m.classification_head.dense_blocks[0]`, `[1]` and `.classifier`). The trainable count,
-`sum(w.numpy().size for w in m.trainable_weights)`, is **60,965,224**: the total less
-the two LRN bands.
+`sum(w.numpy().size for w in m.trainable_weights)`, is **60,965,224** too: every weight
+is trainable (LRN holds none; before owner item O1 each LRN stored a non-trainable `C x C`
+band and the total read 61,039,976).
 
 Three things about those numbers are worth stating plainly, because each one is
 usually reported incorrectly:
@@ -110,10 +111,9 @@ usually reported incorrectly:
   **60,965,224** learnable parameters, and that is exactly this port's trainable count.
   The census test `tests/test_models/test_a_vision_classifier_emits_logits.py` checks
   it against that hand sum.
-- **`lrn1`/`lrn2` are not free.** Each LRN holds its `C × C` neighbourhood band as a
-  **non-trainable** weight — 96² and 256², i.e. **74,752** parameters of the total.
-  A layer with no learnable values still costs memory here. They do not appear in
-  `trainable_parameters`.
+- **`lrn1`/`lrn2` hold no weight.** The window sum over neighbouring channels is a
+  fixed computation on the activations, so each LRN has 0 parameters and the total
+  equals the paper's hand sum.
 - **`conv3` reads 885,120, not 442,752.** It is the one layer after conv1 that is not
   grouped: 384 filters × 256 input channels × 9 + bias. See below.
 
@@ -281,8 +281,8 @@ and `AlexNet.load_pretrained_weights(path)` raises too.
 If you need weights, convert an external Caffe checkpoint yourself and load it by
 hand. The parameter names above map onto the Caffe blobs directly
 (`conv1`/`fc6`/…), and note the two frictions: the fc6 kernel is
-`(9216, 4096)` here against Caffe's transposed `(4096, 9216)`, and the LRN bands are
-constants this port adds that a Caffe file will not contain.
+`(9216, 4096)` here against Caffe's transposed `(4096, 9216)`, and a Caffe LRN layer has no
+blobs, as here (this port no longer stores a band for it).
 
 ---
 
