@@ -11,7 +11,6 @@ Hessian the block's energy-descent guarantee rests on.
 """
 
 import keras
-from keras import ops, initializers, constraints
 from typing import Any, Dict, Optional, Tuple, Union
 
 # ---------------------------------------------------------------------
@@ -56,7 +55,7 @@ _GAMMA_FLOOR = 1e-3
 #: Distinguishes "caller said nothing" (apply the positivity floor) from "caller
 #: said None" (no constraint). A module-level identity object, because a string
 #: sentinel can be produced by a JSON round trip and would then fall through to
-#: constraints.get("<that string>"), which raises.
+#: keras.constraints.get("<that string>"), which raises.
 _DEFAULT_CONSTRAINT = object()
 
 
@@ -265,10 +264,10 @@ class EnergyLayerNorm(keras.layers.Layer):
     :type epsilon: float
     :param gamma_initializer: Initializer for the scalar ``gamma``. Defaults to
         ``'ones'``. The paper requires ``gamma > 0`` for the PSD Hessian.
-    :type gamma_initializer: Union[str, initializers.Initializer]
+    :type gamma_initializer: Union[str, keras.initializers.Initializer]
     :param delta_initializer: Initializer for the ``(D,)`` offset ``delta``.
         Defaults to ``'zeros'``.
-    :type delta_initializer: Union[str, initializers.Initializer]
+    :type delta_initializer: Union[str, keras.initializers.Initializer]
     :param gamma_constraint: Constraint applied to ``gamma`` after every optimizer
         step. Defaults to a strictly-positive floor,
         ``ValueRangeConstraint(min_value=1e-3)``, because ``gamma > 0`` is the
@@ -287,19 +286,19 @@ class EnergyLayerNorm(keras.layers.Layer):
         protocols disagree in the third digit; the sign flip is the claim.
         Pass ``None`` to disable it, which is a legitimate thing to want but
         must be an explicit choice. See the D-010 anchor above.
-    :type gamma_constraint: Optional[constraints.Constraint]
+    :type gamma_constraint: Optional[keras.constraints.Constraint]
     :param kwargs: Additional keyword arguments for ``keras.layers.Layer``.
     :type kwargs: Any
 
     :ivar epsilon: The configured epsilon, stored as a float.
     :vartype epsilon: float
     :ivar gamma_initializer: The resolved initializer object for ``gamma``.
-    :vartype gamma_initializer: initializers.Initializer
+    :vartype gamma_initializer: keras.initializers.Initializer
     :ivar delta_initializer: The resolved initializer object for ``delta``.
-    :vartype delta_initializer: initializers.Initializer
+    :vartype delta_initializer: keras.initializers.Initializer
     :ivar gamma_constraint: The resolved constraint, or ``None`` if the caller
         passed ``None`` explicitly.
-    :vartype gamma_constraint: Optional[constraints.Constraint]
+    :vartype gamma_constraint: Optional[keras.constraints.Constraint]
     :ivar gamma: The scalar scale, or ``None`` until ``build()`` runs.
     :vartype gamma: Optional[keras.Variable]
     :ivar delta: The ``(D,)`` offset, or ``None`` until ``build()`` runs.
@@ -342,14 +341,14 @@ class EnergyLayerNorm(keras.layers.Layer):
     # Without it, `gamma_constraint=None` could not turn the constraint OFF.
     # Module-level identity object (see _DEFAULT_CONSTRAINT above): a string
     # sentinel can be produced by a JSON round trip and would then fall through
-    # to constraints.get("__default__"), which raises.
+    # to keras.constraints.get("__default__"), which raises.
     _DEFAULT_CONSTRAINT = _DEFAULT_CONSTRAINT
 
     def __init__(
         self,
         epsilon: float = 1e-5,
-        gamma_initializer: Union[str, initializers.Initializer] = 'ones',
-        delta_initializer: Union[str, initializers.Initializer] = 'zeros',
+        gamma_initializer: Union[str, keras.initializers.Initializer] = 'ones',
+        delta_initializer: Union[str, keras.initializers.Initializer] = 'zeros',
         gamma_constraint: Any = _DEFAULT_CONSTRAINT,
         **kwargs: Any
     ) -> None:
@@ -361,9 +360,9 @@ class EnergyLayerNorm(keras.layers.Layer):
         :param epsilon: Positive constant added inside the sqrt.
         :type epsilon: float
         :param gamma_initializer: Initializer for the scalar ``gamma``.
-        :type gamma_initializer: Union[str, initializers.Initializer]
+        :type gamma_initializer: Union[str, keras.initializers.Initializer]
         :param delta_initializer: Initializer for the ``(D,)`` offset ``delta``.
-        :type delta_initializer: Union[str, initializers.Initializer]
+        :type delta_initializer: Union[str, keras.initializers.Initializer]
         :param gamma_constraint: Constraint for ``gamma``. Leave it unset for the
             positivity floor; pass ``None`` to run without any constraint.
         :type gamma_constraint: Any
@@ -378,8 +377,8 @@ class EnergyLayerNorm(keras.layers.Layer):
         # A bool is an int subclass, so `epsilon=True` used to be accepted as 1.0,
         # while a numpy scalar was rejected even though it is a real number.
         self.epsilon = require_positive("epsilon", epsilon)
-        self.gamma_initializer = initializers.get(gamma_initializer)
-        self.delta_initializer = initializers.get(delta_initializer)
+        self.gamma_initializer = keras.initializers.get(gamma_initializer)
+        self.delta_initializer = keras.initializers.get(delta_initializer)
 
         # DECISION plan_2026-07-13_57c9833e/D-010
         # ON BY DEFAULT. Do NOT flip this default to `None` "because the paper does not
@@ -400,7 +399,7 @@ class EnergyLayerNorm(keras.layers.Layer):
         self.gamma_constraint = (
             ValueRangeConstraint(min_value=_GAMMA_FLOOR)
             if gamma_constraint is self._DEFAULT_CONSTRAINT
-            else constraints.get(gamma_constraint)
+            else keras.constraints.get(gamma_constraint)
         )
 
         # ----- weights are created in build() -----
@@ -511,25 +510,25 @@ class EnergyLayerNorm(keras.layers.Layer):
         # gradient at the shipped default eps=1e-5. See the call() docstring for the
         # measured before/after and decisions.md D-008.
         # Template: rms_norm.py:362-372 (the in-package upcast pattern).
-        original_dtype = inputs.dtype
-        stat_dtype = statistics_dtype(original_dtype)
-        x = ops.cast(inputs, stat_dtype)
+        out_dtype = inputs.dtype
+        stat_dtype = statistics_dtype(out_dtype)
+        x = keras.ops.cast(inputs, stat_dtype)
 
         # Statistics over the LAST axis only — per token, per sample. No token mixing.
-        x_bar = ops.mean(x, axis=-1, keepdims=True)
+        x_bar = keras.ops.mean(x, axis=-1, keepdims=True)
         centered = x - x_bar
-        variance = ops.mean(ops.square(centered), axis=-1, keepdims=True)
+        variance = keras.ops.mean(keras.ops.square(centered), axis=-1, keepdims=True)
 
-        inv_std = ops.rsqrt(variance + self.epsilon)
+        inv_std = keras.ops.rsqrt(variance + self.epsilon)
 
         # gamma is a scalar => broadcasts over everything; delta is (D,) => broadcasts
         # over the leading (batch, token) axes.
-        gamma = ops.cast(self.gamma, stat_dtype)
-        delta = ops.cast(self.delta, stat_dtype)
+        gamma = keras.ops.cast(self.gamma, stat_dtype)
+        delta = keras.ops.cast(self.delta, stat_dtype)
         outputs = gamma * centered * inv_std + delta
 
         # Cast back: a Keras layer returns its own COMPUTE dtype.
-        return ops.cast(outputs, original_dtype)
+        return keras.ops.cast(outputs, out_dtype)
 
     # -----------------------------------------------------------------
 
@@ -558,7 +557,7 @@ class EnergyLayerNorm(keras.layers.Layer):
         ``gamma_constraint`` is serialized EXPLICITLY (D-010). If it were dropped
         here, a saved model would reload with an unconstrained gamma and could
         then train itself into energy ascent, which is the defect the constraint
-        exists to stop. ``constraints.get()`` in ``__init__`` accepts the
+        exists to stop. ``keras.constraints.get()`` in ``__init__`` accepts the
         serialized dict as-is, so the base ``Layer.from_config`` (a plain
         ``cls(**config)``) rebuilds it exactly; this class does not override
         ``from_config``. A serialized ``None`` reloads as an explicit ``None``,
@@ -573,9 +572,9 @@ class EnergyLayerNorm(keras.layers.Layer):
         config = super().get_config()
         config.update({
             'epsilon': self.epsilon,
-            'gamma_initializer': initializers.serialize(self.gamma_initializer),
-            'delta_initializer': initializers.serialize(self.delta_initializer),
-            'gamma_constraint': constraints.serialize(self.gamma_constraint),
+            'gamma_initializer': keras.initializers.serialize(self.gamma_initializer),
+            'delta_initializer': keras.initializers.serialize(self.delta_initializer),
+            'gamma_constraint': keras.constraints.serialize(self.gamma_constraint),
         })
         return config
 

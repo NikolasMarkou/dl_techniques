@@ -93,7 +93,7 @@ from dl_techniques.utils.keras_registration import register_dl_technique
 GEO_NORM_SCHEDULES = ("harmonic", "sqrt", "linear")
 
 #: The paper's best clamp on the rotation angle (Appendix C: pi/2, pi/4, pi/8).
-DEFAULT_CLAMP = math.pi / 4
+GEO_NORM_DEFAULT_CLAMP = math.pi / 4
 
 # ---------------------------------------------------------------------
 
@@ -211,7 +211,7 @@ class GeoNorm(keras.layers.Layer):
         self,
         schedule: str = "harmonic",
         alpha: float = 1.0,
-        clamp: Optional[float] = DEFAULT_CLAMP,
+        clamp: Optional[float] = GEO_NORM_DEFAULT_CLAMP,
         total_layers: Optional[int] = None,
         epsilon: float = 1e-6,
         reorthogonalize: bool = False,

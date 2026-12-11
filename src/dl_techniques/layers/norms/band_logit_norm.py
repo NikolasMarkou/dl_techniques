@@ -189,7 +189,7 @@ class BandLogitNorm(_FeatureAxisMaskingMixin, keras.layers.Layer):
         """
         super().__init__(**kwargs)
 
-        self._validate_inputs(max_band_width, epsilon)
+        self._validate_config(max_band_width, epsilon)
 
         # Every constructor argument is stored, because get_config() must return
         # all of them.
@@ -219,7 +219,7 @@ class BandLogitNorm(_FeatureAxisMaskingMixin, keras.layers.Layer):
             f"max_band_width={max_band_width}, "
         )
 
-    def _validate_inputs(self, max_band_width: float, epsilon: float) -> None:
+    def _validate_config(self, max_band_width: float, epsilon: float) -> None:
         """Reject out-of-range constructor arguments.
 
         :param max_band_width: Band width to validate.
@@ -243,7 +243,8 @@ class BandLogitNorm(_FeatureAxisMaskingMixin, keras.layers.Layer):
         :param input_shape: Shape of the input tensor.
         :type input_shape: tuple
         """
-        self._resolved_axes = resolve_axes(
+        # Validation only: raises on an axis this input rank cannot have.
+        resolve_axes(
             self.axis,
             len(input_shape),
             owner=type(self).__name__,

@@ -81,6 +81,7 @@ ROOTS = ("src", "tests")
 #: 389 / 370 after ``tests/test_layers/test_activations/test_gelu_tanh.py`` was converted to ``import keras`` (the same plan, step 14); the measured population is 392 / 373, the 3 more being the same baseline-red new files.
 #: 389 / 370 measured, pin unchanged, after those 3 new files (``losses/affine_invariant_loss.py``, ``metrics/brier_score.py``, ``metrics/depth_metrics.py``) were converted to ``import keras`` (plan-2026-12-10T072556-dd446df6, step 2).
 #: 385 / 366 after the norms twin collapse left ``band_rms.py`` and the three zero-centered twins with no ``from keras import`` (plan-2026-12-11T080448-328a5896, step 2).
+#: 382 / 363 after ``norms/{bias_free_batch_norm,dynamic_tanh,energy_layer_norm}.py`` were converted to ``import keras`` (the same plan, step 6).
 #: Edit it in the commit that converts a file (delete its line) or, with a
 #: recorded reason, adds a statement.
 KERAS_SUBMODULE_IMPORTS: Dict[str, int] = {
@@ -117,9 +118,6 @@ KERAS_SUBMODULE_IMPORTS: Dict[str, int] = {
     "src/dl_techniques/layers/graphs/entity_graph_refinement.py": 1,
     "src/dl_techniques/layers/heads/time_series/quantile_head_fixed_io.py": 1,
     "src/dl_techniques/layers/io_preparation.py": 1,
-    "src/dl_techniques/layers/norms/bias_free_batch_norm.py": 1,
-    "src/dl_techniques/layers/norms/dynamic_tanh.py": 1,
-    "src/dl_techniques/layers/norms/energy_layer_norm.py": 1,
     "src/dl_techniques/layers/one_hot_encoding.py": 1,
     "src/dl_techniques/layers/physics/approximate_lagrange_layer.py": 1,
     "src/dl_techniques/layers/physics/lagrange_layer.py": 1,
@@ -513,7 +511,7 @@ def test_the_census_is_exact(census):
 
 
 def test_the_census_totals(census):
-    assert (sum(KERAS_SUBMODULE_IMPORTS.values()), len(KERAS_SUBMODULE_IMPORTS)) == (385, 366), (
+    assert (sum(KERAS_SUBMODULE_IMPORTS.values()), len(KERAS_SUBMODULE_IMPORTS)) == (382, 363), (
         "the census's own totals moved; re-derive the module docstring's numbers")
     for path in KERAS_SUBMODULE_IMPORTS:
         assert (REPO_ROOT / path).is_file(), f"census file moved or deleted: {path}"

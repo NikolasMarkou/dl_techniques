@@ -103,7 +103,7 @@ class _RMSNormBase(_FeatureAxisMaskingMixin, keras.layers.Layer):
         super().__init__(**kwargs)
 
         # Validate inputs early
-        self._validate_inputs(epsilon)
+        self._validate_config(epsilon)
 
         # Store ALL configuration parameters - required for get_config()
         self.axis = canonical_axis(axis, allow_sequence=True)
@@ -118,14 +118,14 @@ class _RMSNormBase(_FeatureAxisMaskingMixin, keras.layers.Layer):
         # None means "no reshape needed" - see the DECISION anchor in build().
         # Initialized here so build()'s `if self.built: return` early exit can
         # never leave the attribute undefined.
-        self._scale_broadcast_shape = None
+        self._broadcast_shape = None
 
         logger.debug(
             f"Initialized {type(self).__name__} with axis={axis}, "
             f"epsilon={epsilon}, use_scale={use_scale}"
         )
 
-    def _validate_inputs(self, epsilon: float) -> None:
+    def _validate_config(self, epsilon: float) -> None:
         """Reject a non-positive epsilon. ``canonical_axis`` checks the axis type.
 
         :param epsilon: Epsilon value to validate.
@@ -150,28 +150,20 @@ class _RMSNormBase(_FeatureAxisMaskingMixin, keras.layers.Layer):
         :raises ValueError: If a normalized axis has a dynamic (None) dimension
             while ``use_scale=True``.
         """
-        self._resolved_axes = resolve_axes(
+        # Resolved in the order the axes were written (sort=False, see below).
+        resolved_axes = list(resolve_axes(
             self.axis,
             len(input_shape),
             owner=type(self).__name__,
             forbid_batch=False,
             sort=False,
-        )
+        ))
         if self.built:
             return
 
         if self.use_scale:
-            # Determine the shape for the scale parameter
-            # Scale parameter shape matches the input shape along normalization axes
-            if isinstance(self.axis, int):
-                param_axes = [self.axis]
-            else:
-                param_axes = list(self.axis)
-
-            # Convert negative axes to positive for shape computation
-            param_axes = [ax % len(input_shape) if ax < 0 else ax for ax in param_axes]
-
-            param_shape = tuple(input_shape[i] for i in param_axes)
+            # The scale's shape is the input's size at each normalized axis.
+            param_shape = tuple(input_shape[i] for i in resolved_axes)
 
             # Check for dynamic dimensions along normalization axes
             if any(dim is None for dim in param_shape):
@@ -198,19 +190,19 @@ class _RMSNormBase(_FeatureAxisMaskingMixin, keras.layers.Layer):
             # way; every saved .keras holding either twin would stop loading. call()
             # reshapes for broadcast instead. See that plan's decisions.md D-004.
             rank = len(input_shape)
-            if param_axes == list(range(rank - len(param_axes), rank)):
+            if resolved_axes == list(range(rank - len(resolved_axes), rank)):
                 # The normalized axes are exactly the trailing axes, in ascending
                 # order. `param_shape` already broadcasts against the input, so
                 # this path (axis=-1, the default) emits no reshape op at all.
-                self._scale_broadcast_shape = None
-            elif any(b <= a for a, b in zip(param_axes, param_axes[1:])):
+                self._broadcast_shape = None
+            elif any(b <= a for a, b in zip(resolved_axes, resolved_axes[1:])):
                 # Not strictly ascending (e.g. axis=(-1, -2)): build() orders the
                 # scale's dimensions by the order the axes were WRITTEN, so a
                 # broadcast shape derived from ascending order would silently
                 # reinterpret the stored weight. An unsorted 'axis' tuple is an
                 # unsupported spelling and keeps the legacy broadcast, the stored
                 # scale against the trailing dimensions. Do NOT "fix" this by
-                # sorting param_axes.
+                # sorting resolved_axes.
                 # DECISION plan-2026-12-11T080448-328a5896/D-012
                 # Raise exactly where that legacy broadcast cannot work, which is
                 # where the backend used to fail on the first call. Do NOT key the
@@ -223,7 +215,7 @@ class _RMSNormBase(_FeatureAxisMaskingMixin, keras.layers.Layer):
                     for size, dim in zip(param_shape, trailing)
                 ):
                     ascending = tuple(
-                        entry for _, entry in sorted(zip(param_axes, self.axis))
+                        entry for _, entry in sorted(zip(resolved_axes, self.axis))
                     )
                     raise ValueError(
                         f"{type(self).__name__}: axis={self.axis!r} is not in "
@@ -231,12 +223,12 @@ class _RMSNormBase(_FeatureAxisMaskingMixin, keras.layers.Layer):
                         f"cannot broadcast against input_shape {tuple(input_shape)}. "
                         f"Use the ascending spelling axis={ascending!r}."
                     )
-                self._scale_broadcast_shape = None
+                self._broadcast_shape = None
             else:
                 broadcast_shape = [1] * rank
-                for ax, dim in zip(param_axes, param_shape):
+                for ax, dim in zip(resolved_axes, param_shape):
                     broadcast_shape[ax] = dim
-                self._scale_broadcast_shape = tuple(broadcast_shape)
+                self._broadcast_shape = tuple(broadcast_shape)
 
         # Always call parent build at the end
         super().build(input_shape)
@@ -259,7 +251,7 @@ class _RMSNormBase(_FeatureAxisMaskingMixin, keras.layers.Layer):
         :rtype: keras.KerasTensor
         """
         # Store original dtype for casting back
-        original_dtype = inputs.dtype
+        out_dtype = inputs.dtype
 
         # Statistics dtype: float32 at minimum for numerical stability under
         # mixed precision, and float64 when the layer really is float64. A
@@ -268,7 +260,7 @@ class _RMSNormBase(_FeatureAxisMaskingMixin, keras.layers.Layer):
         # float32 statistics return exactly [[1, 1, 1, 1]] and float64 ones
         # return [[0.99999999, 1, 1, 1.00000001]], a gap of 1.5e-08. Centered,
         # float32 collapses the same input to exactly [[0, 0, 0, 0]].
-        stat_dtype = statistics_dtype(original_dtype)
+        stat_dtype = statistics_dtype(out_dtype)
         x_stat = keras.ops.cast(inputs, stat_dtype)
 
         if self._CENTER:
@@ -290,7 +282,7 @@ class _RMSNormBase(_FeatureAxisMaskingMixin, keras.layers.Layer):
         # Apply learnable scale if enabled
         if self.use_scale:
             scale = self.scale
-            if self._scale_broadcast_shape is not None:
+            if self._broadcast_shape is not None:
                 # Non-trailing normalization axes only: the stored weight shape is
                 # not broadcast-compatible with the input, so give it explicit 1s
                 # at the unnormalized axes here rather than in build()
@@ -300,12 +292,12 @@ class _RMSNormBase(_FeatureAxisMaskingMixin, keras.layers.Layer):
                 # the weight reads float16, and a reshaped float16 tensor times
                 # the float32 `normalized` raised "cannot compute Mul".
                 scale = keras.ops.cast(
-                    keras.ops.reshape(scale, self._scale_broadcast_shape), stat_dtype
+                    keras.ops.reshape(scale, self._broadcast_shape), stat_dtype
                 )
             normalized = normalized * scale
 
         # Cast back to original dtype
-        return keras.ops.cast(normalized, original_dtype)
+        return keras.ops.cast(normalized, out_dtype)
 
     def compute_output_shape(self, input_shape: Tuple[Optional[int], ...]) -> Tuple[Optional[int], ...]:
         """Return the output shape, which equals the input shape.
@@ -393,7 +385,7 @@ class RMSNorm(_RMSNormBase):
                                   ▼
           ┌───────────────────────────────────────────────┐
           │ scale = self.scale, reshaped only when        │
-          │ _scale_broadcast_shape is not None            │
+          │ _broadcast_shape is not None                  │
           │ normalized = normalized * scale               │
           │ (optional: use_scale=True)                    │
           └───────────────────────┬───────────────────────┘

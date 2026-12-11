@@ -5,7 +5,7 @@
 directions for two parameters:
 
 - ``decoupled_max_logit`` / ``constant``: the factory checked only that the value is a
-  number, while ``DecoupledMaxLogit._validate_inputs`` requires ``constant > 0``. So
+  number, while ``DecoupledMaxLogit._validate_config`` requires ``constant > 0``. So
   ``validate_normalization_config('decoupled_max_logit', constant=-1)`` returned ``True``
   and the ``ValueError`` only surfaced later, from inside the class.
 - ``dynamic_tanh`` / ``alpha_init_value``: the factory required

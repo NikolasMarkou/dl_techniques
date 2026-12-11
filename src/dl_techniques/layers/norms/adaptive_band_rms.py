@@ -110,7 +110,7 @@ class _AdaptiveBandRMSBase(keras.layers.Layer):
         super().__init__(**kwargs)
 
         # Validate inputs early
-        self._validate_inputs(max_band_width, epsilon)
+        self._validate_config(max_band_width, epsilon)
 
         # Store ALL configuration - required for get_config()
         self.max_band_width = max_band_width
@@ -134,7 +134,7 @@ class _AdaptiveBandRMSBase(keras.layers.Layer):
             f"epsilon={epsilon}"
         )
 
-    def _validate_inputs(self, max_band_width: float, epsilon: float) -> None:
+    def _validate_config(self, max_band_width: float, epsilon: float) -> None:
         """Reject an out-of-range band width or a non-positive epsilon.
 
         ``canonical_axis`` checks the axis TYPE in ``__init__``. Whether the axis
@@ -184,7 +184,7 @@ class _AdaptiveBandRMSBase(keras.layers.Layer):
         :raises ValueError: If an axis is out of bounds for the input rank.
         :raises ValueError: If a normalized axis has an undefined (None) size.
         """
-        input_rank = len(input_shape)
+        rank = len(input_shape)
 
         # Normalize axis to positive integers
         if isinstance(self.axis, int):
@@ -193,32 +193,32 @@ class _AdaptiveBandRMSBase(keras.layers.Layer):
             axes = list(self.axis)
 
         # Convert negative indices and validate
-        normalized_axes = []
+        resolved_axes = []
         for ax in axes:
             if ax < 0:
-                ax = input_rank + ax
+                ax = rank + ax
             if ax == 0:
                 raise ValueError(
                     "axis 0 (batch dimension) cannot be normalized"
                 )
-            if ax < 0 or ax >= input_rank:
+            if ax < 0 or ax >= rank:
                 raise ValueError(
-                    f"axis {ax} is out of bounds for input with {input_rank} dimensions"
+                    f"axis {ax} is out of bounds for input with {rank} dimensions"
                 )
-            normalized_axes.append(ax)
+            resolved_axes.append(ax)
 
         # Remove duplicates and sort
-        normalized_axes = sorted(set(normalized_axes))
+        resolved_axes = sorted(set(resolved_axes))
 
         # Check for global normalization (all non-batch axes)
         is_global = (
-            input_rank > 2 and
-            len(normalized_axes) == input_rank - 1
+            rank > 2 and
+            len(resolved_axes) == rank - 1
         )
 
         if is_global:
             # Global normalization: single parameter broadcasts everywhere
-            param_shape = [1] * (input_rank - 1)
+            param_shape = [1] * (rank - 1)
             scaling_axes = []
             return tuple(param_shape), scaling_axes
 
@@ -227,8 +227,8 @@ class _AdaptiveBandRMSBase(keras.layers.Layer):
         scaling_axes = []
 
         # Start at 1: the batch dimension never gets a scale of its own.
-        for i in range(1, input_rank):
-            if i in normalized_axes:
+        for i in range(1, rank):
+            if i in resolved_axes:
                 if input_shape[i] is None:
                     raise ValueError(
                         f"Normalized axis {i} has an undefined (None) size; "
@@ -260,7 +260,8 @@ class _AdaptiveBandRMSBase(keras.layers.Layer):
 
         :raises ValueError: If the axis configuration is invalid for this rank.
         """
-        self._resolved_axes = resolve_axes(
+        # Validation only: raises on an axis this input rank cannot have.
+        resolve_axes(
             self.axis,
             len(input_shape),
             owner=type(self).__name__,
@@ -378,7 +379,7 @@ class _AdaptiveBandRMSBase(keras.layers.Layer):
         :rtype: keras.KerasTensor
         """
         # Store original dtype for casting back
-        original_dtype = inputs.dtype
+        out_dtype = inputs.dtype
 
         # Statistics dtype: float32 at minimum for numerical stability under
         # mixed precision, and float64 when the layer really is float64. A
@@ -389,7 +390,7 @@ class _AdaptiveBandRMSBase(keras.layers.Layer):
         # [[0.94999999, 0.95, 0.95, 0.95000001]], a gap of 1.425e-08. This also
         # feeds the internal Dense at the policy's dtype, so a float64 policy no
         # longer promotes a float32 tensor against a float64 kernel.
-        stat_dtype = statistics_dtype(original_dtype)
+        stat_dtype = statistics_dtype(out_dtype)
         x_stat = keras.ops.cast(inputs, stat_dtype)
 
         if self._CENTER:
@@ -439,7 +440,7 @@ class _AdaptiveBandRMSBase(keras.layers.Layer):
         output = normalized * keras.ops.cast(scale_factors, stat_dtype)
 
         # Cast back to original dtype
-        return keras.ops.cast(output, original_dtype)
+        return keras.ops.cast(output, out_dtype)
 
     def compute_output_shape(
         self,

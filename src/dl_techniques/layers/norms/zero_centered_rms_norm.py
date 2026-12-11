@@ -126,7 +126,7 @@ class ZeroCenteredRMSNorm(_RMSNormBase):
                                   ▼
           ┌───────────────────────────────────────────────┐
           │ scale = self.scale, reshaped only when        │
-          │ _scale_broadcast_shape is not None            │
+          │ _broadcast_shape is not None                  │
           │ normalized = normalized * scale               │
           │ (optional: use_scale=True)                    │
           └───────────────────────┬───────────────────────┘

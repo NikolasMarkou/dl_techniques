@@ -111,7 +111,6 @@ References
 
 import numbers
 import keras
-from keras import ops
 from typing import Optional, Any, Dict, Tuple
 
 # ---------------------------------------------------------------------
@@ -169,13 +168,13 @@ class BiasFreeBatchNorm(keras.layers.Layer):
                                 ▼
         ┌──────────────────────────────────────────────────────┐
         │ stat_dtype   = statistics_dtype(x.dtype)             │
-        │ inputs_fp32  = cast(x, stat_dtype)                   │
+        │ x_stat       = cast(x, stat_dtype)                   │
         └───────────┬─────────────────────────┬────────────────┘
                     │ training=True           │ training=False/None
                     ▼                         ▼
         ┌─────────────────────────────┐  ┌────────────────────────────┐
         │ batch_var = var(            │  │ var_for_norm =             │
-        │   inputs_fp32, over         │  │   running_var, a FIXED     │
+        │   x_stat, over              │  │   running_var, a FIXED     │
         │   non-channel axes)         │  │   constant       (C,)      │
         │ running_var <- EMA          │  │                            │
         │ var_for_norm =              │  │                            │
@@ -185,7 +184,7 @@ class BiasFreeBatchNorm(keras.layers.Layer):
                       ▼                                ▼
         ┌─────────────────────────────────────────────────────────────┐
         │ var_b  = reshape(var_for_norm, broadcast_shape)             │
-        │ output = inputs_fp32 / sqrt(var_b + epsilon)                │
+        │ output = x_stat / sqrt(var_b + epsilon)                     │
         │ NO mean subtraction anywhere, and NO beta term              │
         └───────────────────────┬─────────────────────────────────────┘
                                 │
@@ -197,7 +196,7 @@ class BiasFreeBatchNorm(keras.layers.Layer):
                                 │
                                 ▼
         ┌─────────────────────────────────────────────────────────────┐
-        │ cast(output, original_dtype)                                │
+        │ cast(output, out_dtype)                                     │
         └───────────────────────┬─────────────────────────────────────┘
                                 │
                                 ▼
@@ -329,16 +328,16 @@ class BiasFreeBatchNorm(keras.layers.Layer):
         if self.built:
             return
 
-        ndims = len(input_shape)
+        rank = len(input_shape)
         # Resolve ONCE, here, and refuse anything outside the rank. `%` used to
         # wrap silently: measured on a rank-4 input, axis=5 built running_var (4,)
         # (axis 1), axis=-6 gave (6,) and axis=7 gave (8,), with no error at all.
-        if not -ndims <= self.axis < ndims:
+        if not -rank <= self.axis < rank:
             raise ValueError(
-                f"axis must satisfy -{ndims} <= axis < {ndims} for a rank-{ndims} "
+                f"axis must satisfy -{rank} <= axis < {rank} for a rank-{rank} "
                 f"input, got axis={self.axis!r} with input_shape={input_shape}"
             )
-        channel_axis = self.axis % ndims
+        channel_axis = self.axis % rank
         self._channel_axis = channel_axis
         dim = input_shape[channel_axis]
 
@@ -392,7 +391,7 @@ class BiasFreeBatchNorm(keras.layers.Layer):
 
         # Pin the rank and the channel size. A layer reused at another rank would
         # otherwise read a channel_axis resolved against the rank it was built on.
-        self.input_spec = keras.layers.InputSpec(ndim=ndims, axes={channel_axis: dim})
+        self.input_spec = keras.layers.InputSpec(ndim=rank, axes={channel_axis: dim})
 
         # Always call parent build at the end.
         super().build(input_shape)
@@ -419,24 +418,24 @@ class BiasFreeBatchNorm(keras.layers.Layer):
         :return: Normalized tensor with the same shape and dtype as ``inputs``.
         :rtype: keras.KerasTensor
         """
-        original_dtype = inputs.dtype
+        out_dtype = inputs.dtype
 
         # Statistics dtype: float32 at minimum (numerical stability under
         # mixed precision), but float64 when the layer really is float64 -
         # a hardcoded "float32" here made the layer raise a dtype TypeError
         # under any non-float32 policy. See D-002 in build().
-        stat_dtype = statistics_dtype(original_dtype)
-        inputs_fp32 = ops.cast(inputs, stat_dtype)
+        stat_dtype = statistics_dtype(out_dtype)
+        x_stat = keras.ops.cast(inputs, stat_dtype)
 
-        ndims = len(inputs.shape)
+        rank = len(inputs.shape)
         channel_axis = self._channel_axis
-        reduction_axes = [i for i in range(ndims) if i != channel_axis]
+        reduction_axes = [i for i in range(rank) if i != channel_axis]
 
-        running_var = ops.cast(self.running_var, stat_dtype)
+        running_var = keras.ops.cast(self.running_var, stat_dtype)
 
         if training:
             # Per-batch variance over all non-channel axes (shape: (C,)).
-            batch_var = ops.var(inputs_fp32, axis=reduction_axes, keepdims=False)
+            batch_var = keras.ops.var(x_stat, axis=reduction_axes, keepdims=False)
 
             # EMA update of the fixed inference statistic (VARIANCE ONLY, mirroring
             # keras BatchNormalization's moving-stat update - but no moving_mean).
@@ -453,19 +452,19 @@ class BiasFreeBatchNorm(keras.layers.Layer):
 
         # Broadcast the per-channel variance (and gamma) to the input rank. The
         # channel dim is static (enforced in build), so this reshape is safe.
-        broadcast_shape = [1] * ndims
+        broadcast_shape = [1] * rank
         broadcast_shape[channel_axis] = var_for_norm.shape[0]
 
-        var_b = ops.reshape(var_for_norm, broadcast_shape)
+        var_b = keras.ops.reshape(var_for_norm, broadcast_shape)
 
         # NO mean subtraction anywhere - this is the whole point.
-        output = inputs_fp32 / ops.sqrt(var_b + self.epsilon)
+        output = x_stat / keras.ops.sqrt(var_b + self.epsilon)
 
         if self.use_scale:
-            gamma_b = ops.reshape(ops.cast(self.gamma, stat_dtype), broadcast_shape)
+            gamma_b = keras.ops.reshape(keras.ops.cast(self.gamma, stat_dtype), broadcast_shape)
             output = output * gamma_b
 
-        return ops.cast(output, original_dtype)
+        return keras.ops.cast(output, out_dtype)
 
     def compute_output_shape(
         self, input_shape: Tuple[Optional[int], ...]

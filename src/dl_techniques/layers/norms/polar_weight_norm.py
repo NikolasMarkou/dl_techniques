@@ -133,7 +133,7 @@ References
 
 import keras
 import numpy as np
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Any, Callable, Dict, List, Optional, Tuple, Union
 
 # ---------------------------------------------------------------------
 # local imports
@@ -396,7 +396,7 @@ class PolarWeightNorm(keras.layers.Layer):
         ``None``, a serialized dict, or a callable, resolved via
         :func:`resolve_activation`. Defaults to ``None``, which resolves to
         the identity. A ``keras.layers.Layer`` instance raises ``ValueError``.
-    :type activation: Optional[Union[str, Any]]
+    :type activation: Optional[Union[str, Dict[str, Any], Callable[..., Any]]]
     :param use_bias: Whether to add a bias vector. Defaults to ``True``.
     :type use_bias: bool
     :param kernel_initializer: Initializer for the SEED kernel that is encoded
@@ -478,7 +478,7 @@ class PolarWeightNorm(keras.layers.Layer):
     def __init__(
         self,
         units: int,
-        activation: Optional[Union[str, Any]] = None,
+        activation: Optional[Union[str, Dict[str, Any], Callable[..., Any]]] = None,
         use_bias: bool = True,
         kernel_initializer: Union[str, keras.initializers.Initializer] = "glorot_uniform",
         bias_initializer: Union[str, keras.initializers.Initializer] = "zeros",
@@ -496,7 +496,7 @@ class PolarWeightNorm(keras.layers.Layer):
         :param units: Output dimensionality. Must be a positive ``int``.
         :type units: int
         :param activation: Activation applied after the bias.
-        :type activation: Optional[Union[str, Any]]
+        :type activation: Optional[Union[str, Dict[str, Any], Callable[..., Any]]]
         :param use_bias: Whether to add a bias vector.
         :type use_bias: bool
         :param kernel_initializer: Initializer for the seed kernel that is encoded
@@ -520,7 +520,7 @@ class PolarWeightNorm(keras.layers.Layer):
         :raises ValueError: If ``epsilon`` is not strictly positive.
         """
         super().__init__(**kwargs)
-        self._validate_inputs(units, epsilon)
+        self._validate_config(units, epsilon)
 
         self.units = int(units)
         self.activation = resolve_activation(activation)
@@ -544,8 +544,7 @@ class PolarWeightNorm(keras.layers.Layer):
 
         logger.debug(f"Initialized PolarWeightNorm(units={self.units})")
 
-    @staticmethod
-    def _validate_inputs(units: int, epsilon: float) -> None:
+    def _validate_config(self, units: int, epsilon: float) -> None:
         """Reject an invalid ``units`` or ``epsilon`` at construction time.
 
         The ``units`` check is an ``isinstance(units, int)`` test, so a ``float``
@@ -725,9 +724,9 @@ class PolarWeightNorm(keras.layers.Layer):
         :rtype: keras.KerasTensor
         """
         stat_dtype = statistics_dtype(inputs.dtype)
-        inputs_stat = keras.ops.cast(inputs, stat_dtype)
+        x_stat = keras.ops.cast(inputs, stat_dtype)
         kernel = self._reconstruct_kernel(stat_dtype)
-        outputs = keras.ops.matmul(inputs_stat, kernel)
+        outputs = keras.ops.matmul(x_stat, kernel)
         if self.use_bias:
             outputs = keras.ops.add(outputs, keras.ops.cast(self.bias, stat_dtype))
         # DECISION plan-2026-08-28T122601-61a91416/D-003: apply the activation

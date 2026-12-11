@@ -173,7 +173,7 @@ class MaxLogitNorm(_FeatureAxisMaskingMixin, keras.layers.Layer):
         super().__init__(**kwargs)
 
         # Validate inputs early
-        self._validate_inputs(epsilon)
+        self._validate_config(epsilon)
 
         # Store ALL configuration parameters - required for get_config()
         self.axis = canonical_axis(axis, allow_sequence=False)
@@ -181,7 +181,7 @@ class MaxLogitNorm(_FeatureAxisMaskingMixin, keras.layers.Layer):
 
         logger.debug(f"Initialized MaxLogitNorm with axis={axis}, epsilon={epsilon}")
 
-    def _validate_inputs(self, epsilon: float) -> None:
+    def _validate_config(self, epsilon: float) -> None:
         """Reject a non-positive ``epsilon``.
 
         :param epsilon: Constant added inside the square root.
@@ -201,7 +201,8 @@ class MaxLogitNorm(_FeatureAxisMaskingMixin, keras.layers.Layer):
         :param input_shape: Shape tuple of the input tensor.
         :type input_shape: Tuple[Optional[int], ...]
         """
-        self._resolved_axes = resolve_axes(
+        # Validation only: raises on an axis this input rank cannot have.
+        resolve_axes(
             self.axis,
             len(input_shape),
             owner=type(self).__name__,
@@ -400,7 +401,7 @@ class DecoupledMaxLogit(keras.layers.Layer):
         super().__init__(**kwargs)
 
         # Validate inputs early
-        self._validate_inputs(constant, epsilon)
+        self._validate_config(constant, epsilon)
 
         # Store ALL configuration parameters - required for get_config()
         self.constant = constant
@@ -409,7 +410,7 @@ class DecoupledMaxLogit(keras.layers.Layer):
 
         logger.debug(f"Initialized DecoupledMaxLogit with constant={constant}, axis={axis}, epsilon={epsilon}")
 
-    def _validate_inputs(self, constant: float, epsilon: float) -> None:
+    def _validate_config(self, constant: float, epsilon: float) -> None:
         """Reject a non-positive ``constant`` or ``epsilon``.
 
         :param constant: Weight applied to ``max_cosine``.
@@ -437,7 +438,8 @@ class DecoupledMaxLogit(keras.layers.Layer):
 
         :raises ValueError: If ``axis`` is out of range for this rank.
         """
-        self._resolved_axes = resolve_axes(
+        # Validation only: raises on an axis this input rank cannot have.
+        resolve_axes(
             self.axis,
             len(input_shape),
             owner=type(self).__name__,
@@ -657,7 +659,7 @@ class DMLPlus(keras.layers.Layer):
         super().__init__(**kwargs)
 
         # Validate inputs early
-        self._validate_inputs(model_type, epsilon)
+        self._validate_config(model_type, epsilon)
 
         # Store ALL configuration parameters - required for get_config()
         self.model_type = model_type
@@ -666,7 +668,7 @@ class DMLPlus(keras.layers.Layer):
 
         logger.debug(f"Initialized DMLPlus with model_type={model_type}, axis={axis}, epsilon={epsilon}")
 
-    def _validate_inputs(self, model_type: str, epsilon: float) -> None:
+    def _validate_config(self, model_type: str, epsilon: float) -> None:
         """Reject an unknown ``model_type`` or a non-positive ``epsilon``.
 
         :param model_type: ``"focal"`` or ``"center"``.
@@ -695,7 +697,8 @@ class DMLPlus(keras.layers.Layer):
 
         :raises ValueError: If ``axis`` is out of range for this rank.
         """
-        self._resolved_axes = resolve_axes(
+        # Validation only: raises on an axis this input rank cannot have.
+        resolve_axes(
             self.axis,
             len(input_shape),
             owner=type(self).__name__,

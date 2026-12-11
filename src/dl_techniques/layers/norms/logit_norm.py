@@ -150,7 +150,7 @@ class LogitNorm(_FeatureAxisMaskingMixin, keras.layers.Layer):
         """
         super().__init__(**kwargs)
 
-        self._validate_inputs(temperature, epsilon)
+        self._validate_config(temperature, epsilon)
 
         # Every constructor argument is stored, because get_config() must return
         # all of them.
@@ -160,7 +160,7 @@ class LogitNorm(_FeatureAxisMaskingMixin, keras.layers.Layer):
 
         logger.debug(f"Initialized LogitNorm with temperature={temperature}, axis={axis}, epsilon={epsilon}")
 
-    def _validate_inputs(self, temperature: float, epsilon: float) -> None:
+    def _validate_config(self, temperature: float, epsilon: float) -> None:
         """Reject non-positive constructor arguments.
 
         :param temperature: Temperature to validate.
@@ -185,7 +185,8 @@ class LogitNorm(_FeatureAxisMaskingMixin, keras.layers.Layer):
         :param input_shape: Shape tuple of the input tensor.
         :type input_shape: Tuple[Optional[int], ...]
         """
-        self._resolved_axes = resolve_axes(
+        # Validation only: raises on an axis this input rank cannot have.
+        resolve_axes(
             self.axis,
             len(input_shape),
             owner=type(self).__name__,

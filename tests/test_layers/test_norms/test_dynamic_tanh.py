@@ -140,9 +140,9 @@ class TestDynamicTanh:
         layer = DynamicTanh(axis=[-2, -1])
         _ = layer(input_tensor)
 
-        # build() resolves positive axes into _norm_axis; self.axis keeps the
+        # build() resolves positive axes into _resolved_axes; self.axis keeps the
         # constructor value (build-state-independent get_config).
-        assert layer._norm_axis == [2, 3]  # -2 -> 2, -1 -> 3 for 4D tensor
+        assert layer._resolved_axes == [2, 3]  # -2 -> 2, -1 -> 3 for 4D tensor
         assert layer.axis == [-2, -1]
 
     def test_forward_pass_functionality(self):
@@ -234,11 +234,11 @@ class TestDynamicTanh:
             assert not np.any(np.isnan(output.numpy()))
             assert not np.any(np.isinf(output.numpy()))
 
-            # Check that axes were normalized correctly into _norm_axis (self.axis
+            # Check that axes were normalized correctly into _resolved_axes (self.axis
             # keeps the constructor value).
             expected_axes = axis_config if isinstance(axis_config, list) else [axis_config]
             expected_axes = [ax if ax >= 0 else len(input_shape) + ax for ax in expected_axes]
-            assert layer._norm_axis == expected_axes
+            assert layer._resolved_axes == expected_axes
 
     def test_mathematical_properties(self):
         """Test mathematical properties of the DynamicTanh layer."""
@@ -719,9 +719,9 @@ class TestDynamicTanhEdgeCases:
         assert output.shape == input_tensor.shape
         assert not np.any(np.isnan(output.numpy()))
 
-        # Check that axis was normalized correctly into _norm_axis (should be
+        # Check that axis was normalized correctly into _resolved_axes (should be
         # [3, 4] for 5D tensor); self.axis keeps the constructor value.
-        assert layer._norm_axis == [3, 4]
+        assert layer._resolved_axes == [3, 4]
 
     @pytest.fixture
     def input_tensor(self):

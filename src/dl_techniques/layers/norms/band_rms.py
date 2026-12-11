@@ -112,7 +112,7 @@ class _BandRMSBase(_FeatureAxisMaskingMixin, keras.layers.Layer):
         super().__init__(**kwargs)
 
         # Validate inputs early
-        self._validate_inputs(max_band_width, epsilon)
+        self._validate_config(max_band_width, epsilon)
 
         # Store ALL configuration parameters - required for get_config()
         self.max_band_width = max_band_width
@@ -133,7 +133,7 @@ class _BandRMSBase(_FeatureAxisMaskingMixin, keras.layers.Layer):
             f"axis={axis}, epsilon={epsilon}"
         )
 
-    def _validate_inputs(self, max_band_width: float, epsilon: float) -> None:
+    def _validate_config(self, max_band_width: float, epsilon: float) -> None:
         """Reject an out-of-range band width or a non-positive epsilon.
 
         ``canonical_axis`` checks the axis type in ``__init__``.
@@ -163,7 +163,8 @@ class _BandRMSBase(_FeatureAxisMaskingMixin, keras.layers.Layer):
             may be None.
         :type input_shape: Tuple[Optional[int], ...]
         """
-        self._resolved_axes = resolve_axes(
+        # Validation only: raises on an axis this input rank cannot have.
+        resolve_axes(
             self.axis,
             len(input_shape),
             owner=type(self).__name__,
@@ -208,7 +209,7 @@ class _BandRMSBase(_FeatureAxisMaskingMixin, keras.layers.Layer):
         :rtype: keras.KerasTensor
         """
         # Store original dtype for casting back
-        original_dtype = inputs.dtype
+        out_dtype = inputs.dtype
 
         # Statistics dtype: float32 at minimum for numerical stability under
         # mixed precision, and float64 when the layer really is float64. A
@@ -217,7 +218,7 @@ class _BandRMSBase(_FeatureAxisMaskingMixin, keras.layers.Layer):
         # max_band_width=0.1: float32 statistics return exactly [[0.95] * 4] and
         # float64 ones return [[0.94999999, 0.95, 0.95, 0.95000001]], a gap of
         # 1.425e-08.
-        stat_dtype = statistics_dtype(original_dtype)
+        stat_dtype = statistics_dtype(out_dtype)
         x_stat = keras.ops.cast(inputs, stat_dtype)
 
         if self._CENTER:
@@ -257,8 +258,8 @@ class _BandRMSBase(_FeatureAxisMaskingMixin, keras.layers.Layer):
         # multiply in the policy's statistics dtype
         # (DECISION plan-2026-08-25T195813-d5a035ab/D-005). The originating plan
         # directory plan_2026-05-14_3764496e is gone, so this comment is the record.
-        band_param_fp32 = keras.ops.cast(self.band_param, stat_dtype)
-        band_activation = keras.ops.sigmoid(BAND_SIGMOID_GAIN * band_param_fp32)
+        band_param_stat = keras.ops.cast(self.band_param, stat_dtype)
+        band_activation = keras.ops.sigmoid(BAND_SIGMOID_GAIN * band_param_stat)
 
         # Scale the activation to be within [1-max_band_width, 1]
         # When band_activation = 0: scale = 1 - max_band_width
@@ -270,7 +271,7 @@ class _BandRMSBase(_FeatureAxisMaskingMixin, keras.layers.Layer):
         output = normalized * scale
 
         # Cast back to original dtype
-        return keras.ops.cast(output, original_dtype)
+        return keras.ops.cast(output, out_dtype)
 
     def compute_output_shape(
             self,

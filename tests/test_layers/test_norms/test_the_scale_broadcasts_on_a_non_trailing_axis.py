@@ -2,7 +2,7 @@
 Guard for B2: the learnable ``scale`` must broadcast against a NON-trailing ``axis``.
 
 ``RMSNorm.build`` / ``ZeroCenteredRMSNorm.build`` create ``scale`` with
-``shape = tuple(input_shape[i] for i in param_axes)`` — only the sizes at the
+``shape = tuple(input_shape[i] for i in resolved_axes)`` — only the sizes at the
 normalized axes, with no ``1`` inserted for the unnormalized ones. That shape is
 only broadcast-compatible with the input when the normalized axes ARE the
 trailing axes. For ``axis=1`` on ``(2, 5, 4)`` the weight is ``(5,)`` and the
