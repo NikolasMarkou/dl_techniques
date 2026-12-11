@@ -350,7 +350,7 @@ class ConvNextV2Block(keras.layers.Layer):
         # argument (a second switch for the same fact, kept in step by hand). With `use_bias=True`
         # the block is the paper's: gamma and beta both at zero.
         self.grn = GlobalResponseNormalization(
-            eps=self.GRN_EPSILON,
+            epsilon=self.GRN_EPSILON,
             gamma_initializer="zeros",
             use_beta=self.use_bias,
             name="global_response_norm"

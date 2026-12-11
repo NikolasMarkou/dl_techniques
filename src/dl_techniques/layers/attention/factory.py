@@ -1373,7 +1373,7 @@ ATTENTION_REGISTRY: Dict[str, Dict[str, Any]] = {
             'bias_regularizer': None,
             'probability_type': 'softmax',
             'probability_config': None,
-            'qk_norm_type': 'zero_centered_rms_norm',
+            'qk_norm_type': 'mean_centered_rms_norm',
             'qk_norm_kwargs': None,
             'gate_activation_type': 'sigmoid',
             'gate_activation_args': None,

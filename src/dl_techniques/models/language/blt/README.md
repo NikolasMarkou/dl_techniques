@@ -8,7 +8,7 @@
 
 An implementation of the **Byte Latent Transformer (BLT)** built on the **dl_techniques** framework using **Keras 3**. This architecture represents a paradigm shift in Large Language Models (LLMs), moving away from fragile tokenizers to a robust, dynamic, byte-level processing pipeline.
 
-This implementation leverages `dl_techniques` factories to provide modern stability components, including **Zero-Centered RMSNorm**, **SwiGLU FFNs**, and **Grouped Query Attention**. Meta's BLT paper reports parity with token-based models (like Llama 3) alongside greater robustness to input noise; none of that — nor the **50% inference-efficiency** figure — has been reproduced or measured here. Every number in this section is quoted from the paper, and no performance claim is made for this port.
+This implementation leverages `dl_techniques` factories to provide modern stability components, including **Mean-Centered RMSNorm**, **SwiGLU FFNs**, and **Grouped Query Attention**. Meta's BLT paper reports parity with token-based models (like Llama 3) alongside greater robustness to input noise; none of that — nor the **50% inference-efficiency** figure — has been reproduced or measured here. Every number in this section is quoted from the paper, and no performance claim is made for this port.
 
 > ### Implementation status — patching IS entropy-based; read this for how it differs
 >
@@ -72,7 +72,7 @@ This implementation leverages `dl_techniques` factories to provide modern stabil
 
 1.  **dl_techniques Integration**: The Global Transformer is built using the `TransformerLayer` factory, enabling seamless swapping of attention mechanisms (e.g., `group_query`) and normalization layers.
 2.  **Dynamic Patcher**: A dedicated layer using factory-standardized entropy calculation to segment byte sequences.
-3.  **Modern Components**: Utilizes `swiglu` for FFNs and `zero_centered_rms_norm` for maximum training stability, adhering to framework best practices.
+3.  **Modern Components**: Utilizes `swiglu` for FFNs and `mean_centered_rms_norm` for maximum training stability, adhering to framework best practices.
 4.  **Backend Agnostic**: Pure Keras 3 code compatible with JAX, TensorFlow, and PyTorch backends.
 
 ### Why BLT Matters
@@ -148,13 +148,13 @@ Raw Bytes
 
 ### 4.2 Local Encoder
 *   **Pooling**: Compresses $N$ bytes into $D$ latent vectors using Cross-Attention pooling.
-*   **Normalization**: Uses `zero_centered_rms_norm` for input stability.
+*   **Normalization**: Uses `mean_centered_rms_norm` for input stability.
 
 ### 4.3 Global Transformer
 *   **Core**: Built using `dl_techniques.layers.transformers.transformer.TransformerLayer`.
 *   **Attention**: Defaults to `group_query` (GQA) for efficient KV caching.
 *   **FFN**: Defaults to `swiglu` (Swish-Gated Linear Unit) for superior performance over standard ReLU MLPs.
-*   **Norm**: Pre-norm architecture with `zero_centered_rms_norm`.
+*   **Norm**: Pre-norm architecture with `mean_centered_rms_norm`.
 
 ### 4.4 Local Decoder
 *   **Operation**: Predicts the next byte by querying the Global Patch Context.
@@ -179,7 +179,7 @@ blt_config = {
     "max_sequence_length": 1024,
     "global_transformer_args": {
         "attention_type": "group_query",
-        "normalization_type": "zero_centered_rms_norm",
+        "normalization_type": "mean_centered_rms_norm",
         "ffn_type": "swiglu"
     }
 }
@@ -222,7 +222,7 @@ model = ByteLatentTransformer(
     global_dim=768,
     num_global_layers=12,
     global_attention_config={"type": "group_query", "num_heads": 8},
-    global_norm_type="zero_centered_rms_norm"
+    global_norm_type="mean_centered_rms_norm"
 )
 ```
 
@@ -431,8 +431,8 @@ test_blt_forward()
 **Q: Why use `swiglu` instead of `mlp`?**
 *   **A:** SwiGLU (Swish-Gated Linear Unit) is the current standard for LLMs (used in Llama, Mistral) offering better convergence than standard ReLU MLPs.
 
-**Q: Can I use `layer_norm` instead of `zero_centered_rms_norm`?**
-*   **A:** Yes, by changing the config `normalization_type`. However, `zero_centered_rms_norm` provides superior stability for deep architectures.
+**Q: Can I use `layer_norm` instead of `mean_centered_rms_norm`?**
+*   **A:** Yes, by changing the config `normalization_type`. However, `mean_centered_rms_norm` provides superior stability for deep architectures.
 
 **Q: `ValueError: seq_len=... exceeds max_sequence_length=...`?**
 *   **A:** The byte sequence is longer than the position limit of the local encoder/decoder; truncate it to `max_sequence_length` bytes or build with a larger one. The refusal holds on every path (eager, `predict`/`fit` retraces, XLA). An old `.keras` archive whose recorded input shape exceeds the limit loads with a warning rather than being refused.
@@ -451,7 +451,7 @@ Patching is driven by Shannon entropy $H(x_t) = -\sum P(x_t) \log P(x_t)$. High 
 The Global Transformer uses `TransformerLayer` blocks:
 $$ \text{Out} = \text{SwiGLU}(\text{Norm}(x)) + x $$
 $$ x = \text{GQA}(\text{Norm}(x)) + x $$
-Where $\text{Norm}$ is typically `ZeroCenteredRMSNorm`.
+Where $\text{Norm}$ is typically `MeanCenteredRMSNorm`.
 
 ---
 

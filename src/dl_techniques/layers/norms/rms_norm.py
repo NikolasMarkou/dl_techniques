@@ -60,16 +60,16 @@ from dl_techniques.layers.norms._common import (
 
 
 # DECISION plan-2026-12-11T080448-328a5896/D-003
-# RMSNorm and ZeroCenteredRMSNorm are SIBLINGS over this private base, and
+# RMSNorm and MeanCenteredRMSNorm are SIBLINGS over this private base, and
 # `_CENTER` is the only difference between them. Do NOT make one twin subclass
 # the other: src/train/rms_variants_train/callbacks.py routes layers by
-# isinstance in a fixed order, so a ZeroCenteredRMSNorm that is also an RMSNorm
+# isinstance in a fixed order, so a MeanCenteredRMSNorm that is also an RMSNorm
 # would be filed under the wrong family without any error, and
-# test_topolm_ffn.py asserts a zero-centered layer is not an RMSNorm. The base
+# test_topolm_ffn.py asserts a mean-centered layer is not an RMSNorm. The base
 # is never registered: the public classes keep their own names, registry keys,
 # auto-names and weight paths.
 class _RMSNormBase(_FeatureAxisMaskingMixin, keras.layers.Layer):
-    """The shared implementation of ``RMSNorm`` and ``ZeroCenteredRMSNorm``.
+    """The shared implementation of ``RMSNorm`` and ``MeanCenteredRMSNorm``.
 
     A subclass sets ``_CENTER``. When it is ``True`` the input is centered over
     ``axis`` before the RMS is taken; that is the only branch. The parameters,

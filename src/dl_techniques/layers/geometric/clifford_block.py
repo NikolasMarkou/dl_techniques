@@ -389,7 +389,7 @@ _SEQUENCE_REDUCING_NORMS: FrozenSet[str] = frozenset({
 # substitute `from_config` puts in place of a LEGACY sequence-reducing choice.
 # Single source of truth: the sequence-mode default resolution, the
 # `CausalCliffordNetBlock` setdefault and the legacy-config repair all read it.
-_CAUSAL_SAFE_NORM: str = "zero_centered_rms_norm"
+_CAUSAL_SAFE_NORM: str = "mean_centered_rms_norm"
 
 
 # ---------------------------------------------------------------------------
@@ -1133,7 +1133,7 @@ class CliffordNetBlock(keras.layers.Layer):
         resolves per MODE: ``"batch_norm"`` in image mode (the reference's
         ``BatchNorm2d`` in KIND only -- its ``epsilon`` and ``momentum``
         deviate; see note 7 in the module docstring) and
-        ``"zero_centered_rms_norm"`` in sequence
+        ``"mean_centered_rms_norm"`` in sequence
         mode, causal or not. The RESOLVED value is what ``get_config``
         serializes, so this default is checkpoint-safe. Passing one of
         ``_SEQUENCE_REDUCING_NORMS`` (``"batch_norm"``,
@@ -1269,7 +1269,7 @@ class CliffordNetBlock(keras.layers.Layer):
                     f"unconditionally and leaks at inference too. Sequence-axis"
                     f"-reducing types are "
                     f"{sorted(_SEQUENCE_REDUCING_NORMS)}; pass a per-position "
-                    f"type such as 'zero_centered_rms_norm' (the causal "
+                    f"type such as 'mean_centered_rms_norm' (the causal "
                     f"default) or omit normalization_type."
                 )
             resolved_normalization_type = normalization_type
@@ -1390,7 +1390,7 @@ class CliffordNetBlock(keras.layers.Layer):
         # `input_mode == "sequence"` (implied by causal=True, but also
         # selectable on its own for a BIDIRECTIONAL sequence encoder) gates:
         #   (i)  the depthwise KERNEL geometry, (1,K) vs (K,K) -- right here;
-        #   (ii) the default `normalization_type`, "zero_centered_rms_norm" vs
+        #   (ii) the default `normalization_type`, "mean_centered_rms_norm" vs
         #        "batch_norm" (resolved in __init__ above);
         #   (iii) the accepted input ranks: {3, 4} via InputSpec/build(), and
         #        the rank-3 expand/squeeze in call(), vs rank-4 only.
@@ -1932,7 +1932,7 @@ class CausalCliffordNetBlock(CliffordNetBlock):
     rank-4 ``(B, 1, seq_len, D)`` (the singleton ``H`` axis of the internal
     4-D representation), and returns the rank it was given.
 
-    The ``"zero_centered_rms_norm"`` context-norm default is no longer unique
+    The ``"mean_centered_rms_norm"`` context-norm default is no longer unique
     to this subclass: the base class resolves the SAME value for any
     ``input_mode="sequence"`` block, causal or not. The ``setdefault`` in
     ``__init__`` is kept anyway so this class keeps owning its documented
@@ -1947,7 +1947,7 @@ class CausalCliffordNetBlock(CliffordNetBlock):
 
     :param kwargs: Forwarded to :class:`CliffordNetBlock`; ``causal`` is forced
         to ``True`` and ``normalization_type`` defaults to
-        ``"zero_centered_rms_norm"``.
+        ``"mean_centered_rms_norm"``.
     """
 
     #: This subclass can never be non-causal (``__init__`` forces the flag), so

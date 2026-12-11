@@ -38,7 +38,7 @@ Short description of each layer:
 
 - `BitLinear`: `y = matmul(round(x / gamma_x), round(W / gamma_w)) * gamma_x * gamma_w`, with a straight-through estimator through the round. Weights default to ternary `{-1, 0, 1}` (`weight_bits=1.58`); `weight_bits=1` is a separate binary `{-1, +1}` path; activations default to 8 bits. `gamma_x` is computed per token (feature axis) and never over the batch axis, so the output for one sample does not depend on batch size.
 - `MPSLayer`: one `(bond_dim, bond_dim)` core per input feature. A boundary vector of ones is multiplied through the cores left to right, scaled by each input value, then projected to `output_dim`. Parameters grow as `input_dim * bond_dim^2`.
-- `OrthoBlock`: `Dense` with a soft orthonormality penalty on the kernel, then `ZeroCenteredRMSNorm`, then a learnable per-feature gate in `[0, 1]`, then the activation (last).
+- `OrthoBlock`: `Dense` with a soft orthonormality penalty on the kernel, then `MeanCenteredRMSNorm`, then a learnable per-feature gate in `[0, 1]`, then the activation (last).
 - `OrthogonalButterfly`: `log2(d)` stages of `d/2` disjoint 2x2 rotations (FFT butterfly pattern). Exactly orthogonal for any angles, exactly invertible, log-det-Jacobian exactly zero. `d` must be a power of two.
 - `RFFKernelLayer`: `phi(x) = sqrt(2/D) * cos(x @ omega + b)` with frozen random `omega` and `b`, followed by a trainable `Dense`.
 - `KANvolution`: a 2D convolution where each kernel tap applies `w_spline * B(x) + w_silu * SiLU(x)`, with `B` a linear B-spline over a fixed grid on `[-1, 1]` and `x` squashed by `tanh`.

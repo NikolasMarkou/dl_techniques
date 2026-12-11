@@ -172,7 +172,7 @@ class TestEveryNormTypeTheStemCanBuild:
     Measured before the fix (CPU, ``ConvStem(8, num_convs=2, dtype=policy)``):
     ``band_logit_norm`` raised ``InvalidArgumentError`` (Mul dtype mismatch) at
     ``float64`` and ``mixed_float16``, and ``adaptive_band_rms`` /
-    ``zero_centered_adaptive_band_rms_norm`` ran but built their inner ``Dense``
+    ``mean_centered_adaptive_band_rms_norm`` ran but built their inner ``Dense``
     at float32. The other 14 swept types were already correct. The earlier
     per-layer test covered ``rms_norm`` only, so it could not see any of them.
     ``float32`` is the control: it is the ambient policy and passes with or

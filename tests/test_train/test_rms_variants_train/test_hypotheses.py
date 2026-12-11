@@ -267,18 +267,18 @@ class TestThresholdProvenance:
     relaxing to match observed data, that's a Scenario-A pre-mortem
     violation — revisit the claim, don't move the threshold."""
 
-    def test_zero_centered_threshold_is_tight(self):
-        # Zero-centering's whole point is mean ~= 0; threshold > 0.5 would be
+    def test_mean_centered_threshold_is_tight(self):
+        # Mean-centering's whole point is mean ~= 0; threshold > 0.5 would be
         # vacuous.
-        assert VARIANT_HYPOTHESES["zero_centered_rms_norm"].threshold <= 0.5
+        assert VARIANT_HYPOTHESES["mean_centered_rms_norm"].threshold <= 0.5
 
     def test_band_threshold_near_unity(self):
         # Band's upper bound is 1.0 exactly; threshold > 1.5 would be vacuous.
         for variant in (
             "band_rms",
-            "zero_centered_band_rms_norm",
+            "mean_centered_band_rms_norm",
             "adaptive_band_rms",
-            "zero_centered_adaptive_band_rms_norm",
+            "mean_centered_adaptive_band_rms_norm",
         ):
             spec = VARIANT_HYPOTHESES[variant]
             assert spec.threshold <= 1.5, (

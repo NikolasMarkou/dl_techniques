@@ -6,7 +6,7 @@ Reads the merged ``all_runs.csv`` produced by ``sweep.py`` and emits
 - A probes table built from the per-cell probe CSVs (γ growth, output mean,
   per-sample RMS std, gradient norm) at the FINAL epoch only.
 - High-variance flags where ``std > |mean|`` (LESSONS L76 — informational
-  for "delta near zero" metrics like activation mean on zero-centered).
+  for "delta near zero" metrics like activation mean on mean-centered).
 - An explicit PASS / FAIL / INDISTINGUISHABLE verdict per non-baseline
   variant, derived from a documented decision rule.
 
@@ -79,11 +79,11 @@ VARIANT_CRITERIA: Dict[str, Dict[str, Any]] = {
         "applicable_probes": ("grad_norm", "act_per_sample_rms_max"),
         "off_label_contexts": frozenset(),
     },
-    "zero_centered_rms_norm": {
+    "mean_centered_rms_norm": {
         "applicable_probes": ("grad_norm", "act_mean_abs"),
         "off_label_contexts": frozenset(),
     },
-    "zero_centered_band_rms_norm": {
+    "mean_centered_band_rms_norm": {
         "applicable_probes": (
             "grad_norm",
             "act_mean_abs",
@@ -107,8 +107,8 @@ VARIANT_CRITERIA: Dict[str, Dict[str, Any]] = {
         "applicable_probes": ("grad_norm",),
         "off_label_contexts": frozenset(),
     },
-    "zero_centered_adaptive_band_rms_norm": {
-        # Combines the zero-mean-output claim (zero_centered_*) with the
+    "mean_centered_adaptive_band_rms_norm": {
+        # Combines the zero-mean-output claim (mean_centered_*) with the
         # per-sample adaptive band-scaling claim (adaptive_band_rms). All
         # three relevant probes apply.
         "applicable_probes": (

@@ -1,6 +1,6 @@
-"""ZeroCenteredRMSNorm: center over the axis, then normalize by the root mean square.
+"""MeanCenteredRMSNorm: center over the axis, then normalize by the root mean square.
 
-``ZeroCenteredRMSNorm`` subtracts the mean over the normalization axes, divides
+``MeanCenteredRMSNorm`` subtracts the mean over the normalization axes, divides
 by the RMS of the centered values, and multiplies by an optional learnable
 ``scale``. Centering the activations is what separates it from ``RMSNorm``.
 
@@ -12,7 +12,7 @@ weight to zeros and multiplies the RMS-normalized input by ``(1 + weight)``, wit
 no mean subtraction. A gain stored as an offset from 1 is what makes weight decay
 pull it towards 1 rather than 0. This layer does the opposite on both counts: it
 subtracts the activation mean, and its ``scale`` is an ordinary gain initialized
-to ones. The class name stays; renaming it is an open owner question.
+to ones. The name says which mean is removed: the mean of the activations.
 
 Computation
 -----------
@@ -31,10 +31,10 @@ the same place, inside the square root and added to the second moment. The two
 layers agree to float32 rounding across ``epsilon`` in {1e-6, 1e-3, 1e-1} and
 input scales in {3, 1e-2, 1e-3}, including the regime where ``epsilon``
 dominates the variance
-(``test_zero_centered_norm_matches_layer_normalization_without_center``).
+(``test_mean_centered_norm_matches_layer_normalization_without_center``).
 Centering is exact only in exact arithmetic: ``mean(output)`` over the
 normalized axis is zero to float32 rounding, not exactly
-(``test_zero_centered_norm_zero_mean_property``).
+(``test_mean_centered_norm_zero_mean_property``).
 
 If you want that function and nothing else, prefer
 ``keras.layers.LayerNormalization(center=False)``, which may reach fused kernels
@@ -74,15 +74,15 @@ from dl_techniques.layers.norms.rms_norm import _RMSNormBase
 # ---------------------------------------------------------------------
 
 
-@register_dl_technique("dl_techniques.layers.norms.zero_centered_rms_norm")
-class ZeroCenteredRMSNorm(_RMSNormBase):
+@register_dl_technique("dl_techniques.layers.norms.mean_centered_rms_norm")
+class MeanCenteredRMSNorm(_RMSNormBase):
     """Center over the normalization axis, then normalize by the root mean square.
 
     Subtracts the mean over ``axis``, divides by ``sqrt(mean(centered ** 2) +
     epsilon)``, and multiplies by an optional learnable ``scale``. The output has
-    the same shape and dtype as the input. Despite the name, this is not
-    Qwen3-Next's zero-centered RMSNorm, which centers the gain and not the
-    activations; the module docstring has the sources.
+    the same shape and dtype as the input. This is not Qwen3-Next's
+    "zero-centered" RMSNorm, which centers the gain and not the activations; the
+    module docstring has the sources.
 
     .. note::
         This is the same function as
@@ -91,7 +91,7 @@ class ZeroCenteredRMSNorm(_RMSNormBase):
         ``mean(centered ** 2)`` is ``var(x)`` over the same axes, and ``epsilon``
         sits in the same place. The two agree to float32 rounding across
         ``epsilon`` in {1e-6, 1e-3, 1e-1} and input scales in {3, 1e-2, 1e-3}
-        (``test_zero_centered_norm_matches_layer_normalization_without_center``).
+        (``test_mean_centered_norm_matches_layer_normalization_without_center``).
         Prefer the Keras layer if you want that
         function and nothing else; it may reach fused kernels this implementation
         cannot. The epsilon defaults differ: 1e-6 here, 1e-3 there.
@@ -215,10 +215,10 @@ class ZeroCenteredRMSNorm(_RMSNormBase):
     .. code-block:: python
 
         import keras
-        from dl_techniques.layers.norms import ZeroCenteredRMSNorm
+        from dl_techniques.layers.norms import MeanCenteredRMSNorm
 
         x = keras.random.normal((4, 16, 64))
-        y = ZeroCenteredRMSNorm(axis=-1)(x)
+        y = MeanCenteredRMSNorm(axis=-1)(x)
     """
 
     _CENTER = True

@@ -26,7 +26,7 @@ class TestGlobalResponseNormalization:
     def layer_config(self) -> Dict[str, Any]:
         """Standard configuration for testing."""
         return {
-            'eps': 1e-6,
+            'epsilon': 1e-6,
             'gamma_initializer': 'ones',
             'beta_initializer': 'zeros',
             'gamma_regularizer': None,
@@ -38,7 +38,7 @@ class TestGlobalResponseNormalization:
     def custom_layer_config(self) -> Dict[str, Any]:
         """Custom configuration with regularizers for advanced testing."""
         return {
-            'eps': 1e-5,
+            'epsilon': 1e-5,
             'gamma_initializer': 'random_uniform',
             'beta_initializer': 'random_normal',
             'gamma_regularizer': keras.regularizers.L2(1e-4),
@@ -65,8 +65,8 @@ class TestGlobalResponseNormalization:
         layer = GlobalResponseNormalization(**layer_config)
 
         # Verify all configuration stored
-        assert hasattr(layer, 'eps')
-        assert layer.eps == layer_config['eps']
+        assert hasattr(layer, 'epsilon')
+        assert layer.epsilon == layer_config['epsilon']
         assert hasattr(layer, 'gamma_initializer')
         assert hasattr(layer, 'beta_initializer')
 
@@ -90,8 +90,8 @@ class TestGlobalResponseNormalization:
         assert layer.beta_regularizer is not None
         assert layer.activity_regularizer is not None
 
-        # Verify custom eps
-        assert layer.eps == custom_layer_config['eps']
+        # Verify custom epsilon
+        assert layer.epsilon == custom_layer_config['epsilon']
 
     def test_forward_pass(self, layer_config, sample_input):
         """Test forward pass and automatic building."""
@@ -174,15 +174,15 @@ class TestGlobalResponseNormalization:
 
         # Check all config parameters are present
         expected_keys = [
-            'eps', 'gamma_initializer', 'beta_initializer',
+            'epsilon', 'gamma_initializer', 'beta_initializer',
             'gamma_regularizer', 'beta_regularizer', 'activity_regularizer'
         ]
 
         for key in expected_keys:
             assert key in config, f"Missing {key} in get_config()"
 
-        # Verify eps value is correctly stored
-        assert config['eps'] == layer_config['eps']
+        # Verify epsilon value is correctly stored
+        assert config['epsilon'] == layer_config['epsilon']
 
     def test_config_completeness_with_regularizers(self, custom_layer_config):
         """Test config completeness with regularizers."""
@@ -237,12 +237,12 @@ class TestGlobalResponseNormalization:
     def test_edge_cases(self):
         """Test error conditions and edge cases."""
 
-        # Test invalid eps
-        with pytest.raises(ValueError, match="eps must be positive"):
-            GlobalResponseNormalization(eps=0)
+        # Test invalid epsilon
+        with pytest.raises(ValueError, match="epsilon must be positive"):
+            GlobalResponseNormalization(epsilon=0)
 
-        with pytest.raises(ValueError, match="eps must be positive"):
-            GlobalResponseNormalization(eps=-1e-6)
+        with pytest.raises(ValueError, match="epsilon must be positive"):
+            GlobalResponseNormalization(epsilon=-1e-6)
 
         # Test invalid input shapes during forward pass
         layer = GlobalResponseNormalization()
@@ -253,7 +253,7 @@ class TestGlobalResponseNormalization:
 
     def test_mathematical_correctness(self, sample_input):
         """Test the mathematical correctness of GRN operation."""
-        layer = GlobalResponseNormalization(eps=1e-6)
+        layer = GlobalResponseNormalization(epsilon=1e-6)
 
         # Use simple initialization for predictable behavior
         layer.build(sample_input.shape)
@@ -327,14 +327,14 @@ class TestGlobalResponseNormalization:
     def test_numerical_stability(self):
         """Test numerical stability with extreme values."""
         # Test with very small values
-        layer_small = GlobalResponseNormalization(eps=1e-8)
+        layer_small = GlobalResponseNormalization(epsilon=1e-8)
         small_input = keras.ops.ones((2, 4, 4, 8)) * 1e-10
         small_output = layer_small(small_input)
         assert not keras.ops.any(keras.ops.isnan(small_output)), "NaN values with small input"
         assert not keras.ops.any(keras.ops.isinf(small_output)), "Inf values with small input"
 
         # Test with large values (use separate layer instance)
-        layer_large = GlobalResponseNormalization(eps=1e-8)
+        layer_large = GlobalResponseNormalization(epsilon=1e-8)
         large_input = keras.ops.ones((2, 4, 4, 8)) * 1e10
         large_output = layer_large(large_input)
         assert not keras.ops.any(keras.ops.isnan(large_output)), "NaN values with large input"

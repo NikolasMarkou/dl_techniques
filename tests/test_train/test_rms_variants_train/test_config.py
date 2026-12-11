@@ -3,9 +3,9 @@
 Covers:
 - ``build_norm_kwargs`` dispatches correctly per variant.
 - ``param_matched`` mode actually drops the per-feature scale weight from
-  RMSNorm / ZeroCenteredRMSNorm (the headline correctness claim for the
+  RMSNorm / MeanCenteredRMSNorm (the headline correctness claim for the
   parameter-matched comparison).
-- BandRMS variants emit ``band_regularizer=None`` by default (silent default
+- BandRMSNorm variants emit ``band_regularizer=None`` by default (silent default
   L2 disabled).
 - ``ExperimentConfig`` round-trips ``to_dict`` and ``norm_kwargs``.
 """
@@ -37,24 +37,24 @@ def test_norm_variants_tuple_shape() -> None:
     assert NORM_VARIANTS[:4] == (
         "rms_norm",
         "band_rms",
-        "zero_centered_rms_norm",
-        "zero_centered_band_rms_norm",
+        "mean_centered_rms_norm",
+        "mean_centered_band_rms_norm",
     )
     # Phase 2 + Phase 3 extensions: the 4 new variants must all be present.
     assert set(NORM_VARIANTS[4:]) == {
         "adaptive_band_rms",
         "band_logit_norm",
         "dynamic_tanh",
-        "zero_centered_adaptive_band_rms_norm",
+        "mean_centered_adaptive_band_rms_norm",
     }
     # Phase 3 invariant: the 8th entry MUST be at position 7 (0-indexed).
-    assert NORM_VARIANTS[7] == "zero_centered_adaptive_band_rms_norm"
+    assert NORM_VARIANTS[7] == "mean_centered_adaptive_band_rms_norm"
 
 
-def test_build_kwargs_zero_centered_adaptive_band_rms_norm_default() -> None:
+def test_build_kwargs_mean_centered_adaptive_band_rms_norm_default() -> None:
     # SC-2: dispatcher returns kwargs compatible with the factory entry.
     kw = build_norm_kwargs(
-        "zero_centered_adaptive_band_rms_norm",
+        "mean_centered_adaptive_band_rms_norm",
         epsilon=1e-6,
         max_band_width=0.1,
     )
@@ -65,10 +65,10 @@ def test_build_kwargs_zero_centered_adaptive_band_rms_norm_default() -> None:
     }
 
 
-def test_build_kwargs_zero_centered_adaptive_band_rms_norm_with_l2() -> None:
+def test_build_kwargs_mean_centered_adaptive_band_rms_norm_with_l2() -> None:
     # Mirror the explicit-regularizer test for adaptive_band_rms.
     kw = build_norm_kwargs(
-        "zero_centered_adaptive_band_rms_norm",
+        "mean_centered_adaptive_band_rms_norm",
         band_regularizer_l2=1e-4,
     )
     assert kw["band_regularizer"] is not None
@@ -78,19 +78,19 @@ def test_build_kwargs_zero_centered_adaptive_band_rms_norm_with_l2() -> None:
     )
 
 
-def test_build_kwargs_zero_centered_adaptive_band_rms_norm_factory_roundtrip() -> None:
+def test_build_kwargs_mean_centered_adaptive_band_rms_norm_factory_roundtrip() -> None:
     # Round-trip: dispatcher kwargs MUST be accepted by the factory and
-    # construct a ZeroCenteredAdaptiveBandRMS instance (Phase 3 SC-2 deep).
-    from dl_techniques.layers.norms.zero_centered_adaptive_band_rms_norm import (
-        ZeroCenteredAdaptiveBandRMS,
+    # construct a MeanCenteredAdaptiveBandRMSNorm instance (Phase 3 SC-2 deep).
+    from dl_techniques.layers.norms.mean_centered_adaptive_band_rms_norm import (
+        MeanCenteredAdaptiveBandRMSNorm,
     )
     kw = build_norm_kwargs(
-        "zero_centered_adaptive_band_rms_norm", epsilon=1e-6, max_band_width=0.1
+        "mean_centered_adaptive_band_rms_norm", epsilon=1e-6, max_band_width=0.1
     )
     layer = create_normalization_layer(
-        "zero_centered_adaptive_band_rms_norm", **kw
+        "mean_centered_adaptive_band_rms_norm", **kw
     )
-    assert isinstance(layer, ZeroCenteredAdaptiveBandRMS)
+    assert isinstance(layer, MeanCenteredAdaptiveBandRMSNorm)
 
 
 # ---------------------------------------------------------------------
@@ -105,8 +105,8 @@ def test_build_kwargs_rms_norm_default() -> None:
     assert "max_band_width" not in kw  # not applicable to rms_norm
 
 
-def test_build_kwargs_zero_centered_rms_norm_default() -> None:
-    kw = build_norm_kwargs("zero_centered_rms_norm")
+def test_build_kwargs_mean_centered_rms_norm_default() -> None:
+    kw = build_norm_kwargs("mean_centered_rms_norm")
     assert kw["use_scale"] is True
 
 
@@ -117,8 +117,8 @@ def test_build_kwargs_band_rms_default() -> None:
     assert kw["band_regularizer"] is None  # default-L2 disabled
 
 
-def test_build_kwargs_zero_centered_band_rms_norm_default() -> None:
-    kw = build_norm_kwargs("zero_centered_band_rms_norm")
+def test_build_kwargs_mean_centered_band_rms_norm_default() -> None:
+    kw = build_norm_kwargs("mean_centered_band_rms_norm")
     assert kw["max_band_width"] == 0.1
     assert kw["band_regularizer"] is None
 
@@ -134,7 +134,7 @@ def test_build_kwargs_band_with_explicit_regularizer() -> None:
 # ---------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("variant", ["rms_norm", "zero_centered_rms_norm"])
+@pytest.mark.parametrize("variant", ["rms_norm", "mean_centered_rms_norm"])
 def test_param_matched_drops_scale_for_d_param_variants(variant: str) -> None:
     """``use_scale=False`` must drop the per-feature scale weight entirely."""
     kw = build_norm_kwargs(variant, use_scale=False)
@@ -149,9 +149,9 @@ def test_param_matched_drops_scale_for_d_param_variants(variant: str) -> None:
     )
 
 
-@pytest.mark.parametrize("variant", ["band_rms", "zero_centered_band_rms_norm"])
+@pytest.mark.parametrize("variant", ["band_rms", "mean_centered_band_rms_norm"])
 def test_band_variants_always_have_one_param(variant: str) -> None:
-    """BandRMS variants have exactly 1 scalar regardless of use_scale flag."""
+    """BandRMSNorm variants have exactly 1 scalar regardless of use_scale flag."""
     for use_scale in (True, False):
         kw = build_norm_kwargs(variant, use_scale=use_scale)
         layer = create_normalization_layer(variant, **kw)
@@ -165,7 +165,7 @@ def test_band_variants_always_have_one_param(variant: str) -> None:
         )
 
 
-@pytest.mark.parametrize("variant", ["rms_norm", "zero_centered_rms_norm"])
+@pytest.mark.parametrize("variant", ["rms_norm", "mean_centered_rms_norm"])
 def test_oob_mode_d_param_variants_have_d_params(variant: str) -> None:
     """OOB mode (``use_scale=True``) gives d-many params."""
     d = 128

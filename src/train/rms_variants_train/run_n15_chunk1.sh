@@ -10,7 +10,7 @@ mkdir -p logs results/rms_variants_train/p3n15_chunk1
 
 TS="$(date +%F_%H%M%S)"
 PY="$REPO/.venv/bin/python"
-NORMS_8="rms_norm,band_rms,zero_centered_rms_norm,zero_centered_band_rms_norm,adaptive_band_rms,band_logit_norm,dynamic_tanh,zero_centered_adaptive_band_rms_norm"
+NORMS_8="rms_norm,band_rms,mean_centered_rms_norm,mean_centered_band_rms_norm,adaptive_band_rms,band_logit_norm,dynamic_tanh,mean_centered_adaptive_band_rms_norm"
 OUT="$REPO/results/rms_variants_train/p3n15_chunk1"
 
 export MPLBACKEND=Agg

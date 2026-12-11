@@ -165,7 +165,7 @@ model = Qwen3Next(
     num_experts=16,
     num_experts_per_tok=4,
     moe_intermediate_size=1024,  # each expert: 256 -> 1024 -> 256
-    normalization_type="zero_centered_rms_norm",
+    normalization_type="mean_centered_rms_norm",
     use_stochastic_depth=True,
     stochastic_depth_rate=0.1,
 )
@@ -216,7 +216,7 @@ model = Qwen3Next(
     num_experts=8,
     num_experts_per_tok=2,
     max_seq_len=4096,
-    normalization_type="zero_centered_rms_norm",
+    normalization_type="mean_centered_rms_norm",
     dropout_rate=0.1,
     use_stochastic_depth=True,
     stochastic_depth_rate=0.05

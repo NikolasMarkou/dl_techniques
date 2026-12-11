@@ -81,7 +81,7 @@ ROOTS = ("src", "tests")
 #: 389 / 370 after ``tests/test_layers/test_activations/test_gelu_tanh.py`` was converted to ``import keras`` (the same plan, step 14); the measured population is 392 / 373, the 3 more being the same baseline-red new files.
 #: 389 / 370 measured, pin unchanged, after those 3 new files (``losses/affine_invariant_loss.py``, ``metrics/brier_score.py``, ``metrics/depth_metrics.py``) were converted to ``import keras`` (plan-2026-12-10T072556-dd446df6, step 2).
 #: 385 / 366 after the norms twin collapse left ``band_rms.py`` and the three
-#: zero-centered twins with no ``from keras import`` (plan-2026-12-11T080448-328a5896,
+#: mean-centered twins with no ``from keras import`` (plan-2026-12-11T080448-328a5896,
 #: step 2).
 #: 382 / 363 after ``norms/{bias_free_batch_norm,dynamic_tanh,energy_layer_norm}.py``
 #: were converted to ``import keras`` (the same plan, step 6).
@@ -308,7 +308,7 @@ KERAS_SUBMODULE_IMPORTS: Dict[str, int] = {
     "tests/test_layers/test_norms/test_logit_norm.py": 1,
     "tests/test_layers/test_norms/test_max_logit_norm.py": 1,
     "tests/test_layers/test_norms/test_polar_weight_norm.py": 1,
-    "tests/test_layers/test_norms/test_zero_centered_adaptive_band_rms_norm.py": 1,
+    "tests/test_layers/test_norms/test_mean_centered_adaptive_band_rms_norm.py": 1,
     "tests/test_layers/test_power_mlp_branches_start_different.py": 1,
     "tests/test_layers/test_reasoning/test_hierarchical_reasoning_core.py": 1,
     "tests/test_layers/test_reasoning/test_hierarchical_reasoning_module.py": 1,

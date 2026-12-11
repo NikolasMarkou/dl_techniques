@@ -345,11 +345,11 @@ class TestNormalizationTypePassthrough:
         assert block.normalization_type == "layer_norm"
         assert isinstance(block.ctx_norm, keras.layers.LayerNormalization)
 
-    def test_normalization_type_default_is_zero_centered_rms(self, tiny_config):
+    def test_normalization_type_default_is_mean_centered_rms(self, tiny_config):
         model = CliffordNetLM(**tiny_config)
         block = model.clifford_blocks[0]
-        assert block.normalization_type == "zero_centered_rms_norm"
-        assert type(block.ctx_norm).__name__ == "ZeroCenteredRMSNorm"
+        assert block.normalization_type == "mean_centered_rms_norm"
+        assert type(block.ctx_norm).__name__ == "MeanCenteredRMSNorm"
 
     def test_normalization_type_config_round_trip(self, tiny_config):
         cfg = dict(tiny_config)

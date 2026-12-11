@@ -39,7 +39,7 @@ from train.rms_variants_train.callbacks import (
 
 
 def _build_dummy_model(d: int = 16) -> keras.Model:
-    """Functional dummy: x → Dense → RMSNorm → Dense → BandRMS → Dense(1)."""
+    """Functional dummy: x → Dense → RMSNorm → Dense → BandRMSNorm → Dense(1)."""
     inputs = keras.Input(shape=(d,))
     x = keras.layers.Dense(d, name="dense1")(inputs)
     x = create_normalization_layer("rms_norm", epsilon=1e-6, use_scale=True, name="norm1")(x)
@@ -71,7 +71,7 @@ def test_walk_layers_yields_norm_instances() -> None:
     found = _find_norm_layers(model)
     assert len(found) == 2
     classes = {type(layer) for layer in found}
-    # We expect one of RMSNorm-family and one of BandRMS-family
+    # We expect one of RMSNorm-family and one of BandRMSNorm-family
     assert any(isinstance(layer, NORM_LAYER_CLASSES) for layer in found)
     assert any(layer.name == "norm1" for layer in found)
     assert any(layer.name == "norm2" for layer in found)
@@ -174,7 +174,7 @@ def test_activation_callback_records_per_layer(tmp_path, dummy_data) -> None:
 
 
 def test_activation_callback_band_layer_rms_in_band(tmp_path) -> None:
-    """For a model with only BandRMS, per_sample_rms_max <= 1.0 + slack."""
+    """For a model with only BandRMSNorm, per_sample_rms_max <= 1.0 + slack."""
     inputs = keras.Input(shape=(32,))
     x = keras.layers.Dense(32)(inputs)
     x = create_normalization_layer(
@@ -195,16 +195,16 @@ def test_activation_callback_band_layer_rms_in_band(tmp_path) -> None:
     body = rows[1:]
     assert len(body) == 1
     per_sample_rms_max = float(body[0][6])
-    # BandRMS upper bound is 1.0, allow 1e-3 numerical slack
+    # BandRMSNorm upper bound is 1.0, allow 1e-3 numerical slack
     assert per_sample_rms_max <= 1.0 + 1e-3
 
 
-def test_activation_callback_zero_centered_has_zero_mean(tmp_path) -> None:
-    """ZeroCenteredRMSNorm output must have ~0 mean even on biased input."""
+def test_activation_callback_mean_centered_has_zero_mean(tmp_path) -> None:
+    """MeanCenteredRMSNorm output must have ~0 mean even on biased input."""
     inputs = keras.Input(shape=(32,))
     x = keras.layers.Dense(32)(inputs)
     x = create_normalization_layer(
-        "zero_centered_rms_norm", epsilon=1e-6, use_scale=False, name="zc1"
+        "mean_centered_rms_norm", epsilon=1e-6, use_scale=False, name="zc1"
     )(x)
     outputs = keras.layers.Dense(1)(x)
     model = keras.Model(inputs, outputs)
@@ -288,13 +288,13 @@ def test_norm_layer_classes_tuple_extended() -> None:
     names = {cls.__name__ for cls in NORM_LAYER_CLASSES}
     assert {
         "RMSNorm",
-        "BandRMS",
-        "ZeroCenteredRMSNorm",
-        "ZeroCenteredBandRMSNorm",
-        "AdaptiveBandRMS",
+        "BandRMSNorm",
+        "MeanCenteredRMSNorm",
+        "MeanCenteredBandRMSNorm",
+        "AdaptiveBandRMSNorm",
         "BandLogitNorm",
         "DynamicTanh",
-        "ZeroCenteredAdaptiveBandRMS",
+        "MeanCenteredAdaptiveBandRMSNorm",
     } == names
 
 
@@ -304,7 +304,7 @@ def test_norm_layer_classes_count() -> None:
 
 
 def _build_new_variants_model(d: int = 16) -> keras.Model:
-    """Dummy: x → Dense → AdaptiveBandRMS → Dense → BandLogitNorm → Dense → DynamicTanh → Dense(1)."""
+    """Dummy: x → Dense → AdaptiveBandRMSNorm → Dense → BandLogitNorm → Dense → DynamicTanh → Dense(1)."""
     inputs = keras.Input(shape=(d,))
     x = keras.layers.Dense(d, name="dense1")(inputs)
     x = create_normalization_layer(
@@ -408,16 +408,16 @@ def test_activation_callback_tracks_new_variants(tmp_path, dummy_data) -> None:
 
 
 # ---------------------------------------------------------------------
-# Phase 3: ZeroCenteredAdaptiveBandRMS isinstance branch (SC-4)
+# Phase 3: MeanCenteredAdaptiveBandRMSNorm isinstance branch (SC-4)
 # ---------------------------------------------------------------------
 
 
 def _build_zc_adaptive_model(d: int = 16) -> keras.Model:
-    """Dummy model wrapping ZeroCenteredAdaptiveBandRMS (8th variant)."""
+    """Dummy model wrapping MeanCenteredAdaptiveBandRMSNorm (8th variant)."""
     inputs = keras.Input(shape=(d,))
     x = keras.layers.Dense(d, name="dense1")(inputs)
     x = create_normalization_layer(
-        "zero_centered_adaptive_band_rms_norm",
+        "mean_centered_adaptive_band_rms_norm",
         epsilon=1e-6,
         max_band_width=0.1,
         band_regularizer=None,

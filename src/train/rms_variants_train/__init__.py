@@ -3,9 +3,9 @@ RMSNorm Variants Comprehensive Study.
 
 A multi-experiment harness comparing four normalization variants:
   - RMSNorm (baseline)
-  - BandRMS
-  - ZeroCenteredRMSNorm
-  - ZeroCenteredBandRMSNorm
+  - BandRMSNorm
+  - MeanCenteredRMSNorm
+  - MeanCenteredBandRMSNorm
 
 Across 5 experiments (ViT/CIFAR-10, ResNet/CIFAR-100, TinyTransformer/IMDb,
 deep-residual+fp16 regression, layer-level microbench), 4 mechanistic probe

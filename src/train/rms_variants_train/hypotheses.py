@@ -120,7 +120,7 @@ VARIANT_HYPOTHESES: Dict[str, HypothesisSpec] = {
     ),
     "band_rms": HypothesisSpec(
         claim=(
-            "BandRMS constrains per-sample RMS to the band [1-alpha, 1] "
+            "BandRMSNorm constrains per-sample RMS to the band [1-alpha, 1] "
             "(alpha=0.1 default), so the max per-sample RMS at any layer at "
             "the final epoch should not exceed 1 by more than a small "
             "numerical-stability margin."
@@ -137,9 +137,9 @@ VARIANT_HYPOTHESES: Dict[str, HypothesisSpec] = {
             "max_band_width=0.1 by default."
         ),
     ),
-    "zero_centered_rms_norm": HypothesisSpec(
+    "mean_centered_rms_norm": HypothesisSpec(
         claim=(
-            "ZeroCenteredRMSNorm subtracts the mean before RMS normalization, "
+            "MeanCenteredRMSNorm subtracts the mean before RMS normalization, "
             "so the absolute activation mean at the final epoch should be "
             "near zero (<= 0.05) at every layer."
         ),
@@ -149,14 +149,14 @@ VARIANT_HYPOTHESES: Dict[str, HypothesisSpec] = {
         applicable_experiments=("e1", "e2", "e3", "e5"),
         applicable_modes=(),
         notes=(
-            "Zero-centering claim — direct consequence of subtracting the "
+            "Mean-centering claim — direct consequence of subtracting the "
             "mean. Threshold 0.05 = generous tolerance for floating-point "
             "noise + small remaining bias from the affine scale."
         ),
     ),
-    "zero_centered_band_rms_norm": HypothesisSpec(
+    "mean_centered_band_rms_norm": HypothesisSpec(
         claim=(
-            "ZeroCenteredBandRMSNorm combines zero-centering with a band "
+            "MeanCenteredBandRMSNorm combines mean-centering with a band "
             "constraint; the per-sample RMS upper bound (1+slack) holds."
         ),
         metric_column="act_per_sample_rms_max_max",
@@ -171,7 +171,7 @@ VARIANT_HYPOTHESES: Dict[str, HypothesisSpec] = {
     ),
     "adaptive_band_rms": HypothesisSpec(
         claim=(
-            "AdaptiveBandRMS adapts the band width per-sample but still keeps "
+            "AdaptiveBandRMSNorm adapts the band width per-sample but still keeps "
             "per-sample RMS bounded by 1 plus epsilon at the final epoch."
         ),
         metric_column="act_per_sample_rms_max_max",
@@ -217,13 +217,13 @@ VARIANT_HYPOTHESES: Dict[str, HypothesisSpec] = {
         applicable_modes=(),
         notes="DyT does not normalize by RMS — only the grad-norm sanity claim applies.",
     ),
-    "zero_centered_adaptive_band_rms_norm": HypothesisSpec(
+    "mean_centered_adaptive_band_rms_norm": HypothesisSpec(
         claim=(
-            "ZeroCenteredAdaptiveBandRMSNorm combines zero-mean output with "
+            "MeanCenteredAdaptiveBandRMSNorm combines zero-mean output with "
             "an adaptive band; both the act_mean_abs <= 0.05 and the "
             "per-sample RMS <= 1.05 should hold. This registry checks the "
             "band-bound claim; the act_mean_abs claim is checked structurally "
-            "via the variant's design (zero_centered prefix)."
+            "via the variant's design (mean_centered prefix)."
         ),
         metric_column="act_per_sample_rms_max_max",
         comparator="<=",

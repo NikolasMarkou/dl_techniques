@@ -75,7 +75,7 @@ B10     ``test_c2_...`` for ``PolarWeightNorm`` and the float64 oracle in
         ``test_polar_weight_norm.py``
 B11     ``test_c10_every_attribute_read_in_call_exists_after_init`` for
         ``LocalResponseNormalization``
-R2      ``test_a_zero_centered_twin_is_a_sibling_not_a_subclass``
+R2      ``test_a_mean_centered_twin_is_a_sibling_not_a_subclass``
 D-011   ``test_the_rms_pair_runs_under_mixed_float16_at_a_non_trailing_axis``
         (decision ``plan-2026-12-11T080448-328a5896/D-011``)
 ======  ==========================================================================
@@ -144,24 +144,24 @@ class Case:
 
 CASES = [
     Case("RMSNorm", N.RMSNorm, key="rms_norm", maskable=True),
-    Case("ZeroCenteredRMSNorm", N.ZeroCenteredRMSNorm, key="zero_centered_rms_norm", maskable=True),
-    Case("BandRMS", lambda **kw: N.BandRMS(max_band_width=0.1, **kw), key="band_rms", maskable=True),
+    Case("MeanCenteredRMSNorm", N.MeanCenteredRMSNorm, key="mean_centered_rms_norm", maskable=True),
+    Case("BandRMSNorm", lambda **kw: N.BandRMSNorm(max_band_width=0.1, **kw), key="band_rms", maskable=True),
     Case(
-        "ZeroCenteredBandRMSNorm",
-        lambda **kw: N.ZeroCenteredBandRMSNorm(max_band_width=0.1, **kw),
-        key="zero_centered_band_rms_norm",
+        "MeanCenteredBandRMSNorm",
+        lambda **kw: N.MeanCenteredBandRMSNorm(max_band_width=0.1, **kw),
+        key="mean_centered_band_rms_norm",
         maskable=True,
     ),
     Case(
-        "AdaptiveBandRMS",
-        lambda **kw: N.AdaptiveBandRMS(max_band_width=0.1, **kw),
+        "AdaptiveBandRMSNorm",
+        lambda **kw: N.AdaptiveBandRMSNorm(max_band_width=0.1, **kw),
         key="adaptive_band_rms",
         axes=(-2, -1, 1, 2),
     ),
     Case(
-        "ZeroCenteredAdaptiveBandRMS",
-        lambda **kw: N.ZeroCenteredAdaptiveBandRMS(max_band_width=0.1, **kw),
-        key="zero_centered_adaptive_band_rms_norm",
+        "MeanCenteredAdaptiveBandRMSNorm",
+        lambda **kw: N.MeanCenteredAdaptiveBandRMSNorm(max_band_width=0.1, **kw),
+        key="mean_centered_adaptive_band_rms_norm",
         axes=(-2, -1, 1, 2),
     ),
     Case(
@@ -175,13 +175,13 @@ CASES = [
     Case("DecoupledMaxLogit", N.DecoupledMaxLogit, key="decoupled_max_logit", reduce_axis=True),
     Case(
         "DMLPlus-focal",
-        lambda **kw: N.DMLPlus(model_type="focal", **kw),
+        lambda **kw: N.DMLPlus(component="focal", **kw),
         key="dml_plus_focal",
         reduce_axis=True,
     ),
     Case(
         "DMLPlus-center",
-        lambda **kw: N.DMLPlus(model_type="center", **kw),
+        lambda **kw: N.DMLPlus(component="center", **kw),
         key="dml_plus_center",
         reduce_axis=True,
     ),
@@ -382,11 +382,11 @@ C3_CASES = [c for c in CASES if c.axes is not None]
 # a configuration-stability question.
 SEQUENCE_AXIS_CASES = {
     "RMSNorm",
-    "ZeroCenteredRMSNorm",
-    "BandRMS",
-    "ZeroCenteredBandRMSNorm",
-    "AdaptiveBandRMS",
-    "ZeroCenteredAdaptiveBandRMS",
+    "MeanCenteredRMSNorm",
+    "BandRMSNorm",
+    "MeanCenteredBandRMSNorm",
+    "AdaptiveBandRMSNorm",
+    "MeanCenteredAdaptiveBandRMSNorm",
 }
 
 
@@ -412,7 +412,7 @@ def test_c3_the_configuration_survives_a_json_round_trip(case):
 # A numeric default qualifies; ``axis`` has its own B9/C6 tests. Two integer
 # parameters have no numeric default and are listed by hand with a legal value.
 # A class with a required argument gets it from ``_REQUIRED``.
-_REQUIRED = {"DMLPlus": {"model_type": "focal"}, "PolarWeightNorm": {"units": 8}}
+_REQUIRED = {"DMLPlus": {"component": "focal"}, "PolarWeightNorm": {"units": 8}}
 _NON_NUMERIC_DEFAULT = {("PolarWeightNorm", "units"): 8, ("GeoNorm", "total_layers"): 6}
 _EXTRA = {("GeoNorm", "total_layers"): {"schedule": "linear"}}
 
@@ -588,13 +588,13 @@ def test_c7_a_layer_built_at_one_rank_does_not_keep_its_masking_promise_at_anoth
 C8_CASES = [
     ("band_rms", {"epsilon": -1}),
     ("adaptive_band_rms", {"epsilon": -1}),
-    ("zero_centered_band_rms_norm", {"epsilon": 0}),
+    ("mean_centered_band_rms_norm", {"epsilon": 0}),
     ("band_logit_norm", {"epsilon": -1}),
     ("logit_norm", {"epsilon": -1}),
     ("max_logit_norm", {"epsilon": 0}),
     ("decoupled_max_logit", {"epsilon": -1}),
     ("energy_layer_norm", {"epsilon": -1}),
-    ("global_response_norm", {"eps": -1}),
+    ("global_response_norm", {"epsilon": -1}),
     ("local_response_norm", {"alpha": -1}),
     ("local_response_norm", {"depth_radius": -2}),
     ("rms_norm", {"axis": "x"}),
@@ -703,8 +703,8 @@ B1_CASES = [
     ("MaxLogitNorm", lambda: N.MaxLogitNorm(), (4, 1000), 9.0),
     ("BandLogitNorm", lambda: N.BandLogitNorm(max_band_width=0.01), (4, 1000), 9.0),
     ("DecoupledMaxLogit", lambda: N.DecoupledMaxLogit(), (4, 1000), 9.0),
-    ("DMLPlus-focal", lambda: N.DMLPlus(model_type="focal"), (4, 1000), 9.0),
-    ("DMLPlus-center", lambda: N.DMLPlus(model_type="center"), (4, 1000), 9.0),
+    ("DMLPlus-focal", lambda: N.DMLPlus(component="focal"), (4, 1000), 9.0),
+    ("DMLPlus-center", lambda: N.DMLPlus(component="center"), (4, 1000), 9.0),
 ]
 
 
@@ -839,9 +839,9 @@ def test_b5_the_adaptive_path_is_live_at_a_non_trailing_axis():
 
 B6_CASES = [
     ("RMSNorm-axis-3", lambda: N.RMSNorm(axis=3)),
-    ("ZeroCenteredRMSNorm-axis-3", lambda: N.ZeroCenteredRMSNorm(axis=3)),
+    ("MeanCenteredRMSNorm-axis-3", lambda: N.MeanCenteredRMSNorm(axis=3)),
     ("RMSNorm-axis-minus4", lambda: N.RMSNorm(axis=-4)),
-    ("BandRMS-axis-minus4", lambda: N.BandRMS(axis=-4)),
+    ("BandRMSNorm-axis-minus4", lambda: N.BandRMSNorm(axis=-4)),
     ("RMSNorm-duplicate", lambda: N.RMSNorm(axis=(-1, 2))),
     ("DynamicTanh-list-minus1-2", lambda: N.DynamicTanh(axis=[-1, 2])),
 ]
@@ -853,16 +853,6 @@ def test_b6_a_bad_axis_never_reaches_the_backend(name, builder):
     with pytest.raises((TypeError, ValueError)) as excinfo:
         builder()(data)
     assert "axis" in str(excinfo.value).lower()
-
-
-# ---------------------------------------------------------------------
-# B8: conflicting epsilon and eps
-# ---------------------------------------------------------------------
-
-
-def test_b8_conflicting_epsilon_and_eps_are_refused():
-    with pytest.raises(ValueError):
-        F.create_normalization_layer("global_response_norm", epsilon=1e-5, eps=1e-3)
 
 
 # ---------------------------------------------------------------------
@@ -916,21 +906,21 @@ def test_from_config_refuses_a_non_mapping():
 # ---------------------------------------------------------------------
 
 TWIN_PAIRS = [
-    (N.RMSNorm, N.ZeroCenteredRMSNorm),
-    (N.BandRMS, N.ZeroCenteredBandRMSNorm),
-    (N.AdaptiveBandRMS, N.ZeroCenteredAdaptiveBandRMS),
+    (N.RMSNorm, N.MeanCenteredRMSNorm),
+    (N.BandRMSNorm, N.MeanCenteredBandRMSNorm),
+    (N.AdaptiveBandRMSNorm, N.MeanCenteredAdaptiveBandRMSNorm),
 ]
 
 
 @pytest.mark.parametrize(
     "plain, centered", TWIN_PAIRS, ids=[plain.__name__ for plain, _ in TWIN_PAIRS]
 )
-def test_a_zero_centered_twin_is_a_sibling_not_a_subclass(plain, centered):
+def test_a_mean_centered_twin_is_a_sibling_not_a_subclass(plain, centered):
     """Neither class of a pair is a subclass of the other; both run one base.
 
     ``src/train/rms_variants_train/callbacks.py`` routes layers by ``isinstance``
-    in a fixed order (``AdaptiveBandRMS`` before its zero-centered twin), so a
-    zero-centered class that inherited from its plain twin would be filed under
+    in a fixed order (``AdaptiveBandRMSNorm`` before its mean-centered twin), so a
+    mean-centered class that inherited from its plain twin would be filed under
     the plain family without any error. See DECISION
     plan-2026-12-11T080448-328a5896/D-003 at ``_RMSNormBase``.
     """
@@ -947,7 +937,7 @@ def test_a_zero_centered_twin_is_a_sibling_not_a_subclass(plain, centered):
 # B6: a non-ascending RMS axis, and axis 0
 # ---------------------------------------------------------------------
 
-RMS_PAIR = [N.RMSNorm, N.ZeroCenteredRMSNorm]
+RMS_PAIR = [N.RMSNorm, N.MeanCenteredRMSNorm]
 
 # (input shape, axis, ascending spelling). The first four failed in the backend
 # before step 5 ("Incompatible shapes: [2,4,8] vs. [8,4]"): the stored scale cannot
@@ -1006,7 +996,7 @@ def test_b6_a_non_ascending_axis_that_runs_today_keeps_its_numbers(cls, shape, a
     layer = cls(axis=axis, use_scale=use_scale)
     layer.build(shape)
     x = data.astype(np.float64)
-    if cls is N.ZeroCenteredRMSNorm:
+    if cls is N.MeanCenteredRMSNorm:
         x = x - x.mean(axis=axis, keepdims=True)
     expected = x / np.sqrt(np.mean(x ** 2, axis=axis, keepdims=True) + layer.epsilon)
     if use_scale:
@@ -1030,7 +1020,7 @@ def test_b6_known_limit_a_dimension_unknown_at_build_time_is_not_checked(cls):
     assert tuple(model(np.ones((2, 1, 1, 4), "float32")).shape) == (2, 1, 4, 4)
 
 
-AXIS_ZERO_CLASSES = [N.RMSNorm, N.BandRMS, N.DynamicTanh]
+AXIS_ZERO_CLASSES = [N.RMSNorm, N.BandRMSNorm, N.DynamicTanh]
 
 
 @pytest.mark.parametrize("cls", AXIS_ZERO_CLASSES, ids=[c.__name__ for c in AXIS_ZERO_CLASSES])
@@ -1061,7 +1051,7 @@ def test_b6_a_feature_axis_logs_no_batch_warning(cls, caplog):
     assert not any("batch dimension" in r.getMessage() for r in caplog.records)
 
 
-@pytest.mark.parametrize("cls", [N.AdaptiveBandRMS, N.ZeroCenteredAdaptiveBandRMS])
+@pytest.mark.parametrize("cls", [N.AdaptiveBandRMSNorm, N.MeanCenteredAdaptiveBandRMSNorm])
 @pytest.mark.parametrize("axis", [0, -3], ids=["0", "minus3"])
 def test_b6_the_adaptive_pair_still_refuses_the_batch_axis(cls, axis):
     data = np.random.default_rng(0).normal(size=(2, 4, 8)).astype("float32")
@@ -1089,8 +1079,8 @@ def test_b9_a_numpy_integer_axis_is_accepted_and_stored_as_int(case):
 
 
 SEQUENCE_AXIS_CASES = [CASES_BY_ID[i] for i in (
-    "RMSNorm", "ZeroCenteredRMSNorm", "BandRMS", "ZeroCenteredBandRMSNorm",
-    "AdaptiveBandRMS", "ZeroCenteredAdaptiveBandRMS", "DynamicTanh",
+    "RMSNorm", "MeanCenteredRMSNorm", "BandRMSNorm", "MeanCenteredBandRMSNorm",
+    "AdaptiveBandRMSNorm", "MeanCenteredAdaptiveBandRMSNorm", "DynamicTanh",
 )]
 
 

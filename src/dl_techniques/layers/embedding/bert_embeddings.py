@@ -70,7 +70,7 @@ from typing import Optional, Any, Dict, Tuple
 # ---------------------------------------------------------------------
 
 from ..norms.rms_norm import RMSNorm
-from ..norms.band_rms import BandRMS
+from ..norms.band_rms import BandRMSNorm
 from dl_techniques.utils.logger import logger
 from dl_techniques.utils.keras_registration import register_dl_technique
 
@@ -131,7 +131,7 @@ class BertEmbeddings(keras.layers.Layer):
                        element-wise sum (batch, L, D)
                                       │
                                       ▼
-              LayerNormalization / RMSNorm / BandRMS / BatchNorm
+              LayerNormalization / RMSNorm / BandRMSNorm / BatchNorm
                                       │
                                       ▼
                                    Dropout
@@ -423,7 +423,7 @@ class BertEmbeddings(keras.layers.Layer):
                 name=name
             )
         elif self.normalization_type == 'band_rms':
-            return BandRMS(
+            return BandRMSNorm(
                 epsilon=self.layer_norm_eps,
                 name=name
             )

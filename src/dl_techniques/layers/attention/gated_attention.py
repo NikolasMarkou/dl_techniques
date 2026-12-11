@@ -3,7 +3,7 @@ Gated multi-head attention with rotary position embeddings.
 
 This module defines ``GatedAttention``. Its forward pass differs from plain
 multi-head attention in three ways. Query, key and value are each normalized
-independently with zero-centered RMSNorm before the head split, value
+independently with mean-centered RMSNorm before the head split, value
 included, not just query and key. Partial rotary position embedding (RoPE)
 rotates only the first ``rope_percentage`` fraction of each head's
 dimensions, leaving the rest untouched. And the block gates its own output:
@@ -50,10 +50,10 @@ from .common import (
 @register_dl_technique("dl_techniques.layers.attention.gated_attention")
 class GatedAttention(keras.layers.Layer):
     """
-    Gated multi-head attention with Zero-Centered RMSNorm, partial RoPE, and sigmoid output gating.
+    Gated multi-head attention with Mean-Centered RMSNorm, partial RoPE, and sigmoid output gating.
 
     Combines input linear projection, separate Q/K/V projections normalized
-    with Zero-Centered RMSNorm, partial Rotary Position Embedding on Q and K,
+    with Mean-Centered RMSNorm, partial Rotary Position Embedding on Q and K,
     scaled dot-product attention, and a sigmoid gating mechanism. The forward
     pass computes ``output = sigma(W_gate(A')) * A'`` where
     ``A' = Attention(RoPE(RMSNorm(Q)), RoPE(RMSNorm(K)), RMSNorm(V))``.
@@ -73,7 +73,7 @@ class GatedAttention(keras.layers.Layer):
         └───────────────────────────────┬──────────────────────────────┘
                                         ▼
         ┌──────────────────────────────────────────────────────────────┐
-        │  q_norm, k_norm, v_norm — zero-centered RMSNorm on all       │
+        │  q_norm, k_norm, v_norm — mean-centered RMSNorm on all       │
         │  three, before the head reshape. V is normed too, which      │
         │  the sibling layers do not do.                               │
         └───────────────────────────────┬──────────────────────────────┘
@@ -177,7 +177,7 @@ class GatedAttention(keras.layers.Layer):
     :type probability_config: Dict[str, Any] or None
     :param qk_norm_type: Normalization applied independently to ``Q`` and ``K``
         before the score matmul, resolved through ``norms.factory``. Defaults to
-        ``"zero_centered_rms_norm"`` — this layer normalizes Q/K/V rather than
+        ``"mean_centered_rms_norm"`` — this layer normalizes Q/K/V rather than
         pre-normalizing the block input, so this is an architectural default, not
         a tweak. Pass a different registered normalization name to change it.
     :type qk_norm_type: str
@@ -226,7 +226,7 @@ class GatedAttention(keras.layers.Layer):
             bias_regularizer: Optional[keras.regularizers.Regularizer] = None,
             probability_type: str = "softmax",
             probability_config: Optional[Dict[str, Any]] = None,
-            qk_norm_type: str = "zero_centered_rms_norm",
+            qk_norm_type: str = "mean_centered_rms_norm",
             qk_norm_kwargs: Optional[Dict[str, Any]] = None,
             gate_activation_type: str = "sigmoid",
             gate_activation_args: Optional[Dict[str, Any]] = None,
@@ -350,7 +350,7 @@ class GatedAttention(keras.layers.Layer):
             **(self.qk_norm_kwargs or {}),
         )
         self.v_norm = create_normalization_layer(
-            'zero_centered_rms_norm',
+            'mean_centered_rms_norm',
             epsilon=1e-6,
             use_scale=True,
             name='v_norm'
@@ -653,7 +653,7 @@ class GatedAttention(keras.layers.Layer):
         k = self.k_linear(x, training=training)
         v = self.v_linear(x, training=training)
 
-        # Apply Zero-Centered RMS Normalization
+        # Apply Mean-Centered RMS Normalization
         q_norm = self.q_norm(q, training=training)
         k_norm = self.k_norm(k, training=training)
         v_norm = self.v_norm(v, training=training)

@@ -3,7 +3,7 @@
 Three norms build a ``keras.layers`` sub-layer inside themselves:
 
 * ``BandLogitNorm`` creates a ``LayerNormalization`` in ``__init__``;
-* ``AdaptiveBandRMS`` and ``ZeroCenteredAdaptiveBandRMS`` create a ``Dense``
+* ``AdaptiveBandRMSNorm`` and ``MeanCenteredAdaptiveBandRMSNorm`` create a ``Dense``
   (``band_dense``) in ``build()``.
 
 None of them passed ``dtype=`` to that sub-layer, so the sub-layer read the
@@ -20,7 +20,7 @@ Measured before the fix (CPU, keras 3.8, input ``(2, 5, 8)``):
 * ``BandLogitNorm`` with ``dtype`` ``float64`` and ``mixed_float16``: forward
   raises ``InvalidArgumentError``; the inner ``LayerNormalization`` reports
   ``compute_dtype == "float32"``.
-* ``AdaptiveBandRMS`` / ``ZeroCenteredAdaptiveBandRMS`` with the same two
+* ``AdaptiveBandRMSNorm`` / ``MeanCenteredAdaptiveBandRMSNorm`` with the same two
   policies: the forward pass runs, but ``band_dense`` reports ``float32``, so
   under ``float64`` the band scale is produced at float32 precision.
 
@@ -33,10 +33,10 @@ import keras
 import numpy as np
 import pytest
 
-from dl_techniques.layers.norms.adaptive_band_rms import AdaptiveBandRMS
+from dl_techniques.layers.norms.adaptive_band_rms import AdaptiveBandRMSNorm
 from dl_techniques.layers.norms.band_logit_norm import BandLogitNorm
-from dl_techniques.layers.norms.zero_centered_adaptive_band_rms_norm import (
-    ZeroCenteredAdaptiveBandRMS,
+from dl_techniques.layers.norms.mean_centered_adaptive_band_rms_norm import (
+    MeanCenteredAdaptiveBandRMSNorm,
 )
 
 POLICIES = ("float32", "mixed_float16", "float64")
@@ -44,8 +44,8 @@ POLICIES = ("float32", "mixed_float16", "float64")
 # norm class -> attribute that holds the sub-layer it creates.
 _INNER = {
     BandLogitNorm: "norm",
-    AdaptiveBandRMS: "dense_layer",
-    ZeroCenteredAdaptiveBandRMS: "dense_layer",
+    AdaptiveBandRMSNorm: "dense_layer",
+    MeanCenteredAdaptiveBandRMSNorm: "dense_layer",
 }
 _IDS = [cls.__name__ for cls in _INNER]
 

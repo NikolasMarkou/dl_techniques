@@ -7,7 +7,7 @@ Detection":
   shape-preserving layer in the file.
 * ``DecoupledMaxLogit`` splits the MaxLogit score into a cosine part and a
   magnitude part and returns both alongside their weighted sum.
-* ``DMLPlus`` returns one of those two parts, chosen by ``model_type``, for use
+* ``DMLPlus`` returns one of those two parts, chosen by ``component``, for use
   in a two-model ensemble.
 
 Why the split helps. A logit vector carries two independent signals: its
@@ -24,8 +24,8 @@ Measured on a ``(4, 16)`` input:
 
     MaxLogitNorm()                 ->  one tensor    (4, 16)
     DecoupledMaxLogit()            ->  3-tuple       (4,), (4,), (4,)
-    DMLPlus(model_type="focal")    ->  one tensor    (4,)
-    DMLPlus(model_type="center")   ->  2-tuple       (4,), (4, 1)
+    DMLPlus(component="focal")     ->  one tensor    (4,)
+    DMLPlus(component="center")    ->  2-tuple       (4,), (4, 1)
 
 Only ``MaxLogitNorm`` keeps the input shape. The other two reduce the normalized
 axis away, and two of the four registry keys return a tuple rather than a
@@ -297,10 +297,10 @@ class DecoupledMaxLogit(keras.layers.Layer):
       below float32 resolution, and it grows as ``||inputs||_2 ** 2`` falls
       toward ``epsilon``, since ``sqrt(n ** 2 + epsilon) - n`` is about
       ``epsilon / (2 n)`` for ``n ** 2 >> epsilon``.
-    * ``output`` -- exactly ``constant * max_cosine + max_norm``. ``constant``
+    * ``output`` -- exactly ``cosine_weight * max_cosine + max_norm``. ``cosine_weight``
       is the fixed weight on the cosine (direction) term.
 
-    ``constant`` is a fixed hyperparameter, not a learned weight. The layer owns
+    ``cosine_weight`` is a fixed hyperparameter, not a learned weight. The layer owns
     no weights at all.
 
     ``supports_masking`` stays at the ``keras.layers.Layer`` default of
@@ -334,16 +334,16 @@ class DecoupledMaxLogit(keras.layers.Layer):
                       │ (B,)                        │ (B,)
                       ▼                             ▼
         ┌────────────────────────────────────────────────────────┐
-        │ output = constant * max_cosine + max_norm  (B,)        │
+        │ output = cosine_weight * max_cosine + max_norm  (B,)   │
         └────────────────────────────────────────────────────────┘
 
         returns a 3-TUPLE, in this order:
           (output, max_cosine, max_norm)   shapes (B,) (B,) (B,)
 
-    :param constant: Weight applied to ``max_cosine`` in the combined score. A
+    :param cosine_weight: Weight applied to ``max_cosine`` in the combined score. A
         fixed hyperparameter, not a learned weight. Must be strictly positive.
         Defaults to 1.0.
-    :type constant: float
+    :type cosine_weight: float
     :param axis: Axis reduced by the L2 norm and by both maxima. Defaults to -1.
     :type axis: int
     :param epsilon: Constant added inside the square root. Must be strictly
@@ -352,15 +352,15 @@ class DecoupledMaxLogit(keras.layers.Layer):
     :param kwargs: Additional keyword arguments for ``keras.layers.Layer``.
     :type kwargs: Any
 
-    :ivar constant: The configured weight, stored exactly as passed.
-    :vartype constant: float
+    :ivar cosine_weight: The configured weight, stored exactly as passed.
+    :vartype cosine_weight: float
     :ivar axis: The configured axis, stored exactly as passed.
     :vartype axis: int
     :ivar epsilon: The configured epsilon, stored exactly as passed.
     :vartype epsilon: float
 
-    :raises ValueError: If ``constant`` is not strictly positive. Measured:
-        ``constant=0.0`` raises ``ValueError: constant must be positive, got
+    :raises ValueError: If ``cosine_weight`` is not strictly positive. Measured:
+        ``cosine_weight=0.0`` raises ``ValueError: cosine_weight must be positive, got
         0.0``.
     :raises ValueError: If ``epsilon`` is not strictly positive.
 
@@ -372,21 +372,21 @@ class DecoupledMaxLogit(keras.layers.Layer):
         from dl_techniques.layers.norms import DecoupledMaxLogit
 
         logits = keras.random.normal((4, 16))
-        combined, max_cosine, max_norm = DecoupledMaxLogit(constant=1.0)(logits)
+        combined, max_cosine, max_norm = DecoupledMaxLogit(cosine_weight=1.0)(logits)
     """
 
     def __init__(
         self,
-        constant: float = 1.0,
+        cosine_weight: float = 1.0,
         axis: int = -1,
         epsilon: float = 1e-7,
         **kwargs: Any
     ) -> None:
-        """Validate ``constant`` and ``epsilon`` and store the configuration.
+        """Validate ``cosine_weight`` and ``epsilon`` and store the configuration.
 
-        :param constant: Weight applied to ``max_cosine``. A fixed
+        :param cosine_weight: Weight applied to ``max_cosine``. A fixed
             hyperparameter, not a learned weight. Must be strictly positive.
-        :type constant: float
+        :type cosine_weight: float
         :param axis: Axis reduced by the L2 norm and by both maxima.
         :type axis: int
         :param epsilon: Constant added inside the square root. Must be strictly
@@ -395,33 +395,33 @@ class DecoupledMaxLogit(keras.layers.Layer):
         :param kwargs: Additional keyword arguments for ``keras.layers.Layer``.
         :type kwargs: Any
 
-        :raises ValueError: If ``constant`` is not strictly positive.
+        :raises ValueError: If ``cosine_weight`` is not strictly positive.
         :raises ValueError: If ``epsilon`` is not strictly positive.
         """
         super().__init__(**kwargs)
 
         # Validate inputs early
-        self._validate_config(constant, epsilon)
+        self._validate_config(cosine_weight, epsilon)
 
         # Store ALL configuration parameters - required for get_config()
-        self.constant = float(constant)
+        self.cosine_weight = float(cosine_weight)
         self.axis = canonical_axis(axis, allow_sequence=False)
         self.epsilon = epsilon
 
-        logger.debug(f"Initialized DecoupledMaxLogit with constant={constant}, axis={axis}, epsilon={epsilon}")
+        logger.debug(f"Initialized DecoupledMaxLogit with cosine_weight={cosine_weight}, axis={axis}, epsilon={epsilon}")
 
-    def _validate_config(self, constant: float, epsilon: float) -> None:
-        """Reject a non-positive ``constant`` or ``epsilon``.
+    def _validate_config(self, cosine_weight: float, epsilon: float) -> None:
+        """Reject a non-positive ``cosine_weight`` or ``epsilon``.
 
-        :param constant: Weight applied to ``max_cosine``.
-        :type constant: float
+        :param cosine_weight: Weight applied to ``max_cosine``.
+        :type cosine_weight: float
         :param epsilon: Constant added inside the square root.
         :type epsilon: float
 
-        :raises ValueError: If ``constant`` is not strictly positive.
+        :raises ValueError: If ``cosine_weight`` is not strictly positive.
         :raises ValueError: If ``epsilon`` is not strictly positive.
         """
-        require_positive("constant", constant)
+        require_positive("cosine_weight", cosine_weight)
         require_positive("epsilon", epsilon)
 
     def build(self, input_shape: Tuple[Optional[int], ...]) -> None:
@@ -486,8 +486,8 @@ class DecoupledMaxLogit(keras.layers.Layer):
         # not a max; the result has the same shape as `max_cosine` above.
         max_norm = keras.ops.squeeze(norm, axis=self.axis)
 
-        # Combine with the fixed decoupling constant (a hyperparameter, not a weight)
-        output = self.constant * max_cosine + max_norm
+        # Combine with the fixed cosine weight (a hyperparameter, not a trained weight)
+        output = self.cosine_weight * max_cosine + max_norm
 
         return (
             keras.ops.cast(output, out_dtype),
@@ -519,13 +519,13 @@ class DecoupledMaxLogit(keras.layers.Layer):
     def get_config(self) -> Dict[str, Any]:
         """Return the constructor configuration for serialization.
 
-        :return: A dictionary carrying ``constant``, ``axis`` and ``epsilon`` on
+        :return: A dictionary carrying ``cosine_weight``, ``axis`` and ``epsilon`` on
             top of the base ``Layer`` config.
         :rtype: Dict[str, Any]
         """
         config = super().get_config()
         config.update({
-            "constant": self.constant,
+            "cosine_weight": self.cosine_weight,
             "axis": list(self.axis) if isinstance(self.axis, tuple) else self.axis,
             "epsilon": float(self.epsilon),
         })
@@ -534,11 +534,11 @@ class DecoupledMaxLogit(keras.layers.Layer):
 
 @register_dl_technique("dl_techniques.layers.norms.max_logit_norm")
 class DMLPlus(keras.layers.Layer):
-    """Return one half of the decoupled MaxLogit score, chosen by ``model_type``.
+    """Return one half of the decoupled MaxLogit score, chosen by ``component``.
 
     DML+ trains two separate models, one for each half, and ensembles their
-    scores. This layer is the head of one of them. ``model_type="focal"``
-    returns the cosine half and ``model_type="center"`` returns the magnitude
+    scores. This layer is the head of one of them. ``component="focal"``
+    returns the cosine half and ``component="center"`` returns the magnitude
     half.
 
     **The two settings return DIFFERENT things, with different arity.** Measured
@@ -546,8 +546,8 @@ class DMLPlus(keras.layers.Layer):
 
     .. code-block:: text
 
-        model_type="focal"    ->  ONE tensor    (4,)
-        model_type="center"   ->  2-TUPLE       (4,)  and  (4, 1)
+        component="focal"     ->  ONE tensor    (4,)
+        component="center"    ->  2-TUPLE       (4,)  and  (4, 1)
 
     ``"center"`` returns ``(max_norm, norm)``. The second element is the
     ``keepdims=True`` norm itself, kept so a caller can rescale the logits with
@@ -576,7 +576,7 @@ class DMLPlus(keras.layers.Layer):
         │ norm = sqrt(sum(square(inputs), axis,               │
         │        keepdims=True) + eps)       (B, 1)           │
         └─────────────┬─────────────────────────┬─────────────┘
-                      │ model_type              │ model_type
+                      │ component               │ component
                       │   == "focal"            │   == "center"
                       ▼                         │
         ┌───────────────────────────┐           │
@@ -594,10 +594,10 @@ class DMLPlus(keras.layers.Layer):
         returns ONE tensor       returns a 2-TUPLE, in this order:
           (B,)                     (max_norm, norm)   (B,)  (B, 1)
 
-    :param model_type: ``"focal"`` for the cosine half, ``"center"`` for the
+    :param component: ``"focal"`` for the cosine half, ``"center"`` for the
         magnitude half. Required; there is no default, because the two settings
         return different things.
-    :type model_type: Literal["focal", "center"]
+    :type component: Literal["focal", "center"]
     :param axis: Axis reduced by the L2 norm and by the maximum. Defaults to -1.
     :type axis: int
     :param epsilon: Constant added inside the square root. Must be strictly
@@ -606,16 +606,16 @@ class DMLPlus(keras.layers.Layer):
     :param kwargs: Additional keyword arguments for ``keras.layers.Layer``.
     :type kwargs: Any
 
-    :ivar model_type: The configured setting, stored exactly as passed.
-    :vartype model_type: Literal["focal", "center"]
+    :ivar component: The configured setting, stored exactly as passed.
+    :vartype component: Literal["focal", "center"]
     :ivar axis: The configured axis, stored exactly as passed.
     :vartype axis: int
     :ivar epsilon: The configured epsilon, stored exactly as passed.
     :vartype epsilon: float
 
-    :raises ValueError: If ``model_type`` is neither ``"focal"`` nor
-        ``"center"``. Measured: ``model_type="bogus"`` raises ``ValueError:
-        model_type must be 'focal' or 'center', got bogus``.
+    :raises ValueError: If ``component`` is neither ``"focal"`` nor
+        ``"center"``. Measured: ``component="bogus"`` raises ``ValueError:
+        component must be 'focal' or 'center', got bogus``.
     :raises ValueError: If ``epsilon`` is not strictly positive.
 
     Example:
@@ -626,21 +626,21 @@ class DMLPlus(keras.layers.Layer):
         from dl_techniques.layers.norms import DMLPlus
 
         logits = keras.random.normal((4, 16))
-        max_cosine = DMLPlus(model_type="focal")(logits)
-        max_norm, norm = DMLPlus(model_type="center")(logits)
+        max_cosine = DMLPlus(component="focal")(logits)
+        max_norm, norm = DMLPlus(component="center")(logits)
     """
 
     def __init__(
         self,
-        model_type: Literal["focal", "center"],
+        component: Literal["focal", "center"],
         axis: int = -1,
         epsilon: float = 1e-7,
         **kwargs: Any
     ) -> None:
-        """Validate ``model_type`` and ``epsilon`` and store the configuration.
+        """Validate ``component`` and ``epsilon`` and store the configuration.
 
-        :param model_type: ``"focal"`` or ``"center"``.
-        :type model_type: Literal["focal", "center"]
+        :param component: ``"focal"`` or ``"center"``.
+        :type component: Literal["focal", "center"]
         :param axis: Axis reduced by the L2 norm and by the maximum.
         :type axis: int
         :param epsilon: Constant added inside the square root. Must be strictly
@@ -649,36 +649,36 @@ class DMLPlus(keras.layers.Layer):
         :param kwargs: Additional keyword arguments for ``keras.layers.Layer``.
         :type kwargs: Any
 
-        :raises ValueError: If ``model_type`` is neither ``"focal"`` nor
+        :raises ValueError: If ``component`` is neither ``"focal"`` nor
             ``"center"``.
         :raises ValueError: If ``epsilon`` is not strictly positive.
         """
         super().__init__(**kwargs)
 
         # Validate inputs early
-        self._validate_config(model_type, epsilon)
+        self._validate_config(component, epsilon)
 
         # Store ALL configuration parameters - required for get_config()
-        self.model_type = model_type
+        self.component = component
         self.axis = canonical_axis(axis, allow_sequence=False)
         self.epsilon = epsilon
 
-        logger.debug(f"Initialized DMLPlus with model_type={model_type}, axis={axis}, epsilon={epsilon}")
+        logger.debug(f"Initialized DMLPlus with component={component}, axis={axis}, epsilon={epsilon}")
 
-    def _validate_config(self, model_type: str, epsilon: float) -> None:
-        """Reject an unknown ``model_type`` or a non-positive ``epsilon``.
+    def _validate_config(self, component: str, epsilon: float) -> None:
+        """Reject an unknown ``component`` or a non-positive ``epsilon``.
 
-        :param model_type: ``"focal"`` or ``"center"``.
-        :type model_type: str
+        :param component: ``"focal"`` or ``"center"``.
+        :type component: str
         :param epsilon: Constant added inside the square root.
         :type epsilon: float
 
-        :raises ValueError: If ``model_type`` is neither ``"focal"`` nor
+        :raises ValueError: If ``component`` is neither ``"focal"`` nor
             ``"center"``.
         :raises ValueError: If ``epsilon`` is not strictly positive.
         """
-        if model_type not in ["focal", "center"]:
-            raise ValueError(f"model_type must be 'focal' or 'center', got {model_type}")
+        if component not in ["focal", "center"]:
+            raise ValueError(f"component must be 'focal' or 'center', got {component}")
         require_positive("epsilon", epsilon)
 
     def build(self, input_shape: Tuple[Optional[int], ...]) -> None:
@@ -708,10 +708,10 @@ class DMLPlus(keras.layers.Layer):
         inputs: keras.KerasTensor,
         training: Optional[bool] = None
     ) -> Union[keras.KerasTensor, Tuple[keras.KerasTensor, keras.KerasTensor]]:
-        """Return the half of the score named by ``model_type``.
+        """Return the half of the score named by ``component``.
 
         The two branches differ in arity, so a caller that unpacks the result
-        must know which ``model_type`` it built.
+        must know which ``component`` it built.
 
         :param inputs: Input logits tensor.
         :type inputs: keras.KerasTensor
@@ -734,7 +734,7 @@ class DMLPlus(keras.layers.Layer):
             keras.ops.sum(squared, axis=self.axis, keepdims=True) + self.epsilon
         )
 
-        if self.model_type == "focal":
+        if self.component == "focal":
             # Focal model returns MaxCosine. The normalized features are computed
             # HERE: the center branch never read them, so computing them above
             # wasted a division on every call.
@@ -764,7 +764,7 @@ class DMLPlus(keras.layers.Layer):
         """
         reduced_shape = _reduced_shape(input_shape, self.axis)
 
-        if self.model_type == "focal":
+        if self.component == "focal":
             return reduced_shape
         else:
             # Center model returns (max_norm, norm_factor). norm_factor is the
@@ -778,13 +778,13 @@ class DMLPlus(keras.layers.Layer):
     def get_config(self) -> Dict[str, Any]:
         """Return the constructor configuration for serialization.
 
-        :return: A dictionary carrying ``model_type``, ``axis`` and ``epsilon``
+        :return: A dictionary carrying ``component``, ``axis`` and ``epsilon``
             on top of the base ``Layer`` config.
         :rtype: Dict[str, Any]
         """
         config = super().get_config()
         config.update({
-            "model_type": self.model_type,
+            "component": self.component,
             "axis": list(self.axis) if isinstance(self.axis, tuple) else self.axis,
             "epsilon": float(self.epsilon),
         })

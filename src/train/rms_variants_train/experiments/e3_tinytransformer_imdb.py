@@ -12,7 +12,7 @@ form the param-matched contrast).
 Run:
     CUDA_VISIBLE_DEVICES=0 MPLBACKEND=Agg .venv/bin/python -m \\
         train.rms_variants_train.experiments.e3_tinytransformer_imdb \\
-        --norm-type zero_centered_rms_norm --seed 0 --mode param_matched \\
+        --norm-type mean_centered_rms_norm --seed 0 --mode param_matched \\
         --epochs 20 --out-dir results/e3
 """
 from __future__ import annotations

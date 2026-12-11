@@ -1106,7 +1106,7 @@ class TestCliffordNetBlockConfigurableNorm:
     def test_clifford_default_norm_is_batch_norm(self, channels, shifts):
         # Default flipped to "batch_norm" to match the original CliffordBlock's
         # BatchNormalization; the bias-free denoiser overrides to a degree-0 norm
-        # ("zero_centered_rms_norm"). CausalCliffordNetBlock default is unchanged.
+        # ("mean_centered_rms_norm"). CausalCliffordNetBlock default is unchanged.
         block = CliffordNetBlock(channels=channels, shifts=shifts)
         block.build((None, 8, 8, channels))
         assert type(block.ctx_norm).__name__ == "BatchNormalization"
@@ -1149,11 +1149,11 @@ class TestCliffordNetBlockConfigurableNorm:
 
     # --- CausalCliffordNetBlock -----------------------------------------
 
-    def test_causal_default_norm_is_zero_centered_rms(self, channels, shifts):
+    def test_causal_default_norm_is_mean_centered_rms(self, channels, shifts):
         block = CausalCliffordNetBlock(channels=channels, shifts=shifts)
         block.build((None, 1, 16, channels))
-        assert type(block.ctx_norm).__name__ == "ZeroCenteredRMSNorm"
-        assert block.normalization_type == "zero_centered_rms_norm"
+        assert type(block.ctx_norm).__name__ == "MeanCenteredRMSNorm"
+        assert block.normalization_type == "mean_centered_rms_norm"
 
     def test_causal_alternative_norm_selectable(self, channels, shifts):
         block = CausalCliffordNetBlock(
@@ -1422,7 +1422,7 @@ class TestSequenceModeAndCausalNormSafety:
       of an UNCHANGED internal 4-D body, so the ``.keras`` weight layout is
       untouched (D-001).
     * causal context-norm safety — the sequence-mode default norm became
-      ``"zero_centered_rms_norm"``, and an EXPLICIT sequence-axis-reducing norm
+      ``"mean_centered_rms_norm"``, and an EXPLICIT sequence-axis-reducing norm
       under ``causal=True`` now raises (D-002, finding F6).
 
     .. warning::
@@ -1567,21 +1567,21 @@ class TestSequenceModeAndCausalNormSafety:
     def test_resolved_default_is_accepted_under_causal(self):
         """NEGATIVE case: the raise must be reachable only from a caller value.
 
-        The mode-derived default resolves to ``"zero_centered_rms_norm"``, so a
+        The mode-derived default resolves to ``"mean_centered_rms_norm"``, so a
         raise keyed on the RESOLVED type instead of the SUPPLIED one would make
         ``CliffordNetBlock(causal=True)`` itself unconstructible.
         """
         block = CliffordNetBlock(
             channels=self.CHANNELS, shifts=self.SHIFTS, causal=True,
         )
-        assert block.normalization_type == "zero_centered_rms_norm"
+        assert block.normalization_type == "mean_centered_rms_norm"
         assert block.input_mode == "sequence"
         # The subclass must be unaffected too (invariant I-5).
         assert (
             CausalCliffordNetBlock(
                 channels=self.CHANNELS, shifts=self.SHIFTS,
             ).normalization_type
-            == "zero_centered_rms_norm"
+            == "mean_centered_rms_norm"
         )
 
     # ------------------------------------------------------------------
@@ -1748,7 +1748,7 @@ class TestSequenceModeAndCausalNormSafety:
         randomized before saving, because a layer whose weights are silently
         re-initialized on load round-trips "correctly" when both draws come from
         the same seeded RNG. The resolved norm here
-        (``zero_centered_rms_norm``) deliberately owns no variance-like weight,
+        (``mean_centered_rms_norm``) deliberately owns no variance-like weight,
         so an unsigned-quantity constraint cannot turn the randomization itself
         into a probe artifact.
         """
@@ -1757,7 +1757,7 @@ class TestSequenceModeAndCausalNormSafety:
             block = CliffordNetBlock(causal=True, **kwargs)
         else:
             block = CliffordNetBlock(input_mode="sequence", **kwargs)
-        assert block.normalization_type == "zero_centered_rms_norm"
+        assert block.normalization_type == "mean_centered_rms_norm"
 
         inputs = keras.Input(shape=(self.SEQ, self.CHANNELS))
         model = keras.Model(inputs, block(inputs))
@@ -2446,7 +2446,7 @@ class TestLegacyCausalConfigRepair:
     D-012 makes the two paths deliberately ASYMMETRIC, and both halves are
     asserted here:
 
-    * ``from_config`` substitutes ``"zero_centered_rms_norm"`` and warns --
+    * ``from_config`` substitutes ``"mean_centered_rms_norm"`` and warns --
       a config is a RECORD of a past construction that cannot be re-decided,
       and refusing it deletes access to trained weights;
     * the CONSTRUCTOR still raises -- fresh code stating that intent is
@@ -2479,9 +2479,9 @@ class TestLegacyCausalConfigRepair:
         block = CliffordNetBlock.from_config(self._legacy_config(norm_type))
 
         assert block.causal is True
-        assert block.normalization_type == "zero_centered_rms_norm", (
+        assert block.normalization_type == "mean_centered_rms_norm", (
             f"a LEGACY causal config carrying normalization_type="
-            f"{norm_type!r} must be repaired to 'zero_centered_rms_norm', got "
+            f"{norm_type!r} must be repaired to 'mean_centered_rms_norm', got "
             f"{block.normalization_type!r}"
         )
 
@@ -2497,7 +2497,7 @@ class TestLegacyCausalConfigRepair:
         block = CausalCliffordNetBlock.from_config(cfg)
 
         assert block.causal is True
-        assert block.normalization_type == "zero_centered_rms_norm"
+        assert block.normalization_type == "mean_centered_rms_norm"
 
     def test_repaired_legacy_block_runs_and_is_causal(self):
         """The repaired block is USABLE and no longer leaks the future.
@@ -2546,7 +2546,7 @@ class TestLegacyCausalConfigRepair:
 
         text = caplog.text
         assert "batch_norm" in text
-        assert "zero_centered_rms_norm" in text
+        assert "mean_centered_rms_norm" in text
         assert "leaks the future into the past" in text, (
             f"the warning must say WHY the checkpoint's normalizer was "
             f"rejected; got: {text!r}"
@@ -2610,7 +2610,7 @@ class TestLegacyCausalConfigRepair:
         ).get_config()
         assert (
             CliffordNetBlock.from_config(safe).normalization_type
-            == "zero_centered_rms_norm"
+            == "mean_centered_rms_norm"
         )
 
     def test_legacy_repair_survives_a_full_keras_load(self):
@@ -2641,7 +2641,7 @@ class TestLegacyCausalConfigRepair:
                 blobs = {n: zf.read(n) for n in names}
             cfg = json.loads(blobs[cfg_name].decode("utf-8"))
             raw = json.dumps(cfg).replace(
-                '"normalization_type": "zero_centered_rms_norm"',
+                '"normalization_type": "mean_centered_rms_norm"',
                 '"normalization_type": "batch_norm"',
             )
             assert '"normalization_type": "batch_norm"' in raw, (
@@ -2658,7 +2658,7 @@ class TestLegacyCausalConfigRepair:
         reloaded_block = [
             lyr for lyr in loaded.layers if isinstance(lyr, CliffordNetBlock)
         ][0]
-        assert reloaded_block.normalization_type == "zero_centered_rms_norm"
+        assert reloaded_block.normalization_type == "mean_centered_rms_norm"
 
 
 # ===========================================================================

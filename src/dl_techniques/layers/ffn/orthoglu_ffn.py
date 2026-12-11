@@ -111,7 +111,7 @@ class OrthoGLUFFN(keras.layers.Layer):
               added to the layer's regularization losses,
               pulling W^T W towards I
 
-        z ──► ZeroCenteredRMSNorm ──► LayerScale
+        z ──► MeanCenteredRMSNorm ──► LayerScale
                                       per channel, clipped
                                       to [0, 1]
                                              │

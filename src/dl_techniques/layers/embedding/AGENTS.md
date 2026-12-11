@@ -186,7 +186,7 @@ Internal:
 - `dl_techniques.utils.logger.logger` (logging; no `print`).
 - `dl_techniques.utils.keras_registration.register_dl_technique` on every class, with the package string `dl_techniques.layers.embedding.<module>`.
 - `dl_techniques.layers.activations.common.resolve_activation`, `serialize_activation` (`patch_embedding.py`, `patch_embed_3d.py`).
-- `layers/norms/rms_norm.RMSNorm`, `layers/norms/band_rms.BandRMS` (`bert_embeddings.py`, relative import).
+- `layers/norms/rms_norm.RMSNorm`, `layers/norms/band_rms.BandRMSNorm` (`bert_embeddings.py`, relative import).
 - `sincos_pos_embed_3d.py` imports from `sincos_pos_embed_2d.py` by absolute path.
 
 External: `keras` (>=3.8), `numpy`. Only `import keras`, qualify at the call site; several older files here still use `from keras import ops`, match the file you edit.

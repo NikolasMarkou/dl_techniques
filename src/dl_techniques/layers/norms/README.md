@@ -23,8 +23,8 @@ flowchart LR
 
 Families:
 
-- **RMS family** (`rms_norm`, `zero_centered_rms_norm`): divide by the root mean square over the axis. The zero-centered version subtracts the mean first.
-- **Band family** (`band_rms`, `zero_centered_band_rms_norm`, `adaptive_band_rms`, `zero_centered_adaptive_band_rms_norm`): RMS-normalize, then multiply by a scale held inside `[1 - max_band_width, 1]`. In `band_rms` and its zero-centered twin the scale is one learned scalar. In the adaptive pair it comes from a small internal `Dense` fed with the log of the input's own RMS.
+- **RMS family** (`rms_norm`, `mean_centered_rms_norm`): divide by the root mean square over the axis. The mean-centered version subtracts the mean first.
+- **Band family** (`band_rms`, `mean_centered_band_rms_norm`, `adaptive_band_rms`, `mean_centered_adaptive_band_rms_norm`): RMS-normalize, then multiply by a scale held inside `[1 - max_band_width, 1]`. In `band_rms` and its mean-centered twin the scale is one learned scalar. In the adaptive pair it comes from a small internal `Dense` fed with the log of the input's own RMS.
 - **Logit family** (`logit_norm`, `band_logit_norm`, `max_logit_norm`, `decoupled_max_logit`, `dml_plus_focal`, `dml_plus_center`): L2-normalize logit vectors, for calibration or OOD detection.
 - **Others**: `bias_free_batch_norm` (variance only, no mean, no beta), `global_response_norm` (ConvNeXt V2 GRN), `local_response_norm` (AlexNet LRN), `dynamic_tanh` (`weight * tanh(alpha * x) + bias`, no statistics at all), `energy_layer_norm` (scalar gamma, vector delta).
 - **Standard Keras**: `layer_norm` and `batch_norm` are wrappers over the stock Keras layers, only reachable through the factory.
@@ -37,12 +37,12 @@ Families:
 - `factory.py` - `create_normalization_layer`, `create_normalization_from_config`, `validate_normalization_config`, `get_normalization_info`, the `NormalizationType` literal and the `_REGISTRY` of per-type specs.
 - `_common.py` - the shared argument checks: `canonical_axis`, `resolve_axes`, `require_positive`, and the two band gains.
 - `_masking.py` - `normalizes_only_the_feature_axis`, the helper that decides whether a layer may claim `supports_masking`, and `_FeatureAxisMaskingMixin`, which derives the flag from it.
-- `rms_norm.py` - `RMSNorm`, and the private base it shares with `ZeroCenteredRMSNorm`.
-- `zero_centered_rms_norm.py` - `ZeroCenteredRMSNorm`.
-- `band_rms.py` - `BandRMS`, and the private base it shares with `ZeroCenteredBandRMSNorm`.
-- `zero_centered_band_rms_norm.py` - `ZeroCenteredBandRMSNorm`.
-- `adaptive_band_rms.py` - `AdaptiveBandRMS`, and the private base it shares with `ZeroCenteredAdaptiveBandRMS`.
-- `zero_centered_adaptive_band_rms_norm.py` - `ZeroCenteredAdaptiveBandRMS`.
+- `rms_norm.py` - `RMSNorm`, and the private base it shares with `MeanCenteredRMSNorm`.
+- `mean_centered_rms_norm.py` - `MeanCenteredRMSNorm`.
+- `band_rms.py` - `BandRMSNorm`, and the private base it shares with `MeanCenteredBandRMSNorm`.
+- `mean_centered_band_rms_norm.py` - `MeanCenteredBandRMSNorm`.
+- `adaptive_band_rms.py` - `AdaptiveBandRMSNorm`, and the private base it shares with `MeanCenteredAdaptiveBandRMSNorm`.
+- `mean_centered_adaptive_band_rms_norm.py` - `MeanCenteredAdaptiveBandRMSNorm`.
 - `band_logit_norm.py` - `BandLogitNorm`.
 - `logit_norm.py` - `LogitNorm`.
 - `max_logit_norm.py` - `MaxLogitNorm`, `DecoupledMaxLogit`, `DMLPlus` (three classes in one file).
@@ -95,30 +95,30 @@ Constructor defaults worth knowing (class defaults, not factory defaults):
 
 | Class | Key defaults |
 | --- | --- |
-| `RMSNorm`, `ZeroCenteredRMSNorm` | `axis=-1`, `epsilon=1e-6`, `use_scale=True`, `scale_initializer="ones"` |
-| `BandRMS`, `ZeroCenteredBandRMSNorm` | `max_band_width=0.1`, `epsilon=1e-7`, `band_initializer="zeros"`, `band_regularizer` falls back to L2(1e-5) |
-| `AdaptiveBandRMS`, `ZeroCenteredAdaptiveBandRMS` | same as above, but `band_regularizer=None` stays None |
+| `RMSNorm`, `MeanCenteredRMSNorm` | `axis=-1`, `epsilon=1e-6`, `use_scale=True`, `scale_initializer="ones"` |
+| `BandRMSNorm`, `MeanCenteredBandRMSNorm` | `max_band_width=0.1`, `epsilon=1e-7`, `band_initializer="zeros"`, `band_regularizer` falls back to L2(1e-5) |
+| `AdaptiveBandRMSNorm`, `MeanCenteredAdaptiveBandRMSNorm` | same as above, but `band_regularizer=None` stays None |
 | `BandLogitNorm` | `max_band_width=0.01`, `epsilon=1e-7` |
 | `LogitNorm` | `temperature=0.04`, `epsilon=1e-7` |
-| `MaxLogitNorm`, `DecoupledMaxLogit` | `epsilon=1e-7`; `DecoupledMaxLogit` also `constant=1.0` (the fixed weight on the cosine term) |
-| `DMLPlus` | `model_type` required (which component it returns: `"focal"` the cosine, `"center"` the magnitude), `epsilon=1e-7` |
+| `MaxLogitNorm`, `DecoupledMaxLogit` | `epsilon=1e-7`; `DecoupledMaxLogit` also `cosine_weight=1.0` (the fixed weight on the cosine term) |
+| `DMLPlus` | `component` required (which component it returns: `"focal"` the cosine, `"center"` the magnitude), `epsilon=1e-7` |
 | `BiasFreeBatchNorm` | `epsilon=1e-6`, `momentum=0.99`, `use_scale=True` |
-| `GlobalResponseNormalization` | `eps=1e-6`, `gamma_initializer='ones'`, `beta_initializer='zeros'`, `use_beta=True` |
+| `GlobalResponseNormalization` | `epsilon=1e-6`, `gamma_initializer='ones'`, `beta_initializer='zeros'`, `use_beta=True` |
 | `LocalResponseNormalization` | `depth_radius=2`, `alpha=1e-4`, `beta=0.75` (the exponent on the denominator, not a weight), `k=1.0` |
-| `DynamicTanh` | `alpha_init_value=0.5`, `kernel_initializer='ones'`, `bias_initializer='zeros'` |
+| `DynamicTanh` | `alpha_init_value=0.5`, `weight_initializer='ones'`, `bias_initializer='zeros'` |
 | `EnergyLayerNorm` | `epsilon=1e-5`, `gamma_constraint` defaults to a floor of 1e-3 |
 | `PolarWeightNorm` | `units` required, `kernel_initializer="glorot_uniform"`, `epsilon=1e-12` |
 
 ## Things to know
 
-- **The factory is not a drop-in for direct construction.** It sets `epsilon=1e-6` on every type that takes one, unless you pass `epsilon` yourself. For `global_response_norm` the value goes to `eps`: an explicit `eps` is kept, and an `epsilon` and an `eps` that differ raise. For Keras `layer_norm` and `batch_norm` the Keras default is `1e-3`, so the factory divides epsilon by 1000. `energy_layer_norm` goes from `1e-5` to `1e-6`. The band, `band_logit_norm`, `logit_norm`, `max_logit_norm`, `decoupled_max_logit`, `dml_plus_focal` and `dml_plus_center` types go from `1e-7` to `1e-6`. Build the class directly if you want its own default.
+- **The factory is not a drop-in for direct construction.** It sets `epsilon=1e-6` on every type that takes one, unless you pass `epsilon` yourself. For Keras `layer_norm` and `batch_norm` the Keras default is `1e-3`, so the factory divides epsilon by 1000. `energy_layer_norm` goes from `1e-5` to `1e-6`. The band, `band_logit_norm`, `logit_norm`, `max_logit_norm`, `decoupled_max_logit`, `dml_plus_focal` and `dml_plus_center` types go from `1e-7` to `1e-6`. Build the class directly if you want its own default.
 - **`epsilon` is ignored for two types, and the factory says so.** `local_response_norm` has no epsilon (its constant is `k`), and `dynamic_tanh` has none either. The factory takes `epsilon` as a named argument (default `None`, meaning 1e-6 for every other type) and does not forward it for those two; an explicit finite value logs a warning and the layer still builds, because callers such as the text decoder pass `epsilon` for any configured type. A nan or inf raises.
 - **Some factory types do not preserve shape**, and `get_normalization_info()` says which (`shape_preserving`, `output_arity`). They reduce the normalized axis away. On a `(3, 5, 8)` input at `axis=-1`: `decoupled_max_logit` returns a 3-tuple `(combined score, MaxCosine, MaxNorm)` of `(3, 5)` tensors; `dml_plus_center` returns a 2-tuple `(MaxNorm, norm factor)` shaped `(3, 5)` and `(3, 5, 1)`; `dml_plus_focal` returns one `(3, 5)` tensor. `max_logit_norm` does keep its shape.
 - **The factory rejects unknown kwargs, and a non-positive or non-finite epsilon.** The accepted set for each type is read from the target class's `__init__` signature plus `name`, `epsilon`, and the Keras base kwargs (`dtype`, `trainable`, `activity_regularizer`, `autocast`). `get_normalization_info()[t]['parameters']` is only a curated hint list, not the full set.
-- **`model_type` cannot be passed to `dml_plus_focal` or `dml_plus_center`.** The factory sets it, and the validator raises if you try.
+- **`component` cannot be passed to `dml_plus_focal` or `dml_plus_center`.** The factory sets it, and the validator raises if you try.
 - **GRN and LRN are different algorithms.** GRN (`global_response_norm`) scores each channel over all spatial positions, multiplies the input by that score and adds the input back; it has a trainable scale `gamma` and a trainable offset `beta`. LRN (`local_response_norm`) divides each channel by the squared energy of neighbouring channels, and has no trainable weights; its `beta` is the fixed exponent on that denominator. LRN accepts rank 3 or 4 only; GRN accepts rank 2, 3 or 4.
 - **GRN gamma starts at ones.** The ConvNeXt V2 paper starts it at zero (identity at init). Pass `gamma_initializer='zeros'` to match the paper; `ConvNextV2Block` does, the layer's own default stays `'ones'`.
-- **Masking depends on the axis.** The classes built on `_masking._FeatureAxisMaskingMixin` claim `supports_masking` only when the normalized axis is the feature axis (the last one): `rms_norm`, `zero_centered_rms_norm`, `band_rms`, `zero_centered_band_rms_norm`, `band_logit_norm`, `logit_norm` and `max_logit_norm`. `DynamicTanh` and `EnergyLayerNorm` always claim it. The two adaptive band types (`adaptive_band_rms`, `zero_centered_adaptive_band_rms_norm`), `bias_free_batch_norm`, GRN, LRN, `decoupled_max_logit` and `dml_plus` do not claim it at all.
+- **Masking depends on the axis.** The classes built on `_masking._FeatureAxisMaskingMixin` claim `supports_masking` only when the normalized axis is the feature axis (the last one): `rms_norm`, `mean_centered_rms_norm`, `band_rms`, `mean_centered_band_rms_norm`, `band_logit_norm`, `logit_norm` and `max_logit_norm`. `DynamicTanh` and `EnergyLayerNorm` always claim it. The two adaptive band types (`adaptive_band_rms`, `mean_centered_adaptive_band_rms_norm`), `bias_free_batch_norm`, GRN, LRN, `decoupled_max_logit` and `dml_plus` do not claim it at all.
 - **Adaptive band layers lock to a resolution** when a spatial or sequence axis is normalized. The internal `Dense` is sized at build time from the product of the normalized axis sizes. `axis=(1, 2)` built on 8x8 input fails on 16x16. The default `axis=-1` and the all-non-batch-axes case do not lock. Axis 0 is rejected.
 - **`BandLogitNorm`'s scale depends on the axis.** At the trailing axis its inner `LayerNormalization` runs on a length-1 axis, so its output is that inner layer's trained offset `beta` and the scale is one trained scalar, `(1 - w) + w * sigmoid(8 * beta)` with `w = max_band_width`, which starts at `1 - 0.5 * max_band_width`. At a non-trailing axis the inner layer really normalizes over the feature axis, so the scale follows the input and the output norms spread across the band. Whether that is intended is an open owner question (O5). It is kept as is because `src/train/rms_variants_train/` uses it.
 - **`BiasFreeBatchNorm` is homogeneous only at inference.** `f(a*x) = a*f(x)` holds with `training=False`. In training mode it uses batch variance and is scale-invariant instead. It has `running_var` and optional `gamma`, and no `moving_mean` or `beta`.

@@ -1,9 +1,9 @@
-"""ZeroCenteredBandRMSNorm: center over the axis, normalize by RMS, scale in a band.
+"""MeanCenteredBandRMSNorm: center over the axis, normalize by RMS, scale in a band.
 
-``ZeroCenteredBandRMSNorm`` puts three pieces in one layer. It centers the input
-over the normalization axes like ``ZeroCenteredRMSNorm``, divides by the RMS of
+``MeanCenteredBandRMSNorm`` puts three pieces in one layer. It centers the input
+over the normalization axes like ``MeanCenteredRMSNorm``, divides by the RMS of
 the centered values like ``RMSNorm``, and multiplies by one learnable scalar
-confined to ``[1 - max_band_width, 1]`` like ``BandRMS``.
+confined to ``[1 - max_band_width, 1]`` like ``BandRMSNorm``.
 
 Computation
 -----------
@@ -16,7 +16,7 @@ For an input ``x`` reduced over ``axis``::
     s = (1 - max_band_width) + max_band_width * sigmoid(5.0 * band_param)
     output = (centered / rms) * s
 
-The centering is of the activations, as in ``ZeroCenteredRMSNorm``, whose
+The centering is of the activations, as in ``MeanCenteredRMSNorm``, whose
 module docstring explains why that is not Qwen3-Next's "zero-centered" RMSNorm
 (a gain stored as an offset from 1). Using ``mean(centered ** 2)``
 rather than a sum keeps the normalization independent of the width of the
@@ -26,7 +26,7 @@ normalized axis, so the band constraint means the same thing in a 64-wide and a
 ``band_param`` is a single scalar weight, so ``s`` is one number for the whole
 tensor. At the "zeros" initializer ``sigmoid(0) = 0.5``, so the output RMS starts
 at ``1 - max_band_width / 2`` for every row, to float32 rounding
-(``test_zero_centered_band_rms_norm.py::test_mathematical_correctness_at_init``).
+(``test_mean_centered_band_rms_norm.py::test_mathematical_correctness_at_init``).
 Both ends of the band are reachable during training: ``band_param = -5`` and
 ``+5`` put ``s`` within float32 rounding of ``1 - max_band_width`` and ``1``,
 because ``sigmoid(-25)`` and ``1 - sigmoid(25)`` are below float32 resolution.
@@ -60,8 +60,8 @@ from dl_techniques.layers.norms.band_rms import _BandRMSBase
 # ---------------------------------------------------------------------
 
 
-@register_dl_technique("dl_techniques.layers.norms.zero_centered_band_rms_norm")
-class ZeroCenteredBandRMSNorm(_BandRMSBase):
+@register_dl_technique("dl_techniques.layers.norms.mean_centered_band_rms_norm")
+class MeanCenteredBandRMSNorm(_BandRMSBase):
     """Center over the axis, normalize by the root mean square, then scale in a band.
 
     Subtracts the mean over ``axis``, divides by
@@ -192,10 +192,10 @@ class ZeroCenteredBandRMSNorm(_BandRMSBase):
     .. code-block:: python
 
         import keras
-        from dl_techniques.layers.norms import ZeroCenteredBandRMSNorm
+        from dl_techniques.layers.norms import MeanCenteredBandRMSNorm
 
         x = keras.random.normal((4, 16, 64))
-        y = ZeroCenteredBandRMSNorm(max_band_width=0.1)(x)
+        y = MeanCenteredBandRMSNorm(max_band_width=0.1)(x)
     """
 
     _CENTER = True

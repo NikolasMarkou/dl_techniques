@@ -25,8 +25,8 @@ from dl_techniques.layers.norms.factory import (
 )
 
 ALL_TYPES = [
-    "layer_norm", "batch_norm", "rms_norm", "zero_centered_rms_norm",
-    "zero_centered_band_rms_norm", "zero_centered_adaptive_band_rms_norm",
+    "layer_norm", "batch_norm", "rms_norm", "mean_centered_rms_norm",
+    "mean_centered_band_rms_norm", "mean_centered_adaptive_band_rms_norm",
     "band_rms", "adaptive_band_rms", "band_logit_norm", "global_response_norm",
     "logit_norm", "max_logit_norm", "decoupled_max_logit", "dml_plus_focal",
     "dml_plus_center", "dynamic_tanh", "energy_layer_norm",
@@ -126,7 +126,7 @@ class TestEpsilonOnTypesThatHaveNone:
         assert create_normalization_layer("rms_norm").epsilon == 1e-6
         assert create_normalization_layer("layer_norm").epsilon == 1e-6
         assert create_normalization_layer("layer_norm", epsilon=1e-3).epsilon == 1e-3
-        assert create_normalization_layer("global_response_norm", epsilon=1e-3).eps == 1e-3
+        assert create_normalization_layer("global_response_norm", epsilon=1e-3).epsilon == 1e-3
 
     def test_local_response_norm_rejects_epsilon_in_the_validator_like_dynamic_tanh(self):
         with pytest.raises(ValueError):
@@ -182,7 +182,7 @@ class TestEnergyLayerNormGammaConstraint:
 class TestFromConfig:
     def test_from_config_roundtrip(self):
         config = {
-            "type": "zero_centered_band_rms_norm",
+            "type": "mean_centered_band_rms_norm",
             "max_band_width": 0.08,
             "epsilon": 1e-6,
             "axis": -1,
@@ -237,7 +237,7 @@ def _ignored_params(norm_type):
 # A representative value per parameter name, used to actually BUILD the layer. Only needs
 # to be type-plausible; construction is what is under test, not numerics.
 _PROBE_VALUES = {
-    'axis': -1, 'epsilon': 1e-5, 'eps': 1e-5, 'center': True, 'scale': True,
+    'axis': -1, 'epsilon': 1e-5, 'center': True, 'scale': True,
     'momentum': 0.9, 'synchronized': False, 'rms_scaling': False,
     'use_scale': True, 'use_beta': True, 'use_gamma': True,
     'scale_initializer': 'ones', 'scale_regularizer': None,
@@ -246,16 +246,16 @@ _PROBE_VALUES = {
     'beta_constraint': None, 'gamma_constraint': None,
     'moving_mean_initializer': 'zeros', 'moving_variance_initializer': 'ones',
     'max_band_width': 0.2, 'band_initializer': 'zeros', 'band_regularizer': None,
-    'band_constraint': None, 'temperature': 1.0, 'constant': 1.0,
+    'band_constraint': None, 'temperature': 1.0, 'cosine_weight': 1.0,
     'alpha_init_value': 0.5, 'delta_initializer': 'zeros',
     # LocalResponseNormalization (LRN). `data_format` takes the string spelling
     # rather than the Keras-internal `channels_last` constant, so the probe also
     # exercises the public argument a caller would actually write.
     'depth_radius': 3, 'alpha': 2e-4, 'beta': 0.6, 'k': 2.0,
     'data_format': 'channels_last',
-    'kernel_initializer': 'glorot_uniform', 'bias_initializer': 'zeros',
-    'kernel_regularizer': None, 'bias_regularizer': None,
-    'kernel_constraint': None, 'bias_constraint': None,
+    'weight_initializer': 'ones', 'bias_initializer': 'zeros',
+    'weight_regularizer': None, 'bias_regularizer': None,
+    'weight_constraint': None, 'bias_constraint': None,
     'activity_regularizer': None, 'trainable': True, 'dtype': 'float32',
     'autocast': True, 'name': 'probe',
 }
@@ -348,13 +348,13 @@ class TestValidatorAgreesWithBuilder:
     def test_factory_ignored_params_are_rejected(self, norm_type):
         """Params the factory OVERWRITES or DISCARDS must still be rejected.
 
-        `model_type` is hard-assigned by the factory for the DML+ variants; `epsilon` is
+        `component` is hard-assigned by the factory for the DML+ variants; `epsilon` is
         popped for `dynamic_tanh`. Both CONSTRUCT fine, so a naive 'the validator must
         accept whatever builds' rule would wrongly accept them -- and then a caller who
         sets the value would never learn it does nothing. Rejecting is CORRECT, not drift.
         """
         for param in _ignored_params(norm_type):
-            probe = 'focal' if param == 'model_type' else _PROBE_VALUES[param]
+            probe = 'focal' if param == 'component' else _PROBE_VALUES[param]
             with pytest.raises(ValueError, match="Invalid parameters"):
                 validate_normalization_config(norm_type, **{param: probe})
 
@@ -376,27 +376,27 @@ class TestBuilderCallsItsOwnValidator:
     def test_factory_owned_param_is_rejected_not_silently_clobbered(self):
         """THE RED. Measured at HEAD, before the fix:
 
-            create_normalization_layer('dml_plus_focal', model_type='center')
+            create_normalization_layer('dml_plus_focal', component='center')
 
-        returned a `DMLPlus` with `layer.model_type == 'focal'`. No raise, no
+        returned a `DMLPlus` with `layer.component == 'focal'`. No raise, no
         warning -- the caller's value was overwritten by the factory's hard
         assignment and they were never told.
         """
         with pytest.raises(ValueError, match="Invalid parameters"):
-            create_normalization_layer('dml_plus_focal', model_type='center')
+            create_normalization_layer('dml_plus_focal', component='center')
 
     def test_the_clobber_is_the_thing_being_prevented(self):
         """Guards against a vacuous reading of the test above.
 
-        If someone "fixes" the raise by letting `model_type` through, this fails
+        If someone "fixes" the raise by letting `component` through, this fails
         instead: the factory still hard-assigns, so the caller's value would be
         silently ignored again. Pinned as the property, not the exception.
         """
         with pytest.raises(ValueError):
             layer = create_normalization_layer('dml_plus_focal',
-                                               model_type='center')
-            assert layer.model_type == 'center', (
-                "model_type reached the layer -- if the factory no longer "
+                                               component='center')
+            assert layer.component == 'center', (
+                "component reached the layer -- if the factory no longer "
                 "clobbers it, delete the rejection instead of loosening it"
             )
 
@@ -417,7 +417,7 @@ class TestBuilderCallsItsOwnValidator:
         dropped = _FACTORY_DROPPED_PARAMS.get(norm_type, frozenset())
         assert owned or dropped, f"no ignored params for '{norm_type}'"
         for param in owned:
-            probe = 'focal' if param == 'model_type' else _PROBE_VALUES[param]
+            probe = 'focal' if param == 'component' else _PROBE_VALUES[param]
             with pytest.raises(ValueError, match="Invalid parameters"):
                 create_normalization_layer(norm_type, **{param: probe})
 
@@ -496,9 +496,9 @@ def _epsilon_carrying_types():
 )
 def test_a_non_finite_epsilon_is_refused(norm_type, bad):
     """Before step 5, 16 types accepted ``epsilon=nan`` and 17 accepted ``inf``."""
-    with pytest.raises(ValueError, match="epsilon|eps"):
+    with pytest.raises(ValueError, match="epsilon"):
         create_normalization_layer(norm_type, epsilon=bad)
-    with pytest.raises(ValueError, match="epsilon|eps"):
+    with pytest.raises(ValueError, match="epsilon"):
         validate_normalization_config(norm_type, epsilon=bad)
 
 
@@ -513,3 +513,110 @@ def test_a_numpy_epsilon_is_forwarded_as_a_python_float(norm_type):
     config = create_normalization_layer(norm_type, epsilon=np.float32(1e-5)).get_config()
     assert type(config[key]) is float
     json.dumps(config)
+
+
+# ---------------------------------------------------------------------
+# O6 and #17: the owner's renames, with no alias left behind
+# ---------------------------------------------------------------------
+
+_RENAMED_CLASSES = {
+    # old class name -> (new class name, new module, factory key or None)
+    "ZeroCenteredRMSNorm": ("MeanCenteredRMSNorm", "mean_centered_rms_norm",
+                            "mean_centered_rms_norm"),
+    "ZeroCenteredBandRMSNorm": ("MeanCenteredBandRMSNorm", "mean_centered_band_rms_norm",
+                                "mean_centered_band_rms_norm"),
+    "ZeroCenteredAdaptiveBandRMS": ("MeanCenteredAdaptiveBandRMSNorm",
+                                    "mean_centered_adaptive_band_rms_norm",
+                                    "mean_centered_adaptive_band_rms_norm"),
+    "BandRMS": ("BandRMSNorm", "band_rms", "band_rms"),
+    "AdaptiveBandRMS": ("AdaptiveBandRMSNorm", "adaptive_band_rms", "adaptive_band_rms"),
+}
+_OLD_MODULES = ["zero_centered_rms_norm", "zero_centered_band_rms_norm",
+                "zero_centered_adaptive_band_rms_norm"]
+_OLD_KEYS = ["zero_centered_rms_norm", "zero_centered_band_rms_norm",
+             "zero_centered_adaptive_band_rms_norm"]
+
+
+class TestTheOwnerRenamesHaveNoAliases:
+    """D-002 and D-005 of plan-2026-12-11T133644-321957aa: new names only."""
+
+    @pytest.mark.parametrize("old", sorted(_RENAMED_CLASSES))
+    def test_the_new_class_is_exported_and_registered_under_its_module(self, old):
+        import importlib
+
+        import dl_techniques.layers.norms as norms
+
+        new, module, key = _RENAMED_CLASSES[old]
+        cls = getattr(norms, new)
+        assert cls.__name__ == new
+        assert getattr(importlib.import_module(f"dl_techniques.layers.norms.{module}"), new) is cls
+        assert keras.saving.get_registered_name(cls) == (
+            f"dl_techniques.layers.norms.{module}>{new}")
+        assert type(create_normalization_layer(key)) is cls
+
+    @pytest.mark.parametrize("old", sorted(_RENAMED_CLASSES))
+    def test_the_old_class_name_is_gone(self, old):
+        import dl_techniques.layers.norms as norms
+
+        assert not hasattr(norms, old)
+        assert old not in norms.__all__
+        with pytest.raises(ImportError):
+            exec(f"from dl_techniques.layers.norms import {old}", {})
+
+    @pytest.mark.parametrize("module", _OLD_MODULES)
+    def test_the_old_module_is_gone(self, module):
+        import importlib
+
+        with pytest.raises(ImportError):
+            importlib.import_module(f"dl_techniques.layers.norms.{module}")
+
+    @pytest.mark.parametrize("key", _OLD_KEYS)
+    def test_the_old_factory_key_is_refused(self, key):
+        with pytest.raises(ValueError, match="Unknown normalization type"):
+            create_normalization_layer(key)
+        with pytest.raises(ValueError, match="Unknown normalization type"):
+            validate_normalization_config(key)
+
+    def test_global_response_norm_keeps_its_key_and_takes_epsilon(self):
+        from dl_techniques.layers.norms import GlobalResponseNormalization
+
+        layer = create_normalization_layer("global_response_norm", epsilon=1e-3)
+        assert type(layer) is GlobalResponseNormalization
+        config = layer.get_config()
+        assert config["epsilon"] == 1e-3 and "eps" not in config
+        assert GlobalResponseNormalization(epsilon=1e-4).epsilon == 1e-4
+        assert validate_normalization_config("global_response_norm", epsilon=1e-4)
+
+    @pytest.mark.parametrize("cls_name, new_kwargs, old_kwargs", [
+        ("GlobalResponseNormalization", {"epsilon": 1e-5}, {"eps": 1e-5}),
+        ("DynamicTanh",
+         {"weight_initializer": "ones", "weight_regularizer": None,
+          "weight_constraint": None},
+         {"kernel_initializer": "ones"}),
+        ("DecoupledMaxLogit", {"cosine_weight": 2.0}, {"constant": 2.0}),
+        ("DMLPlus", {"component": "center"}, {"model_type": "center"}),
+    ])
+    def test_a_renamed_argument_round_trips_and_the_old_spelling_is_refused(
+            self, cls_name, new_kwargs, old_kwargs):
+        import dl_techniques.layers.norms as norms
+
+        cls = getattr(norms, cls_name)
+        layer = cls(**new_kwargs)
+        config = layer.get_config()
+        for key in new_kwargs:
+            assert key in config
+        for key in old_kwargs:
+            assert key not in config
+        json.dumps(config)
+        assert cls.from_config(config).get_config() == config
+        # DMLPlus needs its required argument, so the old spelling is the only stray key.
+        base = {"component": "focal"} if cls_name == "DMLPlus" else {}
+        with pytest.raises(ValueError, match="Unrecognized keyword arguments"):
+            cls(**old_kwargs, **base)
+
+    def test_the_dml_plus_keys_force_component(self):
+        assert create_normalization_layer("dml_plus_focal").component == "focal"
+        assert create_normalization_layer("dml_plus_center").component == "center"
+        refused = r"Invalid parameters for dml_plus_focal: \{'component'\}"
+        with pytest.raises(ValueError, match=refused):
+            create_normalization_layer("dml_plus_focal", component="center")

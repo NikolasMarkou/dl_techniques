@@ -12,7 +12,7 @@ supported here. In `param_matched` mode the trainer threads
 `normalization_kwargs={'use_scale': False}` to every RMSNorm-family
 norm inside ViT (final norm + every TransformerLayer's
 attention_norm/output_norm), eliminating the per-feature scale
-parameter and matching the 1-scalar param count of the BandRMS
+parameter and matching the 1-scalar param count of the BandRMSNorm
 variants. The d-vs-1 confound on the headline E1 contrast is
 thereby resolved.
 

@@ -1,9 +1,9 @@
 """
-Test suite for ZeroCenteredBandRMSNorm layer.
+Test suite for MeanCenteredBandRMSNorm layer.
 
-Mirrors test_zero_centered_rms_norm.py structurally but adapts for the
+Mirrors test_mean_centered_rms_norm.py structurally but adapts for the
 band-constrained scalar scale (single trainable `band_param`) and the
-combined zero-centering + band-RMS-scaling math.
+combined mean-centering + band-RMS-scaling math.
 """
 
 import pytest
@@ -12,8 +12,8 @@ import numpy as np
 import keras
 from typing import Dict, Any, Union, Tuple
 
-from dl_techniques.layers.norms.zero_centered_band_rms_norm import (
-    ZeroCenteredBandRMSNorm,
+from dl_techniques.layers.norms.mean_centered_band_rms_norm import (
+    MeanCenteredBandRMSNorm,
 )
 
 
@@ -63,7 +63,7 @@ def default_params() -> Dict[str, Any]:
 
 
 def test_initialization_defaults() -> None:
-    norm = ZeroCenteredBandRMSNorm()
+    norm = MeanCenteredBandRMSNorm()
     assert norm.max_band_width == 0.1
     assert norm.axis == -1
     assert norm.epsilon == 1e-7
@@ -73,7 +73,7 @@ def test_initialization_defaults() -> None:
 
 
 def test_initialization_custom(default_params: Dict[str, Any]) -> None:
-    norm = ZeroCenteredBandRMSNorm(**default_params)
+    norm = MeanCenteredBandRMSNorm(**default_params)
     assert norm.max_band_width == default_params["max_band_width"]
     assert norm.axis == default_params["axis"]
     assert norm.epsilon == default_params["epsilon"]
@@ -82,31 +82,31 @@ def test_initialization_custom(default_params: Dict[str, Any]) -> None:
 
 
 def test_initialization_multi_axis() -> None:
-    norm = ZeroCenteredBandRMSNorm(max_band_width=0.2, axis=(-2, -1))
+    norm = MeanCenteredBandRMSNorm(max_band_width=0.2, axis=(-2, -1))
     assert norm.axis == (-2, -1)
 
 
 def test_invalid_max_band_width() -> None:
     with pytest.raises(ValueError, match="max_band_width must be between 0 and 1"):
-        ZeroCenteredBandRMSNorm(max_band_width=0.0)
+        MeanCenteredBandRMSNorm(max_band_width=0.0)
     with pytest.raises(ValueError, match="max_band_width must be between 0 and 1"):
-        ZeroCenteredBandRMSNorm(max_band_width=1.0)
+        MeanCenteredBandRMSNorm(max_band_width=1.0)
     with pytest.raises(ValueError, match="max_band_width must be between 0 and 1"):
-        ZeroCenteredBandRMSNorm(max_band_width=-0.1)
+        MeanCenteredBandRMSNorm(max_band_width=-0.1)
 
 
 def test_invalid_epsilon() -> None:
     with pytest.raises(ValueError, match="epsilon must be positive"):
-        ZeroCenteredBandRMSNorm(epsilon=0.0)
+        MeanCenteredBandRMSNorm(epsilon=0.0)
     with pytest.raises(ValueError, match="epsilon must be positive"):
-        ZeroCenteredBandRMSNorm(epsilon=-1e-6)
+        MeanCenteredBandRMSNorm(epsilon=-1e-6)
 
 
 def test_invalid_axis_type() -> None:
     with pytest.raises(TypeError, match="axis must be an int or a sequence of ints"):
-        ZeroCenteredBandRMSNorm(axis="invalid")
+        MeanCenteredBandRMSNorm(axis="invalid")
     with pytest.raises(TypeError, match="every entry of axis must be an int"):
-        ZeroCenteredBandRMSNorm(axis=(1, "x"))
+        MeanCenteredBandRMSNorm(axis=(1, "x"))
 
 
 # ---------------------------------------------------------------------
@@ -115,25 +115,25 @@ def test_invalid_axis_type() -> None:
 
 
 def test_output_shape_2d(sample_inputs_2d, default_params) -> None:
-    norm = ZeroCenteredBandRMSNorm(**default_params)
+    norm = MeanCenteredBandRMSNorm(**default_params)
     out = norm(sample_inputs_2d)
     assert out.shape == sample_inputs_2d.shape
 
 
 def test_output_shape_3d(sample_inputs_3d, default_params) -> None:
-    norm = ZeroCenteredBandRMSNorm(**default_params)
+    norm = MeanCenteredBandRMSNorm(**default_params)
     out = norm(sample_inputs_3d)
     assert out.shape == sample_inputs_3d.shape
 
 
 def test_output_shape_4d_multi_axis(sample_inputs_4d) -> None:
-    norm = ZeroCenteredBandRMSNorm(axis=(-2, -1), max_band_width=0.2)
+    norm = MeanCenteredBandRMSNorm(axis=(-2, -1), max_band_width=0.2)
     out = norm(sample_inputs_4d)
     assert out.shape == sample_inputs_4d.shape
 
 
 def test_compute_output_shape(sample_inputs_3d, default_params) -> None:
-    norm = ZeroCenteredBandRMSNorm(**default_params)
+    norm = MeanCenteredBandRMSNorm(**default_params)
     assert norm.compute_output_shape(sample_inputs_3d.shape) == sample_inputs_3d.shape
 
 
@@ -143,8 +143,8 @@ def test_compute_output_shape(sample_inputs_3d, default_params) -> None:
 
 
 def test_single_scalar_band_param(sample_inputs_2d, default_params) -> None:
-    """BandRMS variants must have exactly ONE trainable scalar weight regardless of input dim."""
-    norm = ZeroCenteredBandRMSNorm(**default_params)
+    """BandRMSNorm variants must have exactly ONE trainable scalar weight regardless of input dim."""
+    norm = MeanCenteredBandRMSNorm(**default_params)
     _ = norm(sample_inputs_2d)
     # band_param is shape ()
     assert norm.band_param.shape == ()
@@ -155,7 +155,7 @@ def test_single_scalar_band_param(sample_inputs_2d, default_params) -> None:
 
 def test_param_count_independent_of_feature_dim() -> None:
     for d in (8, 64, 512, 4096):
-        norm = ZeroCenteredBandRMSNorm()
+        norm = MeanCenteredBandRMSNorm()
         x = tf.zeros((2, d))
         _ = norm(x)
         count = sum(int(np.prod(w.shape)) for w in norm.trainable_weights)
@@ -169,7 +169,7 @@ def test_param_count_independent_of_feature_dim() -> None:
 
 def test_zero_mean_output_property(sample_inputs_non_zero_mean) -> None:
     """Output along normalized axis must have ~zero mean even with non-zero-mean input."""
-    norm = ZeroCenteredBandRMSNorm(max_band_width=0.1, epsilon=1e-7)
+    norm = MeanCenteredBandRMSNorm(max_band_width=0.1, epsilon=1e-7)
     out = norm(sample_inputs_non_zero_mean)
     out_np = keras.ops.convert_to_numpy(out)
     mean_along_axis = np.mean(out_np, axis=-1)
@@ -184,7 +184,7 @@ def test_zero_mean_output_property(sample_inputs_non_zero_mean) -> None:
 def test_band_bound_property(sample_inputs_non_zero_mean) -> None:
     """Output per-sample RMS must lie in [1-alpha, 1] band."""
     alpha = 0.1
-    norm = ZeroCenteredBandRMSNorm(max_band_width=alpha, epsilon=1e-7)
+    norm = MeanCenteredBandRMSNorm(max_band_width=alpha, epsilon=1e-7)
     _ = norm(sample_inputs_non_zero_mean)  # build
     # At init band_param=0 → sigmoid(0)=0.5 → scale = (1-α) + α*0.5 = 1 - α/2
     out = norm(sample_inputs_non_zero_mean)
@@ -202,7 +202,7 @@ def test_band_bound_property(sample_inputs_non_zero_mean) -> None:
 def test_mathematical_correctness_at_init(sample_inputs_non_zero_mean) -> None:
     """At init (band_param=0): scale = (1 - α/2). Test exact match vs manual computation."""
     alpha = 0.1
-    norm = ZeroCenteredBandRMSNorm(
+    norm = MeanCenteredBandRMSNorm(
         max_band_width=alpha,
         epsilon=1e-7,
         band_initializer="zeros",
@@ -230,13 +230,13 @@ def test_max_band_width_extremes() -> None:
     """Very small alpha → output ~= unit-norm; large alpha → wider band possible."""
     x = tf.random.normal((4, 128))
 
-    tight = ZeroCenteredBandRMSNorm(max_band_width=0.01, epsilon=1e-7)
+    tight = MeanCenteredBandRMSNorm(max_band_width=0.01, epsilon=1e-7)
     out_tight = keras.ops.convert_to_numpy(tight(x))
     rms_tight = np.sqrt(np.mean(out_tight ** 2, axis=-1))
     # Tight band: rms in [0.99, 1.0]
     assert np.all((rms_tight >= 0.99 - 1e-4) & (rms_tight <= 1.0 + 1e-4))
 
-    wide = ZeroCenteredBandRMSNorm(max_band_width=0.5, epsilon=1e-7)
+    wide = MeanCenteredBandRMSNorm(max_band_width=0.5, epsilon=1e-7)
     out_wide = keras.ops.convert_to_numpy(wide(x))
     rms_wide = np.sqrt(np.mean(out_wide ** 2, axis=-1))
     # Wide band: rms in [0.5, 1.0]
@@ -249,7 +249,7 @@ def test_max_band_width_extremes() -> None:
 
 
 def test_training_vs_inference(sample_inputs_3d, default_params) -> None:
-    norm = ZeroCenteredBandRMSNorm(**default_params)
+    norm = MeanCenteredBandRMSNorm(**default_params)
     out_train = norm(sample_inputs_3d, training=True)
     out_eval = norm(sample_inputs_3d, training=False)
     np.testing.assert_allclose(
@@ -260,7 +260,7 @@ def test_training_vs_inference(sample_inputs_3d, default_params) -> None:
 
 
 def test_deterministic(sample_inputs_2d, default_params) -> None:
-    norm = ZeroCenteredBandRMSNorm(**default_params)
+    norm = MeanCenteredBandRMSNorm(**default_params)
     a = norm(sample_inputs_2d)
     b = norm(sample_inputs_2d)
     np.testing.assert_allclose(
@@ -276,7 +276,7 @@ def test_deterministic(sample_inputs_2d, default_params) -> None:
 
 
 def test_get_config(default_params) -> None:
-    norm = ZeroCenteredBandRMSNorm(**default_params)
+    norm = MeanCenteredBandRMSNorm(**default_params)
     cfg = norm.get_config()
     for k in ("max_band_width", "axis", "epsilon", "band_initializer", "band_regularizer"):
         assert k in cfg
@@ -285,9 +285,9 @@ def test_get_config(default_params) -> None:
 
 
 def test_from_config(default_params) -> None:
-    original = ZeroCenteredBandRMSNorm(**default_params)
+    original = MeanCenteredBandRMSNorm(**default_params)
     cfg = original.get_config()
-    restored = ZeroCenteredBandRMSNorm.from_config(cfg)
+    restored = MeanCenteredBandRMSNorm.from_config(cfg)
     assert restored.max_band_width == original.max_band_width
     assert restored.axis == original.axis
     assert restored.epsilon == original.epsilon
@@ -295,7 +295,7 @@ def test_from_config(default_params) -> None:
 
 def test_save_load_model_roundtrip(sample_inputs_3d, default_params, tmp_path) -> None:
     inputs = keras.Input(shape=sample_inputs_3d.shape[1:])
-    outputs = ZeroCenteredBandRMSNorm(**default_params)(inputs)
+    outputs = MeanCenteredBandRMSNorm(**default_params)(inputs)
     model = keras.Model(inputs=inputs, outputs=outputs)
 
     original = model(sample_inputs_3d, training=False).numpy()
@@ -309,7 +309,7 @@ def test_save_load_model_roundtrip(sample_inputs_3d, default_params, tmp_path) -
 
 def test_save_load_weights(sample_inputs_2d, default_params, tmp_path) -> None:
     inputs = keras.Input(shape=sample_inputs_2d.shape[1:])
-    outputs = ZeroCenteredBandRMSNorm(**default_params)(inputs)
+    outputs = MeanCenteredBandRMSNorm(**default_params)(inputs)
     model = keras.Model(inputs=inputs, outputs=outputs)
 
     before = model(sample_inputs_2d, training=False).numpy()
@@ -326,7 +326,7 @@ def test_save_load_weights(sample_inputs_2d, default_params, tmp_path) -> None:
 
 
 def test_gradient_flow(sample_inputs_3d, default_params) -> None:
-    norm = ZeroCenteredBandRMSNorm(**default_params)
+    norm = MeanCenteredBandRMSNorm(**default_params)
     with tf.GradientTape() as tape:
         out = norm(sample_inputs_3d, training=True)
         loss = keras.ops.mean(out ** 2)
@@ -337,7 +337,7 @@ def test_gradient_flow(sample_inputs_3d, default_params) -> None:
 
 
 def test_gradient_flow_through_input(sample_inputs_2d) -> None:
-    norm = ZeroCenteredBandRMSNorm(max_band_width=0.1, epsilon=1e-7)
+    norm = MeanCenteredBandRMSNorm(max_band_width=0.1, epsilon=1e-7)
     var_input = tf.Variable(sample_inputs_2d)
     with tf.GradientTape() as tape:
         out = norm(var_input, training=True)
@@ -356,7 +356,7 @@ def test_mixed_precision_fp16(sample_inputs_2d) -> None:
     original_policy = keras.mixed_precision.global_policy()
     keras.mixed_precision.set_global_policy("mixed_float16")
     try:
-        norm = ZeroCenteredBandRMSNorm(max_band_width=0.1, epsilon=1e-5)
+        norm = MeanCenteredBandRMSNorm(max_band_width=0.1, epsilon=1e-5)
         x_fp16 = tf.cast(sample_inputs_2d, tf.float16)
         out = norm(x_fp16)
         assert out.dtype == tf.float16
@@ -367,7 +367,7 @@ def test_mixed_precision_fp16(sample_inputs_2d) -> None:
 
 
 def test_numerical_stability_extremes() -> None:
-    norm = ZeroCenteredBandRMSNorm(max_band_width=0.1, epsilon=1e-6)
+    norm = MeanCenteredBandRMSNorm(max_band_width=0.1, epsilon=1e-6)
     for vals in [1e-10, 1e10, 0.0]:
         x = tf.constant([[vals, vals, vals]], dtype=tf.float32)
         out = norm(x)
@@ -376,7 +376,7 @@ def test_numerical_stability_extremes() -> None:
 
 
 def test_zero_input_safe() -> None:
-    norm = ZeroCenteredBandRMSNorm(max_band_width=0.1, epsilon=1e-6)
+    norm = MeanCenteredBandRMSNorm(max_band_width=0.1, epsilon=1e-6)
     out = norm(tf.zeros((2, 8), dtype=tf.float32))
     assert not keras.ops.any(keras.ops.isnan(out))
 
@@ -388,7 +388,7 @@ def test_zero_input_safe() -> None:
 
 @pytest.mark.parametrize("alpha", [0.05, 0.1, 0.2, 0.5, 0.9])
 def test_various_band_widths(alpha: float, sample_inputs_2d) -> None:
-    norm = ZeroCenteredBandRMSNorm(max_band_width=alpha, epsilon=1e-7)
+    norm = MeanCenteredBandRMSNorm(max_band_width=alpha, epsilon=1e-7)
     out = norm(sample_inputs_2d)
     assert out.shape == sample_inputs_2d.shape
     assert not keras.ops.any(keras.ops.isnan(out))
@@ -396,7 +396,7 @@ def test_various_band_widths(alpha: float, sample_inputs_2d) -> None:
 
 @pytest.mark.parametrize("epsilon", [1e-8, 1e-7, 1e-6, 1e-5])
 def test_various_epsilons(epsilon: float, sample_inputs_2d) -> None:
-    norm = ZeroCenteredBandRMSNorm(max_band_width=0.1, epsilon=epsilon)
+    norm = MeanCenteredBandRMSNorm(max_band_width=0.1, epsilon=epsilon)
     out = norm(sample_inputs_2d)
     assert out.shape == sample_inputs_2d.shape
 
@@ -408,7 +408,7 @@ def test_various_epsilons(epsilon: float, sample_inputs_2d) -> None:
 
 def test_model_integration(sample_inputs_3d, default_params) -> None:
     inputs = keras.Input(shape=sample_inputs_3d.shape[1:])
-    x = ZeroCenteredBandRMSNorm(**default_params)(inputs)
+    x = MeanCenteredBandRMSNorm(**default_params)(inputs)
     model = keras.Model(inputs=inputs, outputs=x)
     out = model(sample_inputs_3d)
     assert out.shape == sample_inputs_3d.shape
@@ -416,7 +416,7 @@ def test_model_integration(sample_inputs_3d, default_params) -> None:
 
 def test_train_one_step(sample_inputs_2d, default_params) -> None:
     inputs = keras.Input(shape=sample_inputs_2d.shape[1:])
-    x = ZeroCenteredBandRMSNorm(**default_params)(inputs)
+    x = MeanCenteredBandRMSNorm(**default_params)(inputs)
     x = keras.layers.Dense(64, activation="relu")(x)
     outputs = keras.layers.Dense(10, activation="softmax")(x)
     model = keras.Model(inputs=inputs, outputs=outputs)
@@ -436,17 +436,17 @@ def test_train_one_step(sample_inputs_2d, default_params) -> None:
 
 
 def test_differs_from_band_rms_on_nonzero_mean(sample_inputs_non_zero_mean) -> None:
-    """ZeroCenteredBandRMSNorm must produce different output than BandRMS on biased input."""
-    from dl_techniques.layers.norms.band_rms import BandRMS
+    """MeanCenteredBandRMSNorm must produce different output than BandRMSNorm on biased input."""
+    from dl_techniques.layers.norms.band_rms import BandRMSNorm
 
-    zc = ZeroCenteredBandRMSNorm(max_band_width=0.1, epsilon=1e-7, band_initializer="zeros")
-    band = BandRMS(max_band_width=0.1, epsilon=1e-7, band_initializer="zeros")
+    zc = MeanCenteredBandRMSNorm(max_band_width=0.1, epsilon=1e-7, band_initializer="zeros")
+    band = BandRMSNorm(max_band_width=0.1, epsilon=1e-7, band_initializer="zeros")
 
     out_zc = keras.ops.convert_to_numpy(zc(sample_inputs_non_zero_mean))
     out_band = keras.ops.convert_to_numpy(band(sample_inputs_non_zero_mean))
 
     assert not np.allclose(out_zc, out_band, rtol=1e-3), (
-        "ZeroCenteredBandRMSNorm must differ from BandRMS for non-zero-mean input."
+        "MeanCenteredBandRMSNorm must differ from BandRMSNorm for non-zero-mean input."
     )
 
 
@@ -456,16 +456,16 @@ class TestZCBandRMSRegularizerRoundTrip:
 
     def test_custom_regularizer_double_roundtrip(self):
         x = np.random.randn(4, 32).astype("float32")
-        layer = ZeroCenteredBandRMSNorm(band_regularizer=keras.regularizers.L1(1e-4))
+        layer = MeanCenteredBandRMSNorm(band_regularizer=keras.regularizers.L1(1e-4))
         layer(x)
-        rebuilt = ZeroCenteredBandRMSNorm.from_config(layer.get_config())
+        rebuilt = MeanCenteredBandRMSNorm.from_config(layer.get_config())
         rebuilt(x)
         assert isinstance(rebuilt.band_regularizer, keras.regularizers.Regularizer)
         assert rebuilt.get_config()["band_regularizer"] is not None
 
     def test_none_defaults_to_l2(self):
         assert isinstance(
-            ZeroCenteredBandRMSNorm().band_regularizer, keras.regularizers.L2
+            MeanCenteredBandRMSNorm().band_regularizer, keras.regularizers.L2
         )
 
 

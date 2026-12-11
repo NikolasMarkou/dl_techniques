@@ -31,11 +31,11 @@ class TestDynamicTanh:
 
         assert layer.axis == [-1]
         assert layer.alpha_init_value == 0.5
-        assert isinstance(layer.kernel_initializer, keras.initializers.Ones)
+        assert isinstance(layer.weight_initializer, keras.initializers.Ones)
         assert isinstance(layer.bias_initializer, keras.initializers.Zeros)
-        assert layer.kernel_regularizer is None
+        assert layer.weight_regularizer is None
         assert layer.bias_regularizer is None
-        assert layer.kernel_constraint is None
+        assert layer.weight_constraint is None
         assert layer.bias_constraint is None
         assert layer.supports_masking is True
         assert layer.built is False
@@ -48,21 +48,21 @@ class TestDynamicTanh:
         layer = DynamicTanh(
             axis=[-2, -1],
             alpha_init_value=0.7,
-            kernel_initializer="he_normal",
+            weight_initializer="he_normal",
             bias_initializer="ones",
-            kernel_regularizer=custom_regularizer,
+            weight_regularizer=custom_regularizer,
             bias_regularizer=custom_regularizer,
-            kernel_constraint=custom_constraint,
+            weight_constraint=custom_constraint,
             bias_constraint=custom_constraint
         )
 
         assert layer.axis == [-2, -1]
         assert layer.alpha_init_value == 0.7
-        assert isinstance(layer.kernel_initializer, keras.initializers.HeNormal)
+        assert isinstance(layer.weight_initializer, keras.initializers.HeNormal)
         assert isinstance(layer.bias_initializer, keras.initializers.Ones)
-        assert layer.kernel_regularizer == custom_regularizer
+        assert layer.weight_regularizer == custom_regularizer
         assert layer.bias_regularizer == custom_regularizer
-        assert layer.kernel_constraint == custom_constraint
+        assert layer.weight_constraint == custom_constraint
         assert layer.bias_constraint == custom_constraint
 
     def test_initialization_single_axis_int(self):
@@ -295,7 +295,7 @@ class TestDynamicTanh:
     def test_regularization(self, input_tensor):
         """Test that regularization losses are properly applied."""
         layer = DynamicTanh(
-            kernel_regularizer=keras.regularizers.L2(0.1),
+            weight_regularizer=keras.regularizers.L2(0.1),
             bias_regularizer=keras.regularizers.L1(0.1)
         )
 
@@ -312,7 +312,7 @@ class TestDynamicTanh:
         """Test that constraints are properly applied."""
         # Create layer with constraints
         layer = DynamicTanh(
-            kernel_constraint=keras.constraints.UnitNorm(),
+            weight_constraint=keras.constraints.UnitNorm(),
             bias_constraint=keras.constraints.NonNeg()
         )
 
@@ -328,9 +328,9 @@ class TestDynamicTanh:
         original_layer = DynamicTanh(
             axis=[-2, -1],
             alpha_init_value=0.7,
-            kernel_initializer="he_normal",
+            weight_initializer="he_normal",
             bias_initializer="ones",
-            kernel_regularizer=keras.regularizers.L2(1e-4)
+            weight_regularizer=keras.regularizers.L2(1e-4)
         )
 
         # Build the layer
@@ -348,7 +348,7 @@ class TestDynamicTanh:
         # Check configuration matches
         assert recreated_layer.axis == original_layer.axis
         assert recreated_layer.alpha_init_value == original_layer.alpha_init_value
-        assert type(recreated_layer.kernel_initializer) == type(original_layer.kernel_initializer)
+        assert type(recreated_layer.weight_initializer) == type(original_layer.weight_initializer)
         assert type(recreated_layer.bias_initializer) == type(original_layer.bias_initializer)
         assert recreated_layer.built == original_layer.built
 
@@ -357,9 +357,9 @@ class TestDynamicTanh:
         layers_to_test = [
             DynamicTanh(axis=-1, alpha_init_value=0.5),
             DynamicTanh(axis=[-2, -1], alpha_init_value=1.0),
-            DynamicTanh(kernel_initializer="glorot_uniform"),
-            DynamicTanh(kernel_regularizer=keras.regularizers.L2(0.01)),
-            DynamicTanh(kernel_constraint=keras.constraints.MaxNorm(2.0)),
+            DynamicTanh(weight_initializer="glorot_uniform"),
+            DynamicTanh(weight_regularizer=keras.regularizers.L2(0.01)),
+            DynamicTanh(weight_constraint=keras.constraints.MaxNorm(2.0)),
         ]
 
         for original_layer in layers_to_test:

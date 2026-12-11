@@ -1,6 +1,6 @@
-"""AdaptiveBandRMS: RMS normalization with an input-adaptive band scale.
+"""AdaptiveBandRMSNorm: RMS normalization with an input-adaptive band scale.
 
-``AdaptiveBandRMS`` divides an input by its RMS over the normalization axes, then
+``AdaptiveBandRMSNorm`` divides an input by its RMS over the normalization axes, then
 multiplies by a scale constrained to ``[1 - max_band_width, 1]``. The scale is
 not a free weight. It is computed from the
 input's own magnitude, so the layer picks a different point in the band for
@@ -67,7 +67,7 @@ from dl_techniques.layers.norms._common import (
 
 
 class _AdaptiveBandRMSBase(keras.layers.Layer):
-    """The shared implementation of ``AdaptiveBandRMS`` and ``ZeroCenteredAdaptiveBandRMS``.
+    """The shared implementation of ``AdaptiveBandRMSNorm`` and ``MeanCenteredAdaptiveBandRMSNorm``.
 
     A subclass sets ``_CENTER``. When it is ``True`` the input is centered over
     ``axis`` before the RMS is taken; that is the only branch. The two classes
@@ -460,7 +460,7 @@ class _AdaptiveBandRMSBase(keras.layers.Layer):
 
 
 @register_dl_technique("dl_techniques.layers.norms.adaptive_band_rms")
-class AdaptiveBandRMS(_AdaptiveBandRMSBase):
+class AdaptiveBandRMSNorm(_AdaptiveBandRMSBase):
     """Normalize by the root mean square, then scale by an input-adaptive band factor.
 
     Divides the input by ``maximum(sqrt(mean(x ** 2) + epsilon), epsilon)`` over
@@ -642,10 +642,10 @@ class AdaptiveBandRMS(_AdaptiveBandRMSBase):
     .. code-block:: python
 
         import keras
-        from dl_techniques.layers.norms import AdaptiveBandRMS
+        from dl_techniques.layers.norms import AdaptiveBandRMSNorm
 
         x = keras.random.normal((4, 16, 64))
-        y = AdaptiveBandRMS(max_band_width=0.1)(x)
+        y = AdaptiveBandRMSNorm(max_band_width=0.1)(x)
     """
 
     _CENTER = False

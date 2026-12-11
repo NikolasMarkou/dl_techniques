@@ -7,9 +7,9 @@ the modules behind it are implementation detail.
 What is exported
 ----------------
 
-* **RMS family** - :class:`RMSNorm`, :class:`ZeroCenteredRMSNorm`,
-  :class:`BandRMS`, :class:`ZeroCenteredBandRMSNorm`,
-  :class:`AdaptiveBandRMS`, :class:`ZeroCenteredAdaptiveBandRMS`.
+* **RMS family** - :class:`RMSNorm`, :class:`MeanCenteredRMSNorm`,
+  :class:`BandRMSNorm`, :class:`MeanCenteredBandRMSNorm`,
+  :class:`AdaptiveBandRMSNorm`, :class:`MeanCenteredAdaptiveBandRMSNorm`.
 * **Logit family** - :class:`LogitNorm`, :class:`BandLogitNorm`,
   :class:`MaxLogitNorm`, :class:`DecoupledMaxLogit`, :class:`DMLPlus`.
 * **Others** - :class:`BiasFreeBatchNorm`, :class:`GlobalResponseNormalization`,
@@ -60,14 +60,22 @@ channels* and *divides* by it. GRN has trainable ``gamma``/``beta``; LRN has one
 non-trainable ``(C, C)`` neighbourhood band. Neither substitutes for the other.
 """
 
+# DECISION plan-2026-12-11T133644-321957aa/D-002
+# The mean-centered trio and the two band classes were renamed outright, with their
+# modules and keys (D-002, and D-005 for the band classes and the renamed arguments).
+# DO NOT add a module, class or `get_custom_objects()` alias for a pre-rename name, and
+# DO NOT add a `from_config` kwarg shim: the owner rejected legacy compatibility, and an
+# alias would not restore the weights of a norm held in a list anyway (Keras names list
+# children by `snake_case(class name)`, saving_lib.py:837). Pinned by
+# tests/test_layers/test_norms/test_factory.py::TestTheOwnerRenamesHaveNoAliases.
 from .rms_norm import RMSNorm
 from .bias_free_batch_norm import BiasFreeBatchNorm
-from .zero_centered_rms_norm import ZeroCenteredRMSNorm
-from .band_rms import BandRMS
-from .adaptive_band_rms import AdaptiveBandRMS
+from .mean_centered_rms_norm import MeanCenteredRMSNorm
+from .band_rms import BandRMSNorm
+from .adaptive_band_rms import AdaptiveBandRMSNorm
 from .band_logit_norm import BandLogitNorm
-from .zero_centered_band_rms_norm import ZeroCenteredBandRMSNorm
-from .zero_centered_adaptive_band_rms_norm import ZeroCenteredAdaptiveBandRMS
+from .mean_centered_band_rms_norm import MeanCenteredBandRMSNorm
+from .mean_centered_adaptive_band_rms_norm import MeanCenteredAdaptiveBandRMSNorm
 from .logit_norm import LogitNorm
 from .max_logit_norm import MaxLogitNorm, DecoupledMaxLogit, DMLPlus
 from .global_response_norm import GlobalResponseNormalization
@@ -87,12 +95,12 @@ from .factory import (
 __all__ = [
     "RMSNorm",
     "BiasFreeBatchNorm",
-    "ZeroCenteredRMSNorm",
-    "BandRMS",
-    "AdaptiveBandRMS",
+    "MeanCenteredRMSNorm",
+    "BandRMSNorm",
+    "AdaptiveBandRMSNorm",
     "BandLogitNorm",
-    "ZeroCenteredBandRMSNorm",
-    "ZeroCenteredAdaptiveBandRMS",
+    "MeanCenteredBandRMSNorm",
+    "MeanCenteredAdaptiveBandRMSNorm",
     "LogitNorm",
     "MaxLogitNorm",
     "DecoupledMaxLogit",

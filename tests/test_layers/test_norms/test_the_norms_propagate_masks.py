@@ -32,9 +32,9 @@ import keras
 import numpy as np
 import pytest
 
-from dl_techniques.layers.norms.adaptive_band_rms import AdaptiveBandRMS
+from dl_techniques.layers.norms.adaptive_band_rms import AdaptiveBandRMSNorm
 from dl_techniques.layers.norms.band_logit_norm import BandLogitNorm
-from dl_techniques.layers.norms.band_rms import BandRMS
+from dl_techniques.layers.norms.band_rms import BandRMSNorm
 from dl_techniques.layers.norms.bias_free_batch_norm import BiasFreeBatchNorm
 from dl_techniques.layers.norms.dynamic_tanh import DynamicTanh
 from dl_techniques.layers.norms.energy_layer_norm import EnergyLayerNorm
@@ -49,13 +49,13 @@ from dl_techniques.layers.norms.max_logit_norm import (
 )
 from dl_techniques.layers.norms.polar_weight_norm import PolarWeightNorm
 from dl_techniques.layers.norms.rms_norm import RMSNorm
-from dl_techniques.layers.norms.zero_centered_adaptive_band_rms_norm import (
-    ZeroCenteredAdaptiveBandRMS,
+from dl_techniques.layers.norms.mean_centered_adaptive_band_rms_norm import (
+    MeanCenteredAdaptiveBandRMSNorm,
 )
-from dl_techniques.layers.norms.zero_centered_band_rms_norm import (
-    ZeroCenteredBandRMSNorm,
+from dl_techniques.layers.norms.mean_centered_band_rms_norm import (
+    MeanCenteredBandRMSNorm,
 )
-from dl_techniques.layers.norms.zero_centered_rms_norm import ZeroCenteredRMSNorm
+from dl_techniques.layers.norms.mean_centered_rms_norm import MeanCenteredRMSNorm
 
 # ---------------------------------------------------------------------------
 # Populations
@@ -68,9 +68,9 @@ LayerFactory = Callable[[], keras.layers.Layer]
 #: ``DynamicTanh`` and ``EnergyLayerNorm`` already carried the flag before B13.
 MASK_PROPAGATING: List[Tuple[str, LayerFactory]] = [
     ("RMSNorm", RMSNorm),
-    ("ZeroCenteredRMSNorm", ZeroCenteredRMSNorm),
-    ("BandRMS", BandRMS),
-    ("ZeroCenteredBandRMSNorm", ZeroCenteredBandRMSNorm),
+    ("MeanCenteredRMSNorm", MeanCenteredRMSNorm),
+    ("BandRMSNorm", BandRMSNorm),
+    ("MeanCenteredBandRMSNorm", MeanCenteredBandRMSNorm),
     ("LogitNorm", LogitNorm),
     ("MaxLogitNorm", MaxLogitNorm),
     ("BandLogitNorm", BandLogitNorm),
@@ -87,8 +87,8 @@ MASK_PROPAGATING: List[Tuple[str, LayerFactory]] = [
 TOKEN_COUPLED_EXCLUSIONS: List[Tuple[str, LayerFactory]] = [
     # Aggregates RMS over EVERY non-batch axis (incl. the token axis) to drive an
     # internal Dense whose output rescales all tokens of the sample.
-    ("AdaptiveBandRMS", AdaptiveBandRMS),
-    ("ZeroCenteredAdaptiveBandRMS", ZeroCenteredAdaptiveBandRMS),
+    ("AdaptiveBandRMSNorm", AdaptiveBandRMSNorm),
+    ("MeanCenteredAdaptiveBandRMSNorm", MeanCenteredAdaptiveBandRMSNorm),
     # Reduces over axes (1, ..., rank-2) - i.e. the token/spatial axes - by design.
     ("GlobalResponseNormalization", GlobalResponseNormalization),
     # Training mode computes the batch variance over all non-channel axes.
@@ -100,11 +100,11 @@ TOKEN_COUPLED_EXCLUSIONS: List[Tuple[str, LayerFactory]] = [
 #: reparameterization that changes the feature dim. A propagated mask would not even
 #: have a valid shape against the output. Their ARITY differs too and is pinned by
 #: ``test_the_shape_changing_exclusions_are_not_shape_preserving``: three tensors from
-#: ``DecoupledMaxLogit``, two from ``DMLPlus(model_type="center")``, and a bare tensor
-#: (NOT a tuple) from ``DMLPlus(model_type="focal")``.
+#: ``DecoupledMaxLogit``, two from ``DMLPlus(component="center")``, and a bare tensor
+#: (NOT a tuple) from ``DMLPlus(component="focal")``.
 SHAPE_CHANGING_EXCLUSIONS: List[Tuple[str, LayerFactory]] = [
     ("DecoupledMaxLogit", DecoupledMaxLogit),
-    ("DMLPlus", lambda: DMLPlus(model_type="focal")),
+    ("DMLPlus", lambda: DMLPlus(component="focal")),
     ("PolarWeightNorm", lambda: PolarWeightNorm(units=6)),
 ]
 
@@ -117,9 +117,9 @@ SHAPE_CHANGING_EXCLUSIONS: List[Tuple[str, LayerFactory]] = [
 #: ``axis`` argument - they are elementwise / feature-axis by construction.
 TOKEN_AXIS_CONFIGURATIONS: List[Tuple[str, LayerFactory]] = [
     ("RMSNorm", lambda: RMSNorm(axis=1)),
-    ("ZeroCenteredRMSNorm", lambda: ZeroCenteredRMSNorm(axis=1)),
-    ("BandRMS", lambda: BandRMS(axis=1)),
-    ("ZeroCenteredBandRMSNorm", lambda: ZeroCenteredBandRMSNorm(axis=1)),
+    ("MeanCenteredRMSNorm", lambda: MeanCenteredRMSNorm(axis=1)),
+    ("BandRMSNorm", lambda: BandRMSNorm(axis=1)),
+    ("MeanCenteredBandRMSNorm", lambda: MeanCenteredBandRMSNorm(axis=1)),
     ("LogitNorm", lambda: LogitNorm(axis=1)),
     ("BandLogitNorm", lambda: BandLogitNorm(axis=1)),
     ("MaxLogitNorm", lambda: MaxLogitNorm(axis=1)),
@@ -130,9 +130,9 @@ TOKEN_AXIS_CONFIGURATIONS: List[Tuple[str, LayerFactory]] = [
 #: rule to RESOLVE the axis against the rank instead of pattern-matching ``-1``.
 FEATURE_AXIS_CONFIGURATIONS: List[Tuple[str, LayerFactory]] = [
     ("RMSNorm", lambda: RMSNorm(axis=2)),
-    ("ZeroCenteredRMSNorm", lambda: ZeroCenteredRMSNorm(axis=2)),
-    ("BandRMS", lambda: BandRMS(axis=2)),
-    ("ZeroCenteredBandRMSNorm", lambda: ZeroCenteredBandRMSNorm(axis=2)),
+    ("MeanCenteredRMSNorm", lambda: MeanCenteredRMSNorm(axis=2)),
+    ("BandRMSNorm", lambda: BandRMSNorm(axis=2)),
+    ("MeanCenteredBandRMSNorm", lambda: MeanCenteredBandRMSNorm(axis=2)),
     ("LogitNorm", lambda: LogitNorm(axis=2)),
     ("BandLogitNorm", lambda: BandLogitNorm(axis=2)),
     ("MaxLogitNorm", lambda: MaxLogitNorm(axis=2)),
@@ -140,7 +140,7 @@ FEATURE_AXIS_CONFIGURATIONS: List[Tuple[str, LayerFactory]] = [
 
 # All three deliberately DIFFER. A shape assertion written against a tensor whose
 # axes happen to be equal cannot tell which axis it read: with BATCH == 3 the line
-# ``combined, _, _ = DMLPlus(model_type="focal")(x)`` unpacked the BATCH axis of a
+# ``combined, _, _ = DMLPlus(component="focal")(x)`` unpacked the BATCH axis of a
 # single ``(3, 5)`` tensor and "passed", asserting a batch collapse that does not
 # exist. It raises ``ValueError: too many values to unpack`` at any other batch size.
 BATCH, TOKENS, FEATURES = 4, 5, 8
@@ -151,8 +151,8 @@ def _sample_inputs() -> Tuple[np.ndarray, np.ndarray]:
     """Build a base tensor and a copy perturbed at one (sample, token) only.
 
     The perturbation is deliberately NON-UNIFORM across the feature axis: a
-    uniform offset lies in the null space of zero-centering, which silently made
-    an earlier version of this probe blind to the zero-centered layers.
+    uniform offset lies in the null space of mean-centering, which silently made
+    an earlier version of this probe blind to the mean-centered layers.
 
     :return: ``(x, x_perturbed)``, differing only at ``[0, TOKENS - 1, :]``.
     :rtype: Tuple[np.ndarray, np.ndarray]
@@ -167,7 +167,7 @@ def _sample_inputs() -> Tuple[np.ndarray, np.ndarray]:
 def _make_nontrivial(layer: keras.layers.Layer) -> None:
     """Give an internal band ``Dense`` a non-zero kernel, if the layer has one.
 
-    ``AdaptiveBandRMS`` and its zero-centered sibling default to
+    ``AdaptiveBandRMSNorm`` and its mean-centered sibling default to
     ``band_initializer="zeros"``, which pins the Dense output to a constant and
     makes any token-coupling probe read exactly ``0.0`` regardless of the input.
     That is a probe that cannot fail; a trained model has no such kernel.
@@ -364,15 +364,15 @@ def test_the_shape_changing_exclusions_are_not_shape_preserving() -> None:
     assert tuple(max_cosine.shape) == (BATCH, TOKENS)
     assert tuple(max_norm.shape) == (BATCH, TOKENS)
 
-    # DMLPlus returns a DIFFERENT arity per model_type, and "focal" returns a bare
+    # DMLPlus returns a DIFFERENT arity per component, and "focal" returns a bare
     # tensor rather than a tuple. Assert that before unpacking anything: a 3-way
     # unpack of a single (BATCH, TOKENS) tensor iterates the BATCH axis and reads as
     # a pass whenever BATCH happens to be 3.
-    focal = DMLPlus(model_type="focal")(x)
+    focal = DMLPlus(component="focal")(x)
     assert not isinstance(focal, (tuple, list))
     assert tuple(focal.shape) == (BATCH, TOKENS)
 
-    center = DMLPlus(model_type="center")(x)
+    center = DMLPlus(component="center")(x)
     assert isinstance(center, (tuple, list)) and len(center) == 2
     assert tuple(center[0].shape) == (BATCH, TOKENS)
     assert tuple(center[1].shape) == (BATCH, TOKENS, 1)

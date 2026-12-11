@@ -117,7 +117,7 @@ class TestGatedLinearAttentionBlock:
         assert layer.num_heads == 4
         assert layer.head_dim == 16
         assert layer.activation == "silu"
-        assert layer.normalization_type == "zero_centered_rms_norm"
+        assert layer.normalization_type == "mean_centered_rms_norm"
         assert layer.ffn_type is None
         assert layer.use_default_ffn
 
@@ -1070,11 +1070,11 @@ class TestRecurrenceOracle:
 class TestNormalizationArgs:
     """Both branches of the ``q/k/v_norm_args`` default and the explicit path."""
 
-    def test_empty_default_branch_for_non_zero_centered_norm(self):
-        """A non-``zero_centered_rms_norm`` type takes the ``{}`` else-branch.
+    def test_empty_default_branch_for_non_mean_centered_norm(self):
+        """A non-``mean_centered_rms_norm`` type takes the ``{}`` else-branch.
 
         The constructor's default is ``{'epsilon': 1e-5, 'use_scale': True}``
-        ONLY for ``zero_centered_rms_norm``; every other type gets ``{}``. The
+        ONLY for ``mean_centered_rms_norm``; every other type gets ``{}``. The
         observable consequence is that ``create_normalization_layer``'s own
         default ``epsilon=1e-6`` reaches the sublayer -- which is also a
         discriminator against Keras's ``LayerNormalization`` default of 1e-3,

@@ -24,19 +24,19 @@ from typing import Any, Dict, Optional, Tuple
 # This tuple is the campaign's variant universe. Reordering it invalidates
 # RESULTS.md tables (columns are indexed by position). Append-only on
 # extension; never insert in the middle.
-# Extended to 8-tuple by appending `zero_centered_adaptive_band_rms_norm`
+# Extended to 8-tuple by appending `mean_centered_adaptive_band_rms_norm`
 # (the 8th library variant from plan_c7f1947d). Phase 1 column ordering
 # preserved byte-identical; the new variant is the right-most column in all
 # RESULTS.md tables.
 NORM_VARIANTS: Tuple[str, str, str, str, str, str, str, str] = (
     "rms_norm",
     "band_rms",
-    "zero_centered_rms_norm",
-    "zero_centered_band_rms_norm",
+    "mean_centered_rms_norm",
+    "mean_centered_band_rms_norm",
     "adaptive_band_rms",
     "band_logit_norm",
     "dynamic_tanh",
-    "zero_centered_adaptive_band_rms_norm",
+    "mean_centered_adaptive_band_rms_norm",
 )
 
 
@@ -61,26 +61,26 @@ def build_norm_kwargs(
         (``layer_norm``, ``batch_norm``, etc.) are also accepted and return
         the minimal common kwarg dict ``{'epsilon': epsilon}``.
     :param use_scale: When ``True`` (default) the per-feature learnable scale is
-        enabled on RMSNorm and ZeroCenteredRMSNorm. When ``False``, those layers
+        enabled on RMSNorm and MeanCenteredRMSNorm. When ``False``, those layers
         become parameter-free — this is the **param_matched** mode that pulls
         their trainable-parameter count down to 0 to match the 1-scalar count
-        of BandRMS / ZeroCenteredBandRMSNorm.
-    :param max_band_width: BandRMS / ZeroCenteredBandRMSNorm only — alpha for
+        of BandRMSNorm / MeanCenteredBandRMSNorm.
+    :param max_band_width: BandRMSNorm / MeanCenteredBandRMSNorm only — alpha for
         the ``[1-alpha, 1]`` constraint band. Default 0.1.
     :param epsilon: Numerical-stability epsilon. Aligned across the matrix at
-        ``1e-6`` (the default of the three RMSNorm-family variants — BandRMS's
+        ``1e-6`` (the default of the three RMSNorm-family variants — BandRMSNorm's
         in-source default of ``1e-7`` is overridden here for matrix consistency).
-    :param band_regularizer_l2: BandRMS variants only — L2 coefficient on the
+    :param band_regularizer_l2: BandRMSNorm variants only — L2 coefficient on the
         scalar ``band_param``. ``None`` (default) disables the layer's silent
         in-source ``L2(1e-5)`` default to eliminate double-regularization with
         AdamW weight decay (LESSONS L91 footgun).
     """
-    if norm_type in ("rms_norm", "zero_centered_rms_norm"):
+    if norm_type in ("rms_norm", "mean_centered_rms_norm"):
         return {
             "epsilon": epsilon,
             "use_scale": use_scale,
         }
-    if norm_type in ("band_rms", "zero_centered_band_rms_norm"):
+    if norm_type in ("band_rms", "mean_centered_band_rms_norm"):
         kwargs: Dict[str, Any] = {
             "epsilon": epsilon,
             "max_band_width": max_band_width,
@@ -95,7 +95,7 @@ def build_norm_kwargs(
             kwargs["band_regularizer"] = keras.regularizers.L2(band_regularizer_l2)
         return kwargs
     if norm_type == "adaptive_band_rms":
-        # AdaptiveBandRMS: ``use_scale`` is not accepted (no per-feature scale
+        # AdaptiveBandRMSNorm: ``use_scale`` is not accepted (no per-feature scale
         # toggle — the per-sample log-RMS-driven inner Dense replaces it).
         # ``band_regularizer`` IS accepted by the layer but the campaign
         # disables the silent in-source default (matching the band_rms knob).
@@ -109,8 +109,8 @@ def build_norm_kwargs(
             import keras
             kwargs["band_regularizer"] = keras.regularizers.L2(band_regularizer_l2)
         return kwargs
-    if norm_type == "zero_centered_adaptive_band_rms_norm":
-        # ZeroCenteredAdaptiveBandRMS: same shape as ``adaptive_band_rms`` —
+    if norm_type == "mean_centered_adaptive_band_rms_norm":
+        # MeanCenteredAdaptiveBandRMSNorm: same shape as ``adaptive_band_rms`` —
         # no ``use_scale``, accepts ``epsilon`` / ``max_band_width`` /
         # ``band_regularizer``. The source default epsilon is 1e-7; the
         # campaign passes ``epsilon=1e-6`` explicitly for matrix consistency.
@@ -197,7 +197,7 @@ class ExperimentConfig:
 
         Mode logic: ``param_matched`` forces ``use_scale=False`` on
         RMSNorm-family variants to drop their per-feature scale parameter,
-        making the trainable param count 0 to match BandRMS variants' 1 scalar.
+        making the trainable param count 0 to match BandRMSNorm variants' 1 scalar.
         """
         effective_use_scale = self.use_scale and (self.mode == "oob")
         return build_norm_kwargs(

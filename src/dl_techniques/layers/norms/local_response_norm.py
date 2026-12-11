@@ -41,8 +41,7 @@ Why the constant is named ``k``, not ``epsilon``
 registry type that accepts one, which for most of them is a silent re-tune of the
 layer's own default. LRN has no ``epsilon`` at all -- its stabilizing constant is
 ``k``, and ``alpha`` is the coefficient on the squared sum. Naming them after the
-paper keeps this layer out of that trap entirely, exactly as
-``GlobalResponseNormalization`` names its constant ``eps``.
+paper keeps this layer out of that trap entirely.
 
 Note that ``tf.nn.local_response_normalization`` spells this same constant
 ``bias``. There is **no separate ``bias`` argument here**: the paper has one

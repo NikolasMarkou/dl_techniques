@@ -1,9 +1,12 @@
-"""ZeroCenteredAdaptiveBandRMS: centering, RMS normalization, then an adaptive band scale.
+"""MeanCenteredAdaptiveBandRMSNorm: centering, RMS normalization, then an adaptive band scale.
 
-This layer is :class:`AdaptiveBandRMS` with a mean subtraction in front of it.
+This layer is :class:`AdaptiveBandRMSNorm` with a mean subtraction in front of it.
 The input is centered over the normalization axes, divided by the RMS of the
 CENTERED tensor, then multiplied by a scale confined to
 ``[1 - max_band_width, 1]`` that is computed from the input's own aggregate RMS.
+The centering is of the activations, as in ``MeanCenteredRMSNorm``, whose module
+docstring explains why that is not Qwen3-Next's "zero-centered" RMSNorm (a gain
+stored as an offset from 1).
 
 Computation
 -----------
@@ -56,8 +59,8 @@ from dl_techniques.layers.norms.adaptive_band_rms import _AdaptiveBandRMSBase
 # ---------------------------------------------------------------------
 
 
-@register_dl_technique("dl_techniques.layers.norms.zero_centered_adaptive_band_rms_norm")
-class ZeroCenteredAdaptiveBandRMS(_AdaptiveBandRMSBase):
+@register_dl_technique("dl_techniques.layers.norms.mean_centered_adaptive_band_rms_norm")
+class MeanCenteredAdaptiveBandRMSNorm(_AdaptiveBandRMSBase):
     """Center, normalize by the root mean square, then scale by an adaptive band factor.
 
     Subtracts the mean over ``axis``, divides by
@@ -66,8 +69,8 @@ class ZeroCenteredAdaptiveBandRMS(_AdaptiveBandRMSBase):
     internal ``Dense`` fed with the log of the aggregate RMS, so it moves with
     the input. The output has the same shape and dtype as the input.
 
-    This is :class:`AdaptiveBandRMS` plus the mean subtraction. The centering
-    step is what separates it from :class:`AdaptiveBandRMS`, and the rest of the
+    This is :class:`AdaptiveBandRMSNorm` plus the mean subtraction. The centering
+    step is what separates it from :class:`AdaptiveBandRMSNorm`, and the rest of the
     pipeline is the same.
 
     The layer works on any rank from 2 upward, with any axis spelling that does
@@ -117,7 +120,7 @@ class ZeroCenteredAdaptiveBandRMS(_AdaptiveBandRMSBase):
         ``axis=(1, 2, 3)`` on a rank-4 input gives ``units=1``. Measured: both
         accept ``16x16`` after being built at ``8x8``.
 
-        :class:`AdaptiveBandRMS` behaves identically here: both classes run
+        :class:`AdaptiveBandRMSNorm` behaves identically here: both classes run
         the one ``_compute_param_shape_and_axes`` of their shared private base.
 
     **Architecture Overview:**
@@ -210,7 +213,7 @@ class ZeroCenteredAdaptiveBandRMS(_AdaptiveBandRMSBase):
         band, not at 1.0.
     :type band_initializer: Union[str, keras.initializers.Initializer]
     :param band_regularizer: Regularizer for the internal ``Dense`` kernel.
-        Defaults to None, matching :class:`AdaptiveBandRMS`.
+        Defaults to None, matching :class:`AdaptiveBandRMSNorm`.
     :type band_regularizer: Optional[keras.regularizers.Regularizer]
     :param kwargs: Additional keyword arguments for ``keras.layers.Layer``.
     :type kwargs: Any
@@ -244,10 +247,10 @@ class ZeroCenteredAdaptiveBandRMS(_AdaptiveBandRMSBase):
     .. code-block:: python
 
         import keras
-        from dl_techniques.layers.norms import ZeroCenteredAdaptiveBandRMS
+        from dl_techniques.layers.norms import MeanCenteredAdaptiveBandRMSNorm
 
         x = keras.random.normal((4, 16, 64))
-        y = ZeroCenteredAdaptiveBandRMS(max_band_width=0.1)(x)
+        y = MeanCenteredAdaptiveBandRMSNorm(max_band_width=0.1)(x)
     """
 
     _CENTER = True

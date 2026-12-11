@@ -59,7 +59,7 @@ def _build_layer(norm_type: str):
     """Construct a single normalization layer instance via the central factory.
 
     Uses ``build_norm_kwargs`` so per-variant quirks (no ``use_scale`` on
-    AdaptiveBandRMS; disabled default L2 on BandRMS) are honoured without
+    AdaptiveBandRMSNorm; disabled default L2 on BandRMSNorm) are honoured without
     duplicating the dispatcher. The bench measures the *default* configuration
     of each norm (use_scale=True, max_band_width=0.1, epsilon=1e-6).
     """

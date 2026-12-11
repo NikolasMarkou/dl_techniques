@@ -398,9 +398,9 @@ _EPSILON_DEFAULTS = {
     "logit_norm": (1e-06, 1e-07),
     "max_logit_norm": (1e-06, 1e-07),
     "rms_norm": (1e-06, 1e-06),
-    "zero_centered_adaptive_band_rms_norm": (1e-06, 1e-07),
-    "zero_centered_band_rms_norm": (1e-06, 1e-07),
-    "zero_centered_rms_norm": (1e-06, 1e-06),
+    "mean_centered_adaptive_band_rms_norm": (1e-06, 1e-07),
+    "mean_centered_band_rms_norm": (1e-06, 1e-07),
+    "mean_centered_rms_norm": (1e-06, 1e-06),
 }
 
 #: ``dml_plus_focal`` / ``dml_plus_center`` cannot be constructed bare (their

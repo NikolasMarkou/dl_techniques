@@ -74,14 +74,14 @@ class TestRecommendedDefault:
     def test_two_passes_plus_confirmed(self) -> None:
         headline = pd.DataFrame([
             _hl("rms_norm", "baseline"),
-            _hl("zero_centered_rms_norm", "pass", exp="e1"),
-            _hl("zero_centered_rms_norm", "pass", exp="e2"),
+            _hl("mean_centered_rms_norm", "pass", exp="e1"),
+            _hl("mean_centered_rms_norm", "pass", exp="e2"),
         ])
         hyp = pd.DataFrame([
-            _hyp("zero_centered_rms_norm", "CONFIRMED", exp="e1"),
+            _hyp("mean_centered_rms_norm", "CONFIRMED", exp="e1"),
         ])
         out = compute_overall_recommendation(headline, hyp)
-        zc = out[out["norm_type"] == "zero_centered_rms_norm"].iloc[0]
+        zc = out[out["norm_type"] == "mean_centered_rms_norm"].iloc[0]
         assert zc["recommendation"] == "RECOMMENDED_DEFAULT"
 
 
@@ -272,8 +272,8 @@ class TestFalsificationTriggers:
         headline = pd.DataFrame([
             _hl("rms_norm", "baseline"),
             # DEFAULT
-            _hl("zero_centered_rms_norm", "pass", exp="e1"),
-            _hl("zero_centered_rms_norm", "pass", exp="e2"),
+            _hl("mean_centered_rms_norm", "pass", exp="e1"),
+            _hl("mean_centered_rms_norm", "pass", exp="e2"),
             # NICHE
             _hl("dynamic_tanh", "pass", exp="e1"),
             _hl("dynamic_tanh", "indistinguishable", exp="e2"),
@@ -284,7 +284,7 @@ class TestFalsificationTriggers:
             _hl("adaptive_band_rms", "fail", exp="e1"),
         ])
         hyp = pd.DataFrame([
-            _hyp("zero_centered_rms_norm", "CONFIRMED", exp="e1"),
+            _hyp("mean_centered_rms_norm", "CONFIRMED", exp="e1"),
             _hyp("dynamic_tanh", "INCONCLUSIVE", exp="e1"),
         ])
         out = compute_overall_recommendation(headline, hyp)

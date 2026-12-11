@@ -1,11 +1,11 @@
 """
-Refined comprehensive test suite for the BandRMS layer.
+Refined comprehensive test suite for the BandRMSNorm layer.
 
 Mirrors the Canonical-B test layout used by `test_adaptive_band_rms.py` and
 extends the previously-thin 10-fn test module to canonical rigor (~35 tests
 across `TestBandRMS`, `TestBandRMSIntegration`, `TestBandRMSEdgeCases`).
 
-BandRMS contract:
+BandRMSNorm contract:
 - output = (x / RMS) * scale
 - RMS = max(sqrt(mean(x^2) + eps), eps)
 - scale = (1 - alpha) + alpha * sigmoid(5 * band_param) ∈ [1 - alpha, 1]
@@ -24,7 +24,7 @@ import pytest
 import tensorflow as tf
 from keras import ops
 
-from dl_techniques.layers.norms.band_rms import BandRMS
+from dl_techniques.layers.norms.band_rms import BandRMSNorm
 from dl_techniques.utils.logger import logger
 
 
@@ -34,7 +34,7 @@ from dl_techniques.utils.logger import logger
 
 
 class TestBandRMS:
-    """Comprehensive test suite for the BandRMS layer."""
+    """Comprehensive test suite for the BandRMSNorm layer."""
 
     # -------------------------------------------------------------------------
     # FIXTURES
@@ -88,17 +88,17 @@ class TestBandRMS:
     # -------------------------------------------------------------------------
 
     def test_initialization_defaults(self):
-        layer = BandRMS()
+        layer = BandRMSNorm()
         assert layer.max_band_width == 0.1
         assert layer.axis == -1
         assert layer.epsilon == 1e-7
         assert isinstance(layer.band_initializer, keras.initializers.Zeros)
-        # When None is passed, BandRMS substitutes L2(1e-5).
+        # When None is passed, BandRMSNorm substitutes L2(1e-5).
         assert layer.band_regularizer is not None
         assert layer.band_param is None  # created in build()
 
     def test_initialization_custom(self, custom_params):
-        layer = BandRMS(**custom_params)
+        layer = BandRMSNorm(**custom_params)
         assert layer.max_band_width == custom_params["max_band_width"]
         assert layer.axis == custom_params["axis"]
         assert layer.epsilon == custom_params["epsilon"]
@@ -108,65 +108,65 @@ class TestBandRMS:
     @pytest.mark.parametrize("bad_alpha", [-0.1, 0.0, 1.0, 1.5])
     def test_invalid_max_band_width(self, bad_alpha):
         with pytest.raises(ValueError, match="max_band_width must be between 0 and 1"):
-            BandRMS(max_band_width=bad_alpha)
+            BandRMSNorm(max_band_width=bad_alpha)
 
     @pytest.mark.parametrize("bad_eps", [-1.0, -1e-7, 0.0])
     def test_invalid_epsilon(self, bad_eps):
         with pytest.raises(ValueError, match="epsilon must be positive"):
-            BandRMS(epsilon=bad_eps)
+            BandRMSNorm(epsilon=bad_eps)
 
     # -------------------------------------------------------------------------
     # BUILD / SHAPE
     # -------------------------------------------------------------------------
 
     def test_build_2d(self, input_tensor_2d):
-        layer = BandRMS()
+        layer = BandRMSNorm()
         _ = layer(input_tensor_2d)
         assert layer.built is True
         assert layer.band_param is not None
         assert tuple(layer.band_param.shape) == ()
 
     def test_build_3d(self, input_tensor_3d):
-        layer = BandRMS()
+        layer = BandRMSNorm()
         _ = layer(input_tensor_3d)
         assert layer.built is True
         assert tuple(layer.band_param.shape) == ()
 
     def test_build_4d(self, input_tensor_4d):
-        layer = BandRMS()
+        layer = BandRMSNorm()
         _ = layer(input_tensor_4d)
         assert layer.built is True
         assert tuple(layer.band_param.shape) == ()
 
     def test_output_shape_2d(self, input_tensor_2d):
-        layer = BandRMS()
+        layer = BandRMSNorm()
         out = layer(input_tensor_2d)
         assert tuple(out.shape) == input_tensor_2d.shape
 
     def test_output_shape_3d(self, input_tensor_3d):
-        layer = BandRMS()
+        layer = BandRMSNorm()
         out = layer(input_tensor_3d)
         assert tuple(out.shape) == input_tensor_3d.shape
 
     def test_output_shape_4d(self, input_tensor_4d):
-        layer = BandRMS()
+        layer = BandRMSNorm()
         out = layer(input_tensor_4d)
         assert tuple(out.shape) == input_tensor_4d.shape
 
     def test_compute_output_shape(self, input_tensor_3d):
-        layer = BandRMS()
+        layer = BandRMSNorm()
         assert layer.compute_output_shape(input_tensor_3d.shape) == input_tensor_3d.shape
 
     def test_single_scalar_band_param(self, input_tensor_3d):
         """Exactly ONE trainable scalar parameter regardless of feature dim."""
-        layer = BandRMS()
+        layer = BandRMSNorm()
         _ = layer(input_tensor_3d)
         trainable_count = sum(int(np.prod(w.shape)) for w in layer.trainable_weights)
         assert trainable_count == 1
 
     def test_param_count_independent_of_feature_dim(self):
         for d in (8, 64, 512, 4096):
-            layer = BandRMS()
+            layer = BandRMSNorm()
             _ = layer(tf.zeros((2, d), dtype=tf.float32))
             count = sum(int(np.prod(w.shape)) for w in layer.trainable_weights)
             assert count == 1, f"d={d} should yield 1 param, got {count}"
@@ -181,7 +181,7 @@ class TestBandRMS:
         Per-sample RMS must lie in [1-α, 1].
         """
         alpha = 0.1
-        layer = BandRMS(max_band_width=alpha, epsilon=1e-7, band_initializer="zeros")
+        layer = BandRMSNorm(max_band_width=alpha, epsilon=1e-7, band_initializer="zeros")
         out = layer(input_tensor_2d)
         out_np = keras.ops.convert_to_numpy(out)
         per_sample_rms = np.sqrt(np.mean(out_np ** 2, axis=-1))
@@ -197,7 +197,7 @@ class TestBandRMS:
         per-sample RMS must still lie in [1-α, 1].
         """
         alpha = 0.2
-        layer = BandRMS(max_band_width=alpha, epsilon=1e-7, band_initializer="zeros")
+        layer = BandRMSNorm(max_band_width=alpha, epsilon=1e-7, band_initializer="zeros")
         _ = layer(input_tensor_2d)  # build
         layer.band_param.assign(band_param_value)
         out = layer(input_tensor_2d)
@@ -221,7 +221,7 @@ class TestBandRMS:
         recovered per row as output RMS / ``sqrt(m / (m + epsilon))``.
         """
         alpha, eps = 0.2, 1e-7
-        layer = BandRMS(max_band_width=alpha, epsilon=eps, band_initializer="zeros")
+        layer = BandRMSNorm(max_band_width=alpha, epsilon=eps, band_initializer="zeros")
         _ = layer(input_tensor_2d)  # build
         layer.band_param.assign(band_param_value)
         out = keras.ops.convert_to_numpy(layer(input_tensor_2d)).astype("float64")
@@ -241,7 +241,7 @@ class TestBandRMS:
         """
         alpha = 0.1
         eps = 1e-7
-        layer = BandRMS(
+        layer = BandRMSNorm(
             max_band_width=alpha,
             epsilon=eps,
             band_initializer="zeros",
@@ -260,7 +260,7 @@ class TestBandRMS:
 
     def test_multi_axis_correctness(self, input_tensor_4d):
         """axis=(-2, -1) should normalize over the last two dims."""
-        layer = BandRMS(axis=(-2, -1), max_band_width=0.2)
+        layer = BandRMSNorm(axis=(-2, -1), max_band_width=0.2)
         out = layer(input_tensor_4d)
         out_np = keras.ops.convert_to_numpy(out)
         rms = np.sqrt(np.mean(out_np ** 2, axis=(-2, -1)))
@@ -268,13 +268,13 @@ class TestBandRMS:
         assert np.all(rms <= 1.0 + 1e-4)
 
     def test_training_vs_inference(self, input_tensor_3d):
-        layer = BandRMS()
+        layer = BandRMSNorm()
         train_out = keras.ops.convert_to_numpy(layer(input_tensor_3d, training=True))
         eval_out = keras.ops.convert_to_numpy(layer(input_tensor_3d, training=False))
         np.testing.assert_allclose(train_out, eval_out, rtol=1e-6, atol=1e-7)
 
     def test_deterministic(self, input_tensor_2d):
-        layer = BandRMS()
+        layer = BandRMSNorm()
         a = keras.ops.convert_to_numpy(layer(input_tensor_2d))
         b = keras.ops.convert_to_numpy(layer(input_tensor_2d))
         np.testing.assert_allclose(a, b, rtol=1e-6, atol=1e-7)
@@ -284,7 +284,7 @@ class TestBandRMS:
     # -------------------------------------------------------------------------
 
     def test_get_config_completeness(self, custom_params):
-        layer = BandRMS(**custom_params)
+        layer = BandRMSNorm(**custom_params)
         cfg = layer.get_config()
         for key in (
             "max_band_width",
@@ -299,27 +299,27 @@ class TestBandRMS:
         assert cfg["epsilon"] == custom_params["epsilon"]
 
     def test_serialization_cycle_2d(self, input_tensor_2d):
-        layer = BandRMS(max_band_width=0.15, epsilon=1e-6)
+        layer = BandRMSNorm(max_band_width=0.15, epsilon=1e-6)
         out_before = keras.ops.convert_to_numpy(layer(input_tensor_2d))
 
         cfg = layer.get_config()
-        restored = BandRMS.from_config(cfg)
+        restored = BandRMSNorm.from_config(cfg)
         # Restored layer must produce same output (band_param=0 at init).
         out_after = keras.ops.convert_to_numpy(restored(input_tensor_2d))
         np.testing.assert_allclose(out_before, out_after, rtol=1e-5, atol=1e-6)
 
     def test_serialization_cycle_3d(self, input_tensor_3d):
-        layer = BandRMS(max_band_width=0.2, axis=-1, epsilon=1e-7)
+        layer = BandRMSNorm(max_band_width=0.2, axis=-1, epsilon=1e-7)
         out_before = keras.ops.convert_to_numpy(layer(input_tensor_3d))
 
         cfg = layer.get_config()
-        restored = BandRMS.from_config(cfg)
+        restored = BandRMSNorm.from_config(cfg)
         out_after = keras.ops.convert_to_numpy(restored(input_tensor_3d))
         np.testing.assert_allclose(out_before, out_after, rtol=1e-5, atol=1e-6)
 
     def test_save_load_keras_format(self, input_tensor_3d):
         inputs = keras.Input(shape=input_tensor_3d.shape[1:])
-        outputs = BandRMS(max_band_width=0.1, epsilon=1e-7)(inputs)
+        outputs = BandRMSNorm(max_band_width=0.1, epsilon=1e-7)(inputs)
         model = keras.Model(inputs=inputs, outputs=outputs)
 
         original = keras.ops.convert_to_numpy(model(input_tensor_3d, training=False))
@@ -332,7 +332,7 @@ class TestBandRMS:
 
     def test_save_load_weights(self, input_tensor_2d):
         inputs = keras.Input(shape=input_tensor_2d.shape[1:])
-        outputs = BandRMS(max_band_width=0.1, epsilon=1e-7)(inputs)
+        outputs = BandRMSNorm(max_band_width=0.1, epsilon=1e-7)(inputs)
         model = keras.Model(inputs=inputs, outputs=outputs)
         before = keras.ops.convert_to_numpy(model(input_tensor_2d, training=False))
         with tempfile.TemporaryDirectory() as tmp:
@@ -348,7 +348,7 @@ class TestBandRMS:
 
     def test_gradient_flow_band_param(self, input_tensor_3d):
         """Grad w.r.t. the scalar `band_param` must be non-None and non-zero."""
-        layer = BandRMS(max_band_width=0.1)
+        layer = BandRMSNorm(max_band_width=0.1)
         x = tf.constant(input_tensor_3d)
         with tf.GradientTape() as tape:
             out = layer(x, training=True)
@@ -361,7 +361,7 @@ class TestBandRMS:
         assert float(keras.ops.abs(grads[0])) > 0.0
 
     def test_gradient_flow_through_input(self, input_tensor_2d):
-        layer = BandRMS(max_band_width=0.1)
+        layer = BandRMSNorm(max_band_width=0.1)
         var_x = tf.Variable(input_tensor_2d)
         with tf.GradientTape() as tape:
             out = layer(var_x, training=True)
@@ -371,7 +371,7 @@ class TestBandRMS:
         assert not bool(keras.ops.any(keras.ops.isnan(g)))
 
     def test_band_param_updates_during_training(self, input_tensor_2d):
-        layer = BandRMS(max_band_width=0.1)
+        layer = BandRMSNorm(max_band_width=0.1)
         _ = layer(input_tensor_2d)
         initial = float(layer.band_param.numpy())
         optimizer = keras.optimizers.SGD(learning_rate=0.1)
@@ -396,7 +396,7 @@ class TestBandRMS:
         original_policy = keras.mixed_precision.global_policy()
         keras.mixed_precision.set_global_policy("mixed_float16")
         try:
-            layer = BandRMS(max_band_width=0.1, epsilon=1e-5)
+            layer = BandRMSNorm(max_band_width=0.1, epsilon=1e-5)
             x_fp16 = tf.cast(input_tensor_2d, tf.float16)
 
             # Forward must succeed and be finite.
@@ -425,11 +425,11 @@ class TestBandRMS:
         [None, keras.regularizers.L2(1e-4), keras.regularizers.L1(1e-5)],
     )
     def test_band_regularizer_options(self, input_tensor_2d, regularizer):
-        layer = BandRMS(max_band_width=0.1, band_regularizer=regularizer)
+        layer = BandRMSNorm(max_band_width=0.1, band_regularizer=regularizer)
         out = layer(input_tensor_2d)
         assert tuple(out.shape) == input_tensor_2d.shape
         if regularizer is None:
-            # BandRMS substitutes L2(1e-5) when None is passed.
+            # BandRMSNorm substitutes L2(1e-5) when None is passed.
             assert layer.band_regularizer is not None
 
     # -------------------------------------------------------------------------
@@ -438,7 +438,7 @@ class TestBandRMS:
 
     def test_dynamic_batch_size(self):
         inputs = keras.Input(shape=(10,))
-        outputs = BandRMS(max_band_width=0.1)(inputs)
+        outputs = BandRMSNorm(max_band_width=0.1)(inputs)
         model = keras.Model(inputs=inputs, outputs=outputs)
         for bs in (1, 4, 17, 32):
             x = tf.random.normal((bs, 10))
@@ -446,7 +446,7 @@ class TestBandRMS:
             assert int(y.shape[0]) == bs
 
     def test_zero_input(self):
-        layer = BandRMS(max_band_width=0.1, epsilon=1e-6)
+        layer = BandRMSNorm(max_band_width=0.1, epsilon=1e-6)
         out = layer(tf.zeros((2, 16), dtype=tf.float32))
         out_np = keras.ops.convert_to_numpy(out)
         assert not np.any(np.isnan(out_np))
@@ -454,7 +454,7 @@ class TestBandRMS:
         assert np.allclose(out_np, 0.0, atol=1e-3)
 
     def test_constant_input(self):
-        layer = BandRMS(max_band_width=0.1, epsilon=1e-7)
+        layer = BandRMSNorm(max_band_width=0.1, epsilon=1e-7)
         # Constant non-zero input → RMS == |c|; output sample-wise constant within band.
         c = 3.5
         x = tf.constant(np.full((2, 16), c, dtype=np.float32))
@@ -464,7 +464,7 @@ class TestBandRMS:
         np.testing.assert_allclose(per_sample_rms, 0.95, atol=1e-4)
 
     def test_extreme_input_values(self):
-        layer = BandRMS(max_band_width=0.1, epsilon=1e-6)
+        layer = BandRMSNorm(max_band_width=0.1, epsilon=1e-6)
         for magnitude in (1e-8, 1e8):
             x = tf.constant(np.full((2, 32), magnitude, dtype=np.float32))
             out = keras.ops.convert_to_numpy(layer(x))
@@ -486,10 +486,10 @@ class TestBandRMSIntegration:
         return np.random.randn(8, 20, 32).astype(np.float32)
 
     def test_integration_with_layer_norm(self, input_tensor_3d):
-        """LayerNorm → BandRMS chain runs end-to-end."""
+        """LayerNorm → BandRMSNorm chain runs end-to-end."""
         inputs = keras.Input(shape=input_tensor_3d.shape[1:])
         x = keras.layers.LayerNormalization()(inputs)
-        x = BandRMS(max_band_width=0.1)(x)
+        x = BandRMSNorm(max_band_width=0.1)(x)
         model = keras.Model(inputs=inputs, outputs=x)
         out = model(input_tensor_3d)
         assert tuple(out.shape) == input_tensor_3d.shape
@@ -498,9 +498,9 @@ class TestBandRMSIntegration:
         inputs = keras.Input(shape=(20, 10))
         x = keras.layers.Flatten()(inputs)
         x = keras.layers.Dense(16)(x)
-        x = BandRMS(max_band_width=0.1)(x)
+        x = BandRMSNorm(max_band_width=0.1)(x)
         x = keras.layers.Dense(8)(x)
-        x = BandRMS(max_band_width=0.2)(x)
+        x = BandRMSNorm(max_band_width=0.2)(x)
         outputs = keras.layers.Dense(1)(x)
         model = keras.Model(inputs=inputs, outputs=outputs)
         model.compile(optimizer="adam", loss="mse")
@@ -512,17 +512,17 @@ class TestBandRMSIntegration:
         assert hist.history["loss"][0] >= hist.history["loss"][-1] - 1e-3
 
     def test_transformer_integration(self, input_tensor_3d):
-        """BandRMS used as a normalization stage inside a 2-block transformer."""
+        """BandRMSNorm used as a normalization stage inside a 2-block transformer."""
         d_model = input_tensor_3d.shape[-1]
         inputs = keras.Input(shape=input_tensor_3d.shape[1:])
         x = inputs
         for _ in range(2):
             # pre-norm attention sub-block
-            n = BandRMS(max_band_width=0.1)(x)
+            n = BandRMSNorm(max_band_width=0.1)(x)
             attn = keras.layers.MultiHeadAttention(num_heads=4, key_dim=d_model // 4)(n, n)
             x = keras.layers.Add()([x, attn])
             # pre-norm FFN sub-block
-            n = BandRMS(max_band_width=0.1)(x)
+            n = BandRMSNorm(max_band_width=0.1)(x)
             ffn = keras.layers.Dense(d_model * 2, activation="gelu")(n)
             ffn = keras.layers.Dense(d_model)(ffn)
             x = keras.layers.Add()([x, ffn])
@@ -533,7 +533,7 @@ class TestBandRMSIntegration:
     def test_higher_dim_inputs(self):
         """5D input is handled correctly along the default last axis."""
         x = tf.random.normal((2, 4, 8, 8, 16))
-        layer = BandRMS(max_band_width=0.1)
+        layer = BandRMSNorm(max_band_width=0.1)
         out = keras.ops.convert_to_numpy(layer(x))
         assert out.shape == (2, 4, 8, 8, 16)
         per_sample_rms = np.sqrt(np.mean(out ** 2, axis=-1))
@@ -552,7 +552,7 @@ class TestBandRMSEdgeCases:
 
     def test_single_element_tensor(self):
         """Single feature dim: RMS=|x|, output = sign(x) * scale."""
-        layer = BandRMS(max_band_width=0.1, epsilon=1e-7)
+        layer = BandRMSNorm(max_band_width=0.1, epsilon=1e-7)
         x = tf.constant([[3.0], [-2.0]], dtype=tf.float32)
         out = keras.ops.convert_to_numpy(layer(x))
         # Single-element axis: RMS = |value|, so x/RMS = ±1. scale = 0.95.
@@ -563,22 +563,22 @@ class TestBandRMSEdgeCases:
     def test_very_large_tensor(self):
         """Memory-stress smoke: 1M elements, must complete without OOM."""
         x = tf.random.normal((4, 256 * 1024))
-        layer = BandRMS(max_band_width=0.1)
+        layer = BandRMSNorm(max_band_width=0.1)
         out = layer(x)
         assert tuple(out.shape) == (4, 256 * 1024)
 
     def test_negative_axis(self):
         """axis=-1 (default) must equal axis=2 for rank-3 input."""
         x = tf.random.normal((2, 4, 8))
-        layer_neg = BandRMS(max_band_width=0.1, axis=-1)
-        layer_pos = BandRMS(max_band_width=0.1, axis=2)
+        layer_neg = BandRMSNorm(max_band_width=0.1, axis=-1)
+        layer_pos = BandRMSNorm(max_band_width=0.1, axis=2)
         out_neg = keras.ops.convert_to_numpy(layer_neg(x))
         out_pos = keras.ops.convert_to_numpy(layer_pos(x))
         np.testing.assert_allclose(out_neg, out_pos, rtol=1e-6, atol=1e-7)
 
     def test_band_param_initializer_random(self):
         """Non-zero band initializer still yields per-sample RMS in band."""
-        layer = BandRMS(
+        layer = BandRMSNorm(
             max_band_width=0.1,
             band_initializer=keras.initializers.RandomNormal(stddev=2.0, seed=7),
         )
@@ -596,16 +596,16 @@ class TestBandRMSRegularizerRoundTrip:
 
     def test_custom_regularizer_double_roundtrip(self):
         x = ops.convert_to_tensor(np.random.randn(4, 32).astype("float32"))
-        layer = BandRMS(band_regularizer=keras.regularizers.L1(1e-4))
+        layer = BandRMSNorm(band_regularizer=keras.regularizers.L1(1e-4))
         layer(x)
-        rebuilt = BandRMS.from_config(layer.get_config())
+        rebuilt = BandRMSNorm.from_config(layer.get_config())
         rebuilt(x)
         assert isinstance(rebuilt.band_regularizer, keras.regularizers.Regularizer)
         # second get_config must not raise (the bug serialized a dict here)
         assert rebuilt.get_config()["band_regularizer"] is not None
 
     def test_none_defaults_to_l2(self):
-        layer = BandRMS()
+        layer = BandRMSNorm()
         assert isinstance(layer.band_regularizer, keras.regularizers.L2)
 
 

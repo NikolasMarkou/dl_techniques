@@ -37,17 +37,13 @@ __all__ = [
 def _epsilon_of(layer: keras.layers.Layer) -> Optional[float]:
     """Return a normalization layer's epsilon, or ``None`` if it has none.
 
-    ``eps`` is checked as well as ``epsilon`` because
-    ``create_normalization_layer`` ALIASES ``epsilon`` -> ``eps`` for
-    ``global_response_norm``. ``dynamic_tanh`` genuinely has neither (the factory
-    pops the key), which is why ``None`` is a legitimate answer rather than a
-    failure.
+    Every class with a stabilizer spells it ``epsilon`` (GRN's was renamed to it in
+    plan-2026-12-11T133644-321957aa, D-005). ``dynamic_tanh`` genuinely has none
+    (the factory pops the key), which is why ``None`` is a legitimate answer rather
+    than a failure.
     """
-    for attribute in ("epsilon", "eps"):
-        value = getattr(layer, attribute, None)
-        if value is not None:
-            return float(value)
-    return None
+    value = getattr(layer, "epsilon", None)
+    return None if value is None else float(value)
 
 
 def collect_norm_epsilons(

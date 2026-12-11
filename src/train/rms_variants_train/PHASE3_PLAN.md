@@ -90,7 +90,7 @@ CUDA_VISIBLE_DEVICES=0 MPLBACKEND=Agg .venv/bin/python -m \
     train.rms_variants_train.sweep \
     --gpu 0 \
     --experiments e1,e2,e3,e4,e5 \
-    --norms rms_norm,band_rms,zero_centered_rms_norm,zero_centered_band_rms_norm,adaptive_band_rms,band_logit_norm,dynamic_tanh,zero_centered_adaptive_band_rms_norm \
+    --norms rms_norm,band_rms,mean_centered_rms_norm,mean_centered_band_rms_norm,adaptive_band_rms,band_logit_norm,dynamic_tanh,mean_centered_adaptive_band_rms_norm \
     --modes oob \
     --regimes default \
     --max-cells 200 \
@@ -126,7 +126,7 @@ print('OK — DistributionShiftProbe ran or soft-failed cleanly')
 "
 ```
 
-**Falsification A (smoke)** — STOP IF: `cat results/rms_variants_train/p3_smoke/e2/zero_centered_adaptive_band_rms_norm/oob/seed_0/cell.log | tail -5` shows NaN gradients or `best_val_acc < 0.20`, OR baseline `rms_norm` shows NaN — the latter means the harness itself is broken (plan_6776f8ba Pre-Mortem 5).
+**Falsification A (smoke)** — STOP IF: `cat results/rms_variants_train/p3_smoke/e2/mean_centered_adaptive_band_rms_norm/oob/seed_0/cell.log | tail -5` shows NaN gradients or `best_val_acc < 0.20`, OR baseline `rms_norm` shows NaN — the latter means the harness itself is broken (plan_6776f8ba Pre-Mortem 5).
 
 **GPU binding check** — first 3 lines of any `cell.log` must include `CUDA_VISIBLE_DEVICES=0`. If they show `=1` or absent: review `sweep.run_one` and re-run with explicit `--gpu 0`.
 
@@ -140,7 +140,7 @@ CUDA_VISIBLE_DEVICES=0 MPLBACKEND=Agg .venv/bin/python -m \
     train.rms_variants_train.sweep \
     --gpu 0 \
     --experiments e1,e2,e3,e4,e5 \
-    --norms rms_norm,band_rms,zero_centered_rms_norm,zero_centered_band_rms_norm,adaptive_band_rms,band_logit_norm,dynamic_tanh,zero_centered_adaptive_band_rms_norm \
+    --norms rms_norm,band_rms,mean_centered_rms_norm,mean_centered_band_rms_norm,adaptive_band_rms,band_logit_norm,dynamic_tanh,mean_centered_adaptive_band_rms_norm \
     --modes oob \
     --regimes default \
     --seeds 0,1,2,3,4 \
@@ -154,7 +154,7 @@ CUDA_VISIBLE_DEVICES=0 MPLBACKEND=Agg .venv/bin/python -m \
 
 ## Chunk 2 — param_matched on E1/E2/E3/E4/E5 (4 norms only)
 
-E1 and E2 now plumb `normalization_kwargs={'use_scale': False}` via Refinement G — they are legitimately param-matched-able. 4-norm subset: `rms_norm, band_rms, zero_centered_rms_norm, zero_centered_band_rms_norm`.
+E1 and E2 now plumb `normalization_kwargs={'use_scale': False}` via Refinement G — they are legitimately param-matched-able. 4-norm subset: `rms_norm, band_rms, mean_centered_rms_norm, mean_centered_band_rms_norm`.
 
 ```bash
 cd src
@@ -162,7 +162,7 @@ CUDA_VISIBLE_DEVICES=0 MPLBACKEND=Agg .venv/bin/python -m \
     train.rms_variants_train.sweep \
     --gpu 0 \
     --experiments e1,e2,e3,e4,e5 \
-    --norms rms_norm,band_rms,zero_centered_rms_norm,zero_centered_band_rms_norm \
+    --norms rms_norm,band_rms,mean_centered_rms_norm,mean_centered_band_rms_norm \
     --modes param_matched \
     --regimes default \
     --seeds 0,1,2,3,4 \
@@ -180,7 +180,7 @@ cd src
 CUDA_VISIBLE_DEVICES=0 MPLBACKEND=Agg .venv/bin/python -m \
     train.rms_variants_train.sweep \
     --gpu 0 --experiments e5 \
-    --norms rms_norm,band_rms,zero_centered_rms_norm,zero_centered_band_rms_norm,adaptive_band_rms,band_logit_norm,dynamic_tanh,zero_centered_adaptive_band_rms_norm \
+    --norms rms_norm,band_rms,mean_centered_rms_norm,mean_centered_band_rms_norm,adaptive_band_rms,band_logit_norm,dynamic_tanh,mean_centered_adaptive_band_rms_norm \
     --modes oob \
     --regimes default,bs_32,bs_256,lr_low,lr_high,lr_extreme,wd_zero \
     --seeds 0,1,2,3,4 \
@@ -193,7 +193,7 @@ CUDA_VISIBLE_DEVICES=0 MPLBACKEND=Agg .venv/bin/python -m \
 CUDA_VISIBLE_DEVICES=0 MPLBACKEND=Agg .venv/bin/python -m \
     train.rms_variants_train.sweep \
     --gpu 0 --experiments e1 \
-    --norms rms_norm,band_rms,zero_centered_rms_norm,zero_centered_band_rms_norm,adaptive_band_rms,band_logit_norm,dynamic_tanh,zero_centered_adaptive_band_rms_norm \
+    --norms rms_norm,band_rms,mean_centered_rms_norm,mean_centered_band_rms_norm,adaptive_band_rms,band_logit_norm,dynamic_tanh,mean_centered_adaptive_band_rms_norm \
     --modes oob \
     --regimes default,lr_low,lr_high,mp_fp16,lr_extreme,wd_zero,bs_4,mp_fp16_lowloss \
     --seeds 0,1,2,3,4 \
@@ -216,7 +216,7 @@ cd src
 CUDA_VISIBLE_DEVICES=0 MPLBACKEND=Agg .venv/bin/python -m \
     train.rms_variants_train.sweep \
     --gpu 0 --experiments e6 \
-    --norms rms_norm,band_rms,zero_centered_rms_norm,zero_centered_band_rms_norm,adaptive_band_rms,band_logit_norm,dynamic_tanh,zero_centered_adaptive_band_rms_norm \
+    --norms rms_norm,band_rms,mean_centered_rms_norm,mean_centered_band_rms_norm,adaptive_band_rms,band_logit_norm,dynamic_tanh,mean_centered_adaptive_band_rms_norm \
     --modes oob \
     --regimes default \
     --seeds 0,1,2 \
@@ -293,7 +293,7 @@ Update `RESULTS.md` Phase 3 "Results" subsection with all three verdict tables f
 
 | ID | Signal | STOP IF | Action |
 |----|--------|---------|--------|
-| A  | New variant broken | smoke shows NaN or `best_val_acc < 0.20` on E2/zc-adaptive/seed_0 | inspect ctor wiring; compare to ZeroCenteredBandRMSNorm |
+| A  | New variant broken | smoke shows NaN or `best_val_acc < 0.20` on E2/zc-adaptive/seed_0 | inspect ctor wiring; compare to MeanCenteredBandRMSNorm |
 | B  | Chunk 1 over budget | est. remaining at 6h mark > 24h | drop E2; reschedule to Chunk 2 prefix |
 | C  | Regime chunk over budget | any regime chunk est. > 24h | defer stress regimes; keep `default,lr_low,lr_high,mp_fp16` only |
 | D  | GPU binding leak | `cell.log` first lines show CVD ≠ 0 | inspect `sweep.run_one` env construction; rerun with explicit `--gpu 0` |

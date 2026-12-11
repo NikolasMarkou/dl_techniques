@@ -1,7 +1,7 @@
 """
 Guard for B2: the learnable ``scale`` must broadcast against a NON-trailing ``axis``.
 
-``RMSNorm.build`` / ``ZeroCenteredRMSNorm.build`` create ``scale`` with
+``RMSNorm.build`` / ``MeanCenteredRMSNorm.build`` create ``scale`` with
 ``shape = tuple(input_shape[i] for i in resolved_axes)`` — only the sizes at the
 normalized axes, with no ``1`` inserted for the unnormalized ones. That shape is
 only broadcast-compatible with the input when the normalized axes ARE the
@@ -37,7 +37,7 @@ import numpy as np
 import pytest
 
 from dl_techniques.layers.norms.rms_norm import RMSNorm
-from dl_techniques.layers.norms.zero_centered_rms_norm import ZeroCenteredRMSNorm
+from dl_techniques.layers.norms.mean_centered_rms_norm import MeanCenteredRMSNorm
 
 EPSILON = 1e-6
 
@@ -45,15 +45,15 @@ EPSILON = 1e-6
 NON_TRAILING_CASES = [
     (RMSNorm, 1, (2, 5, 4)),
     (RMSNorm, (1, 2), (2, 5, 4, 3)),
-    (ZeroCenteredRMSNorm, 1, (2, 5, 4)),
-    (ZeroCenteredRMSNorm, (1, 2), (2, 5, 4, 3)),
+    (MeanCenteredRMSNorm, 1, (2, 5, 4)),
+    (MeanCenteredRMSNorm, (1, 2), (2, 5, 4, 3)),
 ]
 
 NON_TRAILING_IDS = [
     "RMSNorm-axis1-2x5x4",
     "RMSNorm-axis1,2-2x5x4x3",
-    "ZeroCenteredRMSNorm-axis1-2x5x4",
-    "ZeroCenteredRMSNorm-axis1,2-2x5x4x3",
+    "MeanCenteredRMSNorm-axis1-2x5x4",
+    "MeanCenteredRMSNorm-axis1,2-2x5x4x3",
 ]
 
 
@@ -83,7 +83,7 @@ def _numpy_reference(
     axes = _normalized_axes(axis, x.ndim)
     reduce_axes = tuple(axes)
 
-    if layer_cls is ZeroCenteredRMSNorm:
+    if layer_cls is MeanCenteredRMSNorm:
         x = x - np.mean(x, axis=reduce_axes, keepdims=True)
 
     mean_square = np.mean(np.square(x), axis=reduce_axes, keepdims=True)
@@ -168,7 +168,7 @@ def test_the_saved_model_round_trips_on_a_non_trailing_axis(
     assert float(np.max(np.abs(before - after))) == 0.0
 
 
-@pytest.mark.parametrize("layer_cls", [RMSNorm, ZeroCenteredRMSNorm])
+@pytest.mark.parametrize("layer_cls", [RMSNorm, MeanCenteredRMSNorm])
 def test_the_built_scale_shape_on_the_trailing_axis_is_unchanged(
     layer_cls: Type[keras.layers.Layer],
 ) -> None:
@@ -193,7 +193,7 @@ def test_the_built_scale_shape_on_the_trailing_axis_is_unchanged(
     assert tuple(layer_multi.scale.shape) == (4, 3)
 
 
-@pytest.mark.parametrize("layer_cls", [RMSNorm, ZeroCenteredRMSNorm])
+@pytest.mark.parametrize("layer_cls", [RMSNorm, MeanCenteredRMSNorm])
 def test_the_trailing_axis_output_matches_a_numpy_reference(
     layer_cls: Type[keras.layers.Layer],
 ) -> None:

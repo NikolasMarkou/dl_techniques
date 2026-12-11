@@ -74,7 +74,7 @@ Deliberate deviations from the vision block
 2. ``normalization_type`` / ``state_normalization_type`` default to ``None`` ->
    ``LayerNormalization(epsilon=1e-6)``.  BatchNorm is unsound inside a
    recurrence (statistics shared across timesteps); any string is still routed
-   through ``create_normalization_layer`` (e.g. ``"zero_centered_rms_norm"``,
+   through ``create_normalization_layer`` (e.g. ``"mean_centered_rms_norm"``,
    ``"bias_free_batch_norm"``).
 3. The context stream is a single dense recurrent projection (``use_bias=False``,
    orthogonal init) instead of two depthwise convs: the state already carries the
@@ -84,8 +84,8 @@ Deliberate deviations from the vision block
    so a fully bias-free / degree-1-homogeneous configuration is reachable:
    ``use_bias=False, use_gate=False, state_update="decay",
    activation="leaky_relu", dot_activation="leaky_relu",
-   feature_activation="leaky_relu", normalization_type="zero_centered_rms_norm",
-   state_normalization_type="zero_centered_rms_norm"``.
+   feature_activation="leaky_relu", normalization_type="mean_centered_rms_norm",
+   state_normalization_type="mean_centered_rms_norm"``.
 5. ``include_vector_grade=True`` adds ``Z_det`` to ``G_feat`` -- the grade-1
    (vector) part of the multivector, alongside grade-0 (dot) and grade-2 (wedge).
    ``G_feat`` is otherwise purely multiplicative in the input; enable this first

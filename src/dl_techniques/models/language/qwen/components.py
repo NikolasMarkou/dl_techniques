@@ -34,7 +34,7 @@ padding exclusion — padded positions still enter the recurrent state — so wi
 left-padded batches the summary a token sees is contaminated, while right-padding
 leaves every valid prefix's state correct.
 
-Normalization defaults to `zero_centered_rms_norm`. Plain RMS normalization divides
+Normalization defaults to `mean_centered_rms_norm`. Plain RMS normalization divides
 by the root-mean-square without removing a mean, so a persistent additive offset in
 the residual stream survives every layer and consumes dynamic range the scale
 weights are calibrated against; the zero-centered variant subtracts it.
@@ -120,8 +120,8 @@ class Qwen3NextBlock(keras.layers.Layer):
         archive saved without one still loads. Passing both raises
         `ValueError`.
     :param normalization_type: Type of normalization layer to use, e.g.
-        'zero_centered_rms_norm', 'layer_norm', 'rms_norm', 'band_rms'.
-        Defaults to 'zero_centered_rms_norm'.
+        'mean_centered_rms_norm', 'layer_norm', 'rms_norm', 'band_rms'.
+        Defaults to 'mean_centered_rms_norm'.
     :param norm_eps: Epsilon for numerical stability in normalization.
         Defaults to 1e-6.
     :param dropout_rate: Dropout rate for regularization, in [0, 1].
@@ -200,7 +200,7 @@ class Qwen3NextBlock(keras.layers.Layer):
             max_seq_len: int = 4096,
             moe_config: Optional[Any] = None,  # MoEConfig or dict
             ffn_config: Optional[Dict[str, Any]] = None,
-            normalization_type: str = "zero_centered_rms_norm",
+            normalization_type: str = "mean_centered_rms_norm",
             norm_eps: float = 1e-6,
             dropout_rate: float = 0.0,
             use_stochastic_depth: bool = False,

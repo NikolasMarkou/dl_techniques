@@ -1,6 +1,6 @@
-"""BandRMS: RMS normalization followed by a learnable scale inside a band.
+"""BandRMSNorm: RMS normalization followed by a learnable scale inside a band.
 
-``BandRMS`` divides an input by its RMS over the normalization axes, then
+``BandRMSNorm`` divides an input by its RMS over the normalization axes, then
 multiplies by one learnable scalar ``s`` constrained to
 ``[1 - max_band_width, 1]``. The result is a thick shell in RMS space rather
 than a fixed unit sphere: the model can learn where inside the band to sit, but
@@ -69,7 +69,7 @@ from dl_techniques.layers.norms._common import (
 
 
 class _BandRMSBase(_FeatureAxisMaskingMixin, keras.layers.Layer):
-    """The shared implementation of ``BandRMS`` and ``ZeroCenteredBandRMSNorm``.
+    """The shared implementation of ``BandRMSNorm`` and ``MeanCenteredBandRMSNorm``.
 
     A subclass sets ``_CENTER``. When it is ``True`` the input is centered over
     ``axis`` before the RMS is taken; that is the only branch. The two classes
@@ -307,7 +307,7 @@ class _BandRMSBase(_FeatureAxisMaskingMixin, keras.layers.Layer):
 
 
 @register_dl_technique("dl_techniques.layers.norms.band_rms")
-class BandRMS(_BandRMSBase):
+class BandRMSNorm(_BandRMSBase):
     """Normalize by the root mean square, then scale inside a learnable band.
 
     Divides the input by ``maximum(sqrt(mean(x ** 2) + epsilon), epsilon)`` over
@@ -428,10 +428,10 @@ class BandRMS(_BandRMSBase):
     .. code-block:: python
 
         import keras
-        from dl_techniques.layers.norms import BandRMS
+        from dl_techniques.layers.norms import BandRMSNorm
 
         x = keras.random.normal((4, 16, 64))
-        y = BandRMS(max_band_width=0.1)(x)
+        y = BandRMSNorm(max_band_width=0.1)(x)
     """
 
     _CENTER = False

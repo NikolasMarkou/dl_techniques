@@ -118,7 +118,7 @@ class TestQwen3NextBlock:
             "head_dim": 24,
             "max_seq_len": 1024,
             "moe_config": advanced_moe_config,
-            "normalization_type": "zero_centered_rms_norm",
+            "normalization_type": "mean_centered_rms_norm",
             "norm_eps": 1e-8,
             "dropout_rate": 0.1,
             "use_stochastic_depth": True,
@@ -164,7 +164,7 @@ class TestQwen3NextBlock:
         assert block.num_heads == 8
         assert block.head_dim == 16  # 128 // 8
         assert block.max_seq_len == 512
-        assert block.normalization_type == "zero_centered_rms_norm"
+        assert block.normalization_type == "mean_centered_rms_norm"
         assert block.norm_eps == 1e-6
         assert block.dropout_rate == 0.0
         assert not block.use_stochastic_depth
@@ -438,21 +438,21 @@ class TestQwen3NextBlock:
         pair                          weight tensors  max output delta
         ============================  ==============  ================
         layer_norm                    66 / 397,024    --
-        zero_centered_rms_norm        62 / 396,512    --
+        mean_centered_rms_norm        62 / 396,512    --
         rms_norm                      62 / 396,512    --
         band_rms                      62 / 396,004    --
-        zero_centered vs layer_norm   --              1.013e-06
+        mean_centered vs layer_norm   --              1.013e-06
         layer_norm vs rms_norm        --              4.421e-01
         rms_norm vs band_rms          --              1.093e-04
         ============================  ==============  ================
 
-        ``zero_centered_rms_norm`` agreeing with ``layer_norm`` to 1e-06 is NOT
+        ``mean_centered_rms_norm`` agreeing with ``layer_norm`` to 1e-06 is NOT
         a defect and is deliberately not asserted against: mean-subtracted RMS
         normalization IS layer normalization up to the beta shift, which is zero
         at initialisation. That is exactly why an undiscriminating
         "all four must differ pairwise" sweep would have been wrong here.
         """
-        norm_types = ["zero_centered_rms_norm", "layer_norm", "rms_norm", "band_rms"]
+        norm_types = ["mean_centered_rms_norm", "layer_norm", "rms_norm", "band_rms"]
 
         def _build(normalization_type):
             block = Qwen3NextBlock(
@@ -471,13 +471,13 @@ class TestQwen3NextBlock:
         )
         assert len(layer_sigs["rms_norm"]) < len(layer_sigs["layer_norm"])
 
-        # Claim 2 (value): `zero_centered_rms_norm` and `rms_norm` are the only
+        # Claim 2 (value): `mean_centered_rms_norm` and `rms_norm` are the only
         # pair with an IDENTICAL signature, so under one seed they hold
         # bit-identical weights and their difference is the normalization
         # arithmetic alone. An inert kwarg would measure exactly 0.0 here.
         deltas = assert_value_knob_changes_output(
             {n: (lambda n=n: _build(n))
-             for n in ("zero_centered_rms_norm", "rms_norm")},
+             for n in ("mean_centered_rms_norm", "rms_norm")},
             sample_input,
             knob="normalization_type (RMS family)",
         )

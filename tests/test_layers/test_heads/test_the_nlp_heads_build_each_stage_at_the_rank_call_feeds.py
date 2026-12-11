@@ -77,7 +77,7 @@ def test_a_batch_norm_head_survives_a_keras_round_trip(
 
 @pytest.mark.parametrize("norm", [
     "global_response_norm", "dynamic_tanh", "adaptive_band_rms",
-    "zero_centered_adaptive_band_rms_norm",
+    "mean_centered_adaptive_band_rms_norm",
 ])
 def test_a_rank_keeping_norm_returns_the_reported_shape(norm) -> None:
     head = create_nlp_head(_config("text_classification", {"num_classes": 2}), WIDTH,

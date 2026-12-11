@@ -8,13 +8,13 @@ normalization variants:
   between norms.
 - :class:`WeightNormTrajectoryCallback` — per-norm-layer weight L2 trajectory.
   Direct test of the **γ-growth-suppression** claim made by
-  ``ZeroCenteredRMSNorm``: in vanilla ``RMSNorm`` the per-feature ``scale``
+  ``MeanCenteredRMSNorm``: in vanilla ``RMSNorm`` the per-feature ``scale``
   must grow to compensate for mean drift in the residual stream; the
-  zero-centered variant claims to remove this driver.
+  mean-centered variant claims to remove this driver.
 - :class:`NormLayerActivationCallback` — per-norm-layer activation mean and
   per-sample-RMS std evaluated on a fixed calibration batch.
   Direct test of (a) the **zero-mean output** property of the
-  zero-centered variants and (b) the **thick spherical shell** RMS bound
+  mean-centered variants and (b) the **thick spherical shell** RMS bound
   property of the band variants.
 - :class:`NormInternalStatsCallback` — per-norm-layer internal scalar state:
   ``scale`` L2 for the RMSNorm family, ``band_param`` raw value and
@@ -38,29 +38,29 @@ import numpy as np
 import tensorflow as tf
 
 from dl_techniques.utils.logger import logger
-from dl_techniques.layers.norms.adaptive_band_rms import AdaptiveBandRMS
+from dl_techniques.layers.norms.adaptive_band_rms import AdaptiveBandRMSNorm
 from dl_techniques.layers.norms.band_logit_norm import BandLogitNorm
-from dl_techniques.layers.norms.band_rms import BandRMS
+from dl_techniques.layers.norms.band_rms import BandRMSNorm
 from dl_techniques.layers.norms.dynamic_tanh import DynamicTanh
 from dl_techniques.layers.norms.rms_norm import RMSNorm
-from dl_techniques.layers.norms.zero_centered_band_rms_norm import (
-    ZeroCenteredBandRMSNorm,
+from dl_techniques.layers.norms.mean_centered_band_rms_norm import (
+    MeanCenteredBandRMSNorm,
 )
-from dl_techniques.layers.norms.zero_centered_adaptive_band_rms_norm import (
-    ZeroCenteredAdaptiveBandRMS,
+from dl_techniques.layers.norms.mean_centered_adaptive_band_rms_norm import (
+    MeanCenteredAdaptiveBandRMSNorm,
 )
-from dl_techniques.layers.norms.zero_centered_rms_norm import ZeroCenteredRMSNorm
+from dl_techniques.layers.norms.mean_centered_rms_norm import MeanCenteredRMSNorm
 
 
 NORM_LAYER_CLASSES: Tuple[type, ...] = (
     RMSNorm,
-    BandRMS,
-    ZeroCenteredRMSNorm,
-    ZeroCenteredBandRMSNorm,
-    AdaptiveBandRMS,
+    BandRMSNorm,
+    MeanCenteredRMSNorm,
+    MeanCenteredBandRMSNorm,
+    AdaptiveBandRMSNorm,
     BandLogitNorm,
     DynamicTanh,
-    ZeroCenteredAdaptiveBandRMS,
+    MeanCenteredAdaptiveBandRMSNorm,
 )
 
 
@@ -203,9 +203,9 @@ class WeightNormTrajectoryCallback(keras.callbacks.Callback):
     """Log L2 norm of every weight tensor on the targeted norm layers.
 
     Specifically:
-    - ``RMSNorm``/``ZeroCenteredRMSNorm`` with ``use_scale=True``: ``scale``
+    - ``RMSNorm``/``MeanCenteredRMSNorm`` with ``use_scale=True``: ``scale``
       L2 norm — the γ-growth probe.
-    - ``BandRMS``/``ZeroCenteredBandRMSNorm``: ``band_param`` value (scalar).
+    - ``BandRMSNorm``/``MeanCenteredBandRMSNorm``: ``band_param`` value (scalar).
 
     Output CSV columns: ``epoch, layer_name, weight_name, l2``.
 
@@ -402,17 +402,17 @@ class NormLayerActivationCallback(keras.callbacks.Callback):
 class NormInternalStatsCallback(keras.callbacks.Callback):
     """Log internal state of each norm layer.
 
-    For ``RMSNorm`` / ``ZeroCenteredRMSNorm`` (when ``use_scale=True``):
+    For ``RMSNorm`` / ``MeanCenteredRMSNorm`` (when ``use_scale=True``):
     L2 of the per-feature ``scale`` parameter.
 
-    For ``BandRMS`` / ``ZeroCenteredBandRMSNorm``: raw ``band_param`` value
+    For ``BandRMSNorm`` / ``MeanCenteredBandRMSNorm``: raw ``band_param`` value
     AND the post-sigmoid scale ``(1-α) + α·sigmoid(5·band_param)`` —
     the latter is what actually multiplies the activations.
 
     Output CSV columns:
     ``epoch, layer_name, kind, scale_l2_or_raw, post_sigmoid_scale``.
     For RMSNorm-family rows, ``post_sigmoid_scale`` is NaN.
-    For BandRMS-family rows, ``scale_l2_or_raw`` is the raw band_param.
+    For BandRMSNorm-family rows, ``scale_l2_or_raw`` is the raw band_param.
 
     :param out_dir: Output directory.
     :param target_classes: Tuple of norm classes to track.
@@ -455,14 +455,14 @@ class NormInternalStatsCallback(keras.callbacks.Callback):
             self._init()
         rows: List[Tuple] = []
         for layer in self._target_layers:
-            if isinstance(layer, (RMSNorm, ZeroCenteredRMSNorm)):
+            if isinstance(layer, (RMSNorm, MeanCenteredRMSNorm)):
                 if getattr(layer, "use_scale", False) and getattr(layer, "scale", None) is not None:
                     val = keras.ops.convert_to_numpy(layer.scale)
                     l2 = float(np.sqrt((val.astype(np.float64) ** 2).sum()))
                 else:
                     l2 = 0.0
                 rows.append((epoch, layer.name, "rms_family", l2, float("nan")))
-            elif isinstance(layer, (BandRMS, ZeroCenteredBandRMSNorm)):
+            elif isinstance(layer, (BandRMSNorm, MeanCenteredBandRMSNorm)):
                 if getattr(layer, "band_param", None) is not None:
                     raw = float(keras.ops.convert_to_numpy(layer.band_param))
                     alpha = float(layer.max_band_width)
@@ -472,8 +472,8 @@ class NormInternalStatsCallback(keras.callbacks.Callback):
                     raw = float("nan")
                     post = float("nan")
                 rows.append((epoch, layer.name, "band_family", raw, post))
-            elif isinstance(layer, AdaptiveBandRMS):
-                # AdaptiveBandRMS: scaling comes from an inner Dense(kernel, bias)
+            elif isinstance(layer, AdaptiveBandRMSNorm):
+                # AdaptiveBandRMSNorm: scaling comes from an inner Dense(kernel, bias)
                 # projecting per-sample log(RMS) to a per-feature scale logit.
                 # Record:
                 #   scale_l2_or_raw = L2(kernel)
@@ -502,16 +502,16 @@ class NormInternalStatsCallback(keras.callbacks.Callback):
                 rows.append(
                     (epoch, layer.name, "adaptive_band_family", kernel_l2, post)
                 )
-            elif isinstance(layer, ZeroCenteredAdaptiveBandRMS):
-                # ZeroCenteredAdaptiveBandRMS: mirrors AdaptiveBandRMS — an
+            elif isinstance(layer, MeanCenteredAdaptiveBandRMSNorm):
+                # MeanCenteredAdaptiveBandRMSNorm: mirrors AdaptiveBandRMSNorm — an
                 # inner Dense(kernel, bias) projects per-sample log(RMS) to a
-                # per-feature scale logit. The zero-centered branch first
+                # per-feature scale logit. The mean-centered branch first
                 # subtracts the mean, otherwise the wiring is identical.
                 # Record:
                 #   scale_l2_or_raw = L2(kernel)
                 #   post_sigmoid_scale = (1-α) + α·σ(5·mean(bias))
                 # ``kind="zc_adaptive_band_family"`` distinguishes this from
-                # the non-zero-centered cousin in downstream reports.
+                # the non-mean-centered cousin in downstream reports.
                 dense = getattr(layer, "dense_layer", None)
                 if (
                     dense is not None

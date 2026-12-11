@@ -55,11 +55,11 @@ class TestB1SqueezeRegression:
         assert tuple(max_norm.shape) == (8,)
 
     def test_dmlplus_focal_forward(self, logits_2d):
-        y = DMLPlus(model_type="focal")(ops.convert_to_tensor(logits_2d))
+        y = DMLPlus(component="focal")(ops.convert_to_tensor(logits_2d))
         assert tuple(y.shape) == (8,)
 
     def test_dmlplus_center_forward(self, logits_2d):
-        max_norm, norm = DMLPlus(model_type="center")(
+        max_norm, norm = DMLPlus(component="center")(
             ops.convert_to_tensor(logits_2d)
         )
         assert tuple(max_norm.shape) == (8,)
@@ -83,9 +83,9 @@ class TestSerialization:
         "factory",
         [
             lambda: MaxLogitNorm(epsilon=1e-6),
-            lambda: DecoupledMaxLogit(constant=0.8),
-            lambda: DMLPlus(model_type="focal"),
-            lambda: DMLPlus(model_type="center"),
+            lambda: DecoupledMaxLogit(cosine_weight=0.8),
+            lambda: DMLPlus(component="focal"),
+            lambda: DMLPlus(component="center"),
         ],
     )
     def test_config_roundtrip(self, factory):
@@ -121,7 +121,7 @@ class TestGraphSafety:
         assert tuple(out[0].shape) == (5,)
 
     def test_dmlplus_center_graph_trace(self):
-        layer = DMLPlus(model_type="center")
+        layer = DMLPlus(component="center")
 
         @tf.function(input_signature=[tf.TensorSpec([None, 10], tf.float32)])
         def fn(x):

@@ -26,14 +26,14 @@ import pytest
 import keras
 
 from dl_techniques.layers.norms.rms_norm import RMSNorm
-from dl_techniques.layers.norms.zero_centered_rms_norm import ZeroCenteredRMSNorm
-from dl_techniques.layers.norms.band_rms import BandRMS
-from dl_techniques.layers.norms.zero_centered_band_rms_norm import (
-    ZeroCenteredBandRMSNorm,
+from dl_techniques.layers.norms.mean_centered_rms_norm import MeanCenteredRMSNorm
+from dl_techniques.layers.norms.band_rms import BandRMSNorm
+from dl_techniques.layers.norms.mean_centered_band_rms_norm import (
+    MeanCenteredBandRMSNorm,
 )
-from dl_techniques.layers.norms.adaptive_band_rms import AdaptiveBandRMS
-from dl_techniques.layers.norms.zero_centered_adaptive_band_rms_norm import (
-    ZeroCenteredAdaptiveBandRMS,
+from dl_techniques.layers.norms.adaptive_band_rms import AdaptiveBandRMSNorm
+from dl_techniques.layers.norms.mean_centered_adaptive_band_rms_norm import (
+    MeanCenteredAdaptiveBandRMSNorm,
 )
 
 # Distinguishable in float64, all four collapse onto 1e8 in float32.
@@ -99,40 +99,40 @@ CASES = [
         None,
     ),
     (
-        "ZeroCenteredRMSNorm",
-        lambda: ZeroCenteredRMSNorm(use_scale=False),
+        "MeanCenteredRMSNorm",
+        lambda: MeanCenteredRMSNorm(use_scale=False),
         1e-6,
         True,
         False,
         None,
     ),
     (
-        "BandRMS",
-        lambda: BandRMS(max_band_width=0.1),
+        "BandRMSNorm",
+        lambda: BandRMSNorm(max_band_width=0.1),
         1e-7,
         False,
         True,
         0.1,
     ),
     (
-        "ZeroCenteredBandRMSNorm",
-        lambda: ZeroCenteredBandRMSNorm(max_band_width=0.1),
+        "MeanCenteredBandRMSNorm",
+        lambda: MeanCenteredBandRMSNorm(max_band_width=0.1),
         1e-7,
         True,
         True,
         0.1,
     ),
     (
-        "AdaptiveBandRMS",
-        lambda: AdaptiveBandRMS(max_band_width=0.1),
+        "AdaptiveBandRMSNorm",
+        lambda: AdaptiveBandRMSNorm(max_band_width=0.1),
         1e-7,
         False,
         True,
         0.1,
     ),
     (
-        "ZeroCenteredAdaptiveBandRMS",
-        lambda: ZeroCenteredAdaptiveBandRMS(max_band_width=0.1),
+        "MeanCenteredAdaptiveBandRMSNorm",
+        lambda: MeanCenteredAdaptiveBandRMSNorm(max_band_width=0.1),
         1e-7,
         True,
         True,

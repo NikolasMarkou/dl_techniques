@@ -4,7 +4,7 @@ A standard Dense layer lets features stay correlated and offers no feature
 selection. This block runs a fixed four-stage pipeline instead: a linear
 projection whose kernel is regularized toward a partial isometry (so
 projected features decorrelate), a centering normalization
-(``ZeroCenteredRMSNorm``), a learnable per-feature gate constrained to
+(``MeanCenteredRMSNorm``), a learnable per-feature gate constrained to
 ``[0, 1]``, and the activation, applied last, after the gate.
 
 The centering step makes the block's bias direction unidentifiable and
@@ -38,7 +38,7 @@ from typing import Optional, Union, Any, Tuple, Dict, Callable
 # ---------------------------------------------------------------------
 
 from dl_techniques.layers.regularization.layer_scale import LayerScale
-from dl_techniques.layers.norms.zero_centered_rms_norm import ZeroCenteredRMSNorm
+from dl_techniques.layers.norms.mean_centered_rms_norm import MeanCenteredRMSNorm
 from dl_techniques.constraints.value_range_constraint import ValueRangeConstraint
 from dl_techniques.regularizers.binary_preference import BinaryPreferenceRegularizer
 from dl_techniques.regularizers.soft_orthogonal import SoftOrthonormalConstraintRegularizer
@@ -61,7 +61,7 @@ class OrthoBlock(keras.layers.Layer):
     """Structured feature learning block with orthonormal regularization and gating.
 
     Pipeline, in execution order: an orthonormally regularized linear
-    projection, `ZeroCenteredRMSNorm`, a learnable gate in ``[0, 1]``, and then
+    projection, `MeanCenteredRMSNorm`, a learnable gate in ``[0, 1]``, and then
     the activation. The kernel is softly constrained toward a partial isometry
     via ``(lambda / sqrt(rank)) * ||G - I||^2_F``, where ``G`` is the Gram over
     whichever kernel axis is smaller. See the module docstring for what that
@@ -83,7 +83,7 @@ class OrthoBlock(keras.layers.Layer):
                           │
                           ▼
         ┌─────────────────────────────────────┐
-        │  ZeroCenteredRMSNorm                │
+        │  MeanCenteredRMSNorm                │
         │  centers, then divides by RMS       │
         │  output is exactly zero-mean        │
         └─────────────────┬───────────────────┘
@@ -245,10 +245,10 @@ class OrthoBlock(keras.layers.Layer):
             name="ortho_dense"
         )
 
-        self.norm = ZeroCenteredRMSNorm(
+        self.norm = MeanCenteredRMSNorm(
             axis=-1,
             use_scale=False,
-            name="zero_centered_rms_norm"
+            name="mean_centered_rms_norm"
         )
 
         self.constrained_scale = LayerScale(

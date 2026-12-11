@@ -12,18 +12,18 @@ For an input ``X`` of rank ``N``, with the channel axis last:
 
 1. Per-channel score, reduced over axes ``1 .. N - 2``::
 
-       norm_c = sqrt(sum(X_c ** 2) + eps)
+       norm_c = sqrt(sum(X_c ** 2) + epsilon)
 
-   ``eps`` is added INSIDE the square root, not outside it. So ``norm_c`` is
-   never below ``sqrt(eps)``, and it is slightly above the exact ``||X_c||_2``.
+   ``epsilon`` is added INSIDE the square root, not outside it. So ``norm_c`` is
+   never below ``sqrt(epsilon)``, and it is slightly above the exact ``||X_c||_2``.
 2. Mean across channels: ``mu = mean(norm_c)``.
-3. Normalized score: ``norm'_c = norm_c / (mu + eps)``.
+3. Normalized score: ``norm'_c = norm_c / (mu + epsilon)``.
 4. Output: ``Y = X + gamma * (X * norm') + beta``, with ``gamma`` and ``beta``
    broadcast over the reduced axes.
 
 Rank 2 is a degenerate case. The reduction axes are ``range(1, 1)``, an empty
 tuple, and summing over no axis is the identity. ``norm_c`` therefore becomes
-``sqrt(x ** 2 + eps)``, which is each element's own absolute value. Measured at
+``sqrt(x ** 2 + epsilon)``, which is each element's own absolute value. Measured at
 float32 on the input ``[[3.0, -4.0]]``: ``norm_c`` is ``[[3.0, 4.0]]``. The
 layer OUTPUT on that input is ``[[5.571428, -8.571427]]``, because ``gamma``
 initializes to ones and the residual ``X`` is added back.
@@ -69,7 +69,7 @@ class GlobalResponseNormalization(keras.layers.Layer):
     reweighted by the result. A learnable ``gamma`` scales the reweighted term,
     an optional ``beta`` offsets it, and the input is added back as a residual::
 
-        Y = X + gamma * (X * (norm_c / (mean(norm) + eps))) + beta
+        Y = X + gamma * (X * (norm_c / (mean(norm) + epsilon))) + beta
 
     The output has the same shape as the input.
 
@@ -95,13 +95,13 @@ class GlobalResponseNormalization(keras.layers.Layer):
                             ▼                           │     │
            ┌─────────────────────────────────┐          │     │
            │ per-channel L2 over spatial     │          │     │
-           │ axes: sqrt(sum(X^2) + eps)      │          │     │
+           │ axes: sqrt(sum(X^2) + epsilon)  │          │     │
            └────────────────┬────────────────┘          │     │
                             │ norm: (B, 1..., C)        │     │
                             ▼                           │     │
            ┌─────────────────────────────────┐          │     │
            │ mean over channels, then        │          │     │
-           │ divide: norm / (mean + eps)     │          │     │
+           │ divide: norm / (mean + epsilon) │          │     │
            └────────────────┬────────────────┘          │     │
                             │ norm': (B, 1..., C)       │     │
                             ▼                           ▼     │
@@ -118,9 +118,9 @@ class GlobalResponseNormalization(keras.layers.Layer):
                                       ▼
                           output (Y): (B, ..., C)
 
-    :param eps: Constant added inside the square root and to the mean before
+    :param epsilon: Constant added inside the square root and to the mean before
         dividing. Must be positive. Defaults to 1e-6.
-    :type eps: float
+    :type epsilon: float
     :param gamma_initializer: Initializer for the ``gamma`` scale weight.
         Defaults to ``'ones'``. The ConvNeXt V2 paper initializes gamma to zero,
         which makes GRN an identity at initialization; pass ``'zeros'`` to
@@ -151,7 +151,7 @@ class GlobalResponseNormalization(keras.layers.Layer):
         ``use_beta=False``.
     :vartype beta: Optional[keras.Variable]
 
-    :raises ValueError: If eps is not positive.
+    :raises ValueError: If epsilon is not positive.
     :raises ValueError: If the input rank is not 2, 3 or 4.
     :raises ValueError: If the channel dimension is undefined.
 
@@ -168,7 +168,7 @@ class GlobalResponseNormalization(keras.layers.Layer):
 
     def __init__(
         self,
-        eps: float = 1e-6,
+        epsilon: float = 1e-6,
         gamma_initializer: Union[str, keras.initializers.Initializer] = 'ones',
         beta_initializer: Union[str, keras.initializers.Initializer] = 'zeros',
         gamma_regularizer: Optional[Union[str, keras.regularizers.Regularizer]] = None,
@@ -179,8 +179,8 @@ class GlobalResponseNormalization(keras.layers.Layer):
     ) -> None:
         """Initialize the layer.
 
-        :param eps: Constant used for numerical stability. Must be positive.
-        :type eps: float
+        :param epsilon: Constant used for numerical stability. Must be positive.
+        :type epsilon: float
         :param gamma_initializer: Initializer for the ``gamma`` scale weight.
         :type gamma_initializer: Union[str, keras.initializers.Initializer]
         :param beta_initializer: Initializer for the ``beta`` offset weight.
@@ -198,7 +198,7 @@ class GlobalResponseNormalization(keras.layers.Layer):
         :param kwargs: Additional keyword arguments for ``keras.layers.Layer``.
         :type kwargs: Any
 
-        :raises ValueError: If eps is not positive.
+        :raises ValueError: If epsilon is not positive.
         """
         # activity_regularizer is a base-Layer constructor argument, so it is
         # forwarded rather than assigned afterwards. Plain assignment also works,
@@ -206,9 +206,9 @@ class GlobalResponseNormalization(keras.layers.Layer):
         # rest of this package uses.
         super().__init__(activity_regularizer=activity_regularizer, **kwargs)
 
-        require_positive("eps", eps)
+        require_positive("epsilon", epsilon)
 
-        self.eps = eps
+        self.epsilon = epsilon
         self.use_beta = use_beta
         self.gamma_initializer = keras.initializers.get(gamma_initializer)
         self.beta_initializer = keras.initializers.get(beta_initializer)
@@ -218,7 +218,7 @@ class GlobalResponseNormalization(keras.layers.Layer):
         self.gamma = None
         self.beta = None
 
-        logger.debug(f"Initialized GlobalResponseNormalization with eps={eps}")
+        logger.debug(f"Initialized GlobalResponseNormalization with epsilon={epsilon}")
 
     def build(self, input_shape: Tuple[Optional[int], ...]) -> None:
         """Create ``gamma``, and ``beta`` when ``use_beta`` is set.
@@ -303,19 +303,19 @@ class GlobalResponseNormalization(keras.layers.Layer):
         # Rank 3 (batch, seq, features) reduces axis (1,).
         # Rank 4 (batch, h, w, channels) reduces axes (1, 2).
         # Rank 2 (batch, features) reduces an EMPTY tuple. Summing over no axis
-        # is the identity, so norm becomes sqrt(x ** 2 + eps), the element's own
+        # is the identity, so norm becomes sqrt(x ** 2 + epsilon), the element's own
         # absolute value.
         axes_to_reduce = tuple(range(1, rank - 1))
         norm = keras.ops.sqrt(
             keras.ops.sum(
                 keras.ops.square(x_stat),
                 axis=axes_to_reduce,
-                keepdims=True) + self.eps
+                keepdims=True) + self.epsilon
         )
 
         # Step 2: divide by the mean norm across channels.
         mean_norm = keras.ops.mean(norm, axis=-1, keepdims=True)
-        normalized_norm = norm / (mean_norm + self.eps)
+        normalized_norm = norm / (mean_norm + self.epsilon)
 
         # Step 3: reweight, then add the input back. norm, gamma and beta all
         # broadcast against the input shape.
@@ -348,7 +348,7 @@ class GlobalResponseNormalization(keras.layers.Layer):
         """
         config = super().get_config()
         config.update({
-            "eps": float(self.eps),
+            "epsilon": float(self.epsilon),
             "use_beta": self.use_beta,
             "gamma_initializer": keras.initializers.serialize(self.gamma_initializer),
             "beta_initializer": keras.initializers.serialize(self.beta_initializer),

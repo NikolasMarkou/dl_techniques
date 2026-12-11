@@ -133,10 +133,10 @@ class TestE6OneStepSmoke:
             "60s/test budget (Pre-Mortem Scenario 1)."
         )
 
-    def test_synthetic_smoke_zero_centered_rms_non_nan(self):
-        """Coverage for the zero-centered variant (key F2 mechanism family)."""
+    def test_synthetic_smoke_mean_centered_rms_non_nan(self):
+        """Coverage for the mean-centered variant (key F2 mechanism family)."""
         with tempfile.TemporaryDirectory() as tmp:
-            cfg = _make_cfg(tmp, norm_type="zero_centered_rms_norm")
+            cfg = _make_cfg(tmp, norm_type="mean_centered_rms_norm")
             result = e6.run(cfg, **_SMOKE_KWARGS)
         assert math.isfinite(result["final_val_loss"])
 

@@ -140,7 +140,7 @@ class GatedLinearAttentionBlock(keras.layers.Layer):
     :param activation: Activation function after convolutions. Defaults to 'silu'.
     :type activation: Union[str, Callable]
     :param normalization_type: Type of normalization for Q, K, V. Defaults to
-        'zero_centered_rms_norm'.
+        'mean_centered_rms_norm'.
 
         Q and K are normalized per head: the tensor is reshaped to
         ``(batch, seq, num_heads, head_dim)``, normalized over ``head_dim``, and
@@ -152,7 +152,7 @@ class GatedLinearAttentionBlock(keras.layers.Layer):
         This assumes the chosen normalization reduces over the last axis only.
         Measured for the 18 factory types on a rank-4 input: 14 reduce over the
         last axis only (including every RMS/layer/band family member and the
-        default ``'zero_centered_rms_norm'``); ``'global_response_norm'`` also
+        default ``'mean_centered_rms_norm'``); ``'global_response_norm'`` also
         reduces over the head axis by design; and ``'decoupled_max_logit'``,
         ``'dml_plus_focal'``, ``'dml_plus_center'`` are unusable here at any rank
         (they change or drop the feature axis, which already breaks the
@@ -230,7 +230,7 @@ class GatedLinearAttentionBlock(keras.layers.Layer):
         conv_kernel_size: int = 4,
         dropout_rate: float = 0.0,
         activation: Union[str, Callable] = "silu",
-        normalization_type: NormalizationType = "zero_centered_rms_norm",
+        normalization_type: NormalizationType = "mean_centered_rms_norm",
         q_norm_args: Optional[Dict[str, Any]] = None,
         k_norm_args: Optional[Dict[str, Any]] = None,
         v_norm_args: Optional[Dict[str, Any]] = None,
@@ -270,19 +270,19 @@ class GatedLinearAttentionBlock(keras.layers.Layer):
         self.normalization_type = normalization_type
         self.q_norm_args = q_norm_args or (
             {"epsilon": 1e-5, "use_scale": True}
-            if normalization_type == "zero_centered_rms_norm"
+            if normalization_type == "mean_centered_rms_norm"
             else {}
         )
         self.k_norm_args = k_norm_args or (
             {"epsilon": 1e-5, "use_scale": True}
-            if normalization_type == "zero_centered_rms_norm"
+            if normalization_type == "mean_centered_rms_norm"
             else {}
         )
         # V is normalized whole-tensor over v_dim (2 * num_heads * head_dim), not per-head.
         # Its default epsilon differs from Q/K to reflect the different normalization scope.
         self.v_norm_args = v_norm_args or (
             {"epsilon": 1e-6}
-            if normalization_type == "zero_centered_rms_norm"
+            if normalization_type == "mean_centered_rms_norm"
             else {}
         )
         self.ffn_type = ffn_type

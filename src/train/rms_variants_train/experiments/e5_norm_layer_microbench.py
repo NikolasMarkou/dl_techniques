@@ -8,9 +8,9 @@ trained on the polynomial target
 
 with the input deliberately biased by a constant offset, so that:
 - ``RMSNorm`` baseline shows mean-shift in the residual stream,
-- ``ZeroCenteredRMSNorm`` removes it,
-- ``BandRMS`` shows tight per-sample RMS,
-- ``ZeroCenteredBandRMSNorm`` shows both.
+- ``MeanCenteredRMSNorm`` removes it,
+- ``BandRMSNorm`` shows tight per-sample RMS,
+- ``MeanCenteredBandRMSNorm`` shows both.
 
 The expected qualitative differences in the per-epoch probe CSVs are the
 **STOP-IF gate** from plan.md Pre-Mortem scenario B — if E5 doesn't

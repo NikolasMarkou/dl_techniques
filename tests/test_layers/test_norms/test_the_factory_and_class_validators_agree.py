@@ -4,9 +4,10 @@
 `create_normalization_layer(t, **kw)`. At HEAD it disagreed with the class in both
 directions for two parameters:
 
-- ``decoupled_max_logit`` / ``constant``: the factory checked only that the value is a
-  number, while ``DecoupledMaxLogit._validate_config`` requires ``constant > 0``. So
-  ``validate_normalization_config('decoupled_max_logit', constant=-1)`` returned ``True``
+- ``decoupled_max_logit`` / ``cosine_weight``: the factory checked only that the value
+  is a number, while ``DecoupledMaxLogit._validate_config`` requires
+  ``cosine_weight > 0``. So
+  ``validate_normalization_config('decoupled_max_logit', cosine_weight=-1)`` returned ``True``
   and the ``ValueError`` only surfaced later, from inside the class.
 - ``dynamic_tanh`` / ``alpha_init_value``: the factory required
   ``alpha_init_value > 0`` while ``DynamicTanh.__init__`` checked only ``isinstance``.
@@ -53,39 +54,40 @@ def _create_accepts(ntype, **kw):
         return False
 
 
-class TestConstantSignAgreement:
-    """Direction 1: the CLASS already had ``constant > 0``; the factory did not."""
+class TestCosineWeightSignAgreement:
+    """Direction 1: the CLASS already had ``cosine_weight > 0``; the factory did not."""
 
-    @pytest.mark.parametrize("constant", NON_POSITIVE)
-    def test_validate_rejects_non_positive_constant(self, constant):
-        """RED at HEAD: validate_normalization_config returned True for constant=-1."""
-        with pytest.raises(ValueError, match="constant must be positive"):
-            validate_normalization_config('decoupled_max_logit', constant=constant)
+    @pytest.mark.parametrize("cosine_weight", NON_POSITIVE)
+    def test_validate_rejects_non_positive_cosine_weight(self, cosine_weight):
+        """RED at HEAD: validate_normalization_config returned True for cosine_weight=-1."""
+        with pytest.raises(ValueError, match="cosine_weight must be positive"):
+            validate_normalization_config('decoupled_max_logit', cosine_weight=cosine_weight)
 
-    @pytest.mark.parametrize("constant", NON_POSITIVE)
-    def test_class_rejects_non_positive_constant(self, constant):
+    @pytest.mark.parametrize("cosine_weight", NON_POSITIVE)
+    def test_class_rejects_non_positive_cosine_weight(self, cosine_weight):
         """Control (GREEN at HEAD): the class-side rule this pass copies upward."""
-        with pytest.raises(ValueError, match="constant must be positive"):
-            DecoupledMaxLogit(constant=constant)
+        with pytest.raises(ValueError, match="cosine_weight must be positive"):
+            DecoupledMaxLogit(cosine_weight=cosine_weight)
 
-    @pytest.mark.parametrize("constant", NON_POSITIVE)
-    def test_validate_and_create_agree_on_non_positive_constant(self, constant):
+    @pytest.mark.parametrize("cosine_weight", NON_POSITIVE)
+    def test_validate_and_create_agree_on_non_positive_cosine_weight(self, cosine_weight):
         """Both sides must REFUSE — the disagreement itself is the defect."""
-        assert _validate_accepts('decoupled_max_logit', constant=constant) is False
-        assert _create_accepts('decoupled_max_logit', constant=constant) is False
+        assert _validate_accepts('decoupled_max_logit', cosine_weight=cosine_weight) is False
+        assert _create_accepts('decoupled_max_logit', cosine_weight=cosine_weight) is False
 
-    @pytest.mark.parametrize("constant", [0.8, 1, 1.0, 3.5])
-    def test_a_positive_constant_is_still_accepted_by_both(self, constant):
+    @pytest.mark.parametrize("cosine_weight", [0.8, 1, 1.0, 3.5])
+    def test_a_positive_cosine_weight_is_still_accepted_by_both(self, cosine_weight):
         """The tightening must not reject the live, positive call sites."""
-        assert validate_normalization_config('decoupled_max_logit', constant=constant) is True
-        assert _create_accepts('decoupled_max_logit', constant=constant) is True
+        assert validate_normalization_config(
+            'decoupled_max_logit', cosine_weight=cosine_weight) is True
+        assert _create_accepts('decoupled_max_logit', cosine_weight=cosine_weight) is True
 
-    def test_a_non_numeric_constant_still_reports_the_type_error(self):
+    def test_a_non_numeric_cosine_weight_still_reports_the_type_error(self):
         """The pre-existing type check keeps its own distinct message."""
-        # Since B7 the validator constructs, so a non-numeric constant raises the
+        # Since B7 the validator constructs, so a non-numeric cosine_weight raises the
         # CLASS's TypeError rather than the factory's old hand-written ValueError.
         with pytest.raises(TypeError):
-            validate_normalization_config('decoupled_max_logit', constant="big")
+            validate_normalization_config('decoupled_max_logit', cosine_weight="big")
 
 
 class TestAlphaInitValueSignAgreement:
@@ -129,7 +131,7 @@ class TestValidateStillReturnsTrue:
 
     def test_return_value_is_literally_true(self):
         assert validate_normalization_config('dynamic_tanh', alpha_init_value=0.5) is True
-        assert validate_normalization_config('decoupled_max_logit', constant=1.0) is True
+        assert validate_normalization_config('decoupled_max_logit', cosine_weight=1.0) is True
 
 
 class TestANonFiniteEpsilonOnAnEpsilonFreeType:

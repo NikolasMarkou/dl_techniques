@@ -1,5 +1,5 @@
 """
-Refined comprehensive test suite for the robust AdaptiveBandRMS layer.
+Refined comprehensive test suite for the robust AdaptiveBandRMSNorm layer.
 
 This test suite covers:
 - All tensor shapes (2D, 3D, 4D, 5D+)
@@ -20,11 +20,11 @@ import tensorflow as tf
 from keras import ops
 from dl_techniques.utils.logger import logger
 
-from dl_techniques.layers.norms.adaptive_band_rms import AdaptiveBandRMS
+from dl_techniques.layers.norms.adaptive_band_rms import AdaptiveBandRMSNorm
 
 
 class TestAdaptiveBandRMS:
-    """Comprehensive test suite for the robust AdaptiveBandRMS layer."""
+    """Comprehensive test suite for the robust AdaptiveBandRMSNorm layer."""
 
     # =========================================================================
     # FIXTURES
@@ -60,7 +60,7 @@ class TestAdaptiveBandRMS:
 
     def test_initialization_defaults(self):
         """Test initialization with default parameters."""
-        layer = AdaptiveBandRMS()
+        layer = AdaptiveBandRMSNorm()
 
         assert layer.max_band_width == 0.1
         assert layer.axis == -1
@@ -76,7 +76,7 @@ class TestAdaptiveBandRMS:
         custom_regularizer = keras.regularizers.L2(1e-4)
         custom_initializer = keras.initializers.HeNormal()
 
-        layer = AdaptiveBandRMS(
+        layer = AdaptiveBandRMSNorm(
             max_band_width=0.3,
             axis=(1, 2),
             epsilon=1e-6,
@@ -96,23 +96,23 @@ class TestAdaptiveBandRMS:
         """Test that invalid parameters raise appropriate errors."""
         # Test invalid max_band_width values
         with pytest.raises(ValueError, match="max_band_width must be between 0 and 1"):
-            AdaptiveBandRMS(max_band_width=-0.1)
+            AdaptiveBandRMSNorm(max_band_width=-0.1)
 
         with pytest.raises(ValueError, match="max_band_width must be between 0 and 1"):
-            AdaptiveBandRMS(max_band_width=1.5)
+            AdaptiveBandRMSNorm(max_band_width=1.5)
 
         with pytest.raises(ValueError, match="max_band_width must be between 0 and 1"):
-            AdaptiveBandRMS(max_band_width=0.0)
+            AdaptiveBandRMSNorm(max_band_width=0.0)
 
         with pytest.raises(ValueError, match="max_band_width must be between 0 and 1"):
-            AdaptiveBandRMS(max_band_width=1.0)
+            AdaptiveBandRMSNorm(max_band_width=1.0)
 
         # Test invalid epsilon values
         with pytest.raises(ValueError, match="epsilon must be positive"):
-            AdaptiveBandRMS(epsilon=-1e-7)
+            AdaptiveBandRMSNorm(epsilon=-1e-7)
 
         with pytest.raises(ValueError, match="epsilon must be positive"):
-            AdaptiveBandRMS(epsilon=0)
+            AdaptiveBandRMSNorm(epsilon=0)
 
         logger.info("Invalid parameters test passed")
 
@@ -122,7 +122,7 @@ class TestAdaptiveBandRMS:
 
     def test_build_process_2d(self, input_tensor_2d):
         """Test that the layer builds properly for 2D tensors."""
-        layer = AdaptiveBandRMS()
+        layer = AdaptiveBandRMSNorm()
         input_shape = input_tensor_2d.shape[1:]
 
         layer.build((None,) + input_shape)
@@ -143,7 +143,7 @@ class TestAdaptiveBandRMS:
         ]
 
         for name, axis, expected_units in test_cases:
-            layer = AdaptiveBandRMS(axis=axis)
+            layer = AdaptiveBandRMSNorm(axis=axis)
             input_shape = input_tensor_3d.shape[1:]
 
             layer.build((None,) + input_shape)
@@ -163,7 +163,7 @@ class TestAdaptiveBandRMS:
         ]
 
         for name, axis, expected_units in test_cases:
-            layer = AdaptiveBandRMS(axis=axis)
+            layer = AdaptiveBandRMSNorm(axis=axis)
             input_shape = input_tensor_4d.shape[1:]
 
             layer.build((None,) + input_shape)
@@ -184,7 +184,7 @@ class TestAdaptiveBandRMS:
         ]
 
         for name, axis, expected_units in test_cases:
-            layer = AdaptiveBandRMS(axis=axis)
+            layer = AdaptiveBandRMSNorm(axis=axis)
             input_shape = input_tensor_5d.shape[1:]
 
             layer.build((None,) + input_shape)
@@ -199,13 +199,13 @@ class TestAdaptiveBandRMS:
     def test_invalid_axis_configurations(self):
         """Test that invalid axis configurations raise errors during build."""
         # Test axis out of bounds
-        layer = AdaptiveBandRMS(axis=10)
+        layer = AdaptiveBandRMSNorm(axis=10)
 
         with pytest.raises(ValueError, match="axis .* is out of bounds"):
             layer.build((None, 32, 32, 64))
 
         # Test axis including batch dimension (axis 0)
-        layer = AdaptiveBandRMS(axis=(0, 1))
+        layer = AdaptiveBandRMSNorm(axis=(0, 1))
 
         with pytest.raises(ValueError, match="axis 0 .* cannot be normalized"):
             layer.build((None, 32, 32, 64))
@@ -231,7 +231,7 @@ class TestAdaptiveBandRMS:
         ]
 
         for name, input_shape, axis in test_cases:
-            layer = AdaptiveBandRMS(axis=axis)
+            layer = AdaptiveBandRMSNorm(axis=axis)
             test_input = np.random.randn(*input_shape).astype(np.float32)
 
             output = layer(test_input)
@@ -259,7 +259,7 @@ class TestAdaptiveBandRMS:
         ]
 
         for name, input_shape, axis in test_cases:
-            layer = AdaptiveBandRMS(max_band_width=0.2, axis=axis)
+            layer = AdaptiveBandRMSNorm(max_band_width=0.2, axis=axis)
             test_input = np.random.randn(*input_shape).astype(np.float32)
 
             output = layer(test_input)
@@ -289,7 +289,7 @@ class TestAdaptiveBandRMS:
         ]
 
         for name, axis in axis_configs:
-            layer = AdaptiveBandRMS(axis=axis, max_band_width=0.15)
+            layer = AdaptiveBandRMSNorm(axis=axis, max_band_width=0.15)
             output = layer(input_tensor_4d)
 
             # Basic checks
@@ -305,7 +305,7 @@ class TestAdaptiveBandRMS:
         controlled_input = np.ones((2, 8), dtype=np.float32) * 2.0
 
         # Create layer with zero initialization for predictable behavior
-        layer = AdaptiveBandRMS(
+        layer = AdaptiveBandRMSNorm(
             max_band_width=0.1,
             band_initializer="zeros"
         )
@@ -333,9 +333,9 @@ class TestAdaptiveBandRMS:
 
     def test_serialization_cycle_2d(self, input_tensor_2d):
         """Test full serialization cycle for 2D tensors using modern Keras 3 patterns."""
-        # Create model with AdaptiveBandRMS
+        # Create model with AdaptiveBandRMSNorm
         inputs = keras.Input(shape=input_tensor_2d.shape[1:])
-        norm = AdaptiveBandRMS(
+        norm = AdaptiveBandRMSNorm(
             max_band_width=0.25,
             epsilon=1e-6,
             band_regularizer=keras.regularizers.L2(1e-4),
@@ -373,7 +373,7 @@ class TestAdaptiveBandRMS:
     def test_serialization_cycle_3d(self, input_tensor_3d):
         """Test serialization cycle for 3D tensors."""
         inputs = keras.Input(shape=input_tensor_3d.shape[1:])
-        norm = AdaptiveBandRMS(
+        norm = AdaptiveBandRMSNorm(
             axis=(1, 2),
             max_band_width=0.2,
             name="test_3d_norm"
@@ -400,7 +400,7 @@ class TestAdaptiveBandRMS:
 
     def test_get_config_completeness(self):
         """Test that get_config includes all initialization parameters."""
-        layer = AdaptiveBandRMS(
+        layer = AdaptiveBandRMSNorm(
             max_band_width=0.3,
             axis=(1, 2),
             epsilon=1e-6,
@@ -434,12 +434,12 @@ class TestAdaptiveBandRMS:
 
         # Multi-head attention simulation
         x = keras.layers.Dense(64)(inputs)
-        x = AdaptiveBandRMS(axis=-1, max_band_width=0.1)(x)
+        x = AdaptiveBandRMSNorm(axis=-1, max_band_width=0.1)(x)
 
         # Feed-forward network
         x = keras.layers.Dense(128, activation='relu')(x)
         x = keras.layers.Dense(64)(x)
-        x = AdaptiveBandRMS(axis=-1, max_band_width=0.1)(x)
+        x = AdaptiveBandRMSNorm(axis=-1, max_band_width=0.1)(x)
 
         # Pooling and output projection
         x = keras.layers.GlobalAveragePooling1D()(x)
@@ -464,20 +464,20 @@ class TestAdaptiveBandRMS:
 
         # Channel-wise normalization
         x = keras.layers.Conv2D(16, 3, padding='same', activation='relu')(inputs)
-        x = AdaptiveBandRMS(axis=-1, max_band_width=0.1)(x)
+        x = AdaptiveBandRMSNorm(axis=-1, max_band_width=0.1)(x)
 
         # Spatial normalization
         x = keras.layers.Conv2D(32, 3, padding='same', activation='relu')(x)
-        x = AdaptiveBandRMS(axis=(1, 2), max_band_width=0.15)(x)
+        x = AdaptiveBandRMSNorm(axis=(1, 2), max_band_width=0.15)(x)
 
         # Global normalization before dense
         x = keras.layers.Conv2D(64, 3, padding='same', activation='relu')(x)
-        x = AdaptiveBandRMS(axis=(1, 2, 3), max_band_width=0.2)(x)
+        x = AdaptiveBandRMSNorm(axis=(1, 2, 3), max_band_width=0.2)(x)
         x = keras.layers.GlobalAveragePooling2D()(x)
 
         # Dense with feature normalization
         x = keras.layers.Dense(32, activation='relu')(x)
-        x = AdaptiveBandRMS(axis=-1, max_band_width=0.1)(x)
+        x = AdaptiveBandRMSNorm(axis=-1, max_band_width=0.1)(x)
         outputs = keras.layers.Dense(5, activation='softmax')(x)
 
         model = keras.Model(inputs, outputs)
@@ -506,7 +506,7 @@ class TestAdaptiveBandRMS:
         ]
 
         for case_name, test_input in test_cases:
-            layer = AdaptiveBandRMS(max_band_width=0.1)
+            layer = AdaptiveBandRMSNorm(max_band_width=0.1)
 
             try:
                 output = layer(test_input)
@@ -522,7 +522,7 @@ class TestAdaptiveBandRMS:
 
     def test_variable_batch_sizes(self):
         """Test layer works with different batch sizes."""
-        layer = AdaptiveBandRMS(axis=-1)
+        layer = AdaptiveBandRMSNorm(axis=-1)
         base_shape = (32,)
 
         batch_sizes = [1, 2, 8, 16, 32]
@@ -541,7 +541,7 @@ class TestAdaptiveBandRMS:
 
     def test_training_vs_inference_mode(self, input_tensor_2d):
         """Test layer behavior in training vs inference mode."""
-        layer = AdaptiveBandRMS(
+        layer = AdaptiveBandRMSNorm(
             band_regularizer=keras.regularizers.L2(0.01)
         )
 
@@ -562,7 +562,7 @@ class TestAdaptiveBandRMS:
 
     def test_regularization_integration(self, input_tensor_2d):
         """Test that regularization works properly."""
-        layer = AdaptiveBandRMS(
+        layer = AdaptiveBandRMSNorm(
             band_regularizer=keras.regularizers.L2(0.1)
         )
 
@@ -594,7 +594,7 @@ class TestAdaptiveBandRMS:
         """Test that gradients flow properly through the layer."""
         # Create simple model
         inputs = keras.Input(shape=input_tensor_2d.shape[1:])
-        x = AdaptiveBandRMS(max_band_width=0.2)(inputs)
+        x = AdaptiveBandRMSNorm(max_band_width=0.2)(inputs)
         outputs = keras.layers.Dense(5)(x)
         model = keras.Model(inputs, outputs)
 
@@ -621,7 +621,7 @@ class TestAdaptiveBandRMS:
         keras.mixed_precision.set_global_policy('mixed_float16')
 
         try:
-            layer = AdaptiveBandRMS(max_band_width=0.2)
+            layer = AdaptiveBandRMSNorm(max_band_width=0.2)
 
             # Convert input to float16
             input_fp16 = ops.cast(input_tensor_2d, 'float16')
@@ -647,10 +647,10 @@ class TestAdaptiveBandRMS:
 # =========================================================================
 
 class TestAdaptiveBandRMSIntegration:
-    """Test AdaptiveBandRMS integration with other layer types."""
+    """Test AdaptiveBandRMSNorm integration with other layer types."""
 
     def test_integration_with_standard_normalization(self):
-        """Test using AdaptiveBandRMS alongside standard normalization layers."""
+        """Test using AdaptiveBandRMSNorm alongside standard normalization layers."""
         inputs = keras.Input(shape=(64,))
 
         # Model with standard LayerNormalization
@@ -659,9 +659,9 @@ class TestAdaptiveBandRMSIntegration:
         x1 = keras.layers.ReLU()(x1)
         x1 = keras.layers.Dense(32)(x1)
 
-        # Model with AdaptiveBandRMS
+        # Model with AdaptiveBandRMSNorm
         x2 = keras.layers.Dense(128)(inputs)
-        x2 = AdaptiveBandRMS(axis=-1)(x2)
+        x2 = AdaptiveBandRMSNorm(axis=-1)(x2)
         x2 = keras.layers.ReLU()(x2)
         x2 = keras.layers.Dense(32)(x2)
 
@@ -685,18 +685,18 @@ class TestAdaptiveBandRMSIntegration:
         seq_len, embed_dim = 20, 64
         inputs = keras.Input(shape=(seq_len, embed_dim))
 
-        # Multi-head attention with AdaptiveBandRMS
+        # Multi-head attention with AdaptiveBandRMSNorm
         attn_output = keras.layers.MultiHeadAttention(
             num_heads=8, key_dim=embed_dim // 8
         )(inputs, inputs)
 
-        # Add & Norm with AdaptiveBandRMS
-        x = AdaptiveBandRMS(axis=-1)(inputs + attn_output)
+        # Add & Norm with AdaptiveBandRMSNorm
+        x = AdaptiveBandRMSNorm(axis=-1)(inputs + attn_output)
 
-        # Feed-forward with AdaptiveBandRMS
+        # Feed-forward with AdaptiveBandRMSNorm
         ffn = keras.layers.Dense(embed_dim * 4, activation='relu')(x)
         ffn = keras.layers.Dense(embed_dim)(ffn)
-        outputs = AdaptiveBandRMS(axis=-1)(x + ffn)
+        outputs = AdaptiveBandRMSNorm(axis=-1)(x + ffn)
 
         model = keras.Model(inputs, outputs)
         test_input = np.random.randn(4, seq_len, embed_dim).astype(np.float32)
@@ -717,7 +717,7 @@ class TestAdaptiveBandRMSBenchmark:
 
     def test_forward_pass_speed(self):
         """Benchmark forward pass speed."""
-        layer = AdaptiveBandRMS()
+        layer = AdaptiveBandRMSNorm()
         test_input = np.random.randn(32, 128).astype(np.float32)
 
         # Build the layer
@@ -730,7 +730,7 @@ class TestAdaptiveBandRMSBenchmark:
     def test_build_time(self):
         """Benchmark layer build time."""
         def build_layer():
-            layer = AdaptiveBandRMS()
+            layer = AdaptiveBandRMSNorm()
             layer.build((None, 256))
             return layer
 

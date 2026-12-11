@@ -4,6 +4,13 @@
 *Sweep: 160 cells (5 experiments × 4 norms × {1 or 2} modes × 5 seeds) | 0 failures | 10h 42min wall-clock on RTX 4090.*
 *Statistical inference: paired sign-flip permutation B=10000 with Phipson-Smyth correction, n=5 per cell.*
 
+> **Renamed after this sweep (plan-2026-12-11T133644-321957aa, step 2).** The `zero_centered_*`
+> variants below are today's `mean_centered_rms_norm`, `mean_centered_band_rms_norm` and
+> `mean_centered_adaptive_band_rms_norm` (classes `MeanCenteredRMSNorm`, `MeanCenteredBandRMSNorm`,
+> `MeanCenteredAdaptiveBandRMSNorm`), and `BandRMS` / `AdaptiveBandRMS` are today's `BandRMSNorm` /
+> `AdaptiveBandRMSNorm`. Same math, same positions in `NORM_VARIANTS`; the tables keep the names
+> the sweep ran under.
+
 ## TL;DR
 
 | Variant | Verdict | Where it wins | Where it doesn't |

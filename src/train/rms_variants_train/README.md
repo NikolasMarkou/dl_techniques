@@ -15,19 +15,19 @@ baseline. The strings are factory keys for
 |------|----------------------------|--------------------------|
 | `rms_norm` (baseline) | `d` (per-feature γ) | RMS rescaling only |
 | `band_rms` | 1 scalar | Constrains output RMS to `[1-α, 1]` band |
-| `zero_centered_rms_norm` | `d` (per-feature γ) | Centers inputs before RMS (DC removal) |
-| `zero_centered_band_rms_norm` | 1 scalar | Centers + band constraint |
+| `mean_centered_rms_norm` | `d` (per-feature γ) | Centers inputs before RMS (DC removal) |
+| `mean_centered_band_rms_norm` | 1 scalar | Centers + band constraint |
 | `adaptive_band_rms` | 1 scalar | Band width adapted from the input |
 | `band_logit_norm` | 1 scalar | Logit-parameterized band |
 | `dynamic_tanh` | per-layer scalars | Tanh squashing in place of an RMS rescale |
-| `zero_centered_adaptive_band_rms_norm` | 1 scalar | Centering + adaptive band |
+| `mean_centered_adaptive_band_rms_norm` | 1 scalar | Centering + adaptive band |
 
 The parameter-count asymmetry (1 vs `d`) is a confound. Every experiment is
 run in **two modes**:
 
 - **`oob`** — out-of-the-box defaults. Reflects the "drop-in usability" answer.
 - **`param_matched`** — RMSNorm-family variants run with `use_scale=False`
-  (0 trainable params per norm), matching BandRMS variants' 1 scalar.
+  (0 trainable params per norm), matching BandRMSNorm variants' 1 scalar.
 
 Both modes are reported side-by-side; the verdict requires **consistency
 across modes**.
@@ -57,14 +57,14 @@ variant's theoretical claim:
 1. **`GradientNormCallback`** — global gradient L2-norm trajectory.
 2. **`WeightNormTrajectoryCallback`** — per-norm-layer `scale` / `band_param`
    L2 trajectory. Direct test of the "γ-growth suppression" claim
-   (ZeroCenteredRMSNorm).
+   (MeanCenteredRMSNorm).
 3. **`NormLayerActivationCallback`** — mean and per-sample-RMS std of each
    norm layer's output, evaluated on a fixed calibration batch. Direct test
-   of the "thick spherical shell" (BandRMS) and "zero-mean output"
-   (ZeroCentered\*) claims.
+   of the "thick spherical shell" (BandRMSNorm) and "zero-mean output"
+   (MeanCentered\*) claims.
 4. **`NormInternalStatsCallback`** — scalar internal state per norm layer
    (`scale` L2 for RMSNorm-family, `band_param` post-sigmoid value for
-   BandRMS-family).
+   BandRMSNorm-family).
 
 Three further callbacks live in `callbacks.py`: `CalibrationCallback`
 (ECE-15 + Brier), `RobustnessProbe` (input perturbation over 4 Gaussian sigmas)
@@ -87,7 +87,7 @@ Full sweep:
 CUDA_VISIBLE_DEVICES=0 MPLBACKEND=Agg .venv/bin/python -m \
     train.rms_variants_train.sweep \
     --experiments e1,e2,e3,e4,e5 \
-    --norms rms_norm,band_rms,zero_centered_rms_norm,zero_centered_band_rms_norm \
+    --norms rms_norm,band_rms,mean_centered_rms_norm,mean_centered_band_rms_norm \
     --seeds 0,1,2,3,4 --mode oob --out-dir results/rms_variants_train/full_oob
 ```
 

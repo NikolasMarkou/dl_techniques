@@ -36,7 +36,7 @@ Layers are otherwise independent. Common construction pattern:
 | --- | --- | --- |
 | `bitlinear_layer.py` | `BitLinear` | Weights `kernel`, optional `bias`; optional `input_norm` LayerNormalization sub-layer. |
 | `mps_layer.py` | `MPSLayer` | Weights `mps_cores (input_dim, bond_dim, bond_dim)`, `projection (bond_dim, output_dim)`, `bias`. |
-| `orthoblock.py` | `OrthoBlock` | Sub-layers `ortho_dense` (Dense), `zero_centered_rms_norm`, `constrained_scale` (LayerScale). |
+| `orthoblock.py` | `OrthoBlock` | Sub-layers `ortho_dense` (Dense), `mean_centered_rms_norm`, `constrained_scale` (LayerScale). |
 | `orthogonal_butterfly.py` | `OrthogonalButterfly`, `_butterfly_apply` | Weight `angles (num_blocks, log2(d), d/2)`, optional `bias (d,)`. |
 | `random_fourier_features.py` | `RFFKernelLayer` | Frozen `omega (input_dim, n_features)`, `b (n_features,)`; sub-layer `output_projection` Dense. |
 | `kanvolution.py` | `KANvolution` | Weights `control_points`, `w_spline`, `w_silu`, `bias`, frozen `grid`. |
@@ -156,7 +156,7 @@ Mode strings: `output_mode` in `"probs" | "logits" | "distances"` (both harmonic
 - `HierarchicalHarmonicHead` hands the same `seed` to both `kernel_initializer` and `node_initializer` when each is a string, and does not clone them.
 - `BitLinear`: `gamma` statistics are under `stop_gradient` and never reduce over the batch axis (activation: feature axis; weight: axis 0 if `weight_per_channel`, else whole tensor). Stochastic rounding applies only when `quantization_method="stochastic"` and `training` is true, with a `keras.random.SeedGenerator(seed)` created in `__init__`. `supports_masking = True`. Do not move `norm_epsilon` into `epsilon`; they guard different denominators.
 - `BitLinear.use_bias` defaults to `False`; changing the default silently changes parameter counts and breaks weight-file loading.
-- `OrthoBlock`: order is Dense -> `ZeroCenteredRMSNorm(use_scale=False)` -> gate -> activation. The gate is `LayerScale(multiplier_type="CHANNEL")` with `Constant(scale_initial_value)`, `ValueRangeConstraint(0, 1)`, and `BinaryPreferenceRegularizer` only when `binary_preference_factor > 0`. Every coefficient of `SoftOrthonormalConstraintRegularizer` is passed explicitly with `use_matrix_scaling=True`. `kernel_initializer=None` builds a fresh `OrthogonalHypersphereInitializer` per layer. The ReLU-family warning keys on `activation.__name__` in `{"relu", "relu6"}`.
+- `OrthoBlock`: order is Dense -> `MeanCenteredRMSNorm(use_scale=False)` -> gate -> activation. The gate is `LayerScale(multiplier_type="CHANNEL")` with `Constant(scale_initial_value)`, `ValueRangeConstraint(0, 1)`, and `BinaryPreferenceRegularizer` only when `binary_preference_factor > 0`. Every coefficient of `SoftOrthonormalConstraintRegularizer` is passed explicitly with `use_matrix_scaling=True`. `kernel_initializer=None` builds a fresh `OrthogonalHypersphereInitializer` per layer. The ReLU-family warning keys on `activation.__name__` in `{"relu", "relu6"}`.
 - `OrthogonalButterfly`: forward with bias is `W x + b`; inverse is `W^T (y - b)` (bias subtracted first). Angles are cast to the input dtype; do not cast to float32 internally. `d == 1` gives zero levels, no `angles` weight, identity map. Inverse reverses block and stage order and flips the sign of the sine terms.
 - `RFFKernelLayer`: `omega`/`b` are drawn with `np.random.default_rng(self.seed)` (not `keras.random`, which ignores `set_random_seed` for `seed=None`), stored as float32 non-trainable weights, and cast to the input dtype in `call`. `input_dim` is fixed at construction.
 - `KANvolution`: `call` must not be simplified to `conv(x, w_spline + w_silu)`; the spline basis is the point. Weight reshapes assume the `(kh, kw, channels)` tap order of `keras.ops.image.extract_patches`, hence the `(0, 2, 3, 1)` transposes. The basis is normalized by its sum (`+ 1e-8`).
@@ -179,7 +179,7 @@ Internal:
 - `dl_techniques.utils.logger.logger` (`OrthogonalButterfly`, `KANvolution`, `OrthoBlock`).
 - `dl_techniques.initializers.clone_initializer` (`MPSLayer`, `KANvolution`).
 - `dl_techniques.layers.activations.common`: `resolve_activation`, `serialize_activation` (`BitLinear`, `KANvolution`, `OrthoBlock`, `RFFKernelLayer`); `layers.activations.gelu_tanh.gelu_tanh` (`CrystalMultiHeadProjection`).
-- `OrthoBlock` also uses `layers.regularization.layer_scale.LayerScale`, `layers.norms.zero_centered_rms_norm.ZeroCenteredRMSNorm`, `constraints.value_range_constraint.ValueRangeConstraint`, `regularizers.binary_preference.BinaryPreferenceRegularizer`, `regularizers.soft_orthogonal.SoftOrthonormalConstraintRegularizer`, `initializers.hypersphere_orthogonal_initializer.OrthogonalHypersphereInitializer`.
+- `OrthoBlock` also uses `layers.regularization.layer_scale.LayerScale`, `layers.norms.mean_centered_rms_norm.MeanCenteredRMSNorm`, `constraints.value_range_constraint.ValueRangeConstraint`, `regularizers.binary_preference.BinaryPreferenceRegularizer`, `regularizers.soft_orthogonal.SoftOrthonormalConstraintRegularizer`, `initializers.hypersphere_orthogonal_initializer.OrthogonalHypersphereInitializer`.
 
 External: `keras` (Keras 3, `keras.ops` only for tensor math), `numpy` (initializers, tree tables, `reassign`), stdlib `math`.
 

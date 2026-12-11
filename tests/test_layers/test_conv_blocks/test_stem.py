@@ -939,8 +939,8 @@ _NORMS_THAT_WORK_AT_RANK_THREE = frozenset({
     "adaptive_band_rms", "band_logit_norm", "band_rms", "batch_norm",
     "bias_free_batch_norm", "dynamic_tanh", "energy_layer_norm", "layer_norm",
     "logit_norm", "max_logit_norm", "rms_norm",
-    "zero_centered_adaptive_band_rms_norm", "zero_centered_band_rms_norm",
-    "zero_centered_rms_norm",
+    "mean_centered_adaptive_band_rms_norm", "mean_centered_band_rms_norm",
+    "mean_centered_rms_norm",
 })
 _NORMS_REFUSED_AT_RANK_THREE = {
     "global_response_norm": "raises ValueError itself: it accepts input ranks 2 to 4",

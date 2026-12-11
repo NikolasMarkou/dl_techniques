@@ -69,8 +69,8 @@ from ._common import require_positive
 
 from .rms_norm import RMSNorm
 from .bias_free_batch_norm import BiasFreeBatchNorm
-from .band_rms import BandRMS
-from .adaptive_band_rms import AdaptiveBandRMS
+from .band_rms import BandRMSNorm
+from .adaptive_band_rms import AdaptiveBandRMSNorm
 from .band_logit_norm import BandLogitNorm
 from .global_response_norm import GlobalResponseNormalization
 from .local_response_norm import LocalResponseNormalization
@@ -78,15 +78,15 @@ from .logit_norm import LogitNorm
 from .max_logit_norm import MaxLogitNorm, DecoupledMaxLogit, DMLPlus
 from .dynamic_tanh import DynamicTanh
 from .energy_layer_norm import EnergyLayerNorm
-from .zero_centered_rms_norm import ZeroCenteredRMSNorm
-from .zero_centered_band_rms_norm import ZeroCenteredBandRMSNorm
-from .zero_centered_adaptive_band_rms_norm import ZeroCenteredAdaptiveBandRMS
+from .mean_centered_rms_norm import MeanCenteredRMSNorm
+from .mean_centered_band_rms_norm import MeanCenteredBandRMSNorm
+from .mean_centered_adaptive_band_rms_norm import MeanCenteredAdaptiveBandRMSNorm
 
 # ---------------------------------------------------------------------
 
 NormalizationType = Literal[
-    'layer_norm', 'batch_norm', 'bias_free_batch_norm', 'rms_norm', 'zero_centered_rms_norm',
-    'zero_centered_band_rms_norm', 'zero_centered_adaptive_band_rms_norm',
+    'layer_norm', 'batch_norm', 'bias_free_batch_norm', 'rms_norm', 'mean_centered_rms_norm',
+    'mean_centered_band_rms_norm', 'mean_centered_adaptive_band_rms_norm',
     'band_rms', 'adaptive_band_rms',
     'band_logit_norm', 'global_response_norm', 'local_response_norm',
     'logit_norm', 'max_logit_norm',
@@ -140,14 +140,13 @@ _REGISTRY: Dict[str, _NormSpec] = {
     'batch_norm': _NormSpec(keras.layers.BatchNormalization),
     'bias_free_batch_norm': _NormSpec(BiasFreeBatchNorm),
     'rms_norm': _NormSpec(RMSNorm),
-    'zero_centered_rms_norm': _NormSpec(ZeroCenteredRMSNorm),
-    'zero_centered_band_rms_norm': _NormSpec(ZeroCenteredBandRMSNorm),
-    'zero_centered_adaptive_band_rms_norm': _NormSpec(ZeroCenteredAdaptiveBandRMS),
-    'band_rms': _NormSpec(BandRMS),
-    'adaptive_band_rms': _NormSpec(AdaptiveBandRMS),
+    'mean_centered_rms_norm': _NormSpec(MeanCenteredRMSNorm),
+    'mean_centered_band_rms_norm': _NormSpec(MeanCenteredBandRMSNorm),
+    'mean_centered_adaptive_band_rms_norm': _NormSpec(MeanCenteredAdaptiveBandRMSNorm),
+    'band_rms': _NormSpec(BandRMSNorm),
+    'adaptive_band_rms': _NormSpec(AdaptiveBandRMSNorm),
     'band_logit_norm': _NormSpec(BandLogitNorm),
-    # GRN names its stabilizer `eps`; the factory aliases `epsilon` onto it.
-    'global_response_norm': _NormSpec(GlobalResponseNormalization, epsilon_kwarg="eps"),
+    'global_response_norm': _NormSpec(GlobalResponseNormalization),
     # LRN names its stabilizer `k` after the paper, and DynamicTanh has none, so
     # there is nothing for the factory's epsilon to bind to.
     'local_response_norm': _NormSpec(LocalResponseNormalization, epsilon_kwarg=None),
@@ -158,12 +157,12 @@ _REGISTRY: Dict[str, _NormSpec] = {
     ),
     'dml_plus_focal': _NormSpec(
         DMLPlus,
-        forced_kwargs=MappingProxyType({'model_type': 'focal'}),
+        forced_kwargs=MappingProxyType({'component': 'focal'}),
         shape_preserving=False,
     ),
     'dml_plus_center': _NormSpec(
         DMLPlus,
-        forced_kwargs=MappingProxyType({'model_type': 'center'}),
+        forced_kwargs=MappingProxyType({'component': 'center'}),
         shape_preserving=False,
         output_arity=2,
     ),
@@ -249,40 +248,6 @@ def _accepted_params(normalization_type: str) -> frozenset:
 
 # ---------------------------------------------------------------------
 
-def _check_epsilon_conflict(
-        normalization_type: str,
-        explicit_epsilon: Optional[float],
-        kwargs: Mapping[str, Any],
-) -> None:
-    """Refuse ``epsilon`` and its alias both being given, and differing.
-
-    ``global_response_norm`` names its stabilizer ``eps``. Before this check
-    ``create_normalization_layer('global_response_norm', epsilon=1e-5, eps=1e-3)``
-    silently built a layer with ``eps=1e-3`` and said nothing.
-
-    :param normalization_type: A key of ``_REGISTRY``.
-    :type normalization_type: str
-    :param explicit_epsilon: The epsilon the caller actually passed, or ``None``.
-    :type explicit_epsilon: Optional[float]
-    :param kwargs: The caller's keyword arguments.
-    :type kwargs: Mapping[str, Any]
-
-    :raises ValueError: If both are given and they differ.
-    """
-    spec = _REGISTRY[normalization_type]
-    alias = spec.epsilon_kwarg
-    if alias is None or alias == "epsilon":
-        return
-    if explicit_epsilon is None or alias not in kwargs:
-        return
-    if float(kwargs[alias]) != float(explicit_epsilon):
-        raise ValueError(
-            f"{normalization_type} received both epsilon={explicit_epsilon!r} and "
-            f"{alias}={kwargs[alias]!r}; they name the same stabilizer and differ. "
-            f"Pass one."
-        )
-
-
 def _construct(
         normalization_type: str,
         name: Optional[str],
@@ -347,8 +312,7 @@ def create_normalization_layer(
         ┌─────────────────────────────────────────────────────────┐
         │ a registered type, BEFORE dispatch:                     │
         │     validate_normalization_config(type, **kwargs)       │
-        │     _check_epsilon_conflict(type, epsilon, kwargs)      │
-        │ an unregistered type skips both                         │
+        │ an unregistered type skips it                           │
         └───────────────────────────┬─────────────────────────────┘
                                     │
                                     ▼
@@ -363,10 +327,10 @@ def create_normalization_layer(
         ┌─────────────────────────────────────────────────────────┐
         │ _construct: spec = _REGISTRY[type]                      │
         │   name set only when given                              │
-        │   spec.epsilon_kwarg ('epsilon', 'eps' or None):        │
+        │   spec.epsilon_kwarg ('epsilon' or None):               │
         │     setdefault(epsilon_kwarg, epsilon), then            │
         │     require_positive on the bound value                 │
-        │   spec.forced_kwargs applied (dml_plus_* model_type)    │
+        │   spec.forced_kwargs applied (dml_plus_* component)     │
         │   return spec.cls(**layer_kwargs)                       │
         └─────────────────────────────────────────────────────────┘
 
@@ -387,9 +351,9 @@ def create_normalization_layer(
        ``band_rms``, ``adaptive_band_rms``,          ``1e-6``   ``1e-7``   0.1x
        ``band_logit_norm``, ``logit_norm``,
        ``max_logit_norm``, ``decoupled_max_logit``,
-       ``zero_centered_band_rms_norm``,
-       ``zero_centered_adaptive_band_rms_norm``
-       ``rms_norm``, ``zero_centered_rms_norm``,     ``1e-6``   ``1e-6``   1x
+       ``mean_centered_band_rms_norm``,
+       ``mean_centered_adaptive_band_rms_norm``
+       ``rms_norm``, ``mean_centered_rms_norm``,     ``1e-6``   ``1e-6``   1x
        ``bias_free_batch_norm``,
        ``global_response_norm``
        ``dynamic_tanh``, ``local_response_norm``     (not       n/a        n/a
@@ -421,21 +385,20 @@ def create_normalization_layer(
     :param name: Layer name. When ``None`` the layer takes Keras' default naming.
     :type name: Optional[str]
     :param epsilon: Constant for numerical stability. ``None`` (the default) means
-        the factory default 1e-6. It binds to the class's own stabilizer keyword
-        with ``setdefault``, so for ``global_response_norm`` an ``eps`` in
-        ``kwargs`` is kept, and an ``epsilon`` and an ``eps`` that differ raise.
+        the factory default 1e-6. It binds to the class's own ``epsilon`` keyword
+        with ``setdefault``.
         This 1e-6 is the FACTORY's choice and differs from most classes' own
         defaults. Read the warning above before relying on it. A NumPy scalar
         (``np.float64(1e-5)``) behaves exactly like a Python float. A 0-d
         array or tensor (``np.array(1e-5)``, ``tf.constant(1e-5)``) is not: every
         type that takes an epsilon raises ``TypeError`` ("must be a real number"),
         while ``dynamic_tanh`` and ``local_response_norm`` log it as ignored and
-        drop it like any finite value. Pass ``float(eps)``.
+        drop it like any finite value. Pass ``float(epsilon)``.
     :type epsilon: Optional[float]
     :param kwargs: Keyword arguments forwarded to the target class. Common ones are
         ``axis``, ``center``, ``scale``, ``use_scale``, ``momentum`` (batch_norm and
-        bias_free_batch_norm), ``max_band_width``, ``temperature``, ``constant``,
-        ``alpha_init_value`` and ``eps`` (global_response_norm). Any keyword the
+        bias_free_batch_norm), ``max_band_width``, ``temperature``,
+        ``cosine_weight`` and ``alpha_init_value``. Any keyword the
         target class does not declare raises.
     :return: The configured layer. **Not every type is shape-preserving or returns
         a single tensor**; ``get_normalization_info()`` says which. On a
@@ -481,8 +444,8 @@ def create_normalization_layer(
     # the keys the target class accepts and this factory then throws away, enumerated
     # by `_FACTORY_OWNED_PARAMS` and `_FACTORY_DROPPED_PARAMS`.
     # WITHOUT the two lines below, `create_normalization_layer('dml_plus_focal',
-    # model_type='center')` built a layer whose `model_type` was 'focal'. WITH them it
-    # raises `ValueError: Invalid parameters for dml_plus_focal: {'model_type'}`, and
+    # component='center')` built a layer whose `component` was 'focal'. WITH them it
+    # raises `ValueError: Invalid parameters for dml_plus_focal: {'component'}`, and
     # that is what HEAD does. The raise is the fix working, not a stale comment.
     # DO NOT replace `_accepted_params` with a hand-written whitelist. It derives from
     # the target class's real `inspect.signature`, and a hand-kept list drifted.
@@ -494,7 +457,6 @@ def create_normalization_layer(
     # plan-2026-08-18T140459-7991552f/D-016.
     if normalization_type in _TYPE_TO_CLASS:
         validate_normalization_config(normalization_type, **kwargs)
-        _check_epsilon_conflict(normalization_type, epsilon, kwargs)
 
     # `epsilon=None` means "not given". A type with no epsilon says so when one was
     # given; every other type falls back to the factory default, 1e-6. A nan or inf
@@ -568,20 +530,20 @@ def get_normalization_info() -> Dict[str, Dict[str, Any]]:
             'parameters': ['axis', 'epsilon', 'use_scale', 'scale_initializer'],
             'use_case': 'Transformers, especially for faster training and inference'
         },
-        'zero_centered_rms_norm': {
-            'description': 'Zero-centered RMS normalization combining RMSNorm efficiency with LayerNorm stability',
+        'mean_centered_rms_norm': {
+            'description': 'Mean-centered RMS normalization combining RMSNorm efficiency with LayerNorm stability',
             'parameters': ['axis', 'epsilon', 'use_scale', 'scale_initializer'],
             'use_case': 'Large language models and transformers requiring enhanced training stability'
         },
-        'zero_centered_band_rms_norm': {
-            'description': 'Combines zero-centering, RMS, and band constraints for maximum stability',
+        'mean_centered_band_rms_norm': {
+            'description': 'Combines mean-centering, RMS, and band constraints for maximum stability',
             'parameters': ['max_band_width', 'axis', 'epsilon', 'band_initializer', 'band_regularizer'],
             'use_case': 'Advanced transformer and LLM architectures for ultimate stability and flexibility'
         },
-        'zero_centered_adaptive_band_rms_norm': {
-            'description': 'Zero-centered RMS with adaptive log-transformed RMS-based scaling',
+        'mean_centered_adaptive_band_rms_norm': {
+            'description': 'Mean-centered RMS with adaptive log-transformed RMS-based scaling',
             'parameters': ['max_band_width', 'axis', 'epsilon', 'band_initializer', 'band_regularizer'],
-            'use_case': 'Advanced training stability combining zero-centering with input-adaptive scaling'
+            'use_case': 'Advanced training stability combining mean-centering with input-adaptive scaling'
         },
         'band_rms': {
             'description': 'RMS normalization with bounded magnitude constraints',
@@ -600,7 +562,7 @@ def get_normalization_info() -> Dict[str, Dict[str, Any]]:
         },
         'global_response_norm': {
             'description': 'Global Response Normalization from ConvNeXt V2',
-            'parameters': ['eps', 'gamma_initializer', 'beta_initializer',
+            'parameters': ['epsilon', 'gamma_initializer', 'beta_initializer',
                            'gamma_regularizer', 'beta_regularizer', 'activity_regularizer'],
             'use_case': 'ConvNeXt-style architectures and vision_heads models'
         },
@@ -620,8 +582,8 @@ def get_normalization_info() -> Dict[str, Dict[str, Any]]:
             'use_case': 'OOD detection and uncertainty estimation'
         },
         'decoupled_max_logit': {
-            'description': 'Decoupled MaxLogit (DML) with constant decoupling',
-            'parameters': ['constant', 'axis', 'epsilon'],
+            'description': 'Decoupled MaxLogit (DML): a fixed cosine weight plus the logit norm',
+            'parameters': ['cosine_weight', 'axis', 'epsilon'],
             'use_case': 'Advanced OOD detection with decoupled learning'
         },
         'dml_plus_focal': {
@@ -636,9 +598,9 @@ def get_normalization_info() -> Dict[str, Dict[str, Any]]:
         },
         'dynamic_tanh': {
             'description': 'Dynamic Tanh normalization for normalization-free transformers',
-            'parameters': ['axis', 'alpha_init_value', 'kernel_initializer',
-                           'bias_initializer', 'kernel_regularizer', 'bias_regularizer',
-                           'kernel_constraint', 'bias_constraint'],
+            'parameters': ['axis', 'alpha_init_value', 'weight_initializer',
+                           'bias_initializer', 'weight_regularizer', 'bias_regularizer',
+                           'weight_constraint', 'bias_constraint'],
             'use_case': 'Normalization-free transformer architectures'
         },
         'energy_layer_norm': {
@@ -726,16 +688,15 @@ def validate_normalization_config(
         )
 
     # One source of truth. The value checks this function used to mirror by hand
-    # disagreed with the classes (epsilon, GRN's eps, LRN's alpha and depth_radius,
-    # a non-int axis). Constructing through the builder's own path cannot drift.
-    # `epsilon` is a NAMED parameter of the builder, so it never reaches this
-    # function through the builder. A DIRECT call passes it as a kwarg, and
-    # forwarding it to the class would reject a configuration the builder
-    # accepts (GlobalResponseNormalization has `eps`, not `epsilon`). Bind it the
-    # way the builder does.
+    # disagreed with the classes (epsilon, GRN's epsilon, LRN's alpha and
+    # depth_radius, a non-int axis). Constructing through the builder's own path
+    # cannot drift. `epsilon` is a NAMED parameter of the builder, so it never
+    # reaches this function through the builder. A DIRECT call passes it as a
+    # kwarg, and forwarding it to the class would reject a configuration the
+    # builder accepts (`dynamic_tanh` and `local_response_norm` have no epsilon).
+    # Bind it the way the builder does.
     call_kwargs = dict(kwargs)
     explicit_epsilon = call_kwargs.pop('epsilon', None)
-    _check_epsilon_conflict(normalization_type, explicit_epsilon, call_kwargs)
     # DECISION plan-2026-12-11T080448-328a5896/D-002
     # The throwaway layer gets a fixed private name unless the caller gave one. An
     # unnamed construction takes a Keras auto-name uid, so every unnamed factory layer

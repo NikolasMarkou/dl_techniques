@@ -160,7 +160,7 @@ class Qwen3Next(RecordedBuildShapeMixin, keras.Model):
     :param norm_eps: Epsilon for normalization layers. Defaults to 1e-6.
     :param dropout_rate: Dropout rate for regularization. Defaults to 0.0.
     :param initializer_range: Standard deviation for weight initialization. Defaults to 0.02.
-    :param normalization_type: Type of normalization layer. Defaults to "zero_centered_rms_norm".
+    :param normalization_type: Type of normalization layer. Defaults to "mean_centered_rms_norm".
     :param ffn_type: Type of feed-forward network in the experts (or the dense
         FFN). Must be a type with a `hidden_dim` argument, which receives
         `moe_intermediate_size`. Defaults to "swiglu".
@@ -265,7 +265,7 @@ class Qwen3Next(RecordedBuildShapeMixin, keras.Model):
             norm_eps: float = 1e-6,
             dropout_rate: float = 0.0,
             initializer_range: float = 0.02,
-            normalization_type: str = "zero_centered_rms_norm",
+            normalization_type: str = "mean_centered_rms_norm",
             ffn_type: str = "swiglu",
             use_stochastic_depth: bool = False,
             stochastic_depth_rate: float = 0.1,

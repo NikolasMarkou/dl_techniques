@@ -308,7 +308,7 @@ class TestTransformerLayer:
         ]
     )
     @pytest.mark.parametrize("ffn_type", ['mlp', 'swiglu', 'glu', 'geglu'])
-    @pytest.mark.parametrize("normalization_type", ['layer_norm', 'rms_norm', 'zero_centered_rms_norm', 'dynamic_tanh'])
+    @pytest.mark.parametrize("normalization_type", ['layer_norm', 'rms_norm', 'mean_centered_rms_norm', 'dynamic_tanh'])
     @pytest.mark.parametrize("normalization_position", ['pre', 'post'])
     def test_component_combinations_forward_pass_and_serialization(
         self,

@@ -703,7 +703,7 @@ def test_an_archive_that_holds_a_grn_beta_for_a_bias_free_block_is_refused_by_la
     inputs = keras.Input(shape=(8, 8, 16))
     block = ConvNextV2Block(kernel_size=7, filters=16, use_bias=False, name="blk")
     block.grn = GlobalResponseNormalization(
-        eps=block.GRN_EPSILON, gamma_initializer="zeros", use_beta=True, name="global_response_norm")
+        epsilon=block.GRN_EPSILON, gamma_initializer="zeros", use_beta=True, name="global_response_norm")
     path = str(tmp_path / "old_bias_free_v2.keras")
     keras.Model(inputs, block(inputs)).save(path)
 

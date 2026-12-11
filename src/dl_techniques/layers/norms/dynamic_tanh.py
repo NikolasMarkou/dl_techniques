@@ -93,17 +93,17 @@ class DynamicTanh(keras.layers.Layer):
         attention normalization and 0.1-0.2 for FFN and final decoder
         normalization. Defaults to 0.5.
     :type alpha_init_value: float
-    :param kernel_initializer: Initializer for ``weight``. Defaults to
+    :param weight_initializer: Initializer for ``weight``. Defaults to
         ``'ones'``.
-    :type kernel_initializer: Union[str, keras.initializers.Initializer]
+    :type weight_initializer: Union[str, keras.initializers.Initializer]
     :param bias_initializer: Initializer for ``bias``. Defaults to ``'zeros'``.
     :type bias_initializer: Union[str, keras.initializers.Initializer]
-    :param kernel_regularizer: Optional regularizer for ``weight``.
-    :type kernel_regularizer: Optional[keras.regularizers.Regularizer]
+    :param weight_regularizer: Optional regularizer for ``weight``.
+    :type weight_regularizer: Optional[keras.regularizers.Regularizer]
     :param bias_regularizer: Optional regularizer for ``bias``.
     :type bias_regularizer: Optional[keras.regularizers.Regularizer]
-    :param kernel_constraint: Optional constraint for ``weight``.
-    :type kernel_constraint: Optional[keras.constraints.Constraint]
+    :param weight_constraint: Optional constraint for ``weight``.
+    :type weight_constraint: Optional[keras.constraints.Constraint]
     :param bias_constraint: Optional constraint for ``bias``.
     :type bias_constraint: Optional[keras.constraints.Constraint]
     :param kwargs: Additional keyword arguments for ``keras.layers.Layer``.
@@ -153,11 +153,11 @@ class DynamicTanh(keras.layers.Layer):
         self,
         axis: Union[int, List[int]] = -1,
         alpha_init_value: float = 0.5,
-        kernel_initializer: Union[str, keras.initializers.Initializer] = 'ones',
+        weight_initializer: Union[str, keras.initializers.Initializer] = 'ones',
         bias_initializer: Union[str, keras.initializers.Initializer] = 'zeros',
-        kernel_regularizer: Optional[keras.regularizers.Regularizer] = None,
+        weight_regularizer: Optional[keras.regularizers.Regularizer] = None,
         bias_regularizer: Optional[keras.regularizers.Regularizer] = None,
-        kernel_constraint: Optional[keras.constraints.Constraint] = None,
+        weight_constraint: Optional[keras.constraints.Constraint] = None,
         bias_constraint: Optional[keras.constraints.Constraint] = None,
         **kwargs: Any
     ) -> None:
@@ -170,16 +170,16 @@ class DynamicTanh(keras.layers.Layer):
         :type axis: Union[int, List[int]]
         :param alpha_init_value: Strictly positive initial alpha.
         :type alpha_init_value: float
-        :param kernel_initializer: Initializer for ``weight``.
-        :type kernel_initializer: Union[str, keras.initializers.Initializer]
+        :param weight_initializer: Initializer for ``weight``.
+        :type weight_initializer: Union[str, keras.initializers.Initializer]
         :param bias_initializer: Initializer for ``bias``.
         :type bias_initializer: Union[str, keras.initializers.Initializer]
-        :param kernel_regularizer: Optional regularizer for ``weight``.
-        :type kernel_regularizer: Optional[keras.regularizers.Regularizer]
+        :param weight_regularizer: Optional regularizer for ``weight``.
+        :type weight_regularizer: Optional[keras.regularizers.Regularizer]
         :param bias_regularizer: Optional regularizer for ``bias``.
         :type bias_regularizer: Optional[keras.regularizers.Regularizer]
-        :param kernel_constraint: Optional constraint for ``weight``.
-        :type kernel_constraint: Optional[keras.constraints.Constraint]
+        :param weight_constraint: Optional constraint for ``weight``.
+        :type weight_constraint: Optional[keras.constraints.Constraint]
         :param bias_constraint: Optional constraint for ``bias``.
         :type bias_constraint: Optional[keras.constraints.Constraint]
         :param kwargs: Forwarded to ``keras.layers.Layer``.
@@ -227,11 +227,11 @@ class DynamicTanh(keras.layers.Layer):
         self.alpha_init_value = float(alpha_init_value)
 
         # Store serializable initializers/regularizers/constraints
-        self.kernel_initializer = keras.initializers.get(kernel_initializer)
+        self.weight_initializer = keras.initializers.get(weight_initializer)
         self.bias_initializer = keras.initializers.get(bias_initializer)
-        self.kernel_regularizer = keras.regularizers.get(kernel_regularizer)
+        self.weight_regularizer = keras.regularizers.get(weight_regularizer)
         self.bias_regularizer = keras.regularizers.get(bias_regularizer)
-        self.kernel_constraint = keras.constraints.get(kernel_constraint)
+        self.weight_constraint = keras.constraints.get(weight_constraint)
         self.bias_constraint = keras.constraints.get(bias_constraint)
 
         # Initialize weight attributes - created in build()
@@ -295,9 +295,9 @@ class DynamicTanh(keras.layers.Layer):
         self.weight = self.add_weight(
             name="weight",
             shape=param_shape,
-            initializer=self.kernel_initializer,
-            regularizer=self.kernel_regularizer,
-            constraint=self.kernel_constraint,
+            initializer=self.weight_initializer,
+            regularizer=self.weight_regularizer,
+            constraint=self.weight_constraint,
             trainable=True,
             dtype=self.variable_dtype
         )
@@ -390,11 +390,11 @@ class DynamicTanh(keras.layers.Layer):
         config.update({
             'axis': self.axis,
             'alpha_init_value': self.alpha_init_value,
-            'kernel_initializer': keras.initializers.serialize(self.kernel_initializer),
+            'weight_initializer': keras.initializers.serialize(self.weight_initializer),
             'bias_initializer': keras.initializers.serialize(self.bias_initializer),
-            'kernel_regularizer': keras.regularizers.serialize(self.kernel_regularizer),
+            'weight_regularizer': keras.regularizers.serialize(self.weight_regularizer),
             'bias_regularizer': keras.regularizers.serialize(self.bias_regularizer),
-            'kernel_constraint': keras.constraints.serialize(self.kernel_constraint),
+            'weight_constraint': keras.constraints.serialize(self.weight_constraint),
             'bias_constraint': keras.constraints.serialize(self.bias_constraint),
         })
         return config

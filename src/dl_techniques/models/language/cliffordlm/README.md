@@ -57,7 +57,7 @@ Embedding(max_seq_length, D)  ->  LayerNormalization  ->  Dropout
 |     x = x + StochasticDepth_i( CausalCliffordNetBlock_i(x) )  |
 |                                                               |
 |   CausalCliffordNetBlock (transform-only, shape (B, L, D)):   |
-|     x_norm = zero_centered_rms_norm(x)        (per position)  |
+|     x_norm = mean_centered_rms_norm(x)        (per position)  |
 |     z_det  = Dense(x_norm)                    (pointwise)     |
 |     z_ctx  = act(norm(dwconv(dwconv(x_norm))))  left-padded   |
 |              (1, K) depthwise convs, K = 3 -> 5 positions     |
@@ -88,7 +88,7 @@ Points that are easy to get wrong:
   `layer_scale_init` (default `1e-5`), so every block starts close to the identity.
 - **The context kernel size is not a model argument.** `context_kernel_size` is the block's
   default of 3, so one block reads the 5 positions ending at the current one.
-- **The block norm must be per-position.** The default is `zero_centered_rms_norm`.
+- **The block norm must be per-position.** The default is `mean_centered_rms_norm`.
   `normalization_type` with a sequence-reducing norm (for example `"batch_norm"`) raises
   `ValueError` at construction, because it would leak future positions past the left padding.
 - **The global branch is fixed.** When enabled it uses `shifts=[1, 2]`, `cli_mode="full"` and the
@@ -210,7 +210,7 @@ except ValueError as e:
 | `use_bias` | `True` | Dense biases, and the tied `output_bias`. |
 | `kernel_initializer`, `bias_initializer` | `"glorot_uniform"`, `"zeros"` | Variants override the kernel one with `TruncatedNormal(0.02)`. |
 | `kernel_regularizer`, `bias_regularizer` | `None` | |
-| `normalization_type` | `"zero_centered_rms_norm"` | Per-position norms only. |
+| `normalization_type` | `"mean_centered_rms_norm"` | Per-position norms only. |
 | `normalization_kwargs` | `None` | Forwarded to the block norm. |
 
 Methods: `from_variant(variant, vocab_size, max_seq_length=512, **overrides)`, `call`,

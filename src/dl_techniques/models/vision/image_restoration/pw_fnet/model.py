@@ -158,7 +158,7 @@ class PW_FNet_Block(keras.layers.Layer):
         Defaults to 2.0.
     :param normalization_type: Type of normalization to use. Accepts any type
         from the normalization factory: 'layer_norm', 'rms_norm',
-        'zero_centered_rms_norm', 'band_rms', etc. Defaults to 'layer_norm'.
+        'mean_centered_rms_norm', 'band_rms', etc. Defaults to 'layer_norm'.
     :param norm1_kwargs: Optional arguments for the first normalization layer,
         the one before the token mixer. Passed to the normalization factory.
     :param norm2_kwargs: Optional arguments for the second normalization layer,
@@ -750,7 +750,7 @@ class PW_FNet(keras.Model):
         Defaults to [2, 2].
     :param normalization_type: Type of normalization used throughout the model.
         Accepts any type from the normalization factory: 'layer_norm',
-        'rms_norm', 'zero_centered_rms_norm', 'band_rms', 'dynamic_tanh', etc.
+        'rms_norm', 'mean_centered_rms_norm', 'band_rms', 'dynamic_tanh', etc.
         Defaults to 'layer_norm'.
     :param norm_kwargs: Optional arguments passed to every normalization layer.
     :param use_spatial_ffn: If True, every block uses the spatial FFN with a

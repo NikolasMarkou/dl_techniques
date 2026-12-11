@@ -16,7 +16,7 @@ Usage
     CUDA_VISIBLE_DEVICES=0 MPLBACKEND=Agg .venv/bin/python -m \\
         train.rms_variants_train.sweep \\
             --experiments e5 \\
-            --norms rms_norm,band_rms,zero_centered_rms_norm,zero_centered_band_rms_norm \\
+            --norms rms_norm,band_rms,mean_centered_rms_norm,mean_centered_band_rms_norm \\
             --seeds 0,1 \\
             --mode oob \\
             --out-dir /tmp/sweep_smoke \\
@@ -80,7 +80,7 @@ EXPERIMENT_MODES = {
     # E6 plumbs norm kwargs through TransformerLayer (Pattern-3); supports
     # both modes (OOB + param_matched). E6 has no scale-toggle confound for
     # RMSNorm variants but param_matched is still meaningful for the
-    # use_scale=False ablation on rms_norm / zero_centered_rms_norm.
+    # use_scale=False ablation on rms_norm / mean_centered_rms_norm.
     "e6": ("oob", "param_matched"),
 }
 
@@ -103,7 +103,7 @@ EXPERIMENT_REGIMES: dict = {
 
 # Variants that meaningfully respond to PARAM_MATCHED mode (drop their
 # per-feature scale). RMSNorm-family variants support a real `use_scale=False`
-# toggle. BandRMS-family variants treat PARAM_MATCHED as a no-op (they always
+# toggle. BandRMSNorm-family variants treat PARAM_MATCHED as a no-op (they always
 # carry exactly 1 scalar), kept in this set for Phase 1 back-compat — the
 # resulting cell duplicates the OOB cell but with mode="param_matched" label.
 #
@@ -112,9 +112,9 @@ EXPERIMENT_REGIMES: dict = {
 # produce duplicate cells with no scientific meaning. Excluded from this set.
 VARIANT_SUPPORTS_PARAM_MATCHED: frozenset = frozenset({
     "rms_norm",
-    "zero_centered_rms_norm",
+    "mean_centered_rms_norm",
     "band_rms",
-    "zero_centered_band_rms_norm",
+    "mean_centered_band_rms_norm",
 })
 
 

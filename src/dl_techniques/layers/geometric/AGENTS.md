@@ -67,10 +67,10 @@ Constructor defaults only where they matter; full signatures are in the files.
 - `call(inputs, training=None)` returns the same rank and shape as `inputs`.
 - `input_mode=None` resolves to `"sequence"` if `causal` else `"image"`; the resolved value is serialized.
 - Image mode: rank 4 only, `(K, K)` same-padded depthwise convs. Sequence mode: rank 3 `(B, L, D)` or rank 4 `(B, 1, L, D)`, `(1, K)` convs; valid padding with an explicit left pad when causal, same padding otherwise.
-- `normalization_type=None` resolves to `"batch_norm"` (image) or `"zero_centered_rms_norm"` (sequence). The resolved string is serialized.
+- `normalization_type=None` resolves to `"batch_norm"` (image) or `"mean_centered_rms_norm"` (sequence). The resolved string is serialized.
 - `from_config` repairs legacy causal configs (see Failure modes).
 
-`CausalCliffordNetBlock(**kwargs)`: forces `causal=True`, `setdefault("normalization_type", "zero_centered_rms_norm")`, class attribute `_FORCES_CAUSAL = True`.
+`CausalCliffordNetBlock(**kwargs)`: forces `causal=True`, `setdefault("normalization_type", "mean_centered_rms_norm")`, class attribute `_FORCES_CAUSAL = True`.
 
 `CliffordRNNCell(units, shifts=(1, 2, 4), cli_mode="full", ctx_mode="diff", use_global_context=False, global_context_mode="cumulative_mean", state_update="gated", include_vector_grade=False, layer_scale_init=1.0, forget_bias_init=1.0, ..., recurrent_initializer="orthogonal", dropout_rate=0.0, recurrent_dropout_rate=0.0, seed=None)`. Inherits `DropoutRNNCell` from `keras.src.layers.rnn.dropout_rnn_cell`. `build` requires a rank-2 per-step shape.
 
@@ -132,7 +132,7 @@ Consumers (import these classes): `CliffordNetBlock` and variants in the cliffor
 
 - `ctx_mode="diff"` with `cli_mode="wedge"`: logs a warning, no effect on the math.
 - `causal=True` with `input_mode="image"`: `ValueError`. `causal=True` with `normalization_type` in `batch_norm`, `bias_free_batch_norm`, `global_response_norm`: `ValueError` (future leaks into past).
-- `from_config` with a legacy causal config carrying one of those norms: replaced with `zero_centered_rms_norm`, warning logged, outputs change. The constructor path stays strict on purpose.
+- `from_config` with a legacy causal config carrying one of those norms: replaced with `mean_centered_rms_norm`, warning logged, outputs change. The constructor path stays strict on purpose.
 - `use_global_context=True` with `channels < 3` (block) or `units < 2` (cell): `ValueError`.
 - Rank-4 sequence input with a static axis 1 other than 1: `ValueError` at `build` and again at `call` (a `(B, L, 1, D)` tensor is an axis mix-up).
 - Wrong channel count: `ValueError` in `build` of the product, GGR and block.

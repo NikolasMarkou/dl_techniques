@@ -512,7 +512,7 @@ class TestOrthoBlockDefaultPins:
     the same file's own prose:
 
       * `use_bias=False`   -- justified in the module docstring
-        ("The normalization centers"): `ZeroCenteredRMSNorm` subtracts the
+        ("The normalization centers"): `MeanCenteredRMSNorm` subtracts the
         feature-axis mean, so the mean of the bias is unidentifiable, and an
         unregularized bias is the only parameter here with no restoring
         force. `research/orthogonal_regularization.md` Sec. 5.6 agrees.

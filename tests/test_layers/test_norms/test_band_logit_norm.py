@@ -373,7 +373,7 @@ class TestBandLogitNorm:
 
     def test_mixed_precision_compatibility(self, input_tensor_2d):
         """
-        BandLogitNorm has NO internal fp32 cast (unlike BandRMS). Verify
+        BandLogitNorm has NO internal fp32 cast (unlike BandRMSNorm). Verify
         forward + backward complete without NaN under mixed_float16 policy.
         """
         original_policy = keras.mixed_precision.global_policy()

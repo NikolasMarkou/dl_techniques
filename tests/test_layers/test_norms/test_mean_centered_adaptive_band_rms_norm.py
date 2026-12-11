@@ -1,8 +1,8 @@
 """
-Comprehensive test suite for ZeroCenteredAdaptiveBandRMS.
+Comprehensive test suite for MeanCenteredAdaptiveBandRMSNorm.
 
-Combines tests from AdaptiveBandRMS (adaptive log-RMS scaling) and
-ZeroCenteredBandRMSNorm (zero-centering), plus a dedicated zero-mean
+Combines tests from AdaptiveBandRMSNorm (adaptive log-RMS scaling) and
+MeanCenteredBandRMSNorm (mean-centering), plus a dedicated zero-mean
 invariant test.
 
 Covers:
@@ -25,13 +25,13 @@ import tensorflow as tf
 from keras import ops
 from dl_techniques.utils.logger import logger
 
-from dl_techniques.layers.norms.zero_centered_adaptive_band_rms_norm import (
-    ZeroCenteredAdaptiveBandRMS,
+from dl_techniques.layers.norms.mean_centered_adaptive_band_rms_norm import (
+    MeanCenteredAdaptiveBandRMSNorm,
 )
 
 
-class TestZeroCenteredAdaptiveBandRMS:
-    """Comprehensive test suite for ZeroCenteredAdaptiveBandRMS."""
+class TestMeanCenteredAdaptiveBandRMSNorm:
+    """Comprehensive test suite for MeanCenteredAdaptiveBandRMSNorm."""
 
     # =========================================================================
     # FIXTURES
@@ -62,7 +62,7 @@ class TestZeroCenteredAdaptiveBandRMS:
     # =========================================================================
 
     def test_initialization_defaults(self):
-        layer = ZeroCenteredAdaptiveBandRMS()
+        layer = MeanCenteredAdaptiveBandRMSNorm()
         assert layer.max_band_width == 0.1
         assert layer.axis == -1
         assert layer.epsilon == 1e-7
@@ -74,7 +74,7 @@ class TestZeroCenteredAdaptiveBandRMS:
     def test_initialization_custom(self):
         custom_regularizer = keras.regularizers.L2(1e-4)
         custom_initializer = keras.initializers.HeNormal()
-        layer = ZeroCenteredAdaptiveBandRMS(
+        layer = MeanCenteredAdaptiveBandRMSNorm(
             max_band_width=0.3,
             axis=(1, 2),
             epsilon=1e-6,
@@ -90,21 +90,21 @@ class TestZeroCenteredAdaptiveBandRMS:
 
     def test_invalid_parameters(self):
         with pytest.raises(ValueError, match="max_band_width must be between 0 and 1"):
-            ZeroCenteredAdaptiveBandRMS(max_band_width=-0.1)
+            MeanCenteredAdaptiveBandRMSNorm(max_band_width=-0.1)
         with pytest.raises(ValueError, match="max_band_width must be between 0 and 1"):
-            ZeroCenteredAdaptiveBandRMS(max_band_width=1.5)
+            MeanCenteredAdaptiveBandRMSNorm(max_band_width=1.5)
         with pytest.raises(ValueError, match="max_band_width must be between 0 and 1"):
-            ZeroCenteredAdaptiveBandRMS(max_band_width=0.0)
+            MeanCenteredAdaptiveBandRMSNorm(max_band_width=0.0)
         with pytest.raises(ValueError, match="max_band_width must be between 0 and 1"):
-            ZeroCenteredAdaptiveBandRMS(max_band_width=1.0)
+            MeanCenteredAdaptiveBandRMSNorm(max_band_width=1.0)
         with pytest.raises(ValueError, match="epsilon must be positive"):
-            ZeroCenteredAdaptiveBandRMS(epsilon=-1e-7)
+            MeanCenteredAdaptiveBandRMSNorm(epsilon=-1e-7)
         with pytest.raises(ValueError, match="epsilon must be positive"):
-            ZeroCenteredAdaptiveBandRMS(epsilon=0)
+            MeanCenteredAdaptiveBandRMSNorm(epsilon=0)
         with pytest.raises(TypeError, match="axis must be an int or a sequence of ints"):
-            ZeroCenteredAdaptiveBandRMS(axis="invalid")
+            MeanCenteredAdaptiveBandRMSNorm(axis="invalid")
         with pytest.raises(TypeError, match="every entry of axis must be an int"):
-            ZeroCenteredAdaptiveBandRMS(axis=(1, "x"))
+            MeanCenteredAdaptiveBandRMSNorm(axis=(1, "x"))
         logger.info("Invalid parameters test passed")
 
     # =========================================================================
@@ -112,7 +112,7 @@ class TestZeroCenteredAdaptiveBandRMS:
     # =========================================================================
 
     def test_build_process_2d(self, input_tensor_2d):
-        layer = ZeroCenteredAdaptiveBandRMS()
+        layer = MeanCenteredAdaptiveBandRMSNorm()
         input_shape = input_tensor_2d.shape[1:]
         layer.build((None,) + input_shape)
         assert layer.built is True
@@ -128,7 +128,7 @@ class TestZeroCenteredAdaptiveBandRMS:
             ("global", (1, 2), 1),
         ]
         for name, axis, expected_units in test_cases:
-            layer = ZeroCenteredAdaptiveBandRMS(axis=axis)
+            layer = MeanCenteredAdaptiveBandRMSNorm(axis=axis)
             layer.build((None,) + input_tensor_3d.shape[1:])
             assert layer.built is True
             assert layer.dense_layer.units == expected_units, name
@@ -141,7 +141,7 @@ class TestZeroCenteredAdaptiveBandRMS:
             ("global", (1, 2, 3), 1),
         ]
         for name, axis, expected_units in test_cases:
-            layer = ZeroCenteredAdaptiveBandRMS(axis=axis)
+            layer = MeanCenteredAdaptiveBandRMSNorm(axis=axis)
             layer.build((None,) + input_tensor_4d.shape[1:])
             assert layer.built is True
             assert layer.dense_layer.units == expected_units, name
@@ -157,17 +157,17 @@ class TestZeroCenteredAdaptiveBandRMS:
             ("global", (1, 2, 3, 4), 1),
         ]
         for name, axis, expected_units in test_cases:
-            layer = ZeroCenteredAdaptiveBandRMS(axis=axis)
+            layer = MeanCenteredAdaptiveBandRMSNorm(axis=axis)
             layer.build((None,) + input_tensor_5d.shape[1:])
             assert layer.built is True
             assert layer.dense_layer.units == expected_units
             logger.info(f"5D build process test passed for {name}")
 
     def test_invalid_axis_configurations(self):
-        layer = ZeroCenteredAdaptiveBandRMS(axis=10)
+        layer = MeanCenteredAdaptiveBandRMSNorm(axis=10)
         with pytest.raises(ValueError, match="axis .* is out of bounds"):
             layer.build((None, 32, 32, 64))
-        layer = ZeroCenteredAdaptiveBandRMS(axis=(0, 1))
+        layer = MeanCenteredAdaptiveBandRMSNorm(axis=(0, 1))
         with pytest.raises(ValueError, match="axis 0 .* cannot be normalized"):
             layer.build((None, 32, 32, 64))
         logger.info("Invalid axis configurations test passed")
@@ -189,7 +189,7 @@ class TestZeroCenteredAdaptiveBandRMS:
             ("5D_spatial", (2, 8, 16, 16, 16), (1, 2, 3)),
         ]
         for name, input_shape, axis in test_cases:
-            layer = ZeroCenteredAdaptiveBandRMS(axis=axis)
+            layer = MeanCenteredAdaptiveBandRMSNorm(axis=axis)
             test_input = np.random.randn(*input_shape).astype(np.float32)
             output = layer(test_input)
             assert output.shape == test_input.shape, name
@@ -208,7 +208,7 @@ class TestZeroCenteredAdaptiveBandRMS:
             ("5D", (2, 8, 16, 16, 16), -1),
         ]
         for name, input_shape, axis in test_cases:
-            layer = ZeroCenteredAdaptiveBandRMS(max_band_width=0.2, axis=axis)
+            layer = MeanCenteredAdaptiveBandRMSNorm(max_band_width=0.2, axis=axis)
             test_input = np.random.randn(*input_shape).astype(np.float32)
             output = layer(test_input)
             assert not np.any(np.isnan(output.numpy())), name
@@ -234,7 +234,7 @@ class TestZeroCenteredAdaptiveBandRMS:
             ("3D_seq_axis", (4, 20, 32), 1),
         ]
         for name, input_shape, axis in test_cases:
-            layer = ZeroCenteredAdaptiveBandRMS(axis=axis, max_band_width=0.1)
+            layer = MeanCenteredAdaptiveBandRMSNorm(axis=axis, max_band_width=0.1)
             # Use shifted input to verify centering removes the offset.
             test_input = (
                 np.random.randn(*input_shape).astype(np.float32) + 5.0
@@ -251,7 +251,7 @@ class TestZeroCenteredAdaptiveBandRMS:
 
     def test_forward_pass_different_axis_configurations(self, input_tensor_4d):
         for name, axis in [("single_axis", -1), ("tuple_axis", (1, 2)), ("global", (1, 2, 3))]:
-            layer = ZeroCenteredAdaptiveBandRMS(axis=axis, max_band_width=0.15)
+            layer = MeanCenteredAdaptiveBandRMSNorm(axis=axis, max_band_width=0.15)
             output = layer(input_tensor_4d)
             assert output.shape == input_tensor_4d.shape, name
             assert not np.any(np.isnan(output.numpy())), name
@@ -260,7 +260,7 @@ class TestZeroCenteredAdaptiveBandRMS:
 
     def test_deterministic_behavior(self):
         controlled_input = np.ones((2, 8), dtype=np.float32) * 2.0
-        layer = ZeroCenteredAdaptiveBandRMS(max_band_width=0.1, band_initializer="zeros")
+        layer = MeanCenteredAdaptiveBandRMSNorm(max_band_width=0.1, band_initializer="zeros")
         layer.build(controlled_input.shape)
         out1 = layer(controlled_input)
         out2 = layer(controlled_input)
@@ -278,7 +278,7 @@ class TestZeroCenteredAdaptiveBandRMS:
 
     def test_serialization_cycle_2d(self, input_tensor_2d):
         inputs = keras.Input(shape=input_tensor_2d.shape[1:])
-        norm = ZeroCenteredAdaptiveBandRMS(
+        norm = MeanCenteredAdaptiveBandRMSNorm(
             max_band_width=0.25,
             epsilon=1e-6,
             band_regularizer=keras.regularizers.L2(1e-4),
@@ -305,7 +305,7 @@ class TestZeroCenteredAdaptiveBandRMS:
 
     def test_serialization_cycle_3d(self, input_tensor_3d):
         inputs = keras.Input(shape=input_tensor_3d.shape[1:])
-        norm = ZeroCenteredAdaptiveBandRMS(axis=(1, 2), max_band_width=0.2, name="zc_a")
+        norm = MeanCenteredAdaptiveBandRMSNorm(axis=(1, 2), max_band_width=0.2, name="zc_a")
         outputs = norm(inputs)
         model = keras.Model(inputs, outputs)
         original_output = model(input_tensor_3d)
@@ -323,7 +323,7 @@ class TestZeroCenteredAdaptiveBandRMS:
             logger.info("3D serialization cycle test passed")
 
     def test_get_config_completeness(self):
-        layer = ZeroCenteredAdaptiveBandRMS(
+        layer = MeanCenteredAdaptiveBandRMSNorm(
             max_band_width=0.3,
             axis=(1, 2),
             epsilon=1e-6,
@@ -345,10 +345,10 @@ class TestZeroCenteredAdaptiveBandRMS:
     def test_model_integration_transformer_style(self, input_tensor_3d):
         inputs = keras.Input(shape=input_tensor_3d.shape[1:])
         x = keras.layers.Dense(64)(inputs)
-        x = ZeroCenteredAdaptiveBandRMS(axis=-1, max_band_width=0.1)(x)
+        x = MeanCenteredAdaptiveBandRMSNorm(axis=-1, max_band_width=0.1)(x)
         x = keras.layers.Dense(128, activation="relu")(x)
         x = keras.layers.Dense(64)(x)
-        x = ZeroCenteredAdaptiveBandRMS(axis=-1, max_band_width=0.1)(x)
+        x = MeanCenteredAdaptiveBandRMSNorm(axis=-1, max_band_width=0.1)(x)
         x = keras.layers.GlobalAveragePooling1D()(x)
         outputs = keras.layers.Dense(10, activation="softmax")(x)
         model = keras.Model(inputs, outputs)
@@ -361,14 +361,14 @@ class TestZeroCenteredAdaptiveBandRMS:
     def test_model_integration_cnn_multiaxis(self, input_tensor_4d):
         inputs = keras.Input(shape=input_tensor_4d.shape[1:])
         x = keras.layers.Conv2D(16, 3, padding="same", activation="relu")(inputs)
-        x = ZeroCenteredAdaptiveBandRMS(axis=-1, max_band_width=0.1)(x)
+        x = MeanCenteredAdaptiveBandRMSNorm(axis=-1, max_band_width=0.1)(x)
         x = keras.layers.Conv2D(32, 3, padding="same", activation="relu")(x)
-        x = ZeroCenteredAdaptiveBandRMS(axis=(1, 2), max_band_width=0.15)(x)
+        x = MeanCenteredAdaptiveBandRMSNorm(axis=(1, 2), max_band_width=0.15)(x)
         x = keras.layers.Conv2D(64, 3, padding="same", activation="relu")(x)
-        x = ZeroCenteredAdaptiveBandRMS(axis=(1, 2, 3), max_band_width=0.2)(x)
+        x = MeanCenteredAdaptiveBandRMSNorm(axis=(1, 2, 3), max_band_width=0.2)(x)
         x = keras.layers.GlobalAveragePooling2D()(x)
         x = keras.layers.Dense(32, activation="relu")(x)
-        x = ZeroCenteredAdaptiveBandRMS(axis=-1, max_band_width=0.1)(x)
+        x = MeanCenteredAdaptiveBandRMSNorm(axis=-1, max_band_width=0.1)(x)
         outputs = keras.layers.Dense(5, activation="softmax")(x)
         model = keras.Model(inputs, outputs)
         model.compile(optimizer="adam", loss="sparse_categorical_crossentropy")
@@ -384,11 +384,11 @@ class TestZeroCenteredAdaptiveBandRMS:
         from dl_techniques.layers.norms import create_normalization_layer
 
         layer = create_normalization_layer(
-            "zero_centered_adaptive_band_rms_norm",
+            "mean_centered_adaptive_band_rms_norm",
             max_band_width=0.15,
             name="factory_norm",
         )
-        assert isinstance(layer, ZeroCenteredAdaptiveBandRMS)
+        assert isinstance(layer, MeanCenteredAdaptiveBandRMSNorm)
         assert layer.max_band_width == 0.15
         assert layer.name == "factory_norm"
         logger.info("Factory creation test passed")
@@ -397,13 +397,13 @@ class TestZeroCenteredAdaptiveBandRMS:
         from dl_techniques.layers.norms.factory import validate_normalization_config
 
         assert validate_normalization_config(
-            "zero_centered_adaptive_band_rms_norm",
+            "mean_centered_adaptive_band_rms_norm",
             max_band_width=0.1,
             epsilon=1e-7,
         )
         with pytest.raises(ValueError):
             validate_normalization_config(
-                "zero_centered_adaptive_band_rms_norm",
+                "mean_centered_adaptive_band_rms_norm",
                 max_band_width=-1.0,
             )
         logger.info("Factory validation test passed")
@@ -423,14 +423,14 @@ class TestZeroCenteredAdaptiveBandRMS:
             ], axis=-1)),
         ]
         for name, test_input in test_cases:
-            layer = ZeroCenteredAdaptiveBandRMS(max_band_width=0.1)
+            layer = MeanCenteredAdaptiveBandRMSNorm(max_band_width=0.1)
             output = layer(test_input)
             assert not np.any(np.isnan(output.numpy())), name
             assert not np.any(np.isinf(output.numpy())), name
             logger.info(f"Extreme values test passed for {name}")
 
     def test_variable_batch_sizes(self):
-        layer = ZeroCenteredAdaptiveBandRMS(axis=-1)
+        layer = MeanCenteredAdaptiveBandRMSNorm(axis=-1)
         for batch_size in [1, 2, 8, 16, 32]:
             test_input = np.random.randn(batch_size, 32).astype(np.float32)
             output = layer(test_input)
@@ -438,7 +438,7 @@ class TestZeroCenteredAdaptiveBandRMS:
             logger.info(f"Variable batch size {batch_size} test passed")
 
     def test_training_vs_inference_mode(self, input_tensor_2d):
-        layer = ZeroCenteredAdaptiveBandRMS(
+        layer = MeanCenteredAdaptiveBandRMSNorm(
             band_regularizer=keras.regularizers.L2(0.01)
         )
         train_output = layer(input_tensor_2d, training=True)
@@ -452,7 +452,7 @@ class TestZeroCenteredAdaptiveBandRMS:
         logger.info("Training vs inference mode test passed")
 
     def test_regularization_integration(self, input_tensor_2d):
-        layer = ZeroCenteredAdaptiveBandRMS(
+        layer = MeanCenteredAdaptiveBandRMSNorm(
             band_regularizer=keras.regularizers.L2(0.1)
         )
         layer.build(input_tensor_2d.shape)
@@ -473,7 +473,7 @@ class TestZeroCenteredAdaptiveBandRMS:
 
     def test_gradient_flow(self, input_tensor_2d):
         inputs = keras.Input(shape=input_tensor_2d.shape[1:])
-        x = ZeroCenteredAdaptiveBandRMS(max_band_width=0.2)(inputs)
+        x = MeanCenteredAdaptiveBandRMSNorm(max_band_width=0.2)(inputs)
         outputs = keras.layers.Dense(5)(x)
         model = keras.Model(inputs, outputs)
         tensor_input = tf.convert_to_tensor(input_tensor_2d)
@@ -490,7 +490,7 @@ class TestZeroCenteredAdaptiveBandRMS:
     def test_mixed_precision_compatibility(self, input_tensor_2d):
         keras.mixed_precision.set_global_policy("mixed_float16")
         try:
-            layer = ZeroCenteredAdaptiveBandRMS(max_band_width=0.2)
+            layer = MeanCenteredAdaptiveBandRMSNorm(max_band_width=0.2)
             input_fp16 = ops.cast(input_tensor_2d, "float16")
             output = layer(input_fp16)
             assert output.dtype == input_fp16.dtype
@@ -506,7 +506,7 @@ class TestZeroCenteredAdaptiveBandRMS:
 # =========================================================================
 
 
-class TestZeroCenteredAdaptiveBandRMSIntegration:
+class TestMeanCenteredAdaptiveBandRMSNormIntegration:
     """Integration tests with sibling layers."""
 
     def test_integration_with_standard_normalization(self):
@@ -516,7 +516,7 @@ class TestZeroCenteredAdaptiveBandRMSIntegration:
         x1 = keras.layers.ReLU()(x1)
         x1 = keras.layers.Dense(32)(x1)
         x2 = keras.layers.Dense(128)(inputs)
-        x2 = ZeroCenteredAdaptiveBandRMS(axis=-1)(x2)
+        x2 = MeanCenteredAdaptiveBandRMSNorm(axis=-1)(x2)
         x2 = keras.layers.ReLU()(x2)
         x2 = keras.layers.Dense(32)(x2)
         model1 = keras.Model(inputs, x1)
@@ -535,10 +535,10 @@ class TestZeroCenteredAdaptiveBandRMSIntegration:
         attn_output = keras.layers.MultiHeadAttention(
             num_heads=8, key_dim=embed_dim // 8
         )(inputs, inputs)
-        x = ZeroCenteredAdaptiveBandRMS(axis=-1)(inputs + attn_output)
+        x = MeanCenteredAdaptiveBandRMSNorm(axis=-1)(inputs + attn_output)
         ffn = keras.layers.Dense(embed_dim * 4, activation="relu")(x)
         ffn = keras.layers.Dense(embed_dim)(ffn)
-        outputs = ZeroCenteredAdaptiveBandRMS(axis=-1)(x + ffn)
+        outputs = MeanCenteredAdaptiveBandRMSNorm(axis=-1)(x + ffn)
         model = keras.Model(inputs, outputs)
         test_input = np.random.randn(4, seq_len, embed_dim).astype(np.float32)
         output = model.predict(test_input, verbose=0)
@@ -552,18 +552,18 @@ class TestZeroCenteredAdaptiveBandRMSIntegration:
 # =========================================================================
 
 
-class TestZeroCenteredAdaptiveBandRMSBenchmark:
+class TestMeanCenteredAdaptiveBandRMSNormBenchmark:
     """Lightweight benchmark tests."""
 
     def test_forward_pass_speed(self):
-        layer = ZeroCenteredAdaptiveBandRMS()
+        layer = MeanCenteredAdaptiveBandRMSNorm()
         test_input = np.random.randn(32, 128).astype(np.float32)
         layer.build(test_input.shape)
         result = layer(test_input)
         assert result.shape == test_input.shape
 
     def test_build_time(self):
-        layer = ZeroCenteredAdaptiveBandRMS()
+        layer = MeanCenteredAdaptiveBandRMSNorm()
         layer.build((None, 256))
         assert layer.built is True
 
