@@ -308,15 +308,13 @@ class LocalResponseNormalization(keras.layers.Layer):
             )
 
         # A non-trainable weight, not a variable in `self.trainable_variables`.
-        # `self.band` stays a plain attribute so the matrix remains readable.
-        self._band_weight = self.add_weight(
+        self.band = self.add_weight(
             name="neighbourhood_band",
             shape=(int(channels), int(channels)),
             dtype=self.compute_dtype,
             initializer=_NeighbourhoodBandInitializer(self.depth_radius),
             trainable=False,
         )
-        self.band = self._band_weight
 
         logger.debug(
             f"Building LocalResponseNormalization for rank {rank}, "

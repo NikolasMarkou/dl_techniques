@@ -63,6 +63,8 @@ from typing import Optional, Dict, Any, Literal, Mapping, Set, Tuple
 
 from dl_techniques.utils.logger import logger
 
+from ._common import require_positive
+
 from .rms_norm import RMSNorm
 from .bias_free_batch_norm import BiasFreeBatchNorm
 from .band_rms import BandRMS
@@ -171,6 +173,8 @@ _REGISTRY: Dict[str, _NormSpec] = {
 #: The class each type instantiates. Derived from ``_REGISTRY``.
 _TYPE_TO_CLASS: Dict[str, type] = {key: spec.cls for key, spec in _REGISTRY.items()}
 
+# The validator rejects the next two sets on purpose: such a kwarg builds and then
+# does nothing, so a silent accept would hide a caller's mistake.
 #: Parameters the factory OVERWRITES, so a caller's value would be clobbered.
 _FACTORY_OWNED_PARAMS: Dict[str, frozenset] = {
     key: frozenset(spec.forced_kwargs)
@@ -195,40 +199,6 @@ _FACTORY_LEVEL_PARAMS = frozenset({'name', 'epsilon'})
 # Base `keras.layers.Layer` kwargs. Every target class takes `**kwargs` and forwards them,
 # so these genuinely build; the validator must not reject what the builder accepts.
 _KERAS_BASE_PARAMS = frozenset({'name', 'dtype', 'trainable', 'activity_regularizer', 'autocast'})
-
-# Parameters the factory IGNORES. The governing rule is "the validator must accept
-# whatever the builder accepts". But building without raising is not the same as
-# having an effect. These two sets are the params a caller may pass, that construct
-# fine, and that the factory then throws away. Rejecting them is CORRECT and is not
-# the drift that was fixed. It tells a caller their value is doing nothing, instead
-# of ignoring it silently.
-#
-# OVERWRITTEN: `create_normalization_layer` hard-assigns `model_type` for the two DML+
-# variants, so a caller's value is clobbered.
-_FACTORY_OWNED_PARAMS: Dict[str, frozenset] = {
-    'dml_plus_focal': frozenset({'model_type'}),
-    'dml_plus_center': frozenset({'model_type'}),
-}
-
-# DISCARDED: `DynamicTanh` has no epsilon, and the factory `pop`s it. A config-driven
-# caller who sets `epsilon=1e-3` here and is not told would reasonably believe it
-# applied. Contrast `global_response_norm`, which ALIASES `epsilon` to `eps`. There the
-# value is meaningful, so it is accepted. Rejecting it there WAS drift, and is fixed.
-#
-# `local_response_norm` is in the same position: its stabilizing constant is `k`, and
-# there is no `epsilon` to bind to. `create_normalization_layer` takes `epsilon` as a
-# NAMED parameter, so the key never reaches the validator through the builder; the
-# builder reports an explicit value itself (see `_EPSILON_FREE_TYPES`), and only a
-# direct call to `validate_normalization_config` rejects it.
-_FACTORY_DROPPED_PARAMS: Dict[str, frozenset] = {
-    'dynamic_tanh': frozenset({'epsilon'}),
-    'local_response_norm': frozenset({'epsilon'}),
-}
-
-# Types with no epsilon at all. An explicit `epsilon=` for one of these is logged as
-# ignored instead of being dropped without a word. It is a warning and not an error
-# because callers such as the text decoder pass `epsilon` for any configured type.
-_EPSILON_FREE_TYPES = frozenset({'dynamic_tanh', 'local_response_norm'})
 
 
 @functools.lru_cache(maxsize=None)
@@ -342,6 +312,9 @@ def _construct(
         layer_kwargs['name'] = name
     if spec.epsilon_kwarg is not None:
         layer_kwargs.setdefault(spec.epsilon_kwarg, epsilon)
+        # Checked here rather than in each class: the two stock Keras classes
+        # accept nan and inf, and several package classes test only `<= 0`.
+        require_positive(spec.epsilon_kwarg, layer_kwargs[spec.epsilon_kwarg])
     layer_kwargs.update(spec.forced_kwargs)
     return spec.cls(**layer_kwargs)
 
@@ -525,10 +498,6 @@ def create_normalization_layer(
     if epsilon is None:
         epsilon = 1e-6
 
-    # Prepare base parameters
-    layer_kwargs = kwargs.copy()
-    if name is not None:
-        layer_kwargs['name'] = name
 
     if normalization_type not in _REGISTRY:
         raise ValueError(

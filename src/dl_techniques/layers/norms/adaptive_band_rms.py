@@ -110,7 +110,7 @@ class _AdaptiveBandRMSBase(keras.layers.Layer):
         super().__init__(**kwargs)
 
         # Validate inputs early
-        self._validate_inputs(max_band_width, axis, epsilon)
+        self._validate_inputs(max_band_width, epsilon)
 
         # Store ALL configuration - required for get_config()
         self.max_band_width = max_band_width
@@ -134,28 +134,20 @@ class _AdaptiveBandRMSBase(keras.layers.Layer):
             f"epsilon={epsilon}"
         )
 
-    def _validate_inputs(
-        self,
-        max_band_width: float,
-        axis: AxisSpec,
-        epsilon: float,
-    ) -> None:
-        """Reject an out-of-range band width, a non-positive epsilon, or a bad axis type.
+    def _validate_inputs(self, max_band_width: float, epsilon: float) -> None:
+        """Reject an out-of-range band width or a non-positive epsilon.
 
-        This checks the axis TYPE only. Whether the axis is in bounds, and
-        whether it names the batch dimension, needs the input rank and is checked
-        in ``build()``.
+        ``canonical_axis`` checks the axis TYPE in ``__init__``. Whether the axis
+        is in bounds, and whether it names the batch dimension, needs the input
+        rank and is checked in ``build()``.
 
         :param max_band_width: Band thickness to validate.
         :type max_band_width: float
-        :param axis: Normalization axis or axes to validate.
-        :type axis: AxisSpec
         :param epsilon: Epsilon value to validate.
         :type epsilon: float
 
         :raises ValueError: If max_band_width is not strictly between 0 and 1.
         :raises ValueError: If epsilon is not positive.
-        :raises TypeError: If axis is not an int or a sequence of ints.
         """
         if not 0 < max_band_width < 1:
             raise ValueError(
@@ -163,15 +155,6 @@ class _AdaptiveBandRMSBase(keras.layers.Layer):
             )
         if epsilon <= 0:
             raise ValueError(f"epsilon must be positive, got {epsilon}")
-        if isinstance(axis, (list, tuple)):
-            if not all(isinstance(ax, int) for ax in axis):
-                raise TypeError(
-                    f"All elements in axis must be integers, got {axis}"
-                )
-        elif not isinstance(axis, int):
-            raise TypeError(
-                f"axis must be int or tuple of ints, got {type(axis)}"
-            )
 
     def _compute_param_shape_and_axes(
         self,
@@ -419,6 +402,10 @@ class _AdaptiveBandRMSBase(keras.layers.Layer):
             keepdims=True
         )
 
+        # The maximum() floor runs AFTER the sqrt, so it cannot protect against
+        # sqrt(negative), and for 0 < epsilon < 1 it never binds:
+        # sqrt(ms + epsilon) >= sqrt(epsilon) > epsilon. Whether to drop it is
+        # owner item O10; removing it is a no-op only for epsilon < 1.
         rms = keras.ops.maximum(
             keras.ops.sqrt(mean_square + self.epsilon),
             self.epsilon
@@ -628,8 +615,9 @@ class AdaptiveBandRMS(_AdaptiveBandRMSBase):
         reduces the last dimension. Can be an int or a tuple of ints. Axis 0 is
         rejected in ``build()``.
     :type axis: Union[int, Tuple[int, ...]]
-    :param epsilon: Constant added inside the square root, and also the floor the
-        RMS is clamped to. Must be positive. Defaults to 1e-7.
+    :param epsilon: Constant added inside the square root. It is also passed
+        as an RMS floor, which never binds for ``epsilon < 1`` because
+        ``sqrt(ms + epsilon) > epsilon`` there (owner item O10). Must be positive. Defaults to 1e-7.
     :type epsilon: float
     :param band_initializer: Initializer for the internal ``Dense`` kernel.
         Defaults to ``"zeros"``, which starts the scale at the MIDDLE of the

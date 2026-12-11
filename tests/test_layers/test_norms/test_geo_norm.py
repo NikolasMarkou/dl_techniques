@@ -28,6 +28,7 @@ default policy), and was repaired after that injection exposed it.
 """
 
 import inspect
+import json
 import math
 import os
 import tempfile
@@ -650,3 +651,85 @@ class TestTheStepSizeWarning:
         with caplog.at_level("WARNING", logger="dl"):
             GeoNorm()
         assert not any("exceeds pi/2" in record.getMessage() for record in caplog.records)
+
+
+class TestNumpyArguments:
+    """B3 and the NumPy/bool constructor arguments.
+
+    Keras turns a NumPy call argument into a tensor before ``call()`` sees it, so
+    before the ``__call__`` override ``layer_idx=np.int64(-1)`` skipped the range
+    check and returned NaN, and ``np.float32(2.5)`` was accepted. See DECISION
+    plan-2026-12-11T080448-328a5896/D-008 in ``geo_norm.py``.
+    """
+
+    @pytest.mark.parametrize("k", [np.int64(-1), np.int32(-1), np.array(-1)], ids=["int64", "int32", "0d-array"])
+    def test_a_negative_numpy_index_is_refused(self, k):
+        x, s = _pair()
+        with pytest.raises(ValueError, match="layer_idx"):
+            GeoNorm()([x, s], layer_idx=k)
+
+    def test_a_numpy_index_at_total_layers_is_refused_under_linear(self):
+        x, s = _pair()
+        with pytest.raises(ValueError, match="layer_idx"):
+            GeoNorm(schedule="linear", total_layers=4)([x, s], layer_idx=np.int64(4))
+
+    def test_a_positional_numpy_index_is_checked_too(self):
+        x, s = _pair()
+        with pytest.raises(ValueError, match="layer_idx"):
+            GeoNorm()([x, s], np.int64(-1))
+
+    @pytest.mark.parametrize(
+        "k", [np.float32(2.5), np.float64(2.0), np.bool_(True), np.array(2.0), np.array(True)],
+        ids=["float32", "float64", "bool_", "0d-float", "0d-bool"],
+    )
+    def test_a_numpy_float_or_bool_index_is_refused(self, k):
+        x, s = _pair()
+        with pytest.raises(TypeError, match="layer_idx"):
+            GeoNorm()([x, s], layer_idx=k)
+
+    @pytest.mark.parametrize("k", [np.int64(2), np.int32(2), np.array(2)], ids=["int64", "int32", "0d-array"])
+    def test_a_numpy_index_matches_the_python_int(self, k):
+        x, s = _pair()
+        layer = GeoNorm(schedule="sqrt")
+        expected = np.asarray(layer([x, s], layer_idx=2))
+        np.testing.assert_array_equal(np.asarray(layer([x, s], layer_idx=k)), expected)
+
+    def test_a_positional_numpy_index_matches_the_keyword_int(self):
+        x, s = _pair()
+        layer = GeoNorm(schedule="sqrt")
+        np.testing.assert_array_equal(
+            np.asarray(layer([x, s], np.int64(2))), np.asarray(layer([x, s], layer_idx=2))
+        )
+
+    def test_the_functional_path_checks_and_round_trips_a_numpy_index(self, tmp_path):
+        """Symbolic construction does not run ``call()``; the first real call checks.
+
+        The same holds for a Python int, so the NumPy index now behaves like one.
+        """
+        x_in, s_in = keras.Input((L, D)), keras.Input((L, D))
+        x, s = _pair()
+        bad = keras.Model([x_in, s_in], GeoNorm()([x_in, s_in], layer_idx=np.int64(-1)))
+        with pytest.raises(ValueError, match="layer_idx"):
+            bad([x, s])
+        model = keras.Model(
+            [x_in, s_in], GeoNorm(schedule="sqrt", name="geo")([x_in, s_in], layer_idx=np.int64(2))
+        )
+        expected = np.asarray(GeoNorm(schedule="sqrt")([x, s], layer_idx=2))
+        before = model.predict([x, s], verbose=0)
+        np.testing.assert_array_equal(before, expected)
+        path = os.path.join(str(tmp_path), "geo_numpy_idx.keras")
+        model.save(path)
+        np.testing.assert_array_equal(keras.models.load_model(path).predict([x, s], verbose=0), before)
+
+    @pytest.mark.parametrize("arg", ["alpha", "epsilon", "clamp"])
+    @pytest.mark.parametrize("flag", [True, np.bool_(True)], ids=["bool", "bool_"])
+    def test_a_bool_hyperparameter_is_refused(self, arg, flag):
+        with pytest.raises(TypeError, match=arg):
+            GeoNorm(**{arg: flag})
+
+    def test_numpy_hyperparameters_are_stored_as_float_and_survive_json(self):
+        layer = GeoNorm(alpha=np.float32(0.5), epsilon=np.float32(1e-6), clamp=np.float64(0.5))
+        assert all(type(v) is float for v in (layer.alpha, layer.epsilon, layer.clamp))
+        config = layer.get_config()
+        reloaded = GeoNorm.from_config(json.loads(json.dumps(config)))
+        assert reloaded.get_config() == config

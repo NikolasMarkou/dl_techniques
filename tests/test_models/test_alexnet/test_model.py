@@ -252,7 +252,7 @@ class TestTheLocalResponseNormalizationIsWiredIn:
         _ = zeroed(_sample(batch=1, seed=1))  # build, so `band` exists
         for layer in zeroed.layers:
             if isinstance(layer, LocalResponseNormalization):
-                layer._band_weight.assign(
+                layer.band.assign(
                     keras.ops.convert_to_tensor(
                         np.eye(96 if layer.name == "lrn1" else 256, dtype="float32")
                     )

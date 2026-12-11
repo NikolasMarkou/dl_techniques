@@ -76,6 +76,7 @@ References:
 import math
 import numbers
 import keras
+import numpy as np
 from typing import Any, Dict, List, Optional, Tuple, Union
 
 # ---------------------------------------------------------------------
@@ -95,6 +96,42 @@ GEO_NORM_SCHEDULES = ("harmonic", "sqrt", "linear")
 DEFAULT_CLAMP = math.pi / 4
 
 # ---------------------------------------------------------------------
+
+
+def _python_layer_idx(layer_idx: Any) -> Any:
+    """Turn a NumPy integer ``layer_idx`` into a Python int before Keras sees it.
+
+    A NumPy scalar or 0-d array of an integer dtype becomes ``int``, so
+    :meth:`GeoNorm._validate_layer_idx` range-checks it. A NumPy float or bool,
+    scalar or 0-d, is refused. Anything else is returned unchanged.
+
+    :param layer_idx: The index a caller passed to ``GeoNorm.__call__``.
+    :type layer_idx: Any
+    :return: ``int(layer_idx)`` for a NumPy integer, else ``layer_idx``.
+    :rtype: Any
+    :raises TypeError: If it is a NumPy float or bool.
+    """
+    if not isinstance(layer_idx, (np.generic, np.ndarray)) or np.ndim(layer_idx) != 0:
+        return layer_idx
+    if np.issubdtype(layer_idx.dtype, np.integer):
+        return int(layer_idx)
+    raise TypeError(
+        f"layer_idx must be an int or a tensor, got "
+        f"{type(layer_idx).__name__} of dtype {layer_idx.dtype}: {layer_idx!r}"
+    )
+
+
+def _refuse_bool(name: str, value: Any) -> None:
+    """Refuse a Python or NumPy bool, which ``> 0`` would otherwise accept as 1.
+
+    :param name: Argument name, used in the error message.
+    :type name: str
+    :param value: The value to check.
+    :type value: Any
+    :raises TypeError: If ``value`` is a ``bool`` or ``np.bool_``.
+    """
+    if isinstance(value, (bool, np.bool_)):
+        raise TypeError(f"{name} must be a real number, got {type(value).__name__}: {value!r}")
 
 
 @register_dl_technique("dl_techniques.layers.norms.geo_norm")
@@ -138,8 +175,9 @@ class GeoNorm(keras.layers.Layer):
         positive or not finite, ``clamp`` is not a positive finite number or
         ``None``, ``total_layers`` is not a positive integer, or
         ``schedule='linear'`` has no ``total_layers``.
-    :raises TypeError: If ``reorthogonalize`` is not a bool, or ``layer_idx`` is a
-        bool, a float, or any other non-tensor that is not an integer.
+    :raises TypeError: If ``alpha``, ``epsilon`` or ``clamp`` is a bool, if
+        ``reorthogonalize`` is not a bool, or if ``layer_idx`` is a bool, a float
+        (Python or NumPy), or any other non-tensor that is not an integer.
 
     Input shape:
         A list ``[x, s]`` of two tensors of identical shape ``(..., features)``.
@@ -156,7 +194,8 @@ class GeoNorm(keras.layers.Layer):
     Note:
         ``layer_idx`` is a call argument and is absent from ``get_config()``. A
         stack must pass its own depth, or every block runs at ``k = 0``, the largest
-        step. A static int is range-checked: negative indices and, under ``linear``,
+        step. A static int, or a NumPy integer scalar or 0-d array, is range-checked:
+        negative indices and, under ``linear``,
         indices at or beyond ``total_layers`` raise ``ValueError``. A tensor index
         cannot be checked at trace time; its decay is clamped at zero so it can
         never reverse the rotation.
@@ -187,6 +226,9 @@ class GeoNorm(keras.layers.Layer):
         # The comparison is left first on purpose: a non-number still raises
         # TypeError from it, which is the exception type this class has always
         # raised for a wrong TYPE. Only the value checks below are new.
+        _refuse_bool("alpha", alpha)
+        _refuse_bool("epsilon", epsilon)
+        _refuse_bool("clamp", clamp)
         if not alpha > 0:
             raise ValueError(f"alpha must be positive, got {alpha}")
         if not math.isfinite(alpha):
@@ -210,10 +252,12 @@ class GeoNorm(keras.layers.Layer):
             raise TypeError(f"reorthogonalize must be a bool, got {type(reorthogonalize).__name__}")
 
         self.schedule = schedule
-        self.alpha = alpha
-        self.clamp = clamp
+        # Stored as Python floats, so a NumPy scalar argument survives
+        # json.dumps(get_config()).
+        self.alpha = float(alpha)
+        self.clamp = None if clamp is None else float(clamp)
         self.total_layers = total_layers
-        self.epsilon = epsilon
+        self.epsilon = float(epsilon)
         self.reorthogonalize = reorthogonalize
 
         if clamp is not None and alpha * clamp > math.pi / 2:
@@ -230,6 +274,33 @@ class GeoNorm(keras.layers.Layer):
             "reorthogonalize=%s",
             schedule, alpha, clamp, total_layers, epsilon, reorthogonalize,
         )
+
+    # DECISION plan-2026-12-11T080448-328a5896/D-008
+    # Keras turns a NumPy call argument into a tensor inside Layer.__call__, so by
+    # the time call() runs, np.int64(-1) looks like a tensor index: the range check
+    # skipped it and the harmonic decay returned NaN. This override converts it
+    # first. Do NOT move the conversion into call(): it cannot tell a NumPy index
+    # from a tensor there. Do NOT drop the override for a docstring note unless the
+    # functional/.keras tests in test_geo_norm.py::TestNumpyArguments break.
+    def __call__(self, *args: Any, **kwargs: Any) -> Any:
+        """Normalize a NumPy ``layer_idx`` (keyword or positional), then call Keras.
+
+        :param args: ``inputs`` and optionally ``layer_idx``, as for :meth:`call`.
+        :type args: Any
+        :param kwargs: Keyword arguments for :meth:`call`.
+        :type kwargs: Any
+        :return: The layer output.
+        :rtype: Any
+        :raises TypeError: If ``layer_idx`` is a NumPy float or bool.
+        """
+        if "layer_idx" in kwargs:
+            kwargs["layer_idx"] = _python_layer_idx(kwargs["layer_idx"])
+        elif len(args) == 2:
+            # Keras refuses a non-tensor POSITIONAL argument, so a converted index
+            # travels as a keyword.
+            kwargs["layer_idx"] = _python_layer_idx(args[1])
+            args = args[:1]
+        return super().__call__(*args, **kwargs)
 
     def build(self, input_shape: List[Tuple[Optional[int], ...]]) -> None:
         """Check that state and sublayer output agree. The layer has no weights.

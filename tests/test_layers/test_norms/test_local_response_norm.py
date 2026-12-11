@@ -385,6 +385,18 @@ class TestTheLayerHoldsNoTrainableWeights:
         assert layer.count_params() == 36, "6 x 6 band"
         assert list(layer.non_trainable_weights) == [layer.band]
 
+    def test_the_band_has_one_attribute_and_keeps_its_weight_name(self):
+        """B11: ``self.band`` is the only handle; the ``_band_weight`` alias is gone.
+
+        The weight name is checkpoint-visible, so it is pinned as well.
+        """
+        layer = LocalResponseNormalization(depth_radius=2)
+        assert layer.band is None, "declared in __init__, filled by build()"
+        layer.build((None, 1, 1, 6))
+        assert not hasattr(layer, "_band_weight")
+        assert layer.band.name == "neighbourhood_band"
+        assert [w.name for w in layer.weights] == ["neighbourhood_band"]
+
     def test_it_creates_no_trainable_variables_in_a_model(self):
         inputs = keras.Input((8, 8, 16))
         model = keras.Model(inputs, LocalResponseNormalization()(inputs))

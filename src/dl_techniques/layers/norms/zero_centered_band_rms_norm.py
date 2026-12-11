@@ -154,8 +154,9 @@ class ZeroCenteredBandRMSNorm(_BandRMSBase):
         -1 reduces the last dimension. Pass a tuple for multi-axis normalization,
         for example ``(-2, -1)``.
     :type axis: Union[int, Tuple[int, ...]]
-    :param epsilon: Constant added inside the square root, and also the floor the
-        RMS is clamped to. Must be positive. Typical range is [1e-8, 1e-5].
+    :param epsilon: Constant added inside the square root. It is also passed
+        as an RMS floor, which never binds for ``epsilon < 1`` because
+        ``sqrt(ms + epsilon) > epsilon`` there (owner item O10). Must be positive. Typical range is [1e-8, 1e-5].
         Defaults to 1e-7.
     :type epsilon: float
     :param band_initializer: Initializer for the scalar ``band_param`` weight,

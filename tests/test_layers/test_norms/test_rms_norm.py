@@ -541,10 +541,10 @@ def test_norm_invalid_epsilon() -> None:
 
 def test_norm_invalid_axis_type() -> None:
     """Test error handling for invalid axis types."""
-    with pytest.raises(TypeError, match="axis must be int or tuple of ints"):
+    with pytest.raises(TypeError, match="axis must be an int or a sequence of ints"):
         RMSNorm(axis="invalid")
 
-    with pytest.raises(TypeError, match="All elements in axis must be integers"):
+    with pytest.raises(TypeError, match="every entry of axis must be an int"):
         RMSNorm(axis=(1, "invalid"))
 
 

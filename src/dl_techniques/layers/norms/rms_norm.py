@@ -103,7 +103,7 @@ class _RMSNormBase(_FeatureAxisMaskingMixin, keras.layers.Layer):
         super().__init__(**kwargs)
 
         # Validate inputs early
-        self._validate_inputs(axis, epsilon)
+        self._validate_inputs(epsilon)
 
         # Store ALL configuration parameters - required for get_config()
         self.axis = canonical_axis(axis, allow_sequence=True)
@@ -125,26 +125,16 @@ class _RMSNormBase(_FeatureAxisMaskingMixin, keras.layers.Layer):
             f"epsilon={epsilon}, use_scale={use_scale}"
         )
 
-    def _validate_inputs(self, axis: AxisSpec, epsilon: float) -> None:
-        """Reject an invalid axis or a non-positive epsilon.
+    def _validate_inputs(self, epsilon: float) -> None:
+        """Reject a non-positive epsilon. ``canonical_axis`` checks the axis type.
 
-        :param axis: Normalization axis or axes to validate.
-        :type axis: AxisSpec
         :param epsilon: Epsilon value to validate.
         :type epsilon: float
 
         :raises ValueError: If epsilon is not positive.
-        :raises TypeError: If axis is not an int or a tuple of ints.
         """
         if epsilon <= 0:
             raise ValueError(f"epsilon must be positive, got {epsilon}")
-
-        # Validate axis type
-        if isinstance(axis, (list, tuple)):
-            if not all(isinstance(ax, int) for ax in axis):
-                raise TypeError(f"All elements in axis must be integers, got {axis}")
-        elif not isinstance(axis, int):
-            raise TypeError(f"axis must be int or tuple of ints, got {type(axis)}")
 
     def build(self, input_shape: Tuple[Optional[int], ...]) -> None:
         """Create the ``scale`` weight.
@@ -218,9 +208,29 @@ class _RMSNormBase(_FeatureAxisMaskingMixin, keras.layers.Layer):
                 # scale's dimensions by the order the axes were WRITTEN, so a
                 # broadcast shape derived from ascending order would silently
                 # reinterpret the stored weight. An unsorted 'axis' tuple is an
-                # unsupported spelling and keeps today's behaviour verbatim; it
-                # raises InvalidArgumentError on the first call. Do NOT "fix"
-                # this by sorting param_axes.
+                # unsupported spelling and keeps the legacy broadcast, the stored
+                # scale against the trailing dimensions. Do NOT "fix" this by
+                # sorting param_axes.
+                # DECISION plan-2026-12-11T080448-328a5896/D-012
+                # Raise exactly where that legacy broadcast cannot work, which is
+                # where the backend used to fail on the first call. Do NOT key the
+                # raise on "the normalized sizes differ": (2, 5, 4, 5) at axis
+                # (2, 1) has sizes 4 and 5 and runs, while (2, 4, 4, 5) at axis
+                # (2, 1) has equal sizes and fails. See decisions.md D-012.
+                trailing = input_shape[rank - len(param_shape):]
+                if any(
+                    dim is not None and size not in (1, dim) and dim != 1
+                    for size, dim in zip(param_shape, trailing)
+                ):
+                    ascending = tuple(
+                        entry for _, entry in sorted(zip(param_axes, self.axis))
+                    )
+                    raise ValueError(
+                        f"{type(self).__name__}: axis={self.axis!r} is not in "
+                        f"ascending order, and its 'scale' of shape {param_shape} "
+                        f"cannot broadcast against input_shape {tuple(input_shape)}. "
+                        f"Use the ascending spelling axis={ascending!r}."
+                    )
                 self._scale_broadcast_shape = None
             else:
                 broadcast_shape = [1] * rank
@@ -286,7 +296,12 @@ class _RMSNormBase(_FeatureAxisMaskingMixin, keras.layers.Layer):
                 # at the unnormalized axes here rather than in build()
                 # (DECISION plan-2026-08-25T195813-d5a035ab/D-004). Measured:
                 # axis=1 on a (2, 4, 8) input stores (4,) and reshapes to (1, 4, 1).
-                scale = keras.ops.reshape(scale, self._scale_broadcast_shape)
+                # The cast keeps the multiply in stat_dtype: under mixed_float16
+                # the weight reads float16, and a reshaped float16 tensor times
+                # the float32 `normalized` raised "cannot compute Mul".
+                scale = keras.ops.cast(
+                    keras.ops.reshape(scale, self._scale_broadcast_shape), stat_dtype
+                )
             normalized = normalized * scale
 
         # Cast back to original dtype
@@ -404,8 +419,9 @@ class RMSNorm(_RMSNormBase):
         One spelling is carved out. An axis tuple that is not strictly ascending,
         such as ``(-1, -2)``, keeps the legacy broadcast rather than a corrected
         one, because ``build()`` orders the scale's dimensions by the order the
-        axes were WRITTEN. That spelling raises ``InvalidArgumentError`` on the
-        first call. Use an ascending tuple.
+        axes were WRITTEN: the stored scale multiplies the trailing dimensions.
+        Where that broadcast cannot work, ``build()`` raises a ``ValueError``
+        naming the ascending spelling. Use an ascending tuple.
     :type axis: Union[int, Tuple[int, ...]]
     :param epsilon: Constant added inside the square root for numerical
         stability. Must be positive. Typical range is [1e-8, 1e-5]. Defaults to
@@ -436,6 +452,8 @@ class RMSNorm(_RMSNormBase):
     :raises TypeError: If axis is not an int or a tuple of ints.
     :raises ValueError: If a normalized axis has a dynamic (None) dimension while
         ``use_scale=True``.
+    :raises ValueError: If a non-ascending axis tuple leaves a ``scale`` that
+        cannot broadcast against the input, with ``use_scale=True``.
 
     Example:
 

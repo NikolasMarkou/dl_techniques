@@ -440,3 +440,49 @@ class TestBuilderCallsItsOwnValidator:
             norm_type, epsilon=1e-5, name=f"ok_{norm_type}"
         )
         assert isinstance(layer, keras.layers.Layer)
+
+
+# ---------------------------------------------------------------------
+# B13: one definition of each factory constant
+# ---------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "name", ["_FACTORY_OWNED_PARAMS", "_FACTORY_DROPPED_PARAMS", "_EPSILON_FREE_TYPES"]
+)
+def test_each_factory_constant_is_assigned_once(name):
+    """The registry-derived definition must be the one in effect, not a hand-kept copy."""
+    import ast
+    import inspect
+
+    from dl_techniques.layers.norms import factory
+
+    tree = ast.parse(inspect.getsource(factory))
+    targets = []
+    for node in tree.body:
+        if isinstance(node, ast.Assign):
+            targets += [t.id for t in node.targets if isinstance(t, ast.Name)]
+        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+            targets.append(node.target.id)
+    assert targets.count(name) == 1, f"{name} is assigned {targets.count(name)} times"
+
+
+# ---------------------------------------------------------------------
+# A non-finite epsilon is refused for every type that has one
+# ---------------------------------------------------------------------
+
+
+def _epsilon_carrying_types():
+    from dl_techniques.layers.norms.factory import _REGISTRY
+
+    return sorted(key for key, spec in _REGISTRY.items() if spec.epsilon_kwarg is not None)
+
+
+@pytest.mark.parametrize("norm_type", _epsilon_carrying_types())
+@pytest.mark.parametrize("bad", [float("nan"), float("inf"), float("-inf")], ids=["nan", "inf", "minus_inf"])
+def test_a_non_finite_epsilon_is_refused(norm_type, bad):
+    """Before step 5, 16 types accepted ``epsilon=nan`` and 17 accepted ``inf``."""
+    with pytest.raises(ValueError, match="epsilon|eps"):
+        create_normalization_layer(norm_type, epsilon=bad)
+    with pytest.raises(ValueError, match="epsilon|eps"):
+        validate_normalization_config(norm_type, epsilon=bad)

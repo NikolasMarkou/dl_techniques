@@ -103,9 +103,9 @@ def test_invalid_epsilon() -> None:
 
 
 def test_invalid_axis_type() -> None:
-    with pytest.raises(TypeError, match="axis must be int or tuple of ints"):
+    with pytest.raises(TypeError, match="axis must be an int or a sequence of ints"):
         ZeroCenteredBandRMSNorm(axis="invalid")
-    with pytest.raises(TypeError, match="All elements in axis must be integers"):
+    with pytest.raises(TypeError, match="every entry of axis must be an int"):
         ZeroCenteredBandRMSNorm(axis=(1, "x"))
 
 

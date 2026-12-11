@@ -109,6 +109,7 @@ References
     - Miyasawa (1961); Tweedie / Robbins empirical-Bayes score relation.
 """
 
+import numbers
 import keras
 from keras import ops
 from typing import Optional, Any, Dict, Tuple
@@ -219,7 +220,7 @@ class BiasFreeBatchNorm(keras.layers.Layer):
     :param kwargs: Additional keyword arguments for ``keras.layers.Layer``.
     :type kwargs: Any
 
-    :ivar axis: The configured channel axis, stored exactly as passed.
+    :ivar axis: The configured channel axis, as a Python ``int``.
     :vartype axis: int
     :ivar epsilon: The configured epsilon, stored exactly as passed.
     :vartype epsilon: float
@@ -239,8 +240,9 @@ class BiasFreeBatchNorm(keras.layers.Layer):
         Raised in ``__init__``.
     :raises ValueError: If ``momentum`` is outside ``[0, 1]``. Raised in
         ``__init__``.
-    :raises TypeError: If ``axis`` is not an ``int``. Measured: ``axis=-1.0``
-        raises ``TypeError: axis must be an int, got <class 'float'>``. Raised in
+    :raises TypeError: If ``axis`` is not an integer (a NumPy integer is
+        accepted and stored as ``int``). Measured: ``axis=-1.0`` raises
+        ``TypeError: axis must be an int, got float: -1.0``. Raised in
         ``__init__``.
     :raises ValueError: If the channel dimension along ``axis`` is dynamic.
         Raised in ``build()``.
@@ -291,11 +293,12 @@ class BiasFreeBatchNorm(keras.layers.Layer):
             raise ValueError(f"epsilon must be positive, got {epsilon}")
         if not (0.0 <= momentum <= 1.0):
             raise ValueError(f"momentum must be in [0, 1], got {momentum}")
-        if isinstance(axis, bool) or not isinstance(axis, int):
+        if isinstance(axis, bool) or not isinstance(axis, numbers.Integral):
             raise TypeError(f"axis must be an int, got {type(axis).__name__}: {axis!r}")
 
         # Store ALL configuration parameters - required for get_config().
-        self.axis = axis
+        # int() turns a NumPy integer into a JSON-native Python int.
+        self.axis = int(axis)
         self.epsilon = epsilon
         self.momentum = momentum
         self.use_scale = use_scale

@@ -101,9 +101,9 @@ class TestZeroCenteredAdaptiveBandRMS:
             ZeroCenteredAdaptiveBandRMS(epsilon=-1e-7)
         with pytest.raises(ValueError, match="epsilon must be positive"):
             ZeroCenteredAdaptiveBandRMS(epsilon=0)
-        with pytest.raises(TypeError, match="axis must be int or tuple"):
+        with pytest.raises(TypeError, match="axis must be an int or a sequence of ints"):
             ZeroCenteredAdaptiveBandRMS(axis="invalid")
-        with pytest.raises(TypeError, match="All elements in axis must be integers"):
+        with pytest.raises(TypeError, match="every entry of axis must be an int"):
             ZeroCenteredAdaptiveBandRMS(axis=(1, "x"))
         logger.info("Invalid parameters test passed")
 

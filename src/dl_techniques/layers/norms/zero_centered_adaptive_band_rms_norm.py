@@ -205,8 +205,9 @@ class ZeroCenteredAdaptiveBandRMS(_AdaptiveBandRMSBase):
         -1 reduces the last dimension. Can be an int or a tuple of ints. Axis 0
         is rejected in ``build()``.
     :type axis: Union[int, Tuple[int, ...]]
-    :param epsilon: Constant added inside the square root, and also the floor the
-        RMS is clamped to. Must be positive. Defaults to 1e-7.
+    :param epsilon: Constant added inside the square root. It is also passed
+        as an RMS floor, which never binds for ``epsilon < 1`` because
+        ``sqrt(ms + epsilon) > epsilon`` there (owner item O10). Must be positive. Defaults to 1e-7.
     :type epsilon: float
     :param band_initializer: Initializer for the internal ``Dense`` kernel.
         Defaults to ``"zeros"``, which starts the scale at the MIDDLE of the
