@@ -251,7 +251,9 @@ class GeoNorm(keras.layers.Layer):
         self.reorthogonalize = require_bool("reorthogonalize", reorthogonalize)
         if schedule == "linear" and total_layers is None:
             raise ValueError("schedule='linear' needs total_layers: its decay is (T - k) / T")
-        self.layer_idx = None if layer_idx is None else require_int("layer_idx", layer_idx, minimum=0)
+        self.layer_idx = (
+            None if layer_idx is None else require_int("layer_idx", layer_idx, minimum=0)
+        )
         if self.layer_idx is not None:
             self._validate_layer_idx(self.layer_idx)
         self._warned_no_layer_idx = False

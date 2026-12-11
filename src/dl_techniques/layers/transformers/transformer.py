@@ -1097,7 +1097,8 @@ class TransformerLayer(keras.layers.Layer):
             # 1. Attention block
             x = self.attention_norm(inputs, training=training)
             if self.attention_type in self._LAYER_IDX_ATTENTION_TYPES:
-                x = self.attention(x, attention_mask=attention_mask, layer_idx=attention_idx, training=training)
+                x = self.attention(
+                    x, attention_mask=attention_mask, layer_idx=attention_idx, training=training)
             elif self.attention_type in self._MASKLESS_ATTENTION_TYPES:
                 x = self.attention(x, training=training)
             else:

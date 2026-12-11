@@ -217,10 +217,10 @@ class _RMSNormBase(_FeatureAxisMaskingMixin, keras.layers.Layer):
             # param_shape follows the order the axes were WRITTEN, so for a
             # non-ascending tuple (axis=(2, 1)) call() transposes the stored scale
             # to ascending order before the reshape. Do NOT sort the axes here
-            # (that changes the stored shape, D-004), do NOT reshape the stored
-            # scale without the transpose (a reshape scrambles a trained weight
-            # across the axes), and do NOT broadcast it against the trailing
-            # dimensions (a size-1 input dimension gets expanded).
+            # (that changes the stored shape, plan-2026-08-25T195813-d5a035ab/D-004),
+            # do NOT reshape the stored scale without the transpose (a reshape
+            # scrambles a trained weight across the axes), and do NOT broadcast it
+            # against the trailing dimensions (a size-1 input dimension gets expanded).
             # DECISION plan-2026-12-11T080448-328a5896/D-012
             # RETIRED by plan-2026-12-11T133644-321957aa/D-007: the raise for a
             # non-ascending tuple whose scale did not broadcast against the

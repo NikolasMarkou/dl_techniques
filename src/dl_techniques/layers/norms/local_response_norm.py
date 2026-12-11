@@ -381,7 +381,8 @@ class LocalResponseNormalization(keras.layers.Layer):
         # Do NOT bring back a (C, C) band weight summed by matmul: it stored a
         # constant as a weight, counted C * C parameters (74,752 in AlexNet) and was
         # slower at wide C. The slices give the same sum in the statistics dtype, up
-        # to summation order: <= 2 float32 ulp, measured (D-021).
+        # to summation order: <= 2 float32 ulp, measured
+        # (plan-2026-12-11T133644-321957aa/D-021).
         radius = self.depth_radius
         if radius == 0:
             return squared

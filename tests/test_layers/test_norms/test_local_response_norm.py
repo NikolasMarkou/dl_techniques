@@ -47,7 +47,6 @@ from dl_techniques.layers.norms.factory import (
     validate_normalization_config,
 )
 from dl_techniques.layers.norms.local_response_norm import LocalResponseNormalization
-from dl_techniques.utils.dtype_policy import statistics_dtype
 
 #: The paper's hyper-parameters: Krizhevsky et al. 2012 section 4 reports
 #: ``n=5`` (so ``depth_radius=2``), ``alpha=1e-4``, ``beta=0.75``, ``k=1``.
@@ -722,7 +721,8 @@ def _lrn_float64_reference(x, depth_radius, channel_axis=-1, alpha=1e-4, beta=0.
     channels = squared.shape[-1]
     window_sum = np.empty_like(squared)
     for c in range(channels):
-        window_sum[..., c] = squared[..., max(0, c - depth_radius):c + depth_radius + 1].sum(axis=-1)
+        window = squared[..., max(0, c - depth_radius):c + depth_radius + 1]
+        window_sum[..., c] = window.sum(axis=-1)
     out = moved / (k + alpha * window_sum) ** beta
     return np.moveaxis(out, -1, channel_axis).astype(x.dtype)
 
@@ -764,14 +764,17 @@ class TestTheWindowSumEqualsTheFloat64Equation:
 
     @pytest.mark.parametrize("channels", [96, 8, 16, 512, 2048])
     def test_it_matches_the_float64_equation_at_every_width(self, channels):
-        x = (10.0 * np.random.default_rng(channels).normal(size=(4, 13, 13, channels))).astype("float32")
+        noise = np.random.default_rng(channels).normal(size=(4, 13, 13, channels))
+        x = (10.0 * noise).astype("float32")
         observed = np.asarray(LocalResponseNormalization()(x))
         assert _max_ulp(observed, _lrn_float64_reference(x, 2)) <= _ULP_BOUND["float32"]
 
     @pytest.mark.parametrize("radius", [0, 1, 2, 5])
     @pytest.mark.parametrize("layout", ["channels_last", "channels_first"])
     @pytest.mark.parametrize("dtype", ["float32", "float64", "float16"])
-    def test_it_matches_the_float64_equation_at_every_radius_layout_and_dtype(self, dtype, layout, radius):
+    def test_it_matches_the_float64_equation_at_every_radius_layout_and_dtype(
+        self, dtype, layout, radius
+    ):
         """``float16`` runs under ``mixed_float16``: float16 in and out, statistics
         in float32."""
         policy = {"float32": "float32", "float64": "float64", "float16": "mixed_float16"}[dtype]
@@ -790,7 +793,8 @@ class TestTheWindowSumEqualsTheFloat64Equation:
         assert _max_ulp(observed, expected) <= _ULP_BOUND[dtype]
 
     def test_the_gradient_matches_the_float64_band(self):
-        x = tf.constant((10.0 * np.random.default_rng(3).normal(size=(2, 13, 13, 96))).astype("float32"))
+        noise = np.random.default_rng(3).normal(size=(2, 13, 13, 96))
+        x = tf.constant((10.0 * noise).astype("float32"))
         layer = LocalResponseNormalization()
         with tf.GradientTape(persistent=True) as tape:
             tape.watch(x)

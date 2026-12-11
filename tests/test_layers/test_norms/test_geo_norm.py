@@ -759,12 +759,14 @@ class TestConstructorLayerIdx:
 
     def test_a_constructor_index_equals_the_call_index_bit_for_bit(self):
         x, s = _pair()
-        np.testing.assert_array_equal(_run(GeoNorm(layer_idx=3), x, s), _run(GeoNorm(), x, s, layer_idx=3))
+        np.testing.assert_array_equal(
+            _run(GeoNorm(layer_idx=3), x, s), _run(GeoNorm(), x, s, layer_idx=3))
 
     def test_the_call_index_overrides_the_constructor(self):
         x, s = _pair()
         layer = GeoNorm(layer_idx=3)
-        np.testing.assert_array_equal(_run(layer, x, s, layer_idx=0), _run(GeoNorm(), x, s, layer_idx=0))
+        np.testing.assert_array_equal(
+            _run(layer, x, s, layer_idx=0), _run(GeoNorm(), x, s, layer_idx=0))
         assert np.abs(_run(layer, x, s, layer_idx=0) - _run(layer, x, s)).max() > 1e-3
 
     def test_neither_set_warns_once_and_steps_at_zero(self, caplog):
@@ -819,7 +821,9 @@ class TestConstructorLayerIdx:
             layer.step_stats([x, s])
         assert len(_index_warnings(caplog)) == 1
 
-    def test_the_warning_survives_a_functional_model_a_tf_function_and_a_round_trip(self, caplog, tmp_path):
+    def test_the_warning_survives_a_functional_model_a_tf_function_and_a_round_trip(
+        self, caplog, tmp_path
+    ):
         x, s = _pair()
         x_in, s_in = keras.Input((L, D)), keras.Input((L, D))
         layer = GeoNorm(name="geo_nowarn_probe")
@@ -832,10 +836,12 @@ class TestConstructorLayerIdx:
             traced = tf.function(lambda a, b: layer([a, b]))
             np.testing.assert_array_equal(traced(x, s).numpy(), expected)
             assert len(_index_warnings(caplog)) == 1
-        np.testing.assert_array_equal(expected, _run(GeoNorm(), x, s, layer_idx=0).astype("float32"))
+        np.testing.assert_array_equal(
+            expected, _run(GeoNorm(), x, s, layer_idx=0).astype("float32"))
         path = os.path.join(str(tmp_path), "geo_nowarn.keras")
         model.save(path)
-        np.testing.assert_array_equal(keras.models.load_model(path).predict([x, s], verbose=0), expected)
+        np.testing.assert_array_equal(
+            keras.models.load_model(path).predict([x, s], verbose=0), expected)
 
     def test_it_is_serialized(self, tmp_path):
         layer = GeoNorm(layer_idx=np.int64(4), name="geo")
@@ -848,7 +854,8 @@ class TestConstructorLayerIdx:
         model.save(path)
         x, s = _pair()
         np.testing.assert_array_equal(
-            keras.models.load_model(path).predict([x, s], verbose=0), _run(GeoNorm(), x, s, layer_idx=4))
+            keras.models.load_model(path).predict([x, s], verbose=0),
+            _run(GeoNorm(), x, s, layer_idx=4))
 
     def test_a_config_without_the_key_loads_as_none(self):
         config = GeoNorm().get_config()

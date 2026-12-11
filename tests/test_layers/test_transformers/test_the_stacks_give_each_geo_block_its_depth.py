@@ -20,7 +20,6 @@ stacks, so no non-geo output moves.
 import functools
 import logging
 
-import keras
 import numpy as np
 import pytest
 
@@ -135,7 +134,8 @@ class TestGeoBlocksGetTheirOwnDepth:
         stack, _, run = STACKS[name]("geo")
         indexed = np.asarray(run())
         original = GeoNorm._resolve_layer_idx
-        monkeypatch.setattr(GeoNorm, "_resolve_layer_idx", lambda self, layer_idx: original(self, 0))
+        monkeypatch.setattr(
+            GeoNorm, "_resolve_layer_idx", lambda self, layer_idx: original(self, 0))
         flat = np.asarray(run())
         assert float(np.max(np.abs(indexed - flat))) > 1e-4, "vacuous: indexed equals all-k0"
 

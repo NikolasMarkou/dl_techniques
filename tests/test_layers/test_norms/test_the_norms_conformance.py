@@ -151,7 +151,8 @@ CASES = [
     Case("RMSNorm", N.RMSNorm, key="rms_norm", maskable=True),
     Case("MeanCenteredRMSNorm", N.MeanCenteredRMSNorm, key="mean_centered_rms_norm", maskable=True),
     Case("Qwen3NextRMSNorm", N.Qwen3NextRMSNorm, key="qwen3_next_rms_norm", maskable=True),
-    Case("BandRMSNorm", lambda **kw: N.BandRMSNorm(max_band_width=0.1, **kw), key="band_rms", maskable=True),
+    Case("BandRMSNorm", lambda **kw: N.BandRMSNorm(max_band_width=0.1, **kw), key="band_rms",
+         maskable=True),
     Case(
         "MeanCenteredBandRMSNorm",
         lambda **kw: N.MeanCenteredBandRMSNorm(max_band_width=0.1, **kw),
@@ -762,7 +763,8 @@ def _c11_params():
     params = []
     for cls, name, kind in _c11_arguments():
         if kind is None:
-            params.append(pytest.param(cls, name, None, None, id=f"{cls.__name__}-{name}-UNCLASSIFIED"))
+            params.append(pytest.param(
+                cls, name, None, None, id=f"{cls.__name__}-{name}-UNCLASSIFIED"))
             continue
         wrong_types, wrong_values = _C11_PROBES[kind]
         for exc, values in ((TypeError, wrong_types), (ValueError, wrong_values)):

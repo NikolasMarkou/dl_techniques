@@ -3,7 +3,8 @@
 The Hugging Face ``Qwen3NextAttention`` builds ``self.q_norm = Qwen3NextRMSNorm(self.head_dim)``
 and applies it to ``query_states.view(hidden_shape)`` with the comment "only on the head dim!",
 so each head is its own RMS statistic and the weight is one ``(head_dim,)`` vector shared by all
-heads (fetched source, ``plans/plan-2026-12-11T133644-321957aa/scratch_step3/consumer_sources.txt``).
+heads (fetched source,
+``plans/plan-2026-12-11T133644-321957aa/scratch_step3/consumer_sources.txt``).
 Before completion fix 3.1 this layer normalized the whole ``attention_dim`` (q) and ``kv_dim`` (k)
 before the head reshape, so one head's scale leaked into every other head's statistic and the
 weights were ``(attention_dim,)`` / ``(kv_dim,)``.
@@ -60,7 +61,8 @@ def _spy(norm):
 def _hf_reference(x, weight, eps):
     """Qwen3NextRMSNorm over the last axis in float64: x / sqrt(mean(x^2) + eps) * (1 + w)."""
     x = np.asarray(x, dtype="float64")
-    return x / np.sqrt(np.mean(x * x, axis=-1, keepdims=True) + eps) * (1.0 + np.asarray(weight, "float64"))
+    rms = np.sqrt(np.mean(x * x, axis=-1, keepdims=True) + eps)
+    return x / rms * (1.0 + np.asarray(weight, "float64"))
 
 
 class TestWeightShape:
@@ -135,7 +137,8 @@ class TestFormula:
     @pytest.mark.parametrize("qk_norm_type", ["rms_norm", "layer_norm", "mean_centered_rms_norm"])
     def test_every_axis_minus_one_qk_norm_type_is_applied_per_head(self, qk_norm_type):
         """One rule for every ``qk_norm_type``: the norm is built for ``head_dim`` and applied to
-        the ``(batch, seq, heads, head_dim)`` tensor, so a type reducing over its last axis is per head."""
+        the ``(batch, seq, heads, head_dim)`` tensor, so a type reducing over its last axis is
+        per head."""
         layer = _layer(qk_norm_type=qk_norm_type, num_kv_heads=2)
         layer(_x())
         assert layer.qk_norm_type == qk_norm_type
@@ -178,9 +181,12 @@ class TestSerialization:
 
 
 class TestMixedPrecision:
-    def test_the_per_head_norm_runs_in_float16_and_matches_the_float64_reference(self, dtype_policy):
+    def test_the_per_head_norm_runs_in_float16_and_matches_the_float64_reference(
+        self, dtype_policy
+    ):
         if dtype_policy == "float64":
-            pytest.skip("float64 stays out of this layer: RoPE rejects a float64 policy (pre-existing)")
+            pytest.skip(
+                "float64 stays out of this layer: RoPE rejects a float64 policy (pre-existing)")
         layer = _layer(num_kv_heads=2)
         layer(_x())
         _randomize_norm_scales(layer)
@@ -194,7 +200,8 @@ class TestMixedPrecision:
         assert np.isfinite(keras.ops.convert_to_numpy(out).astype("float64")).all()
         x_in, x_out = (keras.ops.convert_to_numpy(t).astype("float64") for t in q_seen[0])
         assert x_in.shape[-2:] == (HEADS, layer.head_dim)
-        expected = _hf_reference(x_in, keras.ops.convert_to_numpy(layer.q_norm.scale), layer.q_norm.epsilon)
+        expected = _hf_reference(
+            x_in, keras.ops.convert_to_numpy(layer.q_norm.scale), layer.q_norm.epsilon)
         atol = 5e-3 if expected_dtype == "float16" else 2e-6
         np.testing.assert_allclose(x_out, expected, atol=atol, rtol=0.0)
 
@@ -248,7 +255,8 @@ class TestQkNormTypeMustNormalizeEachHeadVectorAlone:
 
     @pytest.mark.parametrize("qk_norm_type", REFUSED_QK_NORM_TYPES)
     def test_a_norm_that_pools_other_axes_is_refused_at_construction(self, qk_norm_type):
-        with pytest.raises(ValueError, match=r"qk_norm_type must be one of .*got '%s'" % qk_norm_type):
+        message = r"qk_norm_type must be one of .*got '%s'" % qk_norm_type
+        with pytest.raises(ValueError, match=message):
             _layer(qk_norm_type=qk_norm_type)
 
     def test_the_default_and_every_allowed_type_still_run(self):

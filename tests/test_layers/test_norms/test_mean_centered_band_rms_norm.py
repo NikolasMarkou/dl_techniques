@@ -10,7 +10,7 @@ import pytest
 import tensorflow as tf
 import numpy as np
 import keras
-from typing import Dict, Any, Union, Tuple
+from typing import Dict, Any
 
 from dl_techniques.layers.norms.mean_centered_band_rms_norm import (
     MeanCenteredBandRMSNorm,
@@ -143,7 +143,7 @@ def test_compute_output_shape(sample_inputs_3d, default_params) -> None:
 
 
 def test_single_scalar_band_param(sample_inputs_2d, default_params) -> None:
-    """BandRMSNorm variants must have exactly ONE trainable scalar weight regardless of input dim."""
+    """BandRMSNorm variants must have exactly ONE trainable scalar weight whatever the input dim."""
     norm = MeanCenteredBandRMSNorm(**default_params)
     _ = norm(sample_inputs_2d)
     # band_param is shape ()

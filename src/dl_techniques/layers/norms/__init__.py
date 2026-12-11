@@ -62,7 +62,8 @@ weight at all. Neither substitutes for the other.
 
 # DECISION plan-2026-12-11T133644-321957aa/D-002
 # The mean-centered trio and the two band classes were renamed outright, with their
-# modules and keys (D-002, and D-005 for the band classes and the renamed arguments).
+# modules and keys (D-002, and plan-2026-12-11T133644-321957aa/D-005 for the band classes
+# and the renamed arguments).
 # DO NOT add a module, class or `get_custom_objects()` alias for a pre-rename name, and
 # DO NOT add a `from_config` kwarg shim: the owner rejected legacy compatibility, and an
 # alias would not restore the weights of a norm held in a list anyway (Keras names list

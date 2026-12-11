@@ -600,9 +600,15 @@ def get_normalization_info() -> Dict[str, Dict[str, Any]]:
             'use_case': 'Large language models and transformers requiring enhanced training stability'
         },
         'qwen3_next_rms_norm': {
-            'description': 'Qwen3-Next / Gemma RMS normalization: no centering, gain (1 + scale) with scale initialized to zeros',
+            'description': (
+                'Qwen3-Next / Gemma RMS normalization: no centering, gain (1 + scale) '
+                'with scale initialized to zeros'
+            ),
             'parameters': ['axis', 'epsilon', 'use_scale', 'scale_initializer'],
-            'use_case': 'Qwen3-Next decoder, final and attention q/k norms; loading Qwen3-Next or Gemma norm weights as stored'
+            'use_case': (
+                'Qwen3-Next decoder, final and attention q/k norms; '
+                'loading Qwen3-Next or Gemma norm weights as stored'
+            )
         },
         'mean_centered_band_rms_norm': {
             'description': 'Combines mean-centering, RMS, and band constraints for maximum stability',
@@ -612,7 +618,9 @@ def get_normalization_info() -> Dict[str, Dict[str, Any]]:
         'mean_centered_adaptive_band_rms_norm': {
             'description': 'Mean-centered RMS with adaptive log-transformed RMS-based scaling',
             'parameters': ['max_band_width', 'axis', 'epsilon', 'band_initializer', 'band_regularizer'],
-            'use_case': 'Advanced training stability combining mean-centering with input-adaptive scaling'
+            'use_case': (
+                'Advanced training stability combining mean-centering with input-adaptive scaling'
+            )
         },
         'band_rms': {
             'description': 'RMS normalization with bounded magnitude constraints',

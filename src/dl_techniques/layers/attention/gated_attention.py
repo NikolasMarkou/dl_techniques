@@ -71,7 +71,8 @@ class GatedAttention(keras.layers.Layer):
     Gated multi-head attention with Q/K/V normalization, partial RoPE, and sigmoid output gating.
 
     Combines input linear projection, separate Q/K/V projections, each
-    normalized (Q and K per head over ``head_dim`` with ``qk_norm_type``, by default ``Qwen3NextRMSNorm``;
+    normalized (Q and K per head over ``head_dim`` with ``qk_norm_type``, by default
+    ``Qwen3NextRMSNorm``;
     V with mean-centered RMSNorm), partial Rotary Position Embedding on Q and K,
     scaled dot-product attention, and a sigmoid gating mechanism. The forward
     pass computes ``output = sigma(W_gate(A')) * A'`` where
@@ -554,7 +555,6 @@ class GatedAttention(keras.layers.Layer):
 
         # Compute intermediate shapes
         linear_output_shape = (batch_size, seq_len, self.dim)
-        qkv_shape = (batch_size, seq_len, self.attention_dim)
         kv_shape = (batch_size, seq_len, self.kv_dim)
 
         # Sub-layers with lazy build must be built explicitly here for serialization.
@@ -563,7 +563,8 @@ class GatedAttention(keras.layers.Layer):
         self.v_linear.build(linear_output_shape)
 
         # DECISION plan-2026-08-14T233721-d4f9beb2/D-071: build v_norm at kv_shape,
-        # not qkv_shape -- qkv_shape gives scale vectors num_kv_groups times too wide and mis-scales the forward pass. See decisions.md.
+        # not qkv_shape -- qkv_shape gives scale vectors num_kv_groups times too wide and
+        # mis-scales the forward pass. See decisions.md.
         self.v_norm.build(kv_shape)
         # DECISION plan-2026-12-11T133644-321957aa/D-026: q_norm and k_norm are built
         # for the PER-HEAD tensor (B, S, heads, head_dim), the form HF Qwen3NextAttention

@@ -64,9 +64,9 @@ class TestFreeTransformerLayer:
     def test_the_free_path_hands_a_geo_block_the_state_and_the_sublayer_output(self, x, training):
         """Completion fix 3.1, Task B. Measured at 63d1bc1c5: the free path's post-norm branch
         passed ONE tensor ``x + residual`` to ``GeoNorm`` (which takes ``[state, sublayer]``),
-        so the batch axis was unpacked as the pair: inference returned ``(T, D)`` for a ``(B, T, D)``
-        input and training crashed inside the encoder with a reshape error. The output must keep
-        its shape in both modes."""
+        so the batch axis was unpacked as the pair: inference returned ``(T, D)`` for a
+        ``(B, T, D)`` input and training crashed inside the encoder with a reshape error. The
+        output must keep its shape in both modes."""
         layer = self._layer(use_free_transformer=True, normalization_position='geo',
                             num_latent_bits=3)
         output, bit_logits = layer(x, layer_idx=0, training=training)
@@ -136,7 +136,8 @@ class TestFreeTransformerLayer:
     def test_the_differential_attention_index_still_defaults_to_zero(self, x, training):
         """The free path forwards `layer_idx=None` to nothing but attention, which gets 0:
         the call must run without an index and keep its output shape."""
-        layer = self._layer(attention_type='differential', use_free_transformer=True, num_latent_bits=4)
+        layer = self._layer(attention_type='differential', use_free_transformer=True,
+                            num_latent_bits=4)
         output, bit_logits = layer(x, training=training)
         assert tuple(output.shape) == (2, self.T, self.HID)
         assert tuple(bit_logits.shape) == (2, self.T, 4)

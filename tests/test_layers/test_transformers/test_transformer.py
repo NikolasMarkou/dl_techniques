@@ -97,7 +97,9 @@ class TestTransformerLayer:
         np.testing.assert_allclose(
             tf.norm(out, axis=-1).numpy(), tf.norm(sample_input, axis=-1).numpy(), rtol=1e-4, atol=0)
 
-    def test_geo_blocks_called_without_layer_idx_warn_and_step_at_zero(self, layer_config, sample_input, caplog):
+    def test_geo_blocks_called_without_layer_idx_warn_and_step_at_zero(
+        self, layer_config, sample_input, caplog
+    ):
         """GeoNorm item #13: the omitted index reaches GeoNorm as None, so each of the two
         GeoNorm layers logs once; the numbers are those of layer_idx=0."""
         layer = TransformerLayer(**layer_config, normalization_position='geo')
@@ -108,7 +110,9 @@ class TestTransformerLayer:
         explicit = layer(sample_input, layer_idx=0, training=False)
         np.testing.assert_array_equal(implicit.numpy(), explicit.numpy())
 
-    def test_geo_blocks_use_a_constructor_layer_idx_from_the_norm_args(self, layer_config, sample_input, caplog):
+    def test_geo_blocks_use_a_constructor_layer_idx_from_the_norm_args(
+        self, layer_config, sample_input, caplog
+    ):
         layer = TransformerLayer(
             **layer_config, normalization_position='geo',
             attention_norm_args={'layer_idx': 3}, ffn_norm_args={'layer_idx': 3})
@@ -123,7 +127,8 @@ class TestTransformerLayer:
         self, layer_config, sample_input, normalization_position
     ):
         layer = TransformerLayer(
-            **layer_config, attention_type='differential', normalization_position=normalization_position)
+            **layer_config, attention_type='differential',
+            normalization_position=normalization_position)
         np.testing.assert_array_equal(
             layer(sample_input, training=False).numpy(),
             layer(sample_input, layer_idx=0, training=False).numpy())

@@ -410,7 +410,10 @@ class DecoupledMaxLogit(keras.layers.Layer):
         self.axis = canonical_axis(axis, allow_sequence=False)
         self.epsilon = epsilon
 
-        logger.debug(f"Initialized DecoupledMaxLogit with cosine_weight={cosine_weight}, axis={axis}, epsilon={epsilon}")
+        logger.debug(
+            f"Initialized DecoupledMaxLogit with cosine_weight={cosine_weight}, "
+            f"axis={axis}, epsilon={epsilon}"
+        )
 
     def _validate_config(self, cosine_weight: float, epsilon: float) -> None:
         """Reject a non-positive ``cosine_weight`` or ``epsilon``.
@@ -666,7 +669,9 @@ class DMLPlus(keras.layers.Layer):
         self.axis = canonical_axis(axis, allow_sequence=False)
         self.epsilon = epsilon
 
-        logger.debug(f"Initialized DMLPlus with component={component}, axis={axis}, epsilon={epsilon}")
+        logger.debug(
+            f"Initialized DMLPlus with component={component}, axis={axis}, epsilon={epsilon}"
+        )
 
     def _validate_config(self, component: str, epsilon: float) -> None:
         """Reject an unknown ``component`` or a non-positive ``epsilon``.
