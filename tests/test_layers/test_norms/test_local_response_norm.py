@@ -22,9 +22,11 @@ Measured agreement, this file's whole subject population: **2.384e-07** against
 float64 NumPy oracle, i.e. bit-exact.
 
 The layer holds no weight (owner item O1, ``plan-2026-12-11T133644-321957aa/D-011``):
-the window sum is ``2r+1`` shifted slices of the zero-padded square. The removed
-``(C, C)`` band matmul is reproduced below as ``_band_matmul_reference`` so the
-change is measured against what it replaced.
+the window sum is ``2r+1`` shifted slices of the zero-padded square. The window-sum
+tests below compare it with ``_lrn_float64_reference``, a per-channel NumPy loop in
+float64, so no float32 ``matmul`` is in the oracle: on a GPU with TF32 on (the
+TensorFlow default) such a matmul rounds its inputs to a 10-bit mantissa and the
+reference, not the layer, would move.
 """
 
 import io
@@ -685,36 +687,59 @@ class TestGradientsFlow:
 
 
 
-def _band_matmul_forward(x, depth_radius, alpha=1e-4, beta=0.75, k=1.0, channel_axis=-1):
-    """The window sum this layer used before owner item O1, as a parity oracle.
+#: Output-rounding bounds, in units of the spacing at the float64 reference, measured at
+#: step 11.1 over C in {8, 16, 96, 512, 2048} x 4 seeds x scales 1, 3, 10 and over every
+#: radius, layout and dtype below (CPU): float32 and float64 outputs sit at most 2 ulp
+#: from the float64 truth (the float32 pipeline's ``power`` and ``divide`` plus the
+#: slice-sum order), float16 outputs at 0 (float16 rounding absorbs the float32
+#: statistics). The bounds are twice the measurement for float32 and float64, and one ulp
+#: for float16 (double rounding), so a GPU's slightly different ``pow`` does not turn the
+#: test red; a wrong window moves the output by orders of magnitude more.
+_ULP_BOUND = {"float32": 4.0, "float64": 4.0, "float16": 1.0}
 
-    The same ops in the same order as the removed ``call()``: channels moved last,
-    flattened to ``(N, C)``, cast to the statistics dtype, squared, multiplied by the
-    0/1 band ``|c - j| <= depth_radius``, then ``x / (k + alpha * S) ** beta`` cast
-    back. Only the band's storage (a weight then, a constant here) differs.
+#: The float32 gradient against the float64 gradient, as a multiple of float32 eps
+#: (1.2e-7) times the largest gradient entry (at least 1). Measured at step 11.1 over 12
+#: seeds and input scales 1, 3 and 10 at 96 channels: at most 2.1; the bound is about twice.
+_GRAD_ULP_BOUND = 4.0
 
-    :return: A tensor shaped like ``x``, in ``x``'s dtype.
+
+def _lrn_float64_reference(x, depth_radius, channel_axis=-1, alpha=1e-4, beta=0.75, k=1.0):
+    """The LRN equation in float64 NumPy, cast to ``x``'s dtype at the end.
+
+    ``S[c] = sum_{|j - c| <= depth_radius} x[j]**2`` with the window truncated at both
+    edges, computed by an explicit per-channel loop; then ``x / (k + alpha * S) ** beta``.
+    Every step but the final cast runs in float64, so the reference holds no float32
+    rounding and no ``matmul`` (a float32 ``matmul`` runs in TF32 on a GPU).
+
+    :param x: Input array (or tensor), any float dtype.
+    :param depth_radius: Window half-width.
+    :param channel_axis: Channel axis of ``x``.
+    :return: A NumPy array shaped and typed like ``x``.
     """
-    x = keras.ops.convert_to_tensor(x)
-    out_dtype = x.dtype
-    stat_dtype = statistics_dtype(out_dtype)
-    moved = keras.ops.moveaxis(x, channel_axis, -1)
-    channels = moved.shape[-1]
-    flat = keras.ops.cast(keras.ops.reshape(moved, (-1, channels)), stat_dtype)
-    index = np.arange(channels)
-    band = keras.ops.cast(np.abs(index[:, None] - index[None, :]) <= depth_radius, stat_dtype)
-    summed = keras.ops.matmul(keras.ops.square(flat), band)
-    denominator = keras.ops.power(k + alpha * summed, beta)
-    normalized = keras.ops.cast(keras.ops.divide(flat, denominator), out_dtype)
-    restored = keras.ops.reshape(normalized, keras.ops.shape(moved))
-    return keras.ops.moveaxis(restored, -1, channel_axis)
+    x = np.asarray(x)
+    moved = np.moveaxis(x.astype(np.float64), channel_axis, -1)
+    squared = moved * moved
+    channels = squared.shape[-1]
+    window_sum = np.empty_like(squared)
+    for c in range(channels):
+        window_sum[..., c] = squared[..., max(0, c - depth_radius):c + depth_radius + 1].sum(axis=-1)
+    out = moved / (k + alpha * window_sum) ** beta
+    return np.moveaxis(out, -1, channel_axis).astype(x.dtype)
 
 
-def _band_matmul_reference(x, depth_radius, channel_axis=-1):
-    """:func:`_band_matmul_forward` at the paper's constants, as a NumPy array."""
-    return keras.ops.convert_to_numpy(
-        _band_matmul_forward(x, depth_radius, channel_axis=channel_axis)
-    )
+def _float64_band_loss(x, depth_radius, alpha=1e-4, beta=0.75, k=1.0):
+    """``sum(LRN(x) ** 2)`` as a differentiable float64 TensorFlow graph, for the gradient.
+
+    Uses the band matmul the layer used to hold, but in float64: float64 matmul is not
+    TF32-eligible, so the reference is the same on CPU and GPU.
+    """
+    x64 = tf.cast(x, tf.float64)
+    index = np.arange(x64.shape[-1])
+    band = tf.constant((np.abs(index[:, None] - index[None, :]) <= depth_radius).astype("float64"))
+    flat = tf.reshape(x64, (-1, x64.shape[-1]))
+    window_sum = tf.matmul(flat * flat, band)
+    out = flat / (k + alpha * window_sum) ** beta
+    return tf.reduce_sum(out ** 2)
 
 
 def _max_ulp(observed, expected):
@@ -725,41 +750,30 @@ def _max_ulp(observed, expected):
     return float(np.max(diff / np.spacing(np.abs(expected)).astype(np.float64)))
 
 
-def _bits(a):
-    a = np.asarray(a)
-    return a.view({2: np.uint16, 4: np.uint32, 8: np.uint64}[a.dtype.itemsize])
+class TestTheWindowSumEqualsTheFloat64Equation:
+    """Owner item O1 (``plan-2026-12-11T133644-321957aa/D-011``, ``D-021``): the shifted
+    slices compute the LRN equation to within the output's own rounding.
 
-
-class TestTheWindowSumEqualsTheRemovedBandMatmul:
-    """Owner item O1 (``plan-2026-12-11T133644-321957aa/D-011``, ``D-021``): the
-    shifted slices replace the band matmul without changing the result beyond
-    float32 summation order.
-
-    Measured at step 11 over 12 seeds and input scales 1, 3 and 10: no element
-    differs at 96 channels; at 8, 16, 512 and 2048 channels the backend matmul adds
-    the window in another order for a few elements (up to 189 of 4.2 million at 512)
-    and they differ by up to 2 ulp, never more.
+    The reference is float64 NumPy (:func:`_lrn_float64_reference`), so the checks hold on
+    a GPU with TF32 on as on a CPU. Measured at step 11.1 against it, over 12 seeds and
+    input scales 1, 3 and 10: float32 outputs at most 2 ulp from the truth at every
+    width, float64 at most 2 ulp, float16 at 0. Step 11 had measured the same layer
+    against a float32 band matmul (0 ulp at 96 channels, up to 2 ulp at 8, 16, 512 and
+    2048 where that matmul added the window in another order).
     """
 
-    def test_it_is_bit_identical_at_the_first_alexnet_width(self):
-        x = (10.0 * np.random.default_rng(96).normal(size=(4, 13, 13, 96))).astype("float32")
-        observed = np.asarray(LocalResponseNormalization()(x))
-        np.testing.assert_array_equal(_bits(observed), _bits(_band_matmul_reference(x, 2)))
-
-    @pytest.mark.parametrize("channels", [8, 16, 512, 2048])
-    def test_it_stays_within_two_ulp_where_the_summation_order_differs(self, channels):
+    @pytest.mark.parametrize("channels", [96, 8, 16, 512, 2048])
+    def test_it_matches_the_float64_equation_at_every_width(self, channels):
         x = (10.0 * np.random.default_rng(channels).normal(size=(4, 13, 13, channels))).astype("float32")
         observed = np.asarray(LocalResponseNormalization()(x))
-        expected = _band_matmul_reference(x, 2)
-        assert _max_ulp(observed, expected) <= 2.0
-        assert float(np.max(np.abs(observed - expected))) <= 2.4e-7 * max(1.0, float(np.max(np.abs(expected))))
+        assert _max_ulp(observed, _lrn_float64_reference(x, 2)) <= _ULP_BOUND["float32"]
 
     @pytest.mark.parametrize("radius", [0, 1, 2, 5])
     @pytest.mark.parametrize("layout", ["channels_last", "channels_first"])
     @pytest.mark.parametrize("dtype", ["float32", "float64", "float16"])
-    def test_it_is_bit_identical_at_every_radius_layout_and_dtype(self, dtype, layout, radius):
+    def test_it_matches_the_float64_equation_at_every_radius_layout_and_dtype(self, dtype, layout, radius):
         """``float16`` runs under ``mixed_float16``: float16 in and out, statistics
-        in float32, the same as the removed band."""
+        in float32."""
         policy = {"float32": "float32", "float64": "float64", "float16": "mixed_float16"}[dtype]
         axis = 1 if layout == "channels_first" else -1
         shape = (2, 16, 6, 7) if axis == 1 else (2, 6, 7, 16)
@@ -769,22 +783,26 @@ class TestTheWindowSumEqualsTheRemovedBandMatmul:
             observed = np.asarray(
                 LocalResponseNormalization(depth_radius=radius, data_format=layout)(x)
             )
-            expected = _band_matmul_reference(x, radius, channel_axis=axis)
         finally:
             keras.mixed_precision.set_dtype_policy("float32")
         assert observed.dtype == np.dtype(dtype)
-        np.testing.assert_array_equal(_bits(observed), _bits(expected))
+        expected = _lrn_float64_reference(x, radius, channel_axis=axis)
+        assert _max_ulp(observed, expected) <= _ULP_BOUND[dtype]
 
-    def test_the_gradient_matches_the_removed_band(self):
+    def test_the_gradient_matches_the_float64_band(self):
         x = tf.constant((10.0 * np.random.default_rng(3).normal(size=(2, 13, 13, 96))).astype("float32"))
         layer = LocalResponseNormalization()
         with tf.GradientTape(persistent=True) as tape:
             tape.watch(x)
             new = tf.reduce_sum(layer(x) ** 2)
-            old = tf.reduce_sum(_band_matmul_forward(x, 2) ** 2)
-        observed = tape.gradient(new, x).numpy()
-        expected = tape.gradient(old, x).numpy()
-        np.testing.assert_allclose(observed, expected, rtol=0, atol=2.4e-7 * max(1.0, float(np.max(np.abs(expected)))))
+            old = _float64_band_loss(x, 2)
+        observed = tape.gradient(new, x).numpy().astype("float64")
+        expected = tape.gradient(old, x).numpy().astype("float64")
+        # float32 output rounding of a gradient whose largest entry sets the scale
+        np.testing.assert_allclose(
+            observed, expected, rtol=0,
+            atol=_GRAD_ULP_BOUND * 1.2e-7 * max(1.0, float(np.max(np.abs(expected)))),
+        )
 
     def test_an_archive_holding_the_band_weight_does_not_load(self, tmp_path):
         """No load shim (owner rule, ``plan-2026-12-11T133644-321957aa/D-011``): an
