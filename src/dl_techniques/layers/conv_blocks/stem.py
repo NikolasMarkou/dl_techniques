@@ -48,8 +48,8 @@ that abstraction pays for itself). 2026-10-27: SqueezeNet V2's 3D stem is that
 second caller, so D-030 of the same plan adds ``rank``; its anchor sits at
 ``_LAYERS_BY_RANK``. The normalization and the activation must preserve the
 shape of their input, so only the convolutions and the pool move the output
-shape. Of the 19 factory normalization types, 14 do that at rank 3; the other
-five are pinned in ``tests/test_layers/test_conv_blocks/test_stem.py``. The
+shape. Of the 20 factory normalization types, 16 do that at rank 3; the other
+four are pinned in ``tests/test_layers/test_conv_blocks/test_stem.py``. The
 accepted activation forms and what each does across a config round trip are
 stated once, in the ``activation_type`` entry of the :class:`ConvStem`
 docstring.
@@ -250,7 +250,7 @@ class ConvStem(keras.layers.Layer):
     :param rank: Number of spatial dimensions: 2 builds ``Conv2D`` and a 2D
         pool for ``[B, H, W, C]`` inputs, 3 builds ``Conv3D`` and a 3D pool for
         ``[B, D, H, W, C]`` inputs. A config saved before this argument existed
-        has no ``rank`` and loads as 2. At rank 3 only 14 of the 19 factory
+        has no ``rank`` and loads as 2. At rank 3 only 16 of the 20 factory
         normalization types can be used; the others fail inside their own layer
         or do not preserve the shape (the stem adds no guard of its own).
     :type rank: int
@@ -448,7 +448,7 @@ class ConvStem(keras.layers.Layer):
     def _make_norm(self, suffix: str) -> Optional[keras.layers.Layer]:
         """Build one normalization layer, or ``None`` when there is none.
 
-        Every one of the 19 factory types accepts ``dtype`` (measured), so the
+        Every one of the 20 factory types accepts ``dtype`` (measured), so the
         stem's policy is passed; an explicit ``dtype`` in
         ``normalization_kwargs`` wins. Accepting it is not the same as
         computing in it: a norm that builds an inner layer must hand it the same

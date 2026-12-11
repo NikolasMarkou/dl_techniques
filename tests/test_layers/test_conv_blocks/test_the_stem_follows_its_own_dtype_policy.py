@@ -158,7 +158,7 @@ _NORMS_THE_STEM_CANNOT_BUILD = {
 # Extra constructor arguments a swept type needs beyond its name. EMPTY by
 # measurement (2026-10-26): all 16 swept types build from the name alone. The
 # only registry types with a required constructor argument are the two
-# ``dml_plus_*`` ones (``model_type``, which the factory forces), and both are
+# ``dml_plus_*`` ones (``component``, which the factory forces), and both are
 # in the exclusion table above. A new type that needs an argument fails
 # ``test_the_table_supplies_every_required_argument`` until it is listed here.
 _NORM_EXTRA_KWARGS = {}
