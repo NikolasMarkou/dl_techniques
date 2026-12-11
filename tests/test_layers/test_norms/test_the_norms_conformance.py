@@ -62,6 +62,7 @@ B9      ``test_c3_the_configuration_survives_a_json_round_trip`` and the two
 B10     ``test_c1_...`` for ``PolarWeightNorm``
 B11     ``test_c10_every_attribute_read_in_call_exists_after_init`` for
         ``LocalResponseNormalization``
+R2      ``test_a_zero_centered_twin_is_a_sibling_not_a_subclass``
 ======  ==========================================================================
 """
 
@@ -853,3 +854,35 @@ def test_the_registry_metadata_reaches_the_info_dict():
 def test_from_config_refuses_a_non_mapping():
     with pytest.raises(TypeError, match="config must be a mapping"):
         F.create_normalization_from_config(None)
+
+
+# ---------------------------------------------------------------------
+# The twin pairs share a private base and stay siblings (R2)
+# ---------------------------------------------------------------------
+
+TWIN_PAIRS = [
+    (N.RMSNorm, N.ZeroCenteredRMSNorm),
+    (N.BandRMS, N.ZeroCenteredBandRMSNorm),
+    (N.AdaptiveBandRMS, N.ZeroCenteredAdaptiveBandRMS),
+]
+
+
+@pytest.mark.parametrize(
+    "plain, centered", TWIN_PAIRS, ids=[plain.__name__ for plain, _ in TWIN_PAIRS]
+)
+def test_a_zero_centered_twin_is_a_sibling_not_a_subclass(plain, centered):
+    """Neither class of a pair is a subclass of the other; both run one base.
+
+    ``src/train/rms_variants_train/callbacks.py`` routes layers by ``isinstance``
+    in a fixed order (``AdaptiveBandRMS`` before its zero-centered twin), so a
+    zero-centered class that inherited from its plain twin would be filed under
+    the plain family without any error. See DECISION
+    plan-2026-12-11T080448-328a5896/D-003 at ``_RMSNormBase``.
+    """
+    assert not issubclass(centered, plain), f"{centered.__name__} subclasses {plain.__name__}"
+    assert not issubclass(plain, centered), f"{plain.__name__} subclasses {centered.__name__}"
+    base = plain.__mro__[1]
+    assert base.__name__.startswith("_") and centered.__mro__[1] is base, (
+        f"{plain.__name__} and {centered.__name__} do not share one private base"
+    )
+    assert (plain._CENTER, centered._CENTER) == (False, True)

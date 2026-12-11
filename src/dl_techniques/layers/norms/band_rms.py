@@ -48,7 +48,6 @@ References
 """
 
 import keras
-from keras import ops
 from typing import Any, Dict, Optional, Union, Tuple
 
 # ---------------------------------------------------------------------
@@ -63,13 +62,281 @@ from dl_techniques.layers.norms._masking import (
 )
 from dl_techniques.utils.keras_registration import register_dl_technique
 from dl_techniques.layers.norms._common import BAND_SIGMOID_GAIN
-from dl_techniques.layers.norms._common import canonical_axis, resolve_axes
+from dl_techniques.layers.norms._common import AxisSpec, canonical_axis, resolve_axes
+
+# ---------------------------------------------------------------------
+
+
+class _BandRMSBase(_FeatureAxisMaskingMixin, keras.layers.Layer):
+    """The shared implementation of ``BandRMS`` and ``ZeroCenteredBandRMSNorm``.
+
+    A subclass sets ``_CENTER``. When it is ``True`` the input is centered over
+    ``axis`` before the RMS is taken; that is the only branch. The two classes
+    are siblings, never parent and child, for the reason recorded at
+    ``_RMSNormBase`` (DECISION plan-2026-12-11T080448-328a5896/D-003). The
+    parameters, weights and errors are documented on the two public classes.
+    """
+
+    #: Whether ``call()`` subtracts the mean over ``axis`` first. Set by each
+    #: public subclass.
+    _CENTER: bool
+
+    def __init__(
+        self,
+        max_band_width: float = 0.1,
+        axis: AxisSpec = -1,
+        epsilon: float = 1e-7,
+        band_initializer: Union[str, keras.initializers.Initializer] = "zeros",
+        band_regularizer: Optional[keras.regularizers.Regularizer] = None,
+        **kwargs: Any
+    ) -> None:
+        """Initialize the layer.
+
+        :param max_band_width: Thickness of the band. Must satisfy
+            ``0 < max_band_width < 1``.
+        :type max_band_width: float
+        :param axis: Axis or axes reduced by the statistics.
+        :type axis: AxisSpec
+        :param epsilon: Constant added inside the square root and used as the RMS
+            floor. Must be positive.
+        :type epsilon: float
+        :param band_initializer: Initializer for the scalar ``band_param``.
+        :type band_initializer: Union[str, keras.initializers.Initializer]
+        :param band_regularizer: Regularizer for ``band_param``. When None,
+            L2(1e-5) is used.
+        :type band_regularizer: Optional[keras.regularizers.Regularizer]
+        :param kwargs: Additional keyword arguments for ``keras.layers.Layer``.
+        :type kwargs: Any
+
+        :raises ValueError: If max_band_width is not strictly between 0 and 1.
+        :raises ValueError: If epsilon is not positive.
+        :raises TypeError: If axis is not an int or a tuple of ints.
+        """
+        super().__init__(**kwargs)
+
+        # Validate inputs early
+        self._validate_inputs(max_band_width, axis, epsilon)
+
+        # Store ALL configuration parameters - required for get_config()
+        self.max_band_width = max_band_width
+        self.axis = canonical_axis(axis, allow_sequence=True)
+        self.epsilon = epsilon
+        self.band_initializer = keras.initializers.get(band_initializer)
+
+        # Default regularizer if none provided. Pass through keras.regularizers.get()
+        # so a serialized regularizer dict (from from_config) is rebuilt into a
+        # Regularizer object, keeping get_config/from_config round-trips correct.
+        self.band_regularizer = keras.regularizers.get(band_regularizer) or keras.regularizers.L2(1e-5)
+
+        # Initialize weight attributes - created in build()
+        self.band_param = None
+
+        # supports_masking is a promise about the AXIS, not about the class: it holds
+        # only while the normalized axis is the trailing (feature) axis. Decided here
+        # from the spelling alone - `-1` names the trailing axis at every rank - and
+        # made exact in build(), where the input rank is finally known.
+        self.supports_masking = normalizes_only_the_feature_axis(axis)
+
+        logger.debug(
+            f"Initialized {type(self).__name__} with max_band_width={max_band_width}, "
+            f"axis={axis}, epsilon={epsilon}"
+        )
+
+    def _validate_inputs(
+        self,
+        max_band_width: float,
+        axis: AxisSpec,
+        epsilon: float,
+    ) -> None:
+        """Reject an out-of-range band width, a bad axis, or a non-positive epsilon.
+
+        :param max_band_width: Band thickness to validate.
+        :type max_band_width: float
+        :param axis: Normalization axis or axes to validate.
+        :type axis: AxisSpec
+        :param epsilon: Epsilon value to validate.
+        :type epsilon: float
+
+        :raises ValueError: If max_band_width is not strictly between 0 and 1.
+        :raises ValueError: If epsilon is not positive.
+        :raises TypeError: If axis is not an int or a sequence of ints.
+        """
+        if not 0 < max_band_width < 1:
+            raise ValueError(
+                f"max_band_width must be between 0 and 1, got {max_band_width}"
+            )
+        if epsilon <= 0:
+            raise ValueError(f"epsilon must be positive, got {epsilon}")
+        if isinstance(axis, (list, tuple)):
+            if not all(isinstance(ax, int) for ax in axis):
+                raise TypeError(
+                    f"All elements in axis must be integers, got {axis}"
+                )
+        elif not isinstance(axis, int):
+            raise TypeError(
+                f"axis must be int or tuple of ints, got {type(axis)}"
+            )
+
+    def build(self, input_shape: Tuple[Optional[int], ...]) -> None:
+        """Create the scalar ``band_param`` weight and settle the masking promise.
+
+        Runs on the first call, when the input rank is known. ``band_param`` has
+        shape ``()``, so its size does not depend on the input shape.
+
+        :param input_shape: Shape tuple of the input tensor. The batch dimension
+            may be None.
+        :type input_shape: Tuple[Optional[int], ...]
+        """
+        self._resolved_axes = resolve_axes(
+            self.axis,
+            len(input_shape),
+            owner=type(self).__name__,
+            forbid_batch=False,
+            sort=False,
+        )
+        if self.built:
+            return
+
+        # Refine the __init__ estimate now that the rank is known. Keras reads
+        # supports_masking inside __call__, which runs build() first, so this is the
+        # value that decides whether the mask actually survives.
+        self.supports_masking = normalizes_only_the_feature_axis(
+            self.axis, rank=len(input_shape)
+        )
+
+        # Create a single scalar band parameter using add_weight().
+        # shape=() is a scalar: one number scales the whole tensor.
+        self.band_param = self.add_weight(
+            name="band_param",
+            shape=(),
+            initializer=self.band_initializer,
+            trainable=True,
+            regularizer=self.band_regularizer
+        )
+
+        logger.debug(f"Created scalar band parameter for {type(self).__name__}")
+
+        # Always call parent build at the end
+        super().build(input_shape)
+
+    def call(
+        self,
+        inputs: keras.KerasTensor,
+        training: Optional[bool] = None
+    ) -> keras.KerasTensor:
+        """Apply RMS normalization and the band scale, centering first when ``_CENTER`` is set.
+
+        :param inputs: Input tensor of any shape. Normalization runs along the
+            axes given at construction.
+        :type inputs: keras.KerasTensor
+        :param training: Training-mode flag. Unused; the layer behaves the same
+            in both modes and the argument is kept for API compatibility.
+        :type training: Optional[bool]
+
+        :return: Normalized tensor, same shape and dtype as ``inputs``. Its RMS
+            lies in ``[1 - max_band_width, 1]`` and its L2 norm therefore lies in
+            ``[(1 - max_band_width) * sqrt(D), sqrt(D)]``, up to the epsilon floor.
+        :rtype: keras.KerasTensor
+        """
+        # Store original dtype for casting back
+        original_dtype = inputs.dtype
+
+        # Statistics dtype: float32 at minimum for numerical stability under
+        # mixed precision, and float64 when the layer really is float64. A
+        # hardcoded "float32" here runs the statistics in float32 under a float64
+        # policy. Measured on the float64 input [[1e8+1, 1e8+2, 1e8+3, 1e8+4]] at
+        # max_band_width=0.1: float32 statistics return exactly [[0.95] * 4] and
+        # float64 ones return [[0.94999999, 0.95, 0.95, 0.95000001]], a gap of
+        # 1.425e-08.
+        stat_dtype = statistics_dtype(original_dtype)
+        x_stat = keras.ops.cast(inputs, stat_dtype)
+
+        if self._CENTER:
+            x_stat = x_stat - keras.ops.mean(x_stat, axis=self.axis, keepdims=True)
+
+        # Step 1: RMS normalization to achieve dimension-independent scaling
+        # Compute RMS: sqrt(mean(x²))
+        # Using mean(x²) instead of sum(x²) ensures normalization is independent
+        # of vector dimension - critical for consistent behavior across layer widths
+        mean_square = keras.ops.mean(
+            keras.ops.square(x_stat),
+            axis=self.axis,
+            keepdims=True
+        )
+
+        # Clamp the RMS from below by epsilon. It runs AFTER the sqrt, so it
+        # cannot protect against sqrt(negative), and for 0 < epsilon < 1 it never
+        # binds: sqrt(ms + epsilon) >= sqrt(epsilon) > epsilon.
+        rms = keras.ops.maximum(
+            keras.ops.sqrt(mean_square + self.epsilon),
+            self.epsilon
+        )
+
+        # Normalize by RMS: this sets RMS=1 and L2_norm≈sqrt(D)
+        # This scaling is dimension-independent, unlike L2 normalization
+        normalized = x_stat / rms
+
+        # Step 2: Apply learnable scaling within [1-α, 1] band
+        # Use sigmoid to map the band_param to [0, 1]
+        # with 5x multiplier, sigmoid(-5) ~ 0, sigmoid(+5) ~ 1
+        # DECISION plan_2026-05-14_3764496e/D-002: cast band_param to the statistics
+        # dtype explicitly. Under mixed_float16 a variable auto-casts on read.
+        # Measured inside the autocast scope Layer.__call__ opens,
+        # band_param reads float16, so the following `normalized * scale` raises
+        # InvalidArgumentError. Do NOT hardcode "float32"; stat_dtype keeps the
+        # multiply in the policy's statistics dtype
+        # (DECISION plan-2026-08-25T195813-d5a035ab/D-005). The originating plan
+        # directory plan_2026-05-14_3764496e is gone, so this comment is the record.
+        band_param_fp32 = keras.ops.cast(self.band_param, stat_dtype)
+        band_activation = keras.ops.sigmoid(BAND_SIGMOID_GAIN * band_param_fp32)
+
+        # Scale the activation to be within [1-max_band_width, 1]
+        # When band_activation = 0: scale = 1 - max_band_width
+        # When band_activation = 1: scale = 1
+        scale = (1.0 - self.max_band_width) + (self.max_band_width * band_activation)
+
+        # Apply scaling to the normalized tensor
+        # The single scalar scale is automatically broadcast to all elements
+        output = normalized * scale
+
+        # Cast back to original dtype
+        return keras.ops.cast(output, original_dtype)
+
+    def compute_output_shape(
+            self,
+            input_shape: Tuple[Optional[int], ...]
+    ) -> Tuple[Optional[int], ...]:
+        """Return the output shape, which equals the input shape.
+
+        :param input_shape: Shape tuple of the input tensor.
+        :type input_shape: Tuple[Optional[int], ...]
+
+        :return: The same shape tuple that was passed in.
+        :rtype: Tuple[Optional[int], ...]
+        """
+        return input_shape
+
+    def get_config(self) -> Dict[str, Any]:
+        """Return the configuration needed to rebuild this layer.
+
+        :return: Dictionary holding every constructor argument.
+        :rtype: Dict[str, Any]
+        """
+        config = super().get_config()
+        config.update({
+            "max_band_width": self.max_band_width,
+            "axis": list(self.axis) if isinstance(self.axis, tuple) else self.axis,
+            "epsilon": float(self.epsilon),
+            "band_initializer": keras.initializers.serialize(self.band_initializer),
+            "band_regularizer": keras.regularizers.serialize(self.band_regularizer),
+        })
+        return config
 
 # ---------------------------------------------------------------------
 
 
 @register_dl_technique("dl_techniques.layers.norms.band_rms")
-class BandRMS(_FeatureAxisMaskingMixin, keras.layers.Layer):
+class BandRMS(_BandRMSBase):
     """Normalize by the root mean square, then scale inside a learnable band.
 
     Divides the input by ``maximum(sqrt(mean(x ** 2) + epsilon), epsilon)`` over
@@ -203,249 +470,6 @@ class BandRMS(_FeatureAxisMaskingMixin, keras.layers.Layer):
         y = BandRMS(max_band_width=0.1)(x)
     """
 
-    def __init__(
-        self,
-        max_band_width: float = 0.1,
-        axis: Union[int, Tuple[int, ...]] = -1,
-        epsilon: float = 1e-7,
-        band_initializer: Union[str, keras.initializers.Initializer] = "zeros",
-        band_regularizer: Optional[keras.regularizers.Regularizer] = None,
-        **kwargs: Any
-    ) -> None:
-        """Initialize the layer.
-
-        :param max_band_width: Thickness of the band. Must satisfy
-            ``0 < max_band_width < 1``.
-        :type max_band_width: float
-        :param axis: Axis or axes reduced by the RMS statistic.
-        :type axis: Union[int, Tuple[int, ...]]
-        :param epsilon: Constant added inside the square root and used as the RMS
-            floor. Must be positive.
-        :type epsilon: float
-        :param band_initializer: Initializer for the scalar ``band_param``.
-        :type band_initializer: Union[str, keras.initializers.Initializer]
-        :param band_regularizer: Regularizer for ``band_param``. When None,
-            L2(1e-5) is used.
-        :type band_regularizer: Optional[keras.regularizers.Regularizer]
-        :param kwargs: Additional keyword arguments for ``keras.layers.Layer``.
-        :type kwargs: Any
-
-        :raises ValueError: If max_band_width is not strictly between 0 and 1.
-        :raises ValueError: If epsilon is not positive.
-        :raises TypeError: If axis is not an int or a tuple of ints.
-        """
-        super().__init__(**kwargs)
-
-        # Validate inputs early
-        self._validate_inputs(max_band_width, axis, epsilon)
-
-        # Store ALL configuration parameters - required for get_config()
-        self.max_band_width = max_band_width
-        self.axis = canonical_axis(axis, allow_sequence=True)
-        self.epsilon = epsilon
-        self.band_initializer = keras.initializers.get(band_initializer)
-
-        # Default regularizer if none provided. Pass through keras.regularizers.get()
-        # so a serialized regularizer dict (from from_config) is rebuilt into a
-        # Regularizer object, keeping get_config/from_config round-trips correct.
-        self.band_regularizer = keras.regularizers.get(band_regularizer) or keras.regularizers.L2(1e-5)
-
-        # Initialize weight attributes - created in build()
-        self.band_param = None
-
-        # supports_masking is a promise about the AXIS, not about the class: it holds
-        # only while the normalized axis is the trailing (feature) axis. Decided here
-        # from the spelling alone - `-1` names the trailing axis at every rank - and
-        # made exact in build(), where the input rank is finally known.
-        self.supports_masking = normalizes_only_the_feature_axis(axis)
-
-        logger.debug(f"Initialized BandRMS with max_band_width={max_band_width}, axis={axis}, epsilon={epsilon}")
-
-    def _validate_inputs(
-        self,
-        max_band_width: float,
-        axis: Union[int, Tuple[int, ...]],
-        epsilon: float,
-    ) -> None:
-        """Reject an out-of-range band width, a bad axis, or a non-positive epsilon.
-
-        :param max_band_width: Band thickness to validate.
-        :type max_band_width: float
-        :param axis: Normalization axis or axes to validate.
-        :type axis: Union[int, Tuple[int, ...]]
-        :param epsilon: Epsilon value to validate.
-        :type epsilon: float
-
-        :raises ValueError: If max_band_width is not strictly between 0 and 1.
-        :raises ValueError: If epsilon is not positive.
-        :raises TypeError: If axis is not an int or a sequence of ints.
-        """
-        if not 0 < max_band_width < 1:
-            raise ValueError(
-                f"max_band_width must be between 0 and 1, got {max_band_width}"
-            )
-        if epsilon <= 0:
-            raise ValueError(f"epsilon must be positive, got {epsilon}")
-        if isinstance(axis, (list, tuple)):
-            if not all(isinstance(ax, int) for ax in axis):
-                raise TypeError(
-                    f"All elements in axis must be integers, got {axis}"
-                )
-        elif not isinstance(axis, int):
-            raise TypeError(
-                f"axis must be int or tuple of ints, got {type(axis)}"
-            )
-
-    def build(self, input_shape: Tuple[Optional[int], ...]) -> None:
-        """Create the scalar ``band_param`` weight and settle the masking promise.
-
-        Runs on the first call, when the input rank is known. ``band_param`` has
-        shape ``()``, so its size does not depend on the input shape.
-
-        :param input_shape: Shape tuple of the input tensor. The batch dimension
-            may be None.
-        :type input_shape: Tuple[Optional[int], ...]
-        """
-        self._resolved_axes = resolve_axes(
-            self.axis,
-            len(input_shape),
-            owner=type(self).__name__,
-            forbid_batch=False,
-            sort=False,
-        )
-        if self.built:
-            return
-
-        # Refine the __init__ estimate now that the rank is known. Keras reads
-        # supports_masking inside __call__, which runs build() first, so this is the
-        # value that decides whether the mask actually survives.
-        self.supports_masking = normalizes_only_the_feature_axis(
-            self.axis, rank=len(input_shape)
-        )
-
-        # Create a single scalar band parameter using add_weight().
-        # shape=() is a scalar: one number scales the whole tensor.
-        self.band_param = self.add_weight(
-            name="band_param",
-            shape=(),
-            initializer=self.band_initializer,
-            trainable=True,
-            regularizer=self.band_regularizer
-        )
-
-        logger.debug("Created scalar band parameter")
-
-        # Always call parent build at the end
-        super().build(input_shape)
-
-    def call(
-        self,
-        inputs: keras.KerasTensor,
-        training: Optional[bool] = None
-    ) -> keras.KerasTensor:
-        """Apply RMS normalization and the band scale.
-
-        :param inputs: Input tensor of any shape. Normalization runs along the
-            axes given at construction.
-        :type inputs: keras.KerasTensor
-        :param training: Training-mode flag. Unused; the layer behaves the same
-            in both modes and the argument is kept for API compatibility.
-        :type training: Optional[bool]
-
-        :return: Normalized tensor, same shape and dtype as ``inputs``. Its RMS
-            lies in ``[1 - max_band_width, 1]`` and its L2 norm therefore lies in
-            ``[(1 - max_band_width) * sqrt(D), sqrt(D)]``, up to the epsilon floor.
-        :rtype: keras.KerasTensor
-        """
-        # Store original dtype for casting back
-        original_dtype = inputs.dtype
-
-        # Statistics dtype: float32 at minimum for numerical stability under
-        # mixed precision, and float64 when the layer really is float64. A
-        # hardcoded "float32" here runs the statistics in float32 under a float64
-        # policy. Measured on the float64 input [[1e8+1, 1e8+2, 1e8+3, 1e8+4]] at
-        # max_band_width=0.1: float32 statistics return exactly [[0.95] * 4] and
-        # float64 ones return [[0.94999999, 0.95, 0.95, 0.95000001]], a gap of
-        # 1.425e-08.
-        stat_dtype = statistics_dtype(original_dtype)
-        inputs_fp32 = ops.cast(inputs, stat_dtype)
-
-        # Step 1: RMS normalization to achieve dimension-independent scaling
-        # Compute RMS: sqrt(mean(x²))
-        # Using mean(x²) instead of sum(x²) ensures normalization is independent
-        # of vector dimension - critical for consistent behavior across layer widths
-        mean_square = ops.mean(
-            ops.square(inputs_fp32),
-            axis=self.axis,
-            keepdims=True
-        )
-
-        # Clamp the RMS from below by epsilon. It runs AFTER the sqrt, so it
-        # cannot protect against sqrt(negative), and for 0 < epsilon < 1 it never
-        # binds: sqrt(ms + epsilon) >= sqrt(epsilon) > epsilon.
-        rms = ops.maximum(
-            ops.sqrt(mean_square + self.epsilon),
-            self.epsilon
-        )
-
-        # Normalize by RMS: this sets RMS=1 and L2_norm≈sqrt(D)
-        # This scaling is dimension-independent, unlike L2 normalization
-        normalized = inputs_fp32 / rms
-
-        # Step 2: Apply learnable scaling within [1-α, 1] band
-        # Use sigmoid to map the band_param to [0, 1]
-        # with 5x multiplier, sigmoid(-5) ~ 0, sigmoid(+5) ~ 1
-        # DECISION plan_2026-05-14_3764496e/D-002: cast band_param to the statistics
-        # dtype explicitly. Under mixed_float16 a variable auto-casts on read.
-        # Measured inside the autocast scope Layer.__call__ opens,
-        # band_param reads float16, so the following `normalized * scale` raises
-        # InvalidArgumentError. Do NOT hardcode "float32"; stat_dtype keeps the
-        # multiply in the policy's statistics dtype
-        # (DECISION plan-2026-08-25T195813-d5a035ab/D-005). The originating plan
-        # directory plan_2026-05-14_3764496e is gone, so this comment is the record.
-        band_param_fp32 = ops.cast(self.band_param, stat_dtype)
-        band_activation = ops.sigmoid(BAND_SIGMOID_GAIN * band_param_fp32)
-
-        # Scale the activation to be within [1-max_band_width, 1]
-        # When band_activation = 0: scale = 1 - max_band_width
-        # When band_activation = 1: scale = 1
-        scale = (1.0 - self.max_band_width) + (self.max_band_width * band_activation)
-
-        # Apply scaling to the normalized tensor
-        # The single scalar scale is automatically broadcast to all elements
-        output = normalized * scale
-
-        # Cast back to original dtype
-        return ops.cast(output, inputs.dtype)
-
-    def compute_output_shape(
-            self,
-            input_shape: Tuple[Optional[int], ...]
-    ) -> Tuple[Optional[int], ...]:
-        """Return the output shape, which equals the input shape.
-
-        :param input_shape: Shape tuple of the input tensor.
-        :type input_shape: Tuple[Optional[int], ...]
-
-        :return: The same shape tuple that was passed in.
-        :rtype: Tuple[Optional[int], ...]
-        """
-        return input_shape
-
-    def get_config(self) -> Dict[str, Any]:
-        """Return the configuration needed to rebuild this layer.
-
-        :return: Dictionary holding every constructor argument.
-        :rtype: Dict[str, Any]
-        """
-        config = super().get_config()
-        config.update({
-            "max_band_width": self.max_band_width,
-            "axis": list(self.axis) if isinstance(self.axis, tuple) else self.axis,
-            "epsilon": float(self.epsilon),
-            "band_initializer": keras.initializers.serialize(self.band_initializer),
-            "band_regularizer": keras.regularizers.serialize(self.band_regularizer),
-        })
-        return config
+    _CENTER = False
 
 # ---------------------------------------------------------------------

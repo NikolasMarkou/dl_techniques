@@ -47,12 +47,12 @@ Layer families and their computation:
 | `__init__.py` | Public surface | `__all__` has 25 names: 18 classes (including `PolarWeightNorm` and `GeoNorm`, which are not factory types), `polar_encode`, `polar_decode`, 4 factory functions, `NormalizationType` |
 | `factory.py` | Factory, validator, registry, info | 784 lines. Module docstring still says "18 registered types / sixteen from this package"; the real counts are 19 keys, of which 17 are package keys (16 distinct classes) |
 | `_masking.py` | `normalizes_only_the_feature_axis(axis, rank=None)` | `rank=None` (the `__init__` moment): True only if every entry is `-1`. With a rank (the `build()` moment): rank < 2 gives False, else resolved axes must equal `{rank-1}`. Imported by exactly 7 modules |
-| `rms_norm.py` | `RMSNorm` | `scale` stored at `param_shape` (one dim per normalized axis), reshaped in `call()` only for non-trailing ascending axes |
-| `zero_centered_rms_norm.py` | `ZeroCenteredRMSNorm` | same scale logic as `RMSNorm` |
-| `band_rms.py` | `BandRMS` | scalar `band_param`, regularizer defaults to `L2(1e-5)` when None |
-| `zero_centered_band_rms_norm.py` | `ZeroCenteredBandRMSNorm` | as `BandRMS` plus centering |
-| `adaptive_band_rms.py` | `AdaptiveBandRMS` | `Dense` built in `build()`; own copy of `_compute_param_shape_and_axes` |
-| `zero_centered_adaptive_band_rms_norm.py` | `ZeroCenteredAdaptiveBandRMS` | a separate copy of the adaptive logic, not shared with `AdaptiveBandRMS` |
+| `rms_norm.py` | `RMSNorm`, private `_RMSNormBase` | the base holds both RMS twins' code; `_CENTER` is the only branch. `scale` stored at `param_shape` (one dim per normalized axis), reshaped in `call()` only for non-trailing ascending axes |
+| `zero_centered_rms_norm.py` | `ZeroCenteredRMSNorm` | `_RMSNormBase` with `_CENTER = True`; a sibling of `RMSNorm`, never a subclass (isinstance routing in `rms_variants_train/callbacks.py`) |
+| `band_rms.py` | `BandRMS`, private `_BandRMSBase` | the base holds both band twins' code. Scalar `band_param`, regularizer defaults to `L2(1e-5)` when None |
+| `zero_centered_band_rms_norm.py` | `ZeroCenteredBandRMSNorm` | `_BandRMSBase` with `_CENTER = True` |
+| `adaptive_band_rms.py` | `AdaptiveBandRMS`, private `_AdaptiveBandRMSBase` | the base holds both adaptive twins' code. `Dense` built in `build()` |
+| `zero_centered_adaptive_band_rms_norm.py` | `ZeroCenteredAdaptiveBandRMS` | `_AdaptiveBandRMSBase` with `_CENTER = True` |
 | `band_logit_norm.py` | `BandLogitNorm` | inner `LayerNormalization` acts on a length-1 axis, so the scale is constant |
 | `logit_norm.py` | `LogitNorm` | no weights; epsilon is a floor (`maximum`), not added inside the sqrt |
 | `max_logit_norm.py` | `MaxLogitNorm`, `DecoupledMaxLogit`, `DMLPlus` | epsilon is added inside the sqrt here |
