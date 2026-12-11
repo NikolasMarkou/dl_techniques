@@ -10,6 +10,14 @@
 > `MeanCenteredAdaptiveBandRMSNorm`), and `BandRMS` / `AdaptiveBandRMS` are today's `BandRMSNorm` /
 > `AdaptiveBandRMSNorm`. Same math, same positions in `NORM_VARIANTS`; the tables keep the names
 > the sweep ran under.
+>
+> **`band_logit_norm` changed after this sweep (same plan, step 6).** The rows below ran the
+> inner-`LayerNormalization` variant. Today's `BandLogitNorm` holds one scalar `band_param`; at the
+> trailing axis every campaign used, it computes the same function up to the inner layer's float32
+> cancellation (measured 2.5e-4 to 3.8e-3 relative at band width 0.5 and input RMS 1 to 30; the
+> error is proportional to the band width). `norm_internal.csv`
+> rows written before this commit carry the inner `gamma` L2 and a NaN scale; later rows carry the
+> raw `band_param` and the post-tanh scale.
 
 ## TL;DR
 

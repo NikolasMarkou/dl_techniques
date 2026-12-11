@@ -8,9 +8,8 @@ every later default name and weight path shifted.
 
 This module never hard-codes a Keras name. Each claim compares the factory (or the
 validator) against direct construction of the registered class in a fresh session, so
-it holds whatever naming scheme the installed Keras uses. The 19-key loop also covers
-classes that create a sublayer in ``__init__`` (``BandLogitNorm``'s inner
-``LayerNormalization``).
+it holds whatever naming scheme the installed Keras uses. The registry loop also covers
+classes that create a sublayer (the adaptive pair's ``Dense``).
 """
 
 import keras

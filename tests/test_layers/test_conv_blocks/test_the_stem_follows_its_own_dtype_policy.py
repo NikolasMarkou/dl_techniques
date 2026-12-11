@@ -186,7 +186,7 @@ class TestEveryNormTypeTheStemCanBuild:
         assert not set(_SWEPT_NORMS) & set(_NORMS_THE_STEM_CANNOT_BUILD)
         # Derived from the registry, but pinned: a registry change must be read
         # against the exclusion table instead of being swept (or skipped) blind.
-        assert len(_SWEPT_NORMS) == 16, _SWEPT_NORMS
+        assert len(_SWEPT_NORMS) == 17, _SWEPT_NORMS  # 16 + qwen3_next_rms_norm
         assert set(_NORM_EXTRA_KWARGS) <= set(_SWEPT_NORMS)
 
     @pytest.mark.parametrize("norm_type", sorted(_NORMS_THE_STEM_CANNOT_BUILD))

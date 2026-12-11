@@ -1,12 +1,13 @@
 """Guard: a norm's INNER layer follows the dtype policy of the norm that owns it.
 
-Three norms build a ``keras.layers`` sub-layer inside themselves:
+Two norms build a ``keras.layers`` sub-layer inside themselves:
+``AdaptiveBandRMSNorm`` and ``MeanCenteredAdaptiveBandRMSNorm`` create a ``Dense``
+(``band_dense``) in ``build()``. ``BandLogitNorm`` created a ``LayerNormalization``
+in ``__init__`` until owner item O5 replaced it with one scalar weight
+(``plan-2026-12-11T133644-321957aa/D-009``); it stays in the forward-pass arm,
+because its crash below is the reason this module exists.
 
-* ``BandLogitNorm`` creates a ``LayerNormalization`` in ``__init__``;
-* ``AdaptiveBandRMSNorm`` and ``MeanCenteredAdaptiveBandRMSNorm`` create a ``Dense``
-  (``band_dense``) in ``build()``.
-
-None of them passed ``dtype=`` to that sub-layer, so the sub-layer read the
+None of the three passed ``dtype=`` to its sub-layer, so the sub-layer read the
 GLOBAL policy instead of its owner's. That is invisible whenever the owner's
 policy IS the global one (the guide's ``dtype_policy`` fixture sets only the
 global policy, so every global-policy arm passes) and wrong as soon as the owner
@@ -43,11 +44,14 @@ POLICIES = ("float32", "mixed_float16", "float64")
 
 # norm class -> attribute that holds the sub-layer it creates.
 _INNER = {
-    BandLogitNorm: "norm",
     AdaptiveBandRMSNorm: "dense_layer",
     MeanCenteredAdaptiveBandRMSNorm: "dense_layer",
 }
 _IDS = [cls.__name__ for cls in _INNER]
+
+# The forward-pass arm also runs the class whose inner layer O5 removed.
+_FORWARD = list(_INNER) + [BandLogitNorm]
+_FORWARD_IDS = [cls.__name__ for cls in _FORWARD]
 
 _SHAPE = (2, 5, 8)
 
@@ -77,7 +81,7 @@ class TestAnInnerLayerFollowsAPerLayerPolicy:
             f"owner has {norm.compute_dtype} / {norm.variable_dtype}")
 
     @pytest.mark.parametrize("policy", POLICIES)
-    @pytest.mark.parametrize("cls", list(_INNER), ids=_IDS)
+    @pytest.mark.parametrize("cls", _FORWARD, ids=_FORWARD_IDS)
     def test_the_forward_pass_runs_and_returns_the_compute_dtype(self, cls, policy):
         norm = cls(dtype=policy)
         out = norm(_input(), training=False)

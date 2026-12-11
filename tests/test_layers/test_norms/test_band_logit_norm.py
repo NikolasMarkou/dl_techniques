@@ -3,11 +3,11 @@ Comprehensive test suite for the BandLogitNorm layer.
 
 BandLogitNorm contract (distinct from other band-family variants):
 - Output L2 norm (NOT RMS norm) lies in [1 - max_band_width, 1].
-- Pipeline: x_norm = x / ||x||_2; ln = LayerNorm(||x||_2); s = tanh(4 * ln);
+- Pipeline: x_norm = x / ||x||_2; s = tanh(4 * band_param);
   scale = (1 - alpha) + alpha * (s + 1) / 2; output = x_norm * scale.
-- The inner LayerNormalization is applied to a singleton last-axis (the L2
-  scalar), so before training the gamma/beta are at defaults (1, 0) and
-  LayerNorm of a singleton dim is exactly 0 → scale = 1 - alpha/2 deterministically.
+- ``band_param`` is the layer's one weight: a trainable scalar, shape ``()``,
+  initialized to 0, so before training scale = 1 - alpha/2 at every axis and rank
+  (owner items O5 and #19, plan-2026-12-11T133644-321957aa/D-009).
 - This variant is designed for classification logits; on residual-stream
   contexts it is off-label (handled at the report-level, not in the layer).
 
@@ -73,9 +73,9 @@ class TestBandLogitNorm:
         assert layer.max_band_width == 0.01
         assert layer.axis == -1
         assert layer.epsilon == 1e-7
-        # Inner LN is created in __init__ (canonical Keras-3; built in build()).
-        assert layer.norm is not None
-        assert isinstance(layer.norm, keras.layers.LayerNormalization)
+        # The weight is created in build(); there is no inner sublayer.
+        assert layer.band_param is None
+        assert not hasattr(layer, "norm")
 
     def test_initialization_custom(self, custom_params):
         layer = BandLogitNorm(**custom_params)
@@ -97,39 +97,25 @@ class TestBandLogitNorm:
     # BUILD / SUBLAYER CONTRACT
     # -------------------------------------------------------------------------
 
-    def test_build_2d(self, input_tensor_2d):
+    @pytest.mark.parametrize("fixture", ["input_tensor_2d", "input_tensor_3d"])
+    def test_build(self, fixture, request):
         layer = BandLogitNorm()
-        _ = layer(input_tensor_2d)
+        _ = layer(request.getfixturevalue(fixture))
         assert layer.built is True
-        assert layer.norm is not None
-        # Inner LN must be built
-        assert layer.norm.built is True
+        assert layer.band_param is not None
 
-    def test_build_3d(self, input_tensor_3d):
-        layer = BandLogitNorm()
-        _ = layer(input_tensor_3d)
-        assert layer.built is True
-        assert layer.norm.built is True
+    def test_the_only_weight_is_a_scalar_band_param(self, input_tensor_3d):
+        """One trainable scalar ``band_param``, shape ``()``, initialized to 0.
 
-    def test_inner_layer_norm_variables(self, input_tensor_2d):
-        """Inner LayerNormalization has the expected gamma/beta with shape (1,)."""
-        layer = BandLogitNorm()
-        _ = layer(input_tensor_2d)
-        ln = layer.norm
-        # Inner LN was built on shape [..., 1] (the per-sample L2 scalar)
-        # so its gamma/beta have shape (1,)
-        gamma = ln.gamma
-        beta = ln.beta
-        assert tuple(gamma.shape) == (1,)
-        assert tuple(beta.shape) == (1,)
-        # Defaults: gamma=1, beta=0
-        np.testing.assert_allclose(keras.ops.convert_to_numpy(gamma), 1.0, atol=1e-7)
-        np.testing.assert_allclose(keras.ops.convert_to_numpy(beta), 0.0, atol=1e-7)
-
-    def test_inner_ln_name(self, input_tensor_2d):
+        The parent held an inner ``LayerNormalization`` with ``gamma`` and ``beta``
+        of shape ``(1,)`` at the trailing axis (owner item O5).
+        """
         layer = BandLogitNorm(name="my_blogit")
-        _ = layer(input_tensor_2d)
-        assert layer.norm.name == "my_blogit_layer_norm"
+        _ = layer(input_tensor_3d)
+        assert [(w.path, tuple(w.shape), w.trainable) for w in layer.weights] == [
+            ("my_blogit/band_param", (), True)
+        ]
+        assert float(keras.ops.convert_to_numpy(layer.band_param)) == 0.0
 
     # -------------------------------------------------------------------------
     # SHAPE PRESERVATION
@@ -179,25 +165,23 @@ class TestBandLogitNorm:
             f"changed (someone may have swapped sum for mean)."
         )
 
-    def test_l2_norm_in_band_after_training_inner_ln(self, input_tensor_2d):
+    def test_l2_norm_in_band_after_training_band_param(self, input_tensor_2d):
         """
-        After training the inner LN's gamma/beta away from their defaults,
-        L2 must still lie in [1 - alpha, 1].
+        After training ``band_param`` away from 0, L2 must still lie in [1 - alpha, 1].
         """
         alpha = 0.1
         layer = BandLogitNorm(max_band_width=alpha, epsilon=1e-7)
         _ = layer(input_tensor_2d)
-        # Push gamma and beta to a few extreme settings; the tanh keeps us in band.
-        for gamma_val, beta_val in [(0.0, 0.0), (10.0, -5.0), (-7.0, 3.0), (50.0, 0.0)]:
-            layer.norm.gamma.assign([gamma_val])
-            layer.norm.beta.assign([beta_val])
+        # Push band_param to a few extreme settings; the tanh keeps us in band.
+        for value in (-5.0, 3.0, 50.0, -50.0):
+            layer.band_param.assign(value)
             out = keras.ops.convert_to_numpy(layer(input_tensor_2d))
             l2 = np.sqrt(np.sum(out ** 2, axis=-1))
             assert np.all(l2 >= (1.0 - alpha) - 1e-4), (
-                f"L2 below band at gamma={gamma_val}, beta={beta_val}: min={l2.min()}"
+                f"L2 below band at band_param={value}: min={l2.min()}"
             )
             assert np.all(l2 <= 1.0 + 1e-4), (
-                f"L2 above band at gamma={gamma_val}, beta={beta_val}: max={l2.max()}"
+                f"L2 above band at band_param={value}: max={l2.max()}"
             )
 
     def test_dimension_dependence(self):
@@ -216,26 +200,22 @@ class TestBandLogitNorm:
                 rms, (1.0 - alpha / 2.0) / np.sqrt(d), rtol=1e-3, atol=1e-5
             )
 
-    def test_tanh_saturation_at_extreme_layer_norms(self, input_tensor_2d):
+    def test_tanh_saturation_at_extreme_band_param(self, input_tensor_2d):
         """
-        Drive the inner LN output via gamma/beta to ±large values → tanh saturates →
+        Drive ``band_param`` to ±large values → tanh saturates →
         scale equals exactly the band endpoints (1 - alpha or 1).
         """
         alpha = 0.1
         layer = BandLogitNorm(max_band_width=alpha)
         _ = layer(input_tensor_2d)
 
-        # Saturate positive: gamma=0 but beta=+inf-like → after LN we get +large
-        # but LN's gamma=0 zeroes out the signal. Instead manipulate beta which
-        # is added AFTER multiplication by gamma. With gamma=0, output=beta.
-        layer.norm.gamma.assign([0.0])
-        layer.norm.beta.assign([10.0])  # large positive
+        layer.band_param.assign(10.0)  # large positive
         out_high = keras.ops.convert_to_numpy(layer(input_tensor_2d))
         l2_high = np.sqrt(np.sum(out_high ** 2, axis=-1))
         # tanh(4 * 10) ~ +1 → scale = (1 + 1)/2 * alpha + (1 - alpha) = 1
         np.testing.assert_allclose(l2_high, 1.0, atol=1e-4)
 
-        layer.norm.beta.assign([-10.0])  # large negative
+        layer.band_param.assign(-10.0)  # large negative
         out_low = keras.ops.convert_to_numpy(layer(input_tensor_2d))
         l2_low = np.sqrt(np.sum(out_low ** 2, axis=-1))
         # tanh(-40) ~ -1 → scale = 0 * alpha + (1 - alpha) = 1 - alpha
@@ -249,7 +229,7 @@ class TestBandLogitNorm:
         layer = BandLogitNorm()
         train_out = keras.ops.convert_to_numpy(layer(input_tensor_3d, training=True))
         eval_out = keras.ops.convert_to_numpy(layer(input_tensor_3d, training=False))
-        # LayerNormalization is not stateful → train and eval must match.
+        # The layer holds no training-dependent state → train and eval must match.
         np.testing.assert_allclose(train_out, eval_out, rtol=1e-6, atol=1e-7)
 
     def test_deterministic(self, input_tensor_2d):
@@ -326,10 +306,10 @@ class TestBandLogitNorm:
     # GRADIENT FLOW
     # -------------------------------------------------------------------------
 
-    def test_gradient_flow_through_inner_ln(self, input_tensor_2d):
+    def test_gradient_flow_into_band_param(self, input_tensor_2d):
         """
-        Gradient must flow into the inner LN's gamma/beta — the only trainable
-        weights of the variant.
+        Gradient must flow into ``band_param`` — the only trainable weight of the
+        variant.
         """
         layer = BandLogitNorm(max_band_width=0.1)
         x = tf.constant(input_tensor_2d)
@@ -337,7 +317,7 @@ class TestBandLogitNorm:
             out = layer(x, training=True)
             loss = ops.mean(out ** 2)
         grads = tape.gradient(loss, layer.trainable_variables)
-        assert len(grads) == 2  # gamma and beta of inner LN
+        assert len(grads) == 1  # band_param
         for g in grads:
             assert g is not None
             assert not bool(keras.ops.any(keras.ops.isnan(g)))
@@ -352,20 +332,20 @@ class TestBandLogitNorm:
         assert g is not None
         assert not bool(keras.ops.any(keras.ops.isnan(g)))
 
-    def test_inner_ln_trains(self, input_tensor_2d):
-        """One SGD step must change the inner LN's beta away from 0."""
+    def test_band_param_trains(self, input_tensor_2d):
+        """One SGD step must change ``band_param`` away from 0."""
         layer = BandLogitNorm(max_band_width=0.1)
         _ = layer(input_tensor_2d)
-        initial_beta = float(layer.norm.beta.numpy()[0])
+        initial = float(keras.ops.convert_to_numpy(layer.band_param))
         optimizer = keras.optimizers.SGD(learning_rate=0.5)
         with tf.GradientTape() as tape:
             out = layer(input_tensor_2d, training=True)
-            # Loss biased to one side of the band so beta moves.
+            # Loss biased to one side of the band so band_param moves.
             loss = ops.mean((out - 1.0) ** 2)
         grads = tape.gradient(loss, layer.trainable_variables)
         optimizer.apply_gradients(zip(grads, layer.trainable_variables))
-        updated_beta = float(layer.norm.beta.numpy()[0])
-        assert updated_beta != initial_beta
+        updated = float(keras.ops.convert_to_numpy(layer.band_param))
+        assert updated != initial
 
     # -------------------------------------------------------------------------
     # MIXED PRECISION
@@ -511,35 +491,120 @@ class TestBandLogitNormEdgeCases:
         assert out[1, 0] < 0
 
 
-class TestTheBandScaleIsInputAdaptiveOnlyAtANonTrailingAxis:
-    """B5: the inner LayerNormalization sees a length-1 last axis only at axis=-1.
+def _reference(x: np.ndarray, axis, max_band_width: float, band_param: float,
+               epsilon: float = 1e-7) -> np.ndarray:
+    """Float64 reference of the documented formula."""
+    x = x.astype(np.float64)
+    length = np.sqrt(np.maximum(np.sum(x * x, axis=axis, keepdims=True), epsilon))
+    scale = (1.0 - max_band_width) + max_band_width * (np.tanh(4.0 * band_param) + 1.0) / 2.0
+    return x / length * scale
 
-    At the trailing axis the L2-length tensor is ``(..., 1)``, so the band scale is
-    one trained scalar and every row's output L2 norm is the same. At ``axis=1`` the
-    length tensor keeps the feature axis, the sublayer really normalizes over it, and
-    the per-row output norms spread across the band. This pins the property, never
-    the digits.
+
+class TestTheBandScaleIsOneScalarAtEveryAxisAndRank:
+    """O5 and #19: the scale is ``(1 - w) + w * (tanh(4 * band_param) + 1) / 2``.
+
+    The parent computed it through an inner ``LayerNormalization`` on the L2-length
+    tensor: one trained scalar at the trailing axis only up to float32 cancellation
+    (measured 2.5e-4 relative at input RMS 1, 3.8e-3 at RMS 30), an input-adaptive
+    scale at a non-trailing axis (row norms spread 0.5 across a band of 0.5), and a
+    ``InvalidArgumentError`` when ``axis=1`` met a second input rank.
     """
 
-    @staticmethod
-    def _row_norms(axis: int) -> np.ndarray:
-        x = np.random.default_rng(0).standard_normal((3, 5, 8)).astype("float32")
+    @pytest.mark.parametrize("rms", [1.0, 3.0, 30.0])
+    def test_the_output_matches_the_float64_formula(self, rms):
+        x = (np.random.default_rng(7).standard_normal((16, 64)) * rms).astype("float32")
+        layer = BandLogitNorm(max_band_width=0.5)
+        layer.build(x.shape)
+        layer.band_param.assign(0.3)
+        out = keras.ops.convert_to_numpy(layer(x)).astype(np.float64)
+        ref = _reference(x, -1, 0.5, 0.3)
+        rel = np.abs(out - ref).max() / np.abs(ref).max()
+        # float32 rounding of a handful of ops; the parent was off by 2.5e-4..3.8e-3.
+        assert rel < 1e-6, f"max relative error {rel:.3e} at input RMS {rms}"
+
+    @pytest.mark.parametrize(
+        "axis,shape",
+        [(-1, (3, 5, 8)), (1, (3, 5, 8)), ((1, 2), (2, 4, 4, 8))],
+        ids=["trailing", "axis1", "tuple_1_2"],
+    )
+    def test_every_row_norm_is_the_scale(self, axis, shape):
+        """Every vector along ``axis`` comes out with L2 norm equal to the scale.
+
+        First at initialization (the band midpoint 0.75), then with a trained
+        ``band_param``.
+        """
+        x = np.random.default_rng(0).standard_normal(shape).astype("float32")
         layer = BandLogitNorm(max_band_width=0.5, axis=axis)
+        for value in (None, -0.2):
+            if value is not None:
+                layer.band_param.assign(value)
+            b = 0.0 if value is None else value
+            out = keras.ops.convert_to_numpy(layer(x)).astype(np.float64)
+            norms = np.sqrt(np.sum(out ** 2, axis=axis))
+            scale = 0.5 + 0.5 * (np.tanh(4.0 * b) + 1.0) / 2.0
+            np.testing.assert_allclose(norms, scale, rtol=1e-6)
+            np.testing.assert_allclose(out, _reference(x, axis, 0.5, b), rtol=1e-5, atol=1e-7)
+
+    @pytest.mark.parametrize("axis", [1, -1])
+    def test_a_layer_built_at_rank_2_runs_at_rank_3(self, axis):
+        """#19: the weight does not depend on the input shape, so a second rank works."""
+        layer = BandLogitNorm(max_band_width=0.5, axis=axis)
+        layer(np.ones((4, 10), "float32"))
+        x = np.random.default_rng(1).standard_normal((4, 5, 10)).astype("float32")
         out = keras.ops.convert_to_numpy(layer(x))
-        return np.sqrt(np.sum(out ** 2, axis=axis))
+        assert out.shape == x.shape
+        np.testing.assert_allclose(out, _reference(x, axis, 0.5, 0.0), rtol=1e-5, atol=1e-7)
 
-    def test_the_row_norms_are_constant_at_the_trailing_axis(self):
-        norms = self._row_norms(-1)
-        np.testing.assert_allclose(norms, norms.flat[0], rtol=1e-6)
+    @pytest.mark.parametrize("axis", [-1, 1, (1, 2)], ids=["trailing", "axis1", "tuple_1_2"])
+    def test_a_trained_band_param_survives_a_keras_round_trip(self, axis):
+        x = np.random.default_rng(3).standard_normal((2, 4, 4, 8)).astype("float32")
+        inputs = keras.Input(shape=x.shape[1:])
+        layer = BandLogitNorm(max_band_width=0.3, axis=axis, name="bl")
+        model = keras.Model(inputs, layer(inputs))
+        layer.band_param.assign(0.7)
+        before = keras.ops.convert_to_numpy(model(x))
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "band_logit_norm.keras")
+            model.save(path)
+            loaded = keras.models.load_model(path)
+        restored = loaded.get_layer("bl")
+        assert float(keras.ops.convert_to_numpy(restored.band_param)) == pytest.approx(0.7)
+        assert restored.get_config()["axis"] == (list(axis) if isinstance(axis, tuple) else axis)
+        np.testing.assert_array_equal(keras.ops.convert_to_numpy(loaded(x)), before)
 
-    def test_the_row_norms_vary_at_a_non_trailing_axis(self):
-        norms = self._row_norms(1)
-        assert np.all(norms >= 0.5 - 1e-6) and np.all(norms <= 1.0 + 1e-6)
-        # A spread of a sizeable part of the band, not rounding noise.
-        assert norms.max() - norms.min() > 0.1, (
-            f"axis=1 row norms span only {norms.min()}..{norms.max()}; the "
-            "input-adaptive path is documented as live at a non-trailing axis."
-        )
+    def test_an_archive_with_the_inner_layer_weights_is_refused(self):
+        """No load shim: the parent's ``<name>_layer_norm`` weights do not load.
+
+        The stand-in below writes the parent's weights-file layout (an outer layer
+        with no own variables and an inner ``LayerNormalization`` attribute ``norm``
+        holding ``gamma`` and ``beta``); scratch_step6/old_layout.py measured its
+        h5 key list equal to a real parent archive's.
+        """
+
+        class BandLogitNormParentLayout(keras.layers.Layer):
+            def __init__(self, **kwargs):
+                super().__init__(**kwargs)
+                self.norm = keras.layers.LayerNormalization(
+                    axis=-1, name=f"{self.name}_layer_norm")
+
+            def build(self, input_shape):
+                self.norm.build(list(input_shape[:-1]) + [1])
+                super().build(input_shape)
+
+            def call(self, inputs):
+                return inputs
+
+        BandLogitNormParentLayout.__name__ = "BandLogitNorm"  # same weight path
+
+        def model_with(layer):
+            inputs = keras.Input(shape=(8,))
+            return keras.Model(inputs, layer(inputs))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "parent_layout.weights.h5")
+            model_with(BandLogitNormParentLayout(name="bl")).save_weights(path)
+            with pytest.raises(ValueError, match="expected 1 variables, but received 0"):
+                model_with(BandLogitNorm(name="bl")).load_weights(path)
 
 
 if __name__ == "__main__":

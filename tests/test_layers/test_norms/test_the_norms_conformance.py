@@ -528,7 +528,8 @@ def _c6_params():
     params = []
     for case in C5_CASES:
         for name, axis in BAD_AXES:
-            if isinstance(axis, tuple) and case.id in ("LogitNorm", "MaxLogitNorm", "BandLogitNorm", "BiasFreeBatchNorm"):
+            int_only = ("LogitNorm", "MaxLogitNorm", "BiasFreeBatchNorm")
+            if isinstance(axis, tuple) and case.id in int_only:
                 continue  # these classes document an int-only axis
             params.append(pytest.param(case, axis, id=f"{case.id}-{name}"))
     return params
@@ -807,31 +808,34 @@ def test_b3_a_non_integer_layer_idx_is_refused(k):
 # ---------------------------------------------------------------------
 
 
-def test_b5_a_tuple_axis_is_refused_at_construction():
-    with pytest.raises((TypeError, ValueError)) as excinfo:
-        N.BandLogitNorm(axis=(1, 2)).build((3, 5, 8))
-    assert "axis" in str(excinfo.value).lower()
+def test_b5_a_tuple_axis_runs():
+    """O5: one scalar scale, so a tuple axis is as legal as an int (TypeError before)."""
+    x = np.random.default_rng(0).normal(size=(3, 5, 4, 8)).astype("float32")
+    y = N.BandLogitNorm(axis=(1, 2))(x)
+    norms = np.sqrt(np.sum(np.asarray(keras.ops.convert_to_numpy(y), "float64") ** 2, axis=(1, 2)))
+    np.testing.assert_allclose(norms, 1.0 - 0.5 * 0.01, rtol=1e-6)
 
 
-def test_b5_the_scale_is_a_trained_scalar_not_a_constant():
-    """Pins the real behaviour the docstrings deny: ``beta`` is trainable and moves."""
+def test_b5_the_scale_is_one_trained_scalar():
+    """``band_param`` is the only weight and it receives gradient."""
     layer = N.BandLogitNorm(max_band_width=0.5)
     x = tf.constant(np.random.default_rng(0).normal(size=(4, 32)).astype("float32"))
     with tf.GradientTape() as tape:
         tape.watch([w.value for w in layer.weights])
         loss = tf.reduce_sum(layer(x) ** 2)
     grads = {w.name: float(tf.reduce_max(tf.abs(g))) for w, g in zip(layer.weights, tape.gradient(loss, [w.value for w in layer.weights]))}
-    assert grads["beta"] > 0.0, "the band scale is a trained scalar; beta must receive gradient"
-    assert grads["gamma"] == 0.0, "gamma only moves under weight decay"
+    assert list(grads) == ["band_param"]
+    assert grads["band_param"] > 0.0, (
+        "the band scale is a trained scalar; band_param must receive gradient")
 
 
-def test_b5_the_adaptive_path_is_live_at_a_non_trailing_axis():
-    """At axis=1 the sublayer still normalizes the last axis, so the scale varies."""
-    layer = N.BandLogitNorm(axis=1)
+def test_b5_the_scale_does_not_follow_the_input_at_a_non_trailing_axis():
+    """O5: at axis=1 every output vector has the same norm (spread 0.5 before)."""
+    layer = N.BandLogitNorm(axis=1, max_band_width=0.5)
     y = np.asarray(keras.ops.convert_to_numpy(layer(np.random.default_rng(0).normal(size=(3, 5, 8)).astype("float32"))))
-    norms = np.linalg.norm(y, axis=0)
-    assert float(norms.max() - norms.min()) > 1e-3, (
-        "the per-feature output norm must vary at a non-trailing axis"
+    norms = np.linalg.norm(y.astype("float64"), axis=1)
+    assert float(norms.max() - norms.min()) < 1e-6, (
+        "the per-vector output norm must not vary at a non-trailing axis"
     )
 
 

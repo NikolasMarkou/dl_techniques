@@ -38,6 +38,7 @@ import numpy as np
 import tensorflow as tf
 
 from dl_techniques.utils.logger import logger
+from dl_techniques.layers.norms._common import BAND_TANH_GAIN
 from dl_techniques.layers.norms.adaptive_band_rms import AdaptiveBandRMSNorm
 from dl_techniques.layers.norms.band_logit_norm import BandLogitNorm
 from dl_techniques.layers.norms.band_rms import BandRMSNorm
@@ -409,10 +410,14 @@ class NormInternalStatsCallback(keras.callbacks.Callback):
     AND the post-sigmoid scale ``(1-α) + α·sigmoid(5·band_param)`` —
     the latter is what actually multiplies the activations.
 
+    For ``BandLogitNorm``: raw ``band_param`` and the post-tanh scale
+    ``(1-α) + α·(tanh(4·band_param)+1)/2``.
+
     Output CSV columns:
     ``epoch, layer_name, kind, scale_l2_or_raw, post_sigmoid_scale``.
     For RMSNorm-family rows, ``post_sigmoid_scale`` is NaN.
-    For BandRMSNorm-family rows, ``scale_l2_or_raw`` is the raw band_param.
+    For BandRMSNorm-family and BandLogitNorm rows, ``scale_l2_or_raw`` is the
+    raw band_param.
 
     :param out_dir: Output directory.
     :param target_classes: Tuple of norm classes to track.
@@ -531,23 +536,20 @@ class NormInternalStatsCallback(keras.callbacks.Callback):
                     (epoch, layer.name, "zc_adaptive_band_family", kernel_l2, post)
                 )
             elif isinstance(layer, BandLogitNorm):
-                # BandLogitNorm: scaling comes from the inner LayerNormalization's
-                # γ/β applied to the per-sample L2 scalar, then `tanh(4·…)`,
-                # then mapped to [1-α, 1]. Record:
-                #   scale_l2_or_raw = L2(gamma) of the inner LN
-                #   post_sigmoid_scale = NaN  — the variant uses tanh, not sigmoid;
-                #     the post-tanh saturation profile is data-dependent and is
-                #     captured row-wise by NormLayerActivationCallback.
-                inner_ln = getattr(layer, "norm", None)
-                gamma = getattr(inner_ln, "gamma", None) if inner_ln is not None else None
-                if gamma is not None:
-                    g = keras.ops.convert_to_numpy(gamma).astype(np.float64)
-                    gamma_l2 = float(np.sqrt((g ** 2).sum()))
+                # BandLogitNorm: one scalar band_param, mapped by
+                # (1-α) + α·(tanh(4·band_param)+1)/2 into [1-α, 1], the same at
+                # every axis (owner item O5). Record:
+                #   scale_l2_or_raw = raw band_param
+                #   post_sigmoid_scale = the post-tanh scale, which is what
+                #     multiplies the unit-normalized activations.
+                if getattr(layer, "band_param", None) is not None:
+                    raw = float(keras.ops.convert_to_numpy(layer.band_param))
+                    alpha = float(layer.max_band_width)
+                    post = (1.0 - alpha) + alpha * (np.tanh(BAND_TANH_GAIN * raw) + 1.0) / 2.0
                 else:
-                    gamma_l2 = float("nan")
-                rows.append(
-                    (epoch, layer.name, "band_logit_family", gamma_l2, float("nan"))
-                )
+                    raw = float("nan")
+                    post = float("nan")
+                rows.append((epoch, layer.name, "band_logit_family", raw, post))
             elif isinstance(layer, DynamicTanh):
                 # DynamicTanh: output = weight * tanh(alpha * x) + bias.
                 # Record:

@@ -14,39 +14,33 @@ Steps
 
 1. L2 length: ``x_length = sqrt(max(sum(x ** 2), epsilon))``, ``keepdims=True``.
 2. Unit norm: ``x_normalized = x / x_length``.
-3. ``LayerNormalization`` applied to ``x_length``.
-4. Bound it: ``tanh(4 * layer_norm_output)``.
-5. Map to the band: ``scale = (1 - w) + w * (tanh_output + 1) / 2``, where ``w``
-   is ``max_band_width``.
-6. Output: ``x_normalized * scale``.
+3. Scale: ``scale = (1 - w) + w * (tanh(4 * band_param) + 1) / 2``, where ``w``
+   is ``max_band_width`` and ``band_param`` is the layer's one weight, a
+   trainable scalar initialized to 0. ``(tanh(4b) + 1) / 2`` equals
+   ``sigmoid(8b)``, so the gain is 8 in sigmoid form, not the band RMS classes'
+   5: it is the function the trailing axis always computed, and keeping it keeps
+   the init slope ``2w`` for every existing caller.
+4. Output: ``x_normalized * scale``.
 
-The scale depends on the axis
------------------------------
+One scalar at every axis and rank
+---------------------------------
 
-**At the trailing axis** (the default ``axis=-1``, or its positive spelling), step 3
-normalizes a tensor whose last axis has length 1. The sublayer then subtracts the
-mean of one element from itself, so its ``gamma`` multiplies a zero and receives
-no gradient, and its output is its ``beta``, a trainable ``(1,)`` weight, up to
-float32 cancellation (Keras computes ``x * inv - mean * inv + beta`` with a large
-``inv``). The scale is therefore ``(1 - w) + w * sigmoid(8 * beta)``: one trained
-scalar shared by every row. It starts at the band midpoint ``1 - 0.5 * w`` only
-because ``beta`` is initialized to 0. Every row's output has the same L2 norm, so
-at this axis the layer is L2 normalization times a trained constant.
+The scale does not read the input, so every vector along ``axis`` comes out
+with the same L2 norm, ``scale``, at any axis (an int or a tuple) and any input
+rank, and a layer built at one rank runs at another. It starts at the band
+midpoint ``1 - 0.5 * w``.
 
-**At a non-trailing axis** (``axis=1`` on a rank-3 input), the length tensor keeps
-the trailing feature axis, so the sublayer really normalizes over it, with
-``gamma`` and ``beta`` of the feature size. The scale then differs per sample and
-per feature position and follows the input: the output L2 norms along ``axis``
-spread across the band. ``test_band_logit_norm.py::
-TestTheBandScaleIsInputAdaptiveOnlyAtANonTrailingAxis`` pins both behaviours.
-
-Whether the input-adaptive path at a non-trailing axis is intended is an open
-owner question (O5). The layer is kept as it is, because callers exist in
-``train/rms_variants_train/``.
+Until owner items O5 and #19 (``plan-2026-12-11T133644-321957aa/D-009``) the
+scale came from an inner ``LayerNormalization`` applied to ``x_length``. At the
+trailing axis that equalled this formula with ``band_param`` its ``beta``, up to
+float32 cancellation (measured 2.5e-4 relative at input RMS 1, 3.8e-3 at RMS
+30). At a non-trailing axis it normalized over the feature axis, so the scale
+followed the input, and with ``axis=1`` a second input rank raised. Archives
+holding the inner ``<name>_layer_norm`` weights no longer load (no shim).
 """
 
 import keras
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, Sequence, Union
 
 # ---------------------------------------------------------------------
 # local imports
@@ -78,19 +72,12 @@ class BandLogitNorm(_FeatureAxisMaskingMixin, keras.layers.Layer):
     (``test_the_norms_propagate_masks.py``); ``_FeatureAxisMaskingMixin`` in
     ``_masking.py`` decides it.
 
-    .. warning::
-        **At the trailing axis the scale is one trained scalar.**
-        ``LayerNormalization`` is applied to the L2-length tensor, whose last axis
-        has length 1 (``keepdims=True``). Normalizing a single-element axis makes
-        ``gamma`` multiply a zero, so the sublayer's output is its ``beta``, a
-        trainable ``(1,)`` weight, up to float32 cancellation. The scale is
-        therefore ``(1 - w) + w * sigmoid(8 * beta)``, and it equals
-        ``1 - 0.5 * max_band_width`` only at initialization, where ``beta`` is 0.
-        ``gamma`` never receives gradient; it moves only under weight decay.
-        **At a non-trailing axis the scale is input-adaptive**: the length tensor
-        keeps the feature axis, the sublayer normalizes over it, and the output
-        norms along ``axis`` vary across the band. The module docstring names the
-        test that pins both, and the open owner question (O5).
+    The scale is ``(1 - w) + w * (tanh(4 * band_param) + 1) / 2`` with ``w`` the
+    band width and ``band_param`` one trainable scalar (zeros init), the same at
+    every axis and rank. It equals ``1 - 0.5 * max_band_width`` at
+    initialization and moves as ``band_param`` trains. The gain 4 inside the tanh
+    (8 in sigmoid form) is not the band RMS classes' 5; the module docstring says
+    why.
 
     **Architecture Overview:**
 
@@ -106,22 +93,15 @@ class BandLogitNorm(_FeatureAxisMaskingMixin, keras.layers.Layer):
             │        │ floor at epsilon, sqrt  │
             │        └────────────┬────────────┘
             │                     │ x_length: (..., 1)
-            │           ┌─────────┴──────────────────┐
-            │           │                            │
-            ▼           ▼                            │
-          ┌───────────────────────────┐              │
-          │ unit norm:                │              │
-          │ inputs / x_length         │              │
-          └─────────────┬─────────────┘              │
-                        │                            ▼
+            │                     │
+            ▼                     ▼
+          ┌───────────────────────────┐
+          │ unit norm:                │
+          │ inputs / x_length         │
+          └─────────────┬─────────────┘
                         │               ┌─────────────────────────┐
-                        │               │ LayerNormalization      │
-                        │               │ (owns weights)          │
-                        │               └────────────┬────────────┘
-                        │                            │
-                        │                            ▼
-                        │               ┌─────────────────────────┐
-                        │               │ tanh(4 * .)             │
+                        │               │ tanh(4 * band_param)    │
+                        │               │ (one trainable scalar)  │
                         │               └────────────┬────────────┘
                         │                            │
                         │                            ▼
@@ -129,7 +109,7 @@ class BandLogitNorm(_FeatureAxisMaskingMixin, keras.layers.Layer):
                         │               │ map into the band       │
                         │               │ [1 - max_band_width, 1] │
                         │               └────────────┬────────────┘
-                        │ x_normalized               │ scale: (..., 1)
+                        │ x_normalized               │ scale: ()
                         ▼                            ▼
               ┌───────────────────────────────────────────────────┐
               │ multiply: x_normalized * scale                    │
@@ -141,21 +121,21 @@ class BandLogitNorm(_FeatureAxisMaskingMixin, keras.layers.Layer):
     :param max_band_width: Width of the band below unit norm. Must satisfy
         ``0 < max_band_width < 1``. Defaults to 0.01.
     :type max_band_width: float
-    :param axis: Axis reduced by the L2 norm. Defaults to -1.
-    :type axis: int
-    :param epsilon: Floor applied to the squared norm, and the epsilon passed to
-        the internal ``LayerNormalization``. Must be positive. Defaults to 1e-7.
+    :param axis: Axis, or tuple of axes, reduced by the L2 norm. Defaults to -1.
+    :type axis: Union[int, Sequence[int]]
+    :param epsilon: Floor applied to the squared norm. Must be positive.
+        Defaults to 1e-7.
     :type epsilon: float
 
     :ivar max_band_width: The configured band width.
     :vartype max_band_width: float
-    :ivar axis: The configured normalization axis.
-    :vartype axis: int
+    :ivar axis: The configured normalization axis, an int or a tuple of ints.
+    :vartype axis: Union[int, Tuple[int, ...]]
     :ivar epsilon: The configured numerical floor.
     :vartype epsilon: float
-    :ivar norm: The internal ``LayerNormalization`` sublayer applied to the
-        L2-length tensor.
-    :vartype norm: keras.layers.LayerNormalization
+    :ivar band_param: The scalar band logit, shape ``()``, created in
+        ``build()``; ``None`` before it.
+    :vartype band_param: Optional[keras.Variable]
 
     :raises ValueError: If max_band_width is not in (0, 1).
     :raises ValueError: If epsilon is not positive.
@@ -174,7 +154,7 @@ class BandLogitNorm(_FeatureAxisMaskingMixin, keras.layers.Layer):
     def __init__(
             self,
             max_band_width: float = 0.01,
-            axis: int = -1,
+            axis: Union[int, Sequence[int]] = -1,
             epsilon: float = 1e-7,
             **kwargs: Any
     ):
@@ -183,8 +163,8 @@ class BandLogitNorm(_FeatureAxisMaskingMixin, keras.layers.Layer):
         :param max_band_width: Width of the band below unit norm. Must be in
             ``(0, 1)``.
         :type max_band_width: float
-        :param axis: Axis reduced by the L2 norm.
-        :type axis: int
+        :param axis: Axis, or tuple of axes, reduced by the L2 norm.
+        :type axis: Union[int, Sequence[int]]
         :param epsilon: Floor applied to the squared norm. Must be positive.
         :type epsilon: float
         :param kwargs: Additional keyword arguments for ``keras.layers.Layer``.
@@ -199,24 +179,12 @@ class BandLogitNorm(_FeatureAxisMaskingMixin, keras.layers.Layer):
 
         # Every constructor argument is stored, because get_config() must return
         # all of them.
-        self.axis = canonical_axis(axis, allow_sequence=False)
+        self.axis = canonical_axis(axis, allow_sequence=True)
         self.epsilon = epsilon
         self.max_band_width = float(max_band_width)
 
-        # Creating the sublayer here is the Keras 3 pattern: construction does not
-        # need the input shape. build() builds it against the L2-length shape.
-        # The module docstring says what it computes at each axis.
-        # dtype=self.dtype_policy: without it the sublayer reads the GLOBAL policy,
-        # not this layer's, and a per-layer dtype="float64" / "mixed_float16" makes
-        # call() multiply a float64 / float16 tensor by a float32 scale (Mul dtype
-        # mismatch). Guard: tests/test_layers/test_norms/
-        # test_an_inner_layer_follows_the_owners_dtype.py
-        self.norm = keras.layers.LayerNormalization(
-            axis=-1,
-            epsilon=self.epsilon,
-            dtype=self.dtype_policy,
-            name=f"{self.name}_layer_norm",
-        )
+        # Created in build().
+        self.band_param = None
 
         logger.debug(
             f"Initialized BandLogitNorm with "
@@ -243,7 +211,7 @@ class BandLogitNorm(_FeatureAxisMaskingMixin, keras.layers.Layer):
         require_positive("epsilon", epsilon)
 
     def build(self, input_shape) -> None:
-        """Build the ``LayerNormalization`` sublayer.
+        """Create the scalar ``band_param``.
 
         :param input_shape: Shape of the input tensor.
         :type input_shape: tuple
@@ -259,11 +227,14 @@ class BandLogitNorm(_FeatureAxisMaskingMixin, keras.layers.Layer):
         if self.built:
             return
 
-        # The L2-length tensor fed to self.norm has a length-1 axis, because the
-        # reduction uses keepdims=True.
-        norm_shape = list(input_shape)
-        norm_shape[self.axis] = 1
-        self.norm.build(norm_shape)
+        # Shape () on purpose: the weight does not depend on the input shape, so
+        # the layer runs at every axis and at a second input rank (#19).
+        self.band_param = self.add_weight(
+            name="band_param",
+            shape=(),
+            initializer="zeros",
+            trainable=True,
+        )
 
         super().build(input_shape)
 
@@ -276,21 +247,19 @@ class BandLogitNorm(_FeatureAxisMaskingMixin, keras.layers.Layer):
 
         :param inputs: Input tensor to normalize.
         :type inputs: keras.KerasTensor
-        :param training: Forwarded to the internal ``LayerNormalization``.
+        :param training: Unused; the layer behaves the same in training and
+            inference.
         :type training: Optional[bool]
 
-        :return: Normalized tensor, same shape as ``inputs``. At the trailing axis
-            its L2 norm over ``axis`` is ``(1 - w) + w * sigmoid(8 * beta)``, which
-            equals ``1 - 0.5 * max_band_width`` at initialization and moves as the
-            inner ``beta`` trains. At a non-trailing axis it varies with the input
-            inside ``[1 - max_band_width, 1]``. See the module docstring.
+        :return: Normalized tensor, same shape as ``inputs``. Its L2 norm over
+            ``axis`` is ``(1 - w) + w * (tanh(4 * band_param) + 1) / 2`` for every
+            vector, which equals ``1 - 0.5 * max_band_width`` at initialization.
         :rtype: keras.KerasTensor
         """
         # Statistics dtype: the L2 length is a sum of squares, so it must not run
         # in the compute dtype. Under mixed_float16 a 1000-class input at RMS 9
-        # overflows fp16 (max 65504) and the output becomes NaN. The sublayer
-        # returns its own compute dtype, so its output is cast back to stat_dtype
-        # before the multiply (the pattern of
+        # overflows fp16 (max 65504) and the output becomes NaN. band_param is
+        # cast to stat_dtype before use (the pattern of
         # plan-2026-08-25T195813-d5a035ab/D-005).
         out_dtype = inputs.dtype
         stat_dtype = statistics_dtype(out_dtype)
@@ -305,22 +274,21 @@ class BandLogitNorm(_FeatureAxisMaskingMixin, keras.layers.Layer):
         # Step 2: unit L2 norm.
         x_normalized = x_stat / x_length
 
-        # Step 3: normalize the length tensor. At the trailing axis its last axis
-        # has length 1, so the result is the sublayer's trained `beta`; at a
-        # non-trailing axis it is a real normalization. See the module docstring.
-        x_length_normalized = keras.ops.cast(
-            self.norm(x_length, training=training), stat_dtype
-        )
-
-        # Step 4: bound the result to [-1, +1].
-        x_length_normalized = keras.ops.tanh(BAND_TANH_GAIN * x_length_normalized)
-
-        # Step 5: map [-1, +1] to [1 - max_band_width, 1]. The first line moves
-        # it to [0, 1]; the second scales and offsets it into the band.
-        scale = (x_length_normalized + 1.0) / 2.0
+        # DECISION plan-2026-12-11T133644-321957aa/D-009
+        # One scalar band_param through tanh(BAND_TANH_GAIN * .), the function the
+        # removed inner LayerNormalization computed at the trailing axis.
+        # Do NOT feed x_length (or any input statistic) into the scale: at a
+        # non-trailing axis that was the input-adaptive path owner item O5 removed.
+        # Do NOT switch to sigmoid(BAND_SIGMOID_GAIN * .) to match the band RMS
+        # classes: it changes the init slope from 2w to 1.25w for every caller.
+        # Step 3: bound band_param to [-1, +1], then map it to
+        # [1 - max_band_width, 1]: the first line moves it to [0, 1]; the second
+        # scales and offsets it into the band.
+        band = keras.ops.tanh(BAND_TANH_GAIN * keras.ops.cast(self.band_param, stat_dtype))
+        scale = (band + 1.0) / 2.0
         scale = (1.0 - self.max_band_width) + self.max_band_width * scale
 
-        # Step 6: rescale the unit-normalized tensor.
+        # Step 4: rescale the unit-normalized tensor.
         return keras.ops.cast(x_normalized * scale, out_dtype)
 
     def compute_output_shape(self, input_shape) -> tuple:

@@ -125,9 +125,9 @@ def build_norm_kwargs(
             kwargs["band_regularizer"] = keras.regularizers.L2(band_regularizer_l2)
         return kwargs
     if norm_type == "band_logit_norm":
-        # BandLogitNorm: no ``use_scale``, no ``band_regularizer``. The variant
-        # uses an inner LayerNormalization whose gamma/beta are the only
-        # trainable weights, and exposes only ``max_band_width`` / ``epsilon``.
+        # BandLogitNorm: no ``use_scale``, no ``band_regularizer``. Its only
+        # trainable weight is one scalar ``band_param`` (no regularizer), and it
+        # exposes only ``max_band_width`` / ``epsilon``.
         return {
             "epsilon": epsilon,
             "max_band_width": max_band_width,

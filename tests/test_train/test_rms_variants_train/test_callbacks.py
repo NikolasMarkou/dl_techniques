@@ -340,11 +340,10 @@ def test_find_norm_layers_detects_three_new_variants(dummy_data) -> None:
     _ = model(tf.convert_to_tensor(dummy_data[0]))
     found = _find_norm_layers(model)
     found_names = {layer.name for layer in found}
-    # The OUTER 3 norm layers — and crucially NOT the inner LayerNormalization
-    # sublayer of BandLogitNorm (its name is "blogit_layer_norm", and the
-    # vanilla `keras.layers.LayerNormalization` is not in NORM_LAYER_CLASSES).
+    # The OUTER 3 norm layers, each once (the adaptive pair's inner Dense is not
+    # in NORM_LAYER_CLASSES).
     assert {"adaptive", "blogit", "dyt"}.issubset(found_names)
-    assert "blogit_layer_norm" not in found_names
+    assert len(found) == len(found_names)
 
 
 def test_internal_stats_kinds_for_new_variants(tmp_path, dummy_data) -> None:
@@ -369,10 +368,23 @@ def test_internal_stats_kinds_for_new_variants(tmp_path, dummy_data) -> None:
     assert adaptive_l2 >= 0.0
     assert 0.9 - 1e-4 <= adaptive_post <= 1.0 + 1e-4
 
-    # band_logit_family: gamma L2 ≥ 0; post_sigmoid_scale is NaN by design
+    # band_logit_family: raw band_param (0 at init) and the post-tanh scale
+    # (1-α) + α·(tanh(4·band_param)+1)/2, the band midpoint 0.95 at init.
     blogit_row = next(r for r in body if r[1] == "blogit")
-    assert float(blogit_row[3]) >= 0.0
-    assert blogit_row[4].lower() == "nan"
+    assert float(blogit_row[3]) == 0.0
+    np.testing.assert_allclose(float(blogit_row[4]), 0.95, rtol=1e-12)
+
+    # A trained band_param is reported with the scale the layer applies.
+    blogit = model.get_layer("blogit")
+    blogit.band_param.assign(0.3)
+    cb.on_epoch_end(1)
+    with open(os.path.join(str(tmp_path), "norm_internal.csv")) as f:
+        trained = next(r for r in list(csv.reader(f))[1:] if r[0] == "1" and r[1] == "blogit")
+    np.testing.assert_allclose(float(trained[3]), 0.3, rtol=1e-6)
+    applied = np.linalg.norm(
+        keras.ops.convert_to_numpy(blogit(tf.ones((1, 16)))).astype(np.float64)
+    )
+    np.testing.assert_allclose(float(trained[4]), applied, rtol=1e-6)
 
     # dyt_family: raw alpha == 0.5 (default); post NaN
     dyt_row = next(r for r in body if r[1] == "dyt")
