@@ -82,7 +82,9 @@ class TestConstantSignAgreement:
 
     def test_a_non_numeric_constant_still_reports_the_type_error(self):
         """The pre-existing type check keeps its own distinct message."""
-        with pytest.raises(ValueError, match="constant must be a number"):
+        # Since B7 the validator constructs, so a non-numeric constant raises the
+        # CLASS's TypeError rather than the factory's old hand-written ValueError.
+        with pytest.raises(TypeError):
             validate_normalization_config('decoupled_max_logit', constant="big")
 
 

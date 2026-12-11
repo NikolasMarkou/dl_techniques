@@ -561,11 +561,6 @@ C8_CASES = [
 ]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="B7: validate_normalization_config mirrors a handful of value checks by "
-    "hand, so it returns True for 13 configurations the class rejects",
-)
 @pytest.mark.parametrize("key,kwargs", C8_CASES, ids=[f"{k}-{sorted(v)[0]}" for k, v in C8_CASES])
 def test_c8_the_validator_and_the_builder_agree(key, kwargs):
     """``validate`` must raise exactly when ``create`` raises."""
@@ -825,10 +820,6 @@ def test_b6_a_bad_axis_never_reaches_the_backend(name, builder):
 # ---------------------------------------------------------------------
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="B8: epsilon and eps are both accepted for GRN and eps wins silently",
-)
 def test_b8_conflicting_epsilon_and_eps_are_refused():
     with pytest.raises(ValueError):
         F.create_normalization_layer("global_response_norm", epsilon=1e-5, eps=1e-3)
@@ -851,3 +842,30 @@ def test_b9_a_numpy_epsilon_survives_a_json_round_trip():
     config = layer.get_config()
     reloaded = N.RMSNorm.from_config(json.loads(json.dumps(config)))
     assert reloaded.get_config() == config
+
+
+# ---------------------------------------------------------------------
+# Registry consistency (R3)
+# ---------------------------------------------------------------------
+
+
+def test_the_literal_and_the_registry_name_the_same_types():
+    """A new key must reach the Literal and the registry together."""
+    import typing
+
+    assert set(typing.get_args(F.NormalizationType)) == set(F._REGISTRY), (
+        "NormalizationType and _REGISTRY disagree about the registered types"
+    )
+
+
+def test_the_registry_metadata_reaches_the_info_dict():
+    info = F.get_normalization_info()
+    assert set(info) == set(F._REGISTRY)
+    for key, spec in F._REGISTRY.items():
+        assert info[key]["shape_preserving"] == spec.shape_preserving
+        assert info[key]["output_arity"] == spec.output_arity
+
+
+def test_from_config_refuses_a_non_mapping():
+    with pytest.raises(TypeError, match="config must be a mapping"):
+        F.create_normalization_from_config(None)

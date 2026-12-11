@@ -654,7 +654,11 @@ class TestTheFactoryPath:
         from dl_techniques.layers.norms.factory import get_normalization_info
 
         entry = get_normalization_info()["local_response_norm"]
-        assert set(entry) == {"description", "parameters", "use_case"}
+        assert set(entry) == {
+        "description", "parameters", "use_case",
+        # Added by R3: the shape and arity contract comes from the registry.
+        "shape_preserving", "output_arity",
+    }
         for key in entry["parameters"]:
             layer = LocalResponseNormalization()
             assert key in layer.get_config(), (

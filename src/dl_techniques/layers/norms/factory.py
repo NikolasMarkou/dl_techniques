@@ -1,9 +1,11 @@
 """Config-driven construction of the normalization layers in this package.
 
-``create_normalization_layer(type_string, **kwargs)`` builds one of **18**
-registered types. Two come from Keras (``layer_norm``, ``batch_norm``); the other
-sixteen are classes from this package. The registry is ``_TYPE_TO_CLASS``, and the
-same 18 names are spelled out in the ``NormalizationType`` ``Literal``.
+``create_normalization_layer(type_string, **kwargs)`` builds one registered
+type. Two come from Keras (``layer_norm``, ``batch_norm``); the rest are classes
+from this package. The registry is ``_REGISTRY``, and the same names are spelled
+out in the ``NormalizationType`` ``Literal``. The counts are asserted in
+``tests/test_layers/test_norms/test_factory.py``, not written here: they change
+with the Keras version and a stale number in prose is worse than none.
 
 Three things a caller has to know before using this module.
 
@@ -26,8 +28,9 @@ tensor.** Measured on a ``(3, 5, 8)`` input at the default ``axis=-1``:
 **3. ``get_normalization_info()[t]['parameters']`` is documentation, not a
 whitelist.** The validator derives its accepted set from the target class's real
 constructor signature, in ``_accepted_params``. Measured at HEAD: for all 19 of 19
-types the curated list omits at least one kwarg the factory accepts, 107 such
-``(type, kwarg)`` pairs in total. Using the curated list as the whitelist is
+types the curated list omits at least one kwarg the factory accepts. The size
+of that gap depends on the installed Keras version, so it is measured by the test
+rather than quoted here. Using the curated list as the whitelist is
 exactly the bug that was fixed, twice.
 
 Public surface:
@@ -48,8 +51,11 @@ it.
 """
 
 import keras
+import dataclasses
+import functools
 import inspect
-from typing import Optional, Dict, Any, Literal, Set
+from types import MappingProxyType
+from typing import Optional, Dict, Any, Literal, Mapping, Set, Tuple
 
 # ---------------------------------------------------------------------
 # local imports
@@ -94,32 +100,96 @@ NormalizationType = Literal[
 # tests/test_layers/test_norms/test_factory.py, which builds every type and compares
 # `type(layer)` against this map. It therefore cannot silently drift from the
 # if/elif chain in `create_normalization_layer`.
-_TYPE_TO_CLASS: Dict[str, type] = {
-    'layer_norm': keras.layers.LayerNormalization,
-    'batch_norm': keras.layers.BatchNormalization,
-    'bias_free_batch_norm': BiasFreeBatchNorm,
-    'rms_norm': RMSNorm,
-    'zero_centered_rms_norm': ZeroCenteredRMSNorm,
-    'zero_centered_band_rms_norm': ZeroCenteredBandRMSNorm,
-    'zero_centered_adaptive_band_rms_norm': ZeroCenteredAdaptiveBandRMS,
-    'band_rms': BandRMS,
-    'adaptive_band_rms': AdaptiveBandRMS,
-    'band_logit_norm': BandLogitNorm,
-    'global_response_norm': GlobalResponseNormalization,
-    'local_response_norm': LocalResponseNormalization,
-    'logit_norm': LogitNorm,
-    'max_logit_norm': MaxLogitNorm,
-    'decoupled_max_logit': DecoupledMaxLogit,
-    'dml_plus_focal': DMLPlus,
-    'dml_plus_center': DMLPlus,
-    'dynamic_tanh': DynamicTanh,
-    'energy_layer_norm': EnergyLayerNorm,
+@dataclasses.dataclass(frozen=True)
+class _NormSpec:
+    """One registered normalization type.
+
+    Adding a type used to mean editing six places: the ``NormalizationType``
+    literal, ``_TYPE_TO_CLASS``, an if/elif arm, the ``supported_types`` list,
+    the info dict and the validator, plus three derived sets. Everything
+    structural now lives here.
+
+    :param cls: The class this key instantiates.
+    :type cls: type
+    :param epsilon_kwarg: The constructor keyword the factory's ``epsilon``
+        binds to, ``None`` when the class has no stabilizer under that name.
+    :type epsilon_kwarg: Optional[str]
+    :param forced_kwargs: Keyword arguments the factory hard-assigns, which a
+        caller may therefore not pass.
+    :type forced_kwargs: Mapping[str, Any]
+    :param shape_preserving: Whether the output keeps the input shape.
+    :type shape_preserving: bool
+    :param output_arity: How many tensors ``call()`` returns.
+    :type output_arity: int
+    """
+
+    cls: type
+    epsilon_kwarg: Optional[str] = "epsilon"
+    forced_kwargs: Mapping[str, Any] = dataclasses.field(
+        default_factory=lambda: MappingProxyType({})
+    )
+    shape_preserving: bool = True
+    output_arity: int = 1
+
+
+_REGISTRY: Dict[str, _NormSpec] = {
+    'layer_norm': _NormSpec(keras.layers.LayerNormalization),
+    'batch_norm': _NormSpec(keras.layers.BatchNormalization),
+    'bias_free_batch_norm': _NormSpec(BiasFreeBatchNorm),
+    'rms_norm': _NormSpec(RMSNorm),
+    'zero_centered_rms_norm': _NormSpec(ZeroCenteredRMSNorm),
+    'zero_centered_band_rms_norm': _NormSpec(ZeroCenteredBandRMSNorm),
+    'zero_centered_adaptive_band_rms_norm': _NormSpec(ZeroCenteredAdaptiveBandRMS),
+    'band_rms': _NormSpec(BandRMS),
+    'adaptive_band_rms': _NormSpec(AdaptiveBandRMS),
+    'band_logit_norm': _NormSpec(BandLogitNorm),
+    # GRN names its stabilizer `eps`; the factory aliases `epsilon` onto it.
+    'global_response_norm': _NormSpec(GlobalResponseNormalization, epsilon_kwarg="eps"),
+    # LRN names its stabilizer `k` after the paper, and DynamicTanh has none, so
+    # there is nothing for the factory's epsilon to bind to.
+    'local_response_norm': _NormSpec(LocalResponseNormalization, epsilon_kwarg=None),
+    'logit_norm': _NormSpec(LogitNorm),
+    'max_logit_norm': _NormSpec(MaxLogitNorm),
+    'decoupled_max_logit': _NormSpec(
+        DecoupledMaxLogit, shape_preserving=False, output_arity=3
+    ),
+    'dml_plus_focal': _NormSpec(
+        DMLPlus,
+        forced_kwargs=MappingProxyType({'model_type': 'focal'}),
+        shape_preserving=False,
+    ),
+    'dml_plus_center': _NormSpec(
+        DMLPlus,
+        forced_kwargs=MappingProxyType({'model_type': 'center'}),
+        shape_preserving=False,
+        output_arity=2,
+    ),
+    'dynamic_tanh': _NormSpec(DynamicTanh, epsilon_kwarg=None),
+    'energy_layer_norm': _NormSpec(EnergyLayerNorm),
 }
 
-# Named parameters of `create_normalization_layer` ITSELF, valid for every type.
-# `epsilon` is universal on purpose. The factory takes it for all 19 types and adapts
-# it per layer: aliased to `eps` for global_response_norm, popped for dynamic_tanh.
-# Rejecting it for those two types made the validator disagree with the builder.
+#: The class each type instantiates. Derived from ``_REGISTRY``.
+_TYPE_TO_CLASS: Dict[str, type] = {key: spec.cls for key, spec in _REGISTRY.items()}
+
+#: Parameters the factory OVERWRITES, so a caller's value would be clobbered.
+_FACTORY_OWNED_PARAMS: Dict[str, frozenset] = {
+    key: frozenset(spec.forced_kwargs)
+    for key, spec in _REGISTRY.items()
+    if spec.forced_kwargs
+}
+
+#: Parameters the factory DISCARDS. Passing one constructs fine and does nothing.
+_FACTORY_DROPPED_PARAMS: Dict[str, frozenset] = {
+    key: frozenset({'epsilon'})
+    for key, spec in _REGISTRY.items()
+    if spec.epsilon_kwarg is None
+}
+
+#: Types with no epsilon at all. An explicit value is logged as ignored.
+_EPSILON_FREE_TYPES = frozenset(
+    key for key, spec in _REGISTRY.items() if spec.epsilon_kwarg is None
+)
+
 _FACTORY_LEVEL_PARAMS = frozenset({'name', 'epsilon'})
 
 # Base `keras.layers.Layer` kwargs. Every target class takes `**kwargs` and forwards them,
@@ -161,7 +231,8 @@ _FACTORY_DROPPED_PARAMS: Dict[str, frozenset] = {
 _EPSILON_FREE_TYPES = frozenset({'dynamic_tanh', 'local_response_norm'})
 
 
-def _accepted_params(normalization_type: str) -> Set[str]:
+@functools.lru_cache(maxsize=None)
+def _accepted_params(normalization_type: str) -> frozenset:
     """Return every kwarg ``create_normalization_layer`` accepts for one type.
 
     The set is DERIVED from ``inspect.signature`` of the target class. It is not a
@@ -186,7 +257,7 @@ def _accepted_params(normalization_type: str) -> Set[str]:
         ``_TYPE_TO_CLASS``.
     :type normalization_type: str
     :return: The set of accepted keyword-argument names.
-    :rtype: Set[str]
+    :rtype: frozenset
     :raises KeyError: If ``normalization_type`` is not a registered type. Callers
         check membership first; ``validate_normalization_config`` raises its own
         ``ValueError`` before reaching here.
@@ -202,10 +273,78 @@ def _accepted_params(normalization_type: str) -> Set[str]:
     named |= _KERAS_BASE_PARAMS
     named -= _FACTORY_OWNED_PARAMS.get(normalization_type, frozenset())
     named -= _FACTORY_DROPPED_PARAMS.get(normalization_type, frozenset())
-    return named
+    return frozenset(named)
 
 
 # ---------------------------------------------------------------------
+
+def _check_epsilon_conflict(
+        normalization_type: str,
+        explicit_epsilon: Optional[float],
+        kwargs: Mapping[str, Any],
+) -> None:
+    """Refuse ``epsilon`` and its alias both being given, and differing.
+
+    ``global_response_norm`` names its stabilizer ``eps``. Before this check
+    ``create_normalization_layer('global_response_norm', epsilon=1e-5, eps=1e-3)``
+    silently built a layer with ``eps=1e-3`` and said nothing.
+
+    :param normalization_type: A key of ``_REGISTRY``.
+    :type normalization_type: str
+    :param explicit_epsilon: The epsilon the caller actually passed, or ``None``.
+    :type explicit_epsilon: Optional[float]
+    :param kwargs: The caller's keyword arguments.
+    :type kwargs: Mapping[str, Any]
+
+    :raises ValueError: If both are given and they differ.
+    """
+    spec = _REGISTRY[normalization_type]
+    alias = spec.epsilon_kwarg
+    if alias is None or alias == "epsilon":
+        return
+    if explicit_epsilon is None or alias not in kwargs:
+        return
+    if float(kwargs[alias]) != float(explicit_epsilon):
+        raise ValueError(
+            f"{normalization_type} received both epsilon={explicit_epsilon!r} and "
+            f"{alias}={kwargs[alias]!r}; they name the same stabilizer and differ. "
+            f"Pass one."
+        )
+
+
+def _construct(
+        normalization_type: str,
+        name: Optional[str],
+        epsilon: float,
+        kwargs: Mapping[str, Any],
+) -> keras.layers.Layer:
+    """Instantiate one registered type. The single construction path.
+
+    Both :func:`create_normalization_layer` and
+    :func:`validate_normalization_config` go through here, so the validator can
+    never green-light a configuration the builder would refuse.
+
+    :param normalization_type: A key of ``_REGISTRY``.
+    :type normalization_type: str
+    :param name: Optional layer name.
+    :type name: Optional[str]
+    :param epsilon: The factory's stabilizer, already defaulted.
+    :type epsilon: float
+    :param kwargs: The caller's keyword arguments, unvalidated.
+    :type kwargs: Mapping[str, Any]
+
+    :return: The constructed layer.
+    :rtype: keras.layers.Layer
+    """
+    spec = _REGISTRY[normalization_type]
+    layer_kwargs = dict(kwargs)
+    if name is not None:
+        layer_kwargs['name'] = name
+    if spec.epsilon_kwarg is not None:
+        layer_kwargs.setdefault(spec.epsilon_kwarg, epsilon)
+    layer_kwargs.update(spec.forced_kwargs)
+    return spec.cls(**layer_kwargs)
+
 
 def create_normalization_layer(
         normalization_type: NormalizationType,
@@ -292,7 +431,7 @@ def create_normalization_layer(
        TestTheFactoryEpsilonIsNotTheLayerDefault``.
 
        If you want a layer's own default, **instantiate the class directly**.
-       There is no ``epsilon=None`` sentinel meaning "use the class default". That
+       ``epsilon=None`` means the factory default 1e-6, never the class default. That
        was proposed and rejected; D-202 records why.
 
     :param normalization_type: Which of the 19 registered types to build. The names
@@ -374,6 +513,7 @@ def create_normalization_layer(
     # D-016.
     if normalization_type in _TYPE_TO_CLASS:
         validate_normalization_config(normalization_type, **kwargs)
+        _check_epsilon_conflict(normalization_type, epsilon, kwargs)
 
     # `epsilon=None` means "not given". A type with no epsilon says so when one was
     # given; every other type falls back to the factory default, 1e-6.
@@ -390,128 +530,13 @@ def create_normalization_layer(
     if name is not None:
         layer_kwargs['name'] = name
 
-    # Create the appropriate normalization layer
-    if normalization_type == 'layer_norm':
-        # Standard Keras LayerNormalization
-        layer_kwargs.setdefault('epsilon', epsilon)
-        return keras.layers.LayerNormalization(**layer_kwargs)
-
-    elif normalization_type == 'batch_norm':
-        # Standard Keras BatchNormalization
-        layer_kwargs.setdefault('epsilon', epsilon)
-        return keras.layers.BatchNormalization(**layer_kwargs)
-
-    elif normalization_type == 'bias_free_batch_norm':
-        # Variance-only, fixed-statistic normalization; degree-1 homogeneous at
-        # inference (no moving_mean, no beta). See bias_free_batch_norm.py.
-        layer_kwargs.setdefault('epsilon', epsilon)
-        return BiasFreeBatchNorm(**layer_kwargs)
-
-    elif normalization_type == 'rms_norm':
-        # Root Mean Square normalization
-        layer_kwargs.setdefault('epsilon', epsilon)
-        return RMSNorm(**layer_kwargs)
-
-    elif normalization_type == 'zero_centered_rms_norm':
-        # Zero-centered RMS normalization with enhanced stability
-        layer_kwargs.setdefault('epsilon', epsilon)
-        return ZeroCenteredRMSNorm(**layer_kwargs)
-
-    elif normalization_type == 'zero_centered_band_rms_norm':
-        # Zero-centered RMS with band constraints
-        layer_kwargs.setdefault('epsilon', epsilon)
-        return ZeroCenteredBandRMSNorm(**layer_kwargs)
-
-    elif normalization_type == 'zero_centered_adaptive_band_rms_norm':
-        # Zero-centered adaptive RMS with log-transformed scaling
-        layer_kwargs.setdefault('epsilon', epsilon)
-        return ZeroCenteredAdaptiveBandRMS(**layer_kwargs)
-
-    elif normalization_type == 'band_rms':
-        # RMS normalization with bounded constraints
-        layer_kwargs.setdefault('epsilon', epsilon)
-        return BandRMS(**layer_kwargs)
-
-    elif normalization_type == 'adaptive_band_rms':
-        # Adaptive RMS with log-transformed scaling
-        layer_kwargs.setdefault('epsilon', epsilon)
-        return AdaptiveBandRMS(**layer_kwargs)
-
-    elif normalization_type == 'band_logit_norm':
-        # Band-constrained logit normalization
-        layer_kwargs.setdefault('epsilon', epsilon)
-        return BandLogitNorm(**layer_kwargs)
-
-    elif normalization_type == 'global_response_norm':
-        # Global Response Normalization (GRN)
-        # GRN uses 'eps' instead of 'epsilon'
-        if 'eps' not in layer_kwargs:
-            layer_kwargs['eps'] = epsilon
-        return GlobalResponseNormalization(**layer_kwargs)
-
-    elif normalization_type == 'local_response_norm':
-        # Local Response Normalization (LRN, AlexNet 2012).
-        # NO epsilon setdefault here, and deliberately so: this layer's stabilizing
-        # constant is named `k` after the paper, exactly as GRN names its own `eps`.
-        # There is no `epsilon` in its signature, so the factory's 1e-6 has nothing
-        # to bind to; forwarding it anyway would raise on an undeclared keyword.
-        return LocalResponseNormalization(**layer_kwargs)
-
-    elif normalization_type == 'logit_norm':
-        # LogitNorm for classification tasks
-        layer_kwargs.setdefault('epsilon', epsilon)
-        return LogitNorm(**layer_kwargs)
-
-    elif normalization_type == 'max_logit_norm':
-        # MaxLogit normalization for OOD detection
-        layer_kwargs.setdefault('epsilon', epsilon)
-        return MaxLogitNorm(**layer_kwargs)
-
-    elif normalization_type == 'decoupled_max_logit':
-        # Decoupled MaxLogit (DML) normalization
-        layer_kwargs.setdefault('epsilon', epsilon)
-        return DecoupledMaxLogit(**layer_kwargs)
-
-    elif normalization_type == 'dml_plus_focal':
-        # DML+ focal model variant
-        layer_kwargs.setdefault('epsilon', epsilon)
-        layer_kwargs['model_type'] = 'focal'
-        return DMLPlus(**layer_kwargs)
-
-    elif normalization_type == 'dml_plus_center':
-        # DML+ center model variant
-        layer_kwargs.setdefault('epsilon', epsilon)
-        layer_kwargs['model_type'] = 'center'
-        return DMLPlus(**layer_kwargs)
-
-    elif normalization_type == 'dynamic_tanh':
-        # Dynamic Tanh normalization (normalization-free transformers)
-        # DynamicTanh doesn't use epsilon, remove it if present
-        layer_kwargs.pop('epsilon', None)
-        return DynamicTanh(**layer_kwargs)
-
-    elif normalization_type == 'energy_layer_norm':
-        # Energy Transformer layer norm (arXiv:2302.07253 eq. 1-2):
-        # SCALAR gamma + VECTOR delta. See energy_layer_norm.py.
-        layer_kwargs.setdefault('epsilon', epsilon)
-        return EnergyLayerNorm(**layer_kwargs)
-
-    else:
-        supported_types = [
-            'layer_norm', 'batch_norm', 'bias_free_batch_norm', 'rms_norm',
-            'zero_centered_rms_norm',
-            'zero_centered_band_rms_norm',
-            'zero_centered_adaptive_band_rms_norm',
-            'band_rms', 'adaptive_band_rms',
-            'band_logit_norm', 'global_response_norm', 'local_response_norm',
-            'logit_norm',
-            'max_logit_norm', 'decoupled_max_logit', 'dml_plus_focal',
-            'dml_plus_center', 'dynamic_tanh', 'energy_layer_norm'
-        ]
+    if normalization_type not in _REGISTRY:
         raise ValueError(
             f"Unknown normalization type: '{normalization_type}'. "
-            f"Supported types: {', '.join(supported_types)}"
+            f"Supported types: {', '.join(_REGISTRY)}"
         )
+
+    return _construct(normalization_type, name, epsilon, kwargs)
 
 
 # ---------------------------------------------------------------------
@@ -528,8 +553,7 @@ def get_normalization_info() -> Dict[str, Dict[str, Any]]:
        The ``'parameters'`` list is **documentation**, a curated set of the
        parameters callers commonly pass. It is **NOT** the validation whitelist and
        is **NOT** exhaustive. Measured at HEAD: for all 19 of 19 types it omits at
-       least one kwarg the factory accepts, 107 such ``(type, kwarg)`` pairs in
-       total. ``layer_norm`` alone omits 12 and ``batch_norm`` 14, because both
+       least one kwarg the factory accepts. ``layer_norm`` alone omits 12 and ``batch_norm`` 14, because both
        accept every Keras ``LayerNormalization`` / ``BatchNormalization`` kwarg.
        Nothing in any list is rejected: measured, 0 documented-but-rejected pairs.
 
@@ -543,7 +567,7 @@ def get_normalization_info() -> Dict[str, Dict[str, Any]]:
         ``'description'``, ``'parameters'`` and ``'use_case'`` keys.
     :rtype: Dict[str, Dict[str, Any]]
     """
-    return {
+    info = {
         'layer_norm': {
             'description': 'Standard Keras LayerNormalization with learnable scale and bias',
             'parameters': ['axis', 'epsilon', 'center', 'scale'],
@@ -657,6 +681,14 @@ def get_normalization_info() -> Dict[str, Dict[str, Any]]:
         }
     }
 
+    # The shape and arity contract is structural, so it comes from the registry
+    # rather than from this curated documentation dict.
+    for key, entry in info.items():
+        spec = _REGISTRY[key]
+        entry['shape_preserving'] = spec.shape_preserving
+        entry['output_arity'] = spec.output_arity
+    return info
+
 
 # ---------------------------------------------------------------------
 
@@ -714,54 +746,24 @@ def validate_normalization_config(
             f"Valid parameters: {sorted(valid_params)}"
         )
 
-    # Type-specific validations
-    if normalization_type in ['band_rms', 'adaptive_band_rms', 'band_logit_norm', 'zero_centered_band_rms_norm', 'zero_centered_adaptive_band_rms_norm']:
-        if 'max_band_width' in kwargs:
-            max_band_width = kwargs['max_band_width']
-            if (not isinstance(max_band_width, (int, float))
-                    or max_band_width <= 0 or max_band_width >= 1):
-                raise ValueError(
-                    f"max_band_width must be between 0 and 1, got {max_band_width}"
-                )
-
-    if normalization_type == 'logit_norm':
-        if 'temperature' in kwargs:
-            temperature = kwargs['temperature']
-            if not isinstance(temperature, (int, float)) or temperature <= 0:
-                raise ValueError("temperature must be a positive number")
-
-    if normalization_type == 'decoupled_max_logit':
-        if 'constant' in kwargs:
-            constant = kwargs['constant']
-            if not isinstance(constant, (int, float)):
-                raise ValueError("constant must be a number")
-            # Sign check mirrored from DecoupledMaxLogit._validate_inputs (same
-            # message), so validate_normalization_config never green-lights a
-            # config the class itself refuses.
-            if constant <= 0:
-                raise ValueError(f"constant must be positive, got {constant}")
-
-    if normalization_type in ['rms_norm', 'zero_centered_rms_norm']:
-        if 'epsilon' in kwargs:
-            epsilon = kwargs['epsilon']
-            if not isinstance(epsilon, (int, float)) or epsilon <= 0:
-                raise ValueError("epsilon must be a positive number")
-
-    if normalization_type == 'bias_free_batch_norm':
-        if 'momentum' in kwargs:
-            momentum = kwargs['momentum']
-            if not isinstance(momentum, (int, float)) or not (0.0 <= momentum <= 1.0):
-                raise ValueError("momentum must be a number in [0, 1]")
-        if 'epsilon' in kwargs:
-            epsilon = kwargs['epsilon']
-            if not isinstance(epsilon, (int, float)) or epsilon <= 0:
-                raise ValueError("epsilon must be a positive number")
-
-    if normalization_type == 'dynamic_tanh':
-        if 'alpha_init_value' in kwargs:
-            alpha_init_value = kwargs['alpha_init_value']
-            if not isinstance(alpha_init_value, (int, float)) or alpha_init_value <= 0:
-                raise ValueError("alpha_init_value must be a positive number")
+    # One source of truth. The value checks this function used to mirror by hand
+    # disagreed with the classes for 13 measured configurations (epsilon <= 0 for
+    # seven types, eps for GRN, alpha and depth_radius for LRN, a non-int axis for
+    # two more). Constructing through the builder's own path cannot drift.
+    # `epsilon` is a NAMED parameter of the builder, so it never reaches this
+    # function through the builder. A DIRECT call passes it as a kwarg, and
+    # forwarding it to the class would reject a configuration the builder
+    # accepts (GlobalResponseNormalization has `eps`, not `epsilon`). Bind it the
+    # way the builder does.
+    call_kwargs = dict(kwargs)
+    explicit_epsilon = call_kwargs.pop('epsilon', None)
+    _check_epsilon_conflict(normalization_type, explicit_epsilon, call_kwargs)
+    _construct(
+        normalization_type,
+        None,
+        1e-6 if explicit_epsilon is None else explicit_epsilon,
+        call_kwargs,
+    )
 
     return True
 
@@ -798,10 +800,17 @@ def create_normalization_from_config(config: Dict[str, Any]) -> keras.layers.Lay
             {'type': 'band_rms', 'max_band_width': 0.2, 'epsilon': 1e-7}
         )
     """
+    # B13: `create_normalization_from_config(None)` used to raise
+    # "argument of type 'NoneType' is not iterable" from the `in` test.
+    if not isinstance(config, Mapping):
+        raise TypeError(
+            f"config must be a mapping containing a 'type' key, got "
+            f"{type(config).__name__}: {config!r}"
+        )
     if 'type' not in config:
         raise KeyError("Configuration dictionary must contain 'type' key")
 
-    config_copy = config.copy()
+    config_copy = dict(config)
     normalization_type = config_copy.pop('type')
 
     return create_normalization_layer(normalization_type, **config_copy)
