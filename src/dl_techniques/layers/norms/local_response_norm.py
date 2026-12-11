@@ -61,8 +61,8 @@ is the other "response normalization" in this package and is **not** a substitut
 Neighbourhood **local**, across channels     **global**, over all positions
 Operation     **divides** by a denominator    **multiplies** by a score, then
                                               adds the input back
-Weights       one non-trainable ``(C, C)``     ``gamma``, ``beta`` are trainable
-              band, ``neighbourhood_band``
+Weights       one non-trainable ``(C, C)``     trainable scale ``gamma`` and offset
+              band, ``neighbourhood_band``    ``beta`` (not LRN's exponent)
 Rank support  3 or 4                          2, 3 or 4
 Paper         Krizhevsky et al. 2012 [1]      Woo et al. 2023 [3]
 ============  ==============================  ==============================
@@ -280,8 +280,9 @@ class LocalResponseNormalization(keras.layers.Layer):
           ``'float32'`` and is not moved by
           ``keras.mixed_precision.set_dtype_policy('float64')``, so reading it
           pinned the band to float32 and dragged a float64 forward pass back down to
-          float32 precision -- measured at 1.5e-3 error against a float64 oracle,
-          on an input the caller had explicitly asked to be computed in float64.
+          float32 precision, on an input the caller had explicitly asked to be
+          computed in float64 (``test_the_norms_conformance.py::
+          test_c2_the_float64_policy_is_not_silently_float32`` catches it).
 
         :param input_shape: Shape tuple of the input tensor.
         :type input_shape: Tuple[Optional[int], ...]

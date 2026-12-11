@@ -7,24 +7,15 @@ was valid on the input is then still valid on the output.
 For a normalization layer that promise belongs to the normalized AXIS, not to the
 class. ``RMSNorm`` keeps it at the default ``axis=-1`` and breaks it at
 ``axis=1``. Normalizing the token axis puts one token's magnitude into every
-other token's statistic. Measured cross-token leak on a ``(3, 5, 8)`` input at
-``axis=1``: ``2.063`` for ``RMSNorm``, and ``0.914`` to ``23.068`` across the
-seven classes that carry the flag.
+other token's statistic, so perturbing one ``(sample, token)`` slot moves the
+other tokens' outputs.
 
-**The seven cross-token leak figures quoted for the flag-carrying classes are
-measured at batch size 3**, on a ``(3, 5, 8)`` input built with
-``numpy.random.default_rng(0)`` and perturbed at one ``(sample, token)`` slot.
-Three sibling docstrings name a different shape and say so: the
-``_make_nontrivial`` figures in ``adaptive_band_rms.py`` (``1.591e-01``) and
-``zero_centered_adaptive_band_rms_norm.py`` (``1.864e-01``) are measured on
-``(4, 5, 8)``, and ``dynamic_tanh``'s zero-leak claim names ``(3, 5, 8)`` and
-``(4, 5, 8)`` both.
-
-The guard test that pins the same behaviour,
-``tests/test_layers/test_norms/test_the_norms_propagate_masks.py``, runs at
-``BATCH = 4`` on purpose, so a reader who reruns it gets a NEARBY but different
-number -- ``max_logit_norm`` measures ``0.922736`` at batch 3 and ``0.910089``
-at batch 4. The test asserts the leak is large, never a specific digit.
+``tests/test_layers/test_norms/test_the_norms_propagate_masks.py`` pins both
+sides: ``test_the_mask_propagating_norms_are_token_independent`` asserts a leak
+of exactly ``0.0`` at the default axis, and
+``test_the_token_axis_configurations_really_leak`` asserts a large leak at
+``axis=1``. The tests assert the relation, never a specific digit, because the
+leak's size moves with the draw and the batch size.
 
 So the rule lives here once, and so does the flag. ``_FeatureAxisMaskingMixin``
 derives ``supports_masking`` from ``self.axis`` and the rank its ``build()``
@@ -44,7 +35,7 @@ __all__ = ["normalizes_only_the_feature_axis", "_FeatureAxisMaskingMixin"]
 
 # DECISION plan-2026-08-25T195813-d5a035ab/D-012
 # Decide supports_masking in build(), from the axis resolved against the rank.
-# Do NOT set it True in __init__: at axis=1 the leak is 0.914-23.068 on (3, 5, 8).
+# Do NOT set it True in __init__: at axis=1 the layers leak across tokens.
 # Do NOT test the spelling `axis == -1` instead: axis=2 at rank 3 IS the feature
 # axis and leaks 0.0, so test_the_norms_propagate_masks.py::
 # test_the_feature_axis_configurations_still_claim_masking fails.

@@ -435,6 +435,51 @@ class TestJacobianSymmetry:
         )
 
 
+class TestJacobianSpectrum:
+    """The three-part spectrum of ``dg/dx`` that the class docstring states.
+
+    One eigenvalue at float32 zero (the constant direction mean subtraction removes),
+    one RADIAL eigenvalue ``gamma * eps / (var + eps) ** 1.5`` and ``D - 2`` BULK
+    eigenvalues at ``gamma / sqrt(var + eps)``. The relations are asserted, never the
+    draw's digits.
+    """
+
+    EPS = 1e-5
+
+    def _spectrum(self, gamma, x_np):
+        layer = EnergyLayerNorm(epsilon=self.EPS, gamma_constraint=None)
+        layer.build((1, 1, x_np.size))
+        layer.gamma.assign(gamma)
+        j = TestJacobianSymmetry._jacobian(layer, x_np).astype("float64")
+        return j, np.sort(np.linalg.eigvalsh((j + j.T) / 2.0))
+
+    @pytest.mark.parametrize("seed", [0, 1, 2])
+    def test_the_spectrum_is_null_radial_and_bulk(self, seed):
+        x = np.random.default_rng(seed).normal(size=8).astype("float32")
+        var = float(np.var(x.astype("float64")))
+        bulk = 1.7 / np.sqrt(var + self.EPS)
+        radial = 1.7 * self.EPS / (var + self.EPS) ** 1.5
+        j, ev = self._spectrum(1.7, x)
+        noise = 1e-5 * bulk
+        assert abs(ev[0]) < noise, f"null eigenvalue {ev[0]:.3e}"
+        assert np.max(np.abs(j @ np.ones(8))) < noise, "the constant direction is not null"
+        np.testing.assert_allclose(ev[1], radial, rtol=0.05, atol=noise)
+        np.testing.assert_allclose(ev[2:], bulk, rtol=1e-4)
+
+    def test_a_constant_token_hits_the_eps_ceiling_and_stays_psd(self):
+        _, ev = self._spectrum(1.7, np.full(8, 0.3, dtype="float32"))
+        ceiling = 1.7 / np.sqrt(self.EPS)
+        np.testing.assert_allclose(ev[1:], ceiling, rtol=1e-3)
+        assert ev[0] > -1e-6 * ceiling, f"smallest eigenvalue {ev[0]:.3e} is negative"
+
+    def test_a_negative_gamma_flips_every_nonzero_eigenvalue(self):
+        x = np.random.default_rng(0).normal(size=8).astype("float32")
+        _, ev = self._spectrum(-1.0, x)
+        bulk = 1.0 / np.sqrt(float(np.var(x.astype("float64"))) + self.EPS)
+        assert np.all(ev[:-1] < 0.0), f"eigenvalues {ev}"
+        assert abs(ev[-1]) < 1e-5 * bulk, "the null direction moved off zero"
+
+
 class TestDtypePolicies:
     """S13: EnergyLayerNorm is FINITE under every global dtype policy."""
 

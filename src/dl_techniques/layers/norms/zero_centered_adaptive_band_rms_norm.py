@@ -2,8 +2,8 @@
 
 This layer is :class:`AdaptiveBandRMS` with a mean subtraction in front of it.
 The input is centered over the normalization axes, divided by the RMS of the
-CENTERED tensor, then multiplied by a scale confined to ``[1 - alpha, 1]`` that
-is computed from the input's own aggregate RMS.
+CENTERED tensor, then multiplied by a scale confined to
+``[1 - max_band_width, 1]`` that is computed from the input's own aggregate RMS.
 
 Computation
 -----------
@@ -17,27 +17,26 @@ For an input ``x`` reduced over ``axis``::
     rms_stats     = mean(rms) over every non-batch axis    -> (batch, 1)
     log_rms       = log(rms_stats)
     band_logits   = Dense(num_params)(log_rms)
-    scale         = (1 - alpha) + alpha * sigmoid(5.0 * band_logits)
+    scale         = (1 - max_band_width) + max_band_width * sigmoid(5.0 * band_logits)
     output        = normalized * scale
 
 The default ``band_initializer="zeros"`` makes the ``Dense`` output zero, and
 ``sigmoid(0) = 0.5``, so the initial scale is the MIDPOINT of the band, not its
-top. Measured output RMS on a ``(4, 32)`` input: ``0.95`` at ``alpha=0.1`` and
-``0.75`` at ``alpha=0.5``, with no spread across rows to six decimals (measured
-spread at most ``4.83e-07`` over shapes ``(4, 32)`` to ``(64, 128)``, which is
-float32 rounding). Both ends of the band are reachable during training:
-assigning the ``Dense`` bias ``-5`` gives an output RMS of ``0.900000`` and
-``+5`` gives ``1.000000`` at ``alpha=0.1``.
+top: the output RMS starts at ``1 - max_band_width / 2`` for every row, to
+float32 rounding. Both ends of the band are reachable during training: a
+``Dense`` bias of ``-5`` or ``+5`` puts the output RMS within float32 rounding
+of ``1 - max_band_width`` or ``1``.
 
 Centering is what makes the statistics dtype matter here. Statistics run in
 ``statistics_dtype(input_dtype)`` (defined in
 ``dl_techniques.utils.dtype_policy``), which is float64 under a float64 policy.
-Measured on the float64 input
-``[[1e8+1, 1e8+2, 1e8+3, 1e8+4]]``: float32 statistics center it to exactly
-``[[0, 0, 0, 0]]`` and the layer returns all zeros, while float64 statistics
-center it to ``[[-1.5, -0.5, 0.5, 1.5]]`` and the layer returns
-``[[-1.2745587, -0.4248529, 0.4248529, 1.2745587]]`` at ``alpha=0.1``. A
-hardcoded ``"float32"`` would destroy the signal, not merely round it.
+On the float64 input ``[[1e8+1, 1e8+2, 1e8+3, 1e8+4]]`` float32 statistics
+center it to exactly ``[[0, 0, 0, 0]]`` and the layer returns all zeros, while
+float64 statistics center it to ``[[-1.5, -0.5, 0.5, 1.5]]`` and the layer
+returns their scaled RMS normalization. A hardcoded ``"float32"`` would destroy
+the signal, not merely round it.
+``test_the_norm_statistics_follow_the_dtype_policy.py::test_statistics_follow_the_dtype_policy``
+pins it.
 
 References
 ----------
@@ -63,10 +62,9 @@ class ZeroCenteredAdaptiveBandRMS(_AdaptiveBandRMSBase):
 
     Subtracts the mean over ``axis``, divides by
     ``maximum(sqrt(mean(centered ** 2) + epsilon), epsilon)``, then multiplies by
-    a scale confined to ``[1 - alpha, 1]``, where ``alpha`` is
-    ``max_band_width``. The scale comes from an internal ``Dense`` fed with the
-    log of the aggregate RMS, so it moves with the input. The output has the same
-    shape and dtype as the input.
+    a scale confined to ``[1 - max_band_width, 1]``. The scale comes from an
+    internal ``Dense`` fed with the log of the aggregate RMS, so it moves with
+    the input. The output has the same shape and dtype as the input.
 
     This is :class:`AdaptiveBandRMS` plus the mean subtraction. The centering
     step is what separates it from :class:`AdaptiveBandRMS`, and the rest of the
@@ -77,13 +75,10 @@ class ZeroCenteredAdaptiveBandRMS(_AdaptiveBandRMSBase):
     which is created in ``build()`` because its width depends on the input shape.
 
     At the default ``band_initializer="zeros"`` the ``Dense`` output is zero and
-    ``sigmoid(0) = 0.5``, so the scale starts at the middle of the band. Measured
-    output RMS on a ``(4, 32)`` input: ``0.95`` at ``alpha=0.1`` and ``0.75`` at
-    ``alpha=0.5``, with no spread across rows to six decimals (measured spread
-    at most ``4.83e-07`` over shapes ``(4, 32)`` to ``(64, 128)``, float32
-    rounding). Assigning the ``Dense`` bias ``-5`` gives ``0.900000`` and ``+5``
-    gives ``1.000000`` at ``alpha=0.1``, so training reaches both ends of the
-    band.
+    ``sigmoid(0) = 0.5``, so the scale starts at the middle of the band: the
+    output RMS is ``1 - max_band_width / 2`` for every row, to float32 rounding.
+    A ``Dense`` bias of ``-5`` or ``+5`` puts it within float32 rounding of
+    ``1 - max_band_width`` or ``1``, so training reaches both ends of the band.
 
     Statistics run in ``statistics_dtype(input_dtype)``: float32 at minimum,
     float64 under a float64 policy. The result is cast back to the input dtype
@@ -100,12 +95,12 @@ class ZeroCenteredAdaptiveBandRMS(_AdaptiveBandRMSBase):
         **A default-constructed probe cannot see this.** The default
         ``band_initializer="zeros"`` pins the ``Dense`` output to a constant, so
         a leak probe on a fresh layer reads exactly ``0.0`` and the flag looks
-        safe for the wrong reason. Measured on a ``(4, 5, 8)`` input, perturbing
-        one ``(sample, token)`` slot, with the ``Dense`` kernel assigned from
-        ``numpy.random.default_rng(1).normal`` (the ``_make_nontrivial`` helper
-        in ``tests/test_layers/test_norms/test_the_norms_propagate_masks.py``):
-        other positions move by up to ``1.864e-01``. With the untouched default
-        kernel: exactly ``0.0``.
+        safe for the wrong reason. With a non-zero ``Dense`` kernel (the
+        ``_make_nontrivial`` helper in
+        ``tests/test_layers/test_norms/test_the_norms_propagate_masks.py``),
+        perturbing one ``(sample, token)`` slot moves the other positions
+        (``test_the_token_coupled_exclusions_really_leak``). With the untouched
+        default kernel the leak is exactly ``0.0``.
 
     .. warning::
         **Resolution lock.** ``build()`` sizes the internal ``Dense`` from the
@@ -198,8 +193,8 @@ class ZeroCenteredAdaptiveBandRMS(_AdaptiveBandRMSBase):
                 ▼
             output: (batch, ..., F), same shape and dtype as x
 
-    :param max_band_width: Thickness of the band, written ``alpha`` above. The
-        scale is confined to ``[1 - alpha, 1]``. Must satisfy ``0 < alpha < 1``.
+    :param max_band_width: Thickness of the band. The scale is confined to
+        ``[1 - max_band_width, 1]``. Must satisfy ``0 < max_band_width < 1``.
         Defaults to 0.1.
     :type max_band_width: float
     :param axis: Axis or axes reduced by the mean and RMS statistics. The default

@@ -77,8 +77,9 @@ class GlobalResponseNormalization(keras.layers.Layer):
         **This layer does not support masking.** ``supports_masking`` is left
         ``False``, because the per-channel score is reduced over the spatial or
         sequence axes. Changing one ``(sample, token)`` slot moves the other
-        positions of that sample by up to ``2.971`` (measured on a ``(3, 5, 8)``
-        input). A propagated Keras mask would claim the output is independent of
+        positions of that sample
+        (``test_the_norms_propagate_masks.py::test_the_token_coupled_exclusions_really_leak``).
+        A propagated Keras mask would claim the output is independent of
         the padding when it is not, which is worse than having no mask.
 
     **Architecture Overview:**

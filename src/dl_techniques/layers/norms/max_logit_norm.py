@@ -84,19 +84,18 @@ class MaxLogitNorm(_FeatureAxisMaskingMixin, keras.layers.Layer):
 
     The layer computes ``inputs / sqrt(sum(inputs^2, axis) + epsilon)``. The
     reduction keeps its dimension, so the output has the same shape as the
-    input. Measured on a ``(4, 16)`` input the output is ``(4, 16)``, and each
-    row has L2 norm ``1.0`` to float32 rounding (measured range
-    ``0.99999994`` to ``1.0000001``). This is the only shape-preserving layer in
-    this module.
+    input, and each row has L2 norm ``1.0`` to float32 rounding while
+    ``sum(inputs^2)`` is far above ``epsilon``. This is the only
+    shape-preserving layer in this module.
 
     ``epsilon`` sits inside the square root, so an all-zero row does not divide
-    by zero. Measured on a zero input the norm is ``sqrt(1e-7)`` =
-    ``3.1623e-04`` and the output is exactly ``0.0``.
+    by zero. On a zero input the norm is ``sqrt(epsilon)`` (``3.1623e-04`` at
+    the default ``1e-7``) and the output is exactly ``0.0``.
 
-    ``supports_masking`` holds only while ``axis`` is the feature axis (measured
-    cross-position leak on a ``(3, 5, 8)`` input: ``0.0`` at ``axis=-1``,
-    ``0.922736`` at ``axis=1``); ``_FeatureAxisMaskingMixin`` in ``_masking.py``
-    decides it.
+    ``supports_masking`` holds only while ``axis`` is the feature axis: no
+    cross-position leak at ``axis=-1``, a large one at ``axis=1``
+    (``test_the_norms_propagate_masks.py``); ``_FeatureAxisMaskingMixin`` in
+    ``_masking.py`` decides it.
 
     ``DecoupledMaxLogit`` and ``DMLPlus`` carry no such flag. They reduce the
     axis away, so the mask shape would no longer match the output shape, and
@@ -294,13 +293,12 @@ class DecoupledMaxLogit(keras.layers.Layer):
       with ``epsilon`` INSIDE the root. It is the magnitude signal. The ``max``
       in the code reduces an axis that ``keepdims=True`` already left at size 1,
       so it takes that quantity through unchanged. It equals ``||inputs||_2``
-      only while ``||inputs||_2 ** 2 >> epsilon``: measured on a ``(4, 16)``
-      ``keras.random.normal(seed=0)`` input scaled by a constant,
-      ``max|max_norm - ||inputs||_2|`` is ``0.000e+00`` at scale 1 and rises to
-      ``1.546e-05`` at scale ``1e-3`` and ``1.292e-04`` at scale ``1e-4``.
-    * ``output`` -- ``constant * max_cosine + max_norm``. Measured for
-      ``constant`` 0.5, 1.0 and 3.0: ``max|output - (constant * max_cosine +
-      max_norm)| = 0.000e+00``.
+      only while ``||inputs||_2 ** 2 >> epsilon``: at unit scale the gap is
+      below float32 resolution, and it grows as ``||inputs||_2 ** 2`` falls
+      toward ``epsilon``, since ``sqrt(n ** 2 + epsilon) - n`` is about
+      ``epsilon / (2 n)`` for ``n ** 2 >> epsilon``.
+    * ``output`` -- exactly ``constant * max_cosine + max_norm``. ``constant``
+      is the fixed weight on the cosine (direction) term.
 
     ``constant`` is a fixed hyperparameter, not a learned weight. The layer owns
     no weights at all.
@@ -558,8 +556,8 @@ class DMLPlus(keras.layers.Layer):
     ``axis=-1``: ``(2, 5)`` and ``(2, 5, 1)``.
 
     Neither setting is shape-preserving. The outputs of this layer match
-    ``DecoupledMaxLogit``'s components exactly: measured ``max|focal -
-    max_cosine| = 0.000e+00`` and ``max|center[0] - max_norm| = 0.000e+00``.
+    ``DecoupledMaxLogit``'s components exactly: ``focal`` equals ``max_cosine``
+    and ``center[0]`` equals ``max_norm``.
 
     ``normalized`` is computed only on the ``"focal"`` path. The ``"center"`` path
     reads ``norm`` alone, which is why the diagram forks at ``norm``.

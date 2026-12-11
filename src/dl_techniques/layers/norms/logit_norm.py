@@ -68,10 +68,10 @@ class LogitNorm(_FeatureAxisMaskingMixin, keras.layers.Layer):
     ``temperature = 1.0`` gives ``[0.183, 0.730]`` and ``temperature = 0.01``
     gives ``[18.257, 73.030]``.
 
-    ``supports_masking`` holds only while ``axis`` is the feature axis (measured
-    cross-position leak on a ``(3, 5, 8)`` input: ``0.0`` at ``axis=-1``,
-    ``23.068`` at ``axis=1``); ``_FeatureAxisMaskingMixin`` in ``_masking.py``
-    decides it.
+    ``supports_masking`` holds only while ``axis`` is the feature axis: no
+    cross-position leak at ``axis=-1``, a large one at ``axis=1``
+    (``test_the_norms_propagate_masks.py``); ``_FeatureAxisMaskingMixin`` in
+    ``_masking.py`` decides it.
 
     **Architecture Overview:**
 

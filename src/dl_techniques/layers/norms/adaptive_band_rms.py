@@ -1,8 +1,8 @@
 """AdaptiveBandRMS: RMS normalization with an input-adaptive band scale.
 
 ``AdaptiveBandRMS`` divides an input by its RMS over the normalization axes, then
-multiplies by a scale constrained to ``[1 - alpha, 1]``, where ``alpha`` is
-``max_band_width``. The scale is not a free weight. It is computed from the
+multiplies by a scale constrained to ``[1 - max_band_width, 1]``. The scale is
+not a free weight. It is computed from the
 input's own magnitude, so the layer picks a different point in the band for
 different inputs.
 
@@ -16,7 +16,7 @@ For an input ``x`` reduced over ``axis``::
     rms_stats     = mean(rms) over every non-batch axis    -> (batch, 1)
     log_rms       = log(rms_stats)
     band_logits   = Dense(num_params)(log_rms)
-    scale         = (1 - alpha) + alpha * sigmoid(5.0 * band_logits)
+    scale         = (1 - max_band_width) + max_band_width * sigmoid(5.0 * band_logits)
     output        = normalized * scale
 
 The log transform is applied to the aggregate RMS before the ``Dense``. RMS
@@ -25,20 +25,20 @@ a linear projection handles well.
 
 The default ``band_initializer="zeros"`` makes the ``Dense`` output zero, and
 ``sigmoid(0) = 0.5``, so the initial scale is the MIDPOINT of the band, not its
-top. Measured output RMS on a ``(4, 32)`` input: ``0.95`` at ``alpha=0.1`` and
-``0.75`` at ``alpha=0.5``, with no spread across rows to six decimals (measured
-spread at most ``4.83e-07`` over shapes ``(4, 32)`` to ``(64, 128)``, which is
-float32 rounding). Both ends of the band are reachable during training:
-assigning the ``Dense`` bias ``-5`` gives an output RMS of ``0.900000`` and
-``+5`` gives ``1.000000`` at ``alpha=0.1``.
+top: the output RMS starts at ``1 - max_band_width / 2`` for every row, to
+float32 rounding. Both ends of the band are reachable during training: a
+``Dense`` bias of ``-5`` or ``+5`` puts the output RMS within float32 rounding
+of ``1 - max_band_width`` or ``1``.
 
 Statistics run in ``statistics_dtype(input_dtype)`` (defined in
 ``dl_techniques.utils.dtype_policy``). That is float32 for float16 and float32
 inputs, and float64 under a float64 policy. A
-hardcoded ``"float32"`` would be wrong there. Measured on the float64 input
-``[[1e8+1, 1e8+2, 1e8+3, 1e8+4]]`` at ``alpha=0.1``: float32 statistics return
-exactly ``[[0.95, 0.95, 0.95, 0.95]]`` while float64 statistics return
-``[[0.94999999, 0.95, 0.95, 0.95000001]]``, a gap of ``1.425e-08``.
+hardcoded ``"float32"`` would be wrong there: on a float64 input whose
+entries collapse onto one float32 value, such as ``[[1e8+1, 1e8+2, 1e8+3,
+1e8+4]]``, float32 statistics return a constant row while float64 statistics
+keep the entries apart.
+``test_the_norm_statistics_follow_the_dtype_policy.py::test_statistics_follow_the_dtype_policy``
+pins it.
 
 References
 ----------
@@ -364,10 +364,9 @@ class _AdaptiveBandRMSBase(keras.layers.Layer):
         # Statistics dtype: float32 at minimum for numerical stability under
         # mixed precision, and float64 when the layer really is float64. A
         # hardcoded "float32" here would silently run the statistics in float32
-        # under a float64 policy. Measured on the float64 input
-        # [[1e8+1, 1e8+2, 1e8+3, 1e8+4]] at max_band_width=0.1: float32
-        # statistics give exactly [[0.95, 0.95, 0.95, 0.95]] while float64 give
-        # [[0.94999999, 0.95, 0.95, 0.95000001]], a gap of 1.425e-08. This also
+        # under a float64 policy: a float64 input such as
+        # [[1e8+1, 1e8+2, 1e8+3, 1e8+4]] collapses to a constant row
+        # (test_statistics_follow_the_dtype_policy pins it). This also
         # feeds the internal Dense at the policy's dtype, so a float64 policy no
         # longer promotes a float32 tensor against a float64 kernel.
         stat_dtype = statistics_dtype(out_dtype)
@@ -404,7 +403,7 @@ class _AdaptiveBandRMSBase(keras.layers.Layer):
         # Step 4: Dense projection to compute adaptive scaling parameters
         band_logits = self.dense_layer(log_rms, training=training)
 
-        # Step 5: Convert to scaling factors in [1-alpha, 1] range
+        # Step 5: Convert to scaling factors in [1 - max_band_width, 1]
         band_activation = keras.ops.sigmoid(BAND_SIGMOID_GAIN * band_logits)
         scale_factors = (1.0 - self.max_band_width) + (
             self.max_band_width * band_activation
@@ -463,8 +462,8 @@ class AdaptiveBandRMS(_AdaptiveBandRMSBase):
     """Normalize by the root mean square, then scale by an input-adaptive band factor.
 
     Divides the input by ``maximum(sqrt(mean(x ** 2) + epsilon), epsilon)`` over
-    ``axis``, then multiplies by a scale confined to ``[1 - alpha, 1]``, where
-    ``alpha`` is ``max_band_width``. The scale comes from an internal ``Dense``
+    ``axis``, then multiplies by a scale confined to ``[1 - max_band_width, 1]``.
+    The scale comes from an internal ``Dense``
     fed with the log of the input's own aggregate RMS, so it moves with the
     input. The output has the same shape and dtype as the input.
 
@@ -473,13 +472,10 @@ class AdaptiveBandRMS(_AdaptiveBandRMSBase):
     which is created in ``build()`` because its width depends on the input shape.
 
     At the default ``band_initializer="zeros"`` the ``Dense`` output is zero and
-    ``sigmoid(0) = 0.5``, so the scale starts at the middle of the band. Measured
-    output RMS on a ``(4, 32)`` input: ``0.95`` at ``alpha=0.1`` and ``0.75`` at
-    ``alpha=0.5``, with no spread across rows to six decimals (measured spread
-    at most ``4.83e-07`` over shapes ``(4, 32)`` to ``(64, 128)``, float32
-    rounding). Assigning the ``Dense`` bias ``-5`` gives ``0.900000`` and ``+5``
-    gives ``1.000000`` at ``alpha=0.1``, so training reaches both ends of the
-    band.
+    ``sigmoid(0) = 0.5``, so the scale starts at the middle of the band: the
+    output RMS is ``1 - max_band_width / 2`` for every row, to float32 rounding.
+    A ``Dense`` bias of ``-5`` or ``+5`` puts it within float32 rounding of
+    ``1 - max_band_width`` or ``1``, so training reaches both ends of the band.
 
     Statistics run in ``statistics_dtype(input_dtype)``: float32 at minimum,
     float64 under a float64 policy. The result is cast back to the input dtype
@@ -497,12 +493,12 @@ class AdaptiveBandRMS(_AdaptiveBandRMSBase):
         **A default-constructed probe cannot see this.** The default
         ``band_initializer="zeros"`` pins the ``Dense`` output to a constant, so
         a leak probe on a fresh layer reads exactly ``0.0`` and the flag looks
-        safe for the wrong reason. Measured on a ``(4, 5, 8)`` input, perturbing
-        one ``(sample, token)`` slot, with the ``Dense`` kernel assigned from
-        ``numpy.random.default_rng(1).normal`` (the ``_make_nontrivial`` helper
-        in ``tests/test_layers/test_norms/test_the_norms_propagate_masks.py``):
-        other positions move by up to ``1.591e-01``. With the untouched default
-        kernel: exactly ``0.0``.
+        safe for the wrong reason. With a non-zero ``Dense`` kernel (the
+        ``_make_nontrivial`` helper in
+        ``tests/test_layers/test_norms/test_the_norms_propagate_masks.py``),
+        perturbing one ``(sample, token)`` slot moves the other positions
+        (``test_the_token_coupled_exclusions_really_leak``). With the untouched
+        default kernel the leak is exactly ``0.0``.
 
     .. warning::
         **Resolution lock.** ``build()`` sizes the internal ``Dense`` from the
@@ -588,8 +584,8 @@ class AdaptiveBandRMS(_AdaptiveBandRMSBase):
                 ▼
             output: (batch, ..., F), same shape and dtype as x
 
-    :param max_band_width: Thickness of the band, written ``alpha`` above. The
-        scale is confined to ``[1 - alpha, 1]``. Must satisfy ``0 < alpha < 1``.
+    :param max_band_width: Thickness of the band. The scale is confined to
+        ``[1 - max_band_width, 1]``. Must satisfy ``0 < max_band_width < 1``.
         Defaults to 0.1.
     :type max_band_width: float
     :param axis: Axis or axes reduced by the RMS statistic. The default -1

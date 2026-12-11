@@ -18,18 +18,19 @@ length of the normalized axis. The output RMS is ``sqrt(m / (m + epsilon))``
 with ``m = mean(x ** 2)``, so it reaches 1 only while ``m`` is far above
 ``epsilon``. At input scale 1e-3 on a ``(4, 64)`` input, ``m`` is about ``1e-6``
 -- the same order as the default ``epsilon=1e-6`` -- and the output RMS lands
-near ``1/sqrt(2)``. Measured across 16 draws (``keras.random.normal`` seeds 0-9,
-plus ``numpy.random.default_rng`` and legacy ``numpy.random.seed`` at 0, 1 and
-42): ``[0.999999, 1.000000]`` at input scale 1, and ``[0.620, 0.754]`` at input
-scale 1e-3. The exact interval is draw-dependent; the closed form is not.
+near ``1/sqrt(2)``, well below 1, while at input scale 1 it is 1 to float32
+rounding. The exact value at low scale depends on the draw; the closed form
+does not, and ``test_rms_norm.py::test_norm_mathematical_correctness`` pins it.
 
 Statistics run in ``statistics_dtype(input_dtype)`` (defined in
 ``dl_techniques.utils.dtype_policy``). That is float32 for float16 and float32
 inputs, and float64 under a float64 policy. A
-hardcoded ``"float32"`` would be wrong there. Measured on the float64 input
-``[[1e8+1, 1e8+2, 1e8+3, 1e8+4]]``: float32 statistics return exactly
-``[[1, 1, 1, 1]]`` while float64 statistics return
-``[[0.99999999, 1, 1, 1.00000001]]``, a gap of ``1.5e-08``.
+hardcoded ``"float32"`` would be wrong there: on a float64 input whose
+entries collapse onto one float32 value, such as ``[[1e8+1, 1e8+2, 1e8+3,
+1e8+4]]``, float32 statistics return exactly ``[[1, 1, 1, 1]]`` while float64
+statistics keep the entries apart.
+``test_the_norm_statistics_follow_the_dtype_policy.py::test_statistics_follow_the_dtype_policy``
+pins it.
 
 References
 ----------
@@ -261,10 +262,9 @@ class _RMSNormBase(_FeatureAxisMaskingMixin, keras.layers.Layer):
         # Statistics dtype: float32 at minimum for numerical stability under
         # mixed precision, and float64 when the layer really is float64. A
         # hardcoded "float32" here runs the statistics in float32 under a float64
-        # policy. Measured on the float64 input [[1e8+1, 1e8+2, 1e8+3, 1e8+4]]:
-        # float32 statistics return exactly [[1, 1, 1, 1]] and float64 ones
-        # return [[0.99999999, 1, 1, 1.00000001]], a gap of 1.5e-08. Centered,
-        # float32 collapses the same input to exactly [[0, 0, 0, 0]].
+        # policy: on the float64 input [[1e8+1, 1e8+2, 1e8+3, 1e8+4]] float32
+        # statistics return exactly [[1, 1, 1, 1]] (centered: [[0, 0, 0, 0]]) and
+        # float64 ones keep the entries apart (test_statistics_follow_the_dtype_policy).
         stat_dtype = statistics_dtype(out_dtype)
         x_stat = keras.ops.cast(inputs, stat_dtype)
 
@@ -344,19 +344,18 @@ class RMSNorm(_RMSNormBase):
     dtype as the input.
 
     The output RMS is ``sqrt(m / (m + epsilon))`` with ``m = mean(x ** 2)``, so
-    it is 1 only while ``m`` is far above ``epsilon``. Measured on a ``(4, 64)``
-    input at ``epsilon=1e-6`` across 16 draws (``keras.random.normal`` seeds 0-9
-    plus ``numpy`` seeds 0, 1 and 42): ``[0.999999, 1.000000]`` at input scale 1,
-    and ``[0.620, 0.754]`` at input scale 1e-3. The interval at low scale is
-    draw-dependent; the closed form above is not.
+    it is 1 only while ``m`` is far above ``epsilon``. On a ``(4, 64)`` input at
+    ``epsilon=1e-6`` it is 1 to float32 rounding at input scale 1 and well below
+    1 at input scale 1e-3; the value there depends on the draw, the closed form
+    above does not.
 
     Statistics run in ``statistics_dtype(input_dtype)``: float32 at minimum,
     float64 under a float64 policy. The result is cast back to the input dtype
     before it is returned.
 
     ``supports_masking`` holds only while every normalized axis is the feature
-    axis (measured cross-position leak on a ``(3, 5, 8)`` input: ``0.0`` at
-    ``axis=-1``, ``2.063`` at ``axis=1``); ``_FeatureAxisMaskingMixin`` in
+    axis: no cross-position leak at ``axis=-1``, a large one at ``axis=1``
+    (``test_the_norms_propagate_masks.py``); ``_FeatureAxisMaskingMixin`` in
     ``_masking.py`` decides it.
 
     **Architecture Overview:**

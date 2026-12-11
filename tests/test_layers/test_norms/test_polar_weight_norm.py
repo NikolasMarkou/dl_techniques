@@ -276,3 +276,35 @@ class TestPolarWeightNormPrecision:
             np.testing.assert_allclose(np.linalg.norm(column), s / (s + epsilon), rtol=0, atol=1e-5)
         ratios = [b / a for a, b in zip(gains, gains[1:])]
         assert all(5.0 < r < 20.0 for r in ratios), f"gains {gains}, per-decade ratios {ratios}"
+
+
+class TestPolarAngleLevels:
+    def test_level_one_is_signed_and_later_levels_concentrate_at_pi_over_4(self):
+        """PolarQuant Lemma 2 on a Gaussian draw: the relation, not the draw's digits.
+
+        Level 1 pairs signed coordinates and spans ``[-pi, pi]``; every later level
+        pairs magnitudes, lands in ``[0, pi / 2]``, centres on ``pi / 4`` and narrows
+        level by level.
+        """
+        _, angles = polar_encode(keras.random.normal((4096, 64), seed=11))
+        angles = ops.convert_to_numpy(angles).astype("float64")
+        levels = np.split(angles, np.cumsum(_level_sizes(64))[:-1], axis=1)
+        assert levels[0].min() < -1.0 and levels[0].max() > 1.0
+        for level in levels[1:]:
+            assert level.min() >= 0.0 and level.max() <= np.pi / 2
+            assert abs(level.mean() - np.pi / 4) < 0.02
+        stds = [level.std() for level in levels[1:]]
+        assert all(b < a for a, b in zip(stds, stds[1:])), f"stds {stds}"
+
+
+class TestPolarWeightNormInitMatchesDense:
+    @pytest.mark.parametrize("fan_in,units", [(5, 4), (16, 6), (64, 8)])
+    def test_a_float64_layer_reproduces_the_dense_kernel_of_the_same_seed(self, float64_policy, fan_in, units):
+        """D-005: the seed kernel is drawn in the variable dtype, like ``Dense``."""
+        polar = PolarWeightNorm(units, kernel_initializer=keras.initializers.GlorotUniform(seed=7))
+        polar.build((None, fan_in))
+        dense = keras.layers.Dense(units, kernel_initializer=keras.initializers.GlorotUniform(seed=7))
+        dense.build((None, fan_in))
+        kernel = ops.convert_to_numpy(polar._reconstruct_kernel())
+        assert kernel.dtype == np.float64
+        np.testing.assert_allclose(kernel, ops.convert_to_numpy(dense.kernel), rtol=0, atol=1e-12)

@@ -27,12 +27,14 @@ For an input ``x`` reduced over ``axis``::
 This is the same function as ``keras.layers.LayerNormalization(center=False)``,
 not merely a similar one. Centering drives ``mean(centered)`` to zero, so
 ``mean(centered ** 2)`` is ``var(x)`` over the same axes, and ``epsilon`` sits in
-the same place, inside the square root and added to the second moment. Measured
-on a ``(4, 16)`` input, the two layers agree to ``3.576e-07`` at worst across
-``epsilon`` in {1e-6, 1e-3, 1e-1} and input scales in {3, 1e-2, 1e-3}, including
-the regime where ``epsilon`` dominates the variance. Centering is exact only in
-exact arithmetic: the measured ``max|mean(output)|`` over the normalized axis is
-``2.980e-08`` in float32.
+the same place, inside the square root and added to the second moment. The two
+layers agree to float32 rounding across ``epsilon`` in {1e-6, 1e-3, 1e-1} and
+input scales in {3, 1e-2, 1e-3}, including the regime where ``epsilon``
+dominates the variance
+(``test_zero_centered_norm_matches_layer_normalization_without_center``).
+Centering is exact only in exact arithmetic: ``mean(output)`` over the
+normalized axis is zero to float32 rounding, not exactly
+(``test_zero_centered_norm_zero_mean_property``).
 
 If you want that function and nothing else, prefer
 ``keras.layers.LayerNormalization(center=False)``, which may reach fused kernels
@@ -42,10 +44,12 @@ this implementation cannot. Note the epsilon defaults differ: this layer uses
 Statistics run in ``statistics_dtype(input_dtype)`` (defined in
 ``dl_techniques.utils.dtype_policy``). That is float32 for float16 and float32
 inputs, and float64 under a float64 policy. A
-hardcoded ``"float32"`` would be wrong there. Measured on the float64 input
-``[[1e8+1, 1e8+2, 1e8+3, 1e8+4]]``: float32 statistics collapse the centered
-tensor to exactly ``[[0, 0, 0, 0]]``, while float64 statistics return
-``[[-1.342, -0.447, 0.447, 1.342]]``.
+hardcoded ``"float32"`` would be wrong there. On the float64 input
+``[[1e8+1, 1e8+2, 1e8+3, 1e8+4]]`` float32 statistics collapse the centered
+tensor to exactly ``[[0, 0, 0, 0]]``, while float64 statistics keep the centered
+values ``[[-1.5, -0.5, 0.5, 1.5]]`` and return their RMS normalization.
+``test_the_norm_statistics_follow_the_dtype_policy.py::test_statistics_follow_the_dtype_policy``
+pins it.
 
 References
 ----------
@@ -85,9 +89,10 @@ class ZeroCenteredRMSNorm(_RMSNormBase):
         ``keras.layers.LayerNormalization(center=False)``, not merely a similar
         one. Centering drives ``mean(centered)`` to zero, so
         ``mean(centered ** 2)`` is ``var(x)`` over the same axes, and ``epsilon``
-        sits in the same place. Measured on a ``(4, 16)`` input, the two agree to
-        ``3.576e-07`` at worst across ``epsilon`` in {1e-6, 1e-3, 1e-1} and input
-        scales in {3, 1e-2, 1e-3}. Prefer the Keras layer if you want that
+        sits in the same place. The two agree to float32 rounding across
+        ``epsilon`` in {1e-6, 1e-3, 1e-1} and input scales in {3, 1e-2, 1e-3}
+        (``test_zero_centered_norm_matches_layer_normalization_without_center``).
+        Prefer the Keras layer if you want that
         function and nothing else; it may reach fused kernels this implementation
         cannot. The epsilon defaults differ: 1e-6 here, 1e-3 there.
 
@@ -96,8 +101,8 @@ class ZeroCenteredRMSNorm(_RMSNormBase):
     before it is returned.
 
     ``supports_masking`` holds only while every normalized axis is the feature
-    axis (measured cross-position leak on a ``(3, 5, 8)`` input: ``0.0`` at
-    ``axis=-1``, ``2.189`` at ``axis=1``); ``_FeatureAxisMaskingMixin`` in
+    axis: no cross-position leak at ``axis=-1``, a large one at ``axis=1``
+    (``test_the_norms_propagate_masks.py``); ``_FeatureAxisMaskingMixin`` in
     ``_masking.py`` decides it.
 
     **Architecture Overview:**

@@ -44,8 +44,8 @@ from dl_techniques.layers.norms._common import require_positive
 # embed_dim 32, 4 heads, head_dim 8, hopfield_dim 64, 12 steps, step_size 0.1,
 # eps 1e-5, weights and input held IDENTICAL across the two gamma arms; at seeds
 # 0/5/42 the energy is non-increasing at gamma = +1.0 and increasing at gamma = -1.0
-# in 3 of 3. The SIGN is the claim; the magnitudes are ~2e-02 either way and are not
-# reproducible to more digits than that.
+# in 3 of 3. The SIGN is the claim; the magnitudes move with the draw and are not
+# quoted.
 # The constraint is overridable - pass gamma_constraint=None - but that must be an
 # explicit choice, never a silent one.
 _GAMMA_FLOOR = 1e-3
@@ -94,14 +94,13 @@ class EnergyLayerNorm(keras.layers.Layer):
     equal ``gamma / sqrt(var + eps)``, so their magnitude moves with the DRAW's
     variance and is not a function of ``gamma`` and ``D`` alone. The other two
     are one float32-zero eigenvalue and one small RADIAL eigenvalue; the
-    three-part spectrum is stated in full further down. Measured on rank-3
-    inputs with ``D = 8``, ``eps = 1e-5``, ``keras.random.normal((1, 1, 8),
-    seed=s)`` for ``s`` in 0-4: at ``gamma = 1.7`` the eigenvalues span
-    ``[0.0000, 5.6069]`` across those five draws; at ``gamma = 0.0`` they are all
-    exactly ``0.0``; at ``gamma = -1.0`` they span ``[-3.2982, 0.0000]``, so the
-    Hessian is no longer PSD. The sign structure holds at every draw; the
-    endpoints do not. The Jacobian is symmetric to float32: measured
-    ``max|J - J.T| <= 1.192e-07`` over the same five draws.
+    three-part spectrum is stated in full further down. At ``gamma > 0`` every
+    eigenvalue is non-negative to float32 rounding; at ``gamma = 0`` they are
+    all exactly ``0.0``; at ``gamma < 0`` every nonzero eigenvalue is negative,
+    so the Hessian is no longer PSD
+    (``test_energy_layer_norm.py::TestJacobianSpectrum``). The sign structure
+    holds at every draw; the endpoints do not. The Jacobian is symmetric to
+    float32 rounding (``TestJacobianSymmetry``).
 
     **Shape contract**: gamma is a SCALAR (``shape=()``); delta is a VECTOR
     (``shape=(D,)``). A per-feature gamma would break the ``g = dL/dx`` identity.
@@ -148,31 +147,24 @@ class EnergyLayerNorm(keras.layers.Layer):
 
     .. code-block:: text
 
-        var >> eps :  BULK eigenvalues of dg/dx  ~   1.52 .. 2.03
+        var >> eps :  BULK eigenvalues of dg/dx  =   gamma / sqrt(var + eps)
         var == 0   :  BULK eigenvalues of dg/dx  ->  gamma / sqrt(eps)
                                                  =   1.7 / sqrt(1e-5) = 537.6
 
     The spectrum has THREE parts at every draw, not two. One eigenvalue sits at
-    float32 zero (measured ``|lambda| <= 8e-08``): the constant direction that
-    mean-subtraction removes. One is a small RADIAL eigenvalue
-    ``gamma * eps / (var + eps)^(3/2)``. The remaining ``D - 2`` are degenerate
-    BULK eigenvalues at ``gamma / sqrt(var + eps)``. Both lines of the block
-    above quote the BULK part, and the amplification below is the bulk-to-cliff
-    ratio.
+    float32 zero: the constant direction that mean-subtraction removes. One is
+    a small RADIAL eigenvalue ``gamma * eps / (var + eps)^(3/2)``. The remaining
+    ``D - 2`` are degenerate BULK eigenvalues at ``gamma / sqrt(var + eps)``.
+    Both lines of the block above quote the BULK part, and the amplification is
+    the bulk-to-cliff ratio ``sqrt((var + eps) / eps)``.
+    ``test_energy_layer_norm.py::TestJacobianSpectrum`` asserts all three parts
+    and the cliff ceiling.
 
-    All figures measured at ``gamma = 1.7``, ``eps = 1e-5``, over 20 tokens
-    drawn as ``keras.random.normal((1, 1, D), seed=s)`` for ``s`` in 0-19:
-
-    .. code-block:: text
-
-        D = 64 :  BULK [1.5199, 2.0295]   RADIAL [1.224e-05, 2.882e-05]
-        D =  8 :  BULK [1.2589, 5.6069]   RADIAL [7.055e-06, 6.105e-04]
-
-    So the BULK range narrows as ``D`` grows, because ``var`` concentrates. The
-    cliff eigenvalue at ``var == 0`` is ``537.5872``, matching
-    ``gamma / sqrt(eps)`` to all printed digits, which is a **265x to 354x
-    amplification** of the bulk gain at ``D = 64`` over those 20 draws. The
-    amplification is draw-dependent; the ceiling ``gamma / sqrt(eps)`` is not.
+    The BULK value moves with each token's variance, so its range narrows as
+    ``D`` grows and ``var`` concentrates. At a unit-variance token and the
+    default ``eps = 1e-5`` the cliff amplifies the bulk gain by a factor of
+    about ``sqrt(1 / eps)``, a few hundred. The amplification is
+    draw-dependent; the ceiling ``gamma / sqrt(eps)`` is not.
 
     A constant token is not exotic. An ``Embedding`` PAD row, an all-zero conv
     cell, and a collapsed early-training activation are all exactly ``var = 0``.
@@ -180,10 +172,10 @@ class EnergyLayerNorm(keras.layers.Layer):
     Two things the cliff is NOT:
 
     * **It is not a broken guarantee.** ``dg/dx`` stays PSD across the cliff
-      (at ``var == 0``, ``D = 64``, ``gamma = 1.7`` the smallest eigenvalue
-      measures ``2.003e-05``; it is the numerically-zero constant direction, so
-      the digits are float32 noise and the claim is only its sign). The energy
-      descent still holds. This is a conditioning problem, not a correctness one.
+      (at ``var == 0`` the smallest eigenvalue is the numerically-zero constant
+      direction, non-negative to float32 rounding; the claim is only its sign,
+      and ``TestJacobianSpectrum`` asserts it). The energy descent still
+      holds. This is a conditioning problem, not a correctness one.
     * **It is not a forward flush-to-zero bug.** Under ``mixed_float16``,
       ``eps = 1e-5`` is subnormal but representable (``float16(1e-5)`` measures
       ``1.001358e-05``, and the fp16 minimum subnormal is about ``6e-8``), so
@@ -232,9 +224,9 @@ class EnergyLayerNorm(keras.layers.Layer):
         ``EnergyTransformer`` (embed_dim 32, 4 heads, head_dim 8, hopfield_dim
         64, step 0.1, eps 1e-5), with weights and input held identical between
         the two arms: energy ASCENDS at ``gamma = -1.0`` and DESCENDS at
-        ``gamma = +1.0``, 3 of 3 seeds each (0, 5, 42), magnitudes around 2e-02
-        either way. No single figure is quoted because two matched-weight
-        protocols disagree in the third digit; the sign flip is the claim.
+        ``gamma = +1.0``, 3 of 3 seeds each (0, 5, 42). No magnitude is quoted
+        because two matched-weight protocols disagree in the third digit; the
+        sign flip is the claim.
         Pass ``None`` to disable it, which is a legitimate thing to want but
         must be an explicit choice. See the
         ``plan_2026-07-13_57c9833e/D-010`` anchor above.
@@ -339,10 +331,10 @@ class EnergyLayerNorm(keras.layers.Layer):
         # while still running, still training and still emitting finite output. It goes
         # negative SEMI-definite, NOT negative-definite: dg/dx always has an exact null
         # direction because the layer subtracts the mean, so g(x + c) == g(x) for any
-        # constant c (measured D=8, eps=1e-5, float64: |J @ 1| = 2.2e-16,
-        # |det J| = 2.3e-20). Do NOT "prove" the sign by asserting all eigenvalues are
-        # negative - that zero eigenvalue lands on either side of 0 at rounding level
-        # and the assertion passes by luck. The sibling D-010 anchor at _GAMMA_FLOOR
+        # constant c (test_energy_layer_norm.py::TestJacobianSpectrum asserts
+        # J @ 1 == 0 to rounding). Do NOT "prove" the sign by asserting all
+        # eigenvalues are negative - that zero eigenvalue lands on either side of 0
+        # at rounding level and the assertion passes by luck. The sibling D-010 anchor at _GAMMA_FLOOR
         # turns on the same null direction: at gamma == 0 it is the WHOLE space and
         # dg/dx is the zero matrix, PSD but vacuous.
         # Reused, not re-written, from `dl_techniques.constraints.value_range_constraint`.
@@ -425,17 +417,17 @@ class EnergyLayerNorm(keras.layers.Layer):
     ) -> keras.KerasTensor:
         """Apply the ET layer norm: ``gamma * (x - xbar) / sqrt(var + eps) + delta``.
 
-        Measured against the closed form on a ``(2, 16, 64)`` input at
-        ``gamma = 1.7`` and ``eps = 1e-5``: ``max|layer - closed form| =
-        9.537e-07``.
+        Matches the closed form to float32 rounding
+        (``test_energy_layer_norm.py::TestEnergyLayerNorm::test_normalization_correctness``
+        and ``test_normalization_correctness_nondefault_weights``).
 
         The statistics are computed in ``statistics_dtype(inputs.dtype)`` and
         the result is cast back, so the returned tensor carries the layer's own
         compute dtype.
         This is not decoration: computing them in the compute dtype gave a NaN
         INPUT gradient under ``mixed_float16`` at the shipped default
-        ``epsilon=1e-5`` (8 of 16 components, exactly the near-constant token's,
-        at token variance ``1.09375e-07``) while the FORWARD pass stayed finite —
+        ``epsilon=1e-5`` (exactly the near-constant token's components) while
+        the FORWARD pass stayed finite —
         so a forward-only check cannot see it. The class docstring names the
         decision that records it and the test that pins the gradient finite.
 

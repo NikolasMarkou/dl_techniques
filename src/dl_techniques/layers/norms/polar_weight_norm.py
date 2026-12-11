@@ -52,28 +52,26 @@ float32 tolerance.
 Properties
 ----------
 **Exact per-unit norm.** After build and after every optimizer step,
-``||kernel[:, j]||_2`` equals ``|radius[j]|`` to rounding. Measured in float32,
-worst deviation ``2.384e-07`` over ``fan_in`` in {5, 7, 8, 16, 32, 64, 128}
-crossed with ``units`` in {1, 2, 4, 6, 16, 64, 128}. The worst case moves around
-that grid, so treat ``2.384e-07`` as the sweep's maximum, not a proven bound.
+``||kernel[:, j]||_2`` equals ``|radius[j]|`` to rounding, for power-of-two and
+padded ``fan_in`` alike (``test_polar_weight_norm.py::TestPolarWeightNorm::
+test_exact_norm_at_init`` and ``test_exact_norm_after_optimizer_step``).
 Magnitude and direction are separate parameters, so they can take different
 regularizers or learning rates.
 
 **Initialization matches Dense.** ``build()`` samples a seed kernel from
 ``kernel_initializer``, encodes it, and stores the resulting radius and angles. A
 freshly built layer therefore reproduces the ``Dense`` kernel that the same
-initializer and seed would have produced, to rounding: the seed is drawn in the
-variable dtype. Measured in float32, worst
-``max|polar_kernel - dense_kernel| = 1.788e-07`` over ``fan_in`` in
-{5, 7, 8, 16, 32, 64} crossed with ``units`` in {4, 6, 16, 64, 128}, and
-``7.974e-13`` on the same grid under a float64 policy. It is not bit-identical; do
-not assert equality.
+initializer and seed would have produced, to rounding in the variable dtype: the
+seed is drawn in the variable dtype (``test_init_reproduces_seed_kernel`` for
+float32, ``TestPolarWeightNormInitMatchesDense`` for float64). It is not
+bit-identical; do not assert equality.
 
 **Any fan_in.** A non-power-of-two ``fan_in`` is zero-padded to the next power of
 two. The reconstructed direction is sliced back to ``fan_in`` and renormalized,
 which preserves the exact-norm property. The cost is up to about twice the angle
-parameters. Measured angles per unit against ``fan_in - 1``: ratio ``1.000`` at
-``fan_in = 32``, ``1.938`` at ``fan_in = 17``, ``1.969`` at ``fan_in = 33``.
+parameters: a unit stores ``next_power_of_two(fan_in) - 1`` angles against
+``fan_in - 1``, a ratio of ``1`` at ``fan_in = 32``, ``31 / 16`` at
+``fan_in = 17`` and ``63 / 32`` at ``fan_in = 33``.
 
 The renormalization has a conditioning cliff. Its gain is ``1 / ||slice||``, where
 ``||slice||`` is the share of the decoded unit direction that falls in the first
@@ -89,20 +87,10 @@ ratio. A floor or a padding-mass penalty is an open owner item (O9).
 **Angular prior, optional.** An ``angle_regularizer`` that pulls level 2 and
 higher angles toward ``pi / 4`` imposes a Gaussian-direction prior. PolarQuant
 Lemma 2 says higher-level angles of a random Gaussian concentrate there, and that
-reproduces here. These are Monte-Carlo estimates, so the seed is part of the
-claim. Measured on ``keras.random.normal((20000, 64), seed=0)``, mean angle per
-level against ``pi / 4 = 0.78540``::
-
-    level 1:  mean +0.00166   std 1.81373   range [-3.14158, +3.14158]
-    level 2:  mean +0.78474   std 0.34192
-    level 3:  mean +0.78555   std 0.24722
-    level 4:  mean +0.78619   std 0.17694
-    level 5:  mean +0.78693   std 0.12505
-    level 6:  mean +0.78568   std 0.08754
-
-Another seed moves the trailing digits: over seeds 0-9 the level-6 std alone
-runs ``0.08730`` to ``0.08979``, a spread of about 3%. The concentration toward
-``pi / 4``, and the narrowing with each level, are what hold at every draw.
+reproduces here: on a Gaussian draw every level from 2 on has its mean angle near
+``pi / 4``, and the spread narrows level by level. The digits move with the draw;
+the concentration and the narrowing do not
+(``test_polar_weight_norm.py::TestPolarAngleLevels``).
 
 Level 1 is the exception and is why the prior is scoped to level 2 and above. Its
 angles come from ``atan2`` on signed coordinates and spread over ``[-pi, pi]``.
@@ -201,21 +189,14 @@ def polar_encode(
     emits ``atan2(b, a)`` for every pair, and replaces the pair by its magnitude.
     After ``log2(d)`` levels one radius is left.
 
-    :func:`polar_decode` is the exact inverse, up to rounding in the input dtype.
-    Measured ``max|decode(encode(x)) - x|`` on float32
-    ``keras.random.normal((4, d), seed=0)``:
-    ``1.490e-07`` at ``d = 2``, ``3.576e-07`` at ``d = 8``, ``7.153e-07`` at
-    ``d = 64``. Each is a maximum over 4 rows and grows with the row count; see
-    the module docstring for the same triple at 1000 rows.
+    :func:`polar_decode` is the exact inverse, up to rounding in the input dtype
+    (``test_polar_weight_norm.py::TestPolarTransform::test_roundtrip``).
 
     Angle ranges differ by level, and the difference matters when you write an
     ``angle_regularizer``. Level 1 pairs signed input coordinates, so its angles
-    span ``[-pi, pi]``: measured ``[-3.14158, +3.14158]`` on
-    ``keras.random.normal((20000, 64), seed=0)``. Every later level pairs
-    magnitudes, which are non-negative, so its angles land in ``[0, pi / 2]``:
-    measured ``[+0.00294, +1.56986]`` at level 2 on that same seed-0 draw. The
-    endpoints are sample extrema and do not reproduce across draws (``seed=7``
-    gives ``[+0.00043, +1.56912]``); the ``[0, pi / 2]`` containment does.
+    span ``[-pi, pi]``. Every later level pairs magnitudes, which are
+    non-negative, so its angles land in ``[0, pi / 2]``. The sample extrema move
+    with the draw; the containment does not (``TestPolarAngleLevels``).
 
     :param x: 2-D tensor ``(N, d)`` whose last dimension is a power of two and is
         statically known.
@@ -377,8 +358,8 @@ class PolarWeightNorm(keras.layers.Layer):
 
     ``build()`` draws a seed kernel from ``kernel_initializer`` in the variable
     dtype and encodes it, so a fresh layer reproduces the ``Dense`` kernel that the
-    same initializer and seed would give, to rounding (the module docstring has the
-    measured figures). Training then moves the radius and angle parameters.
+    same initializer and seed would give, to rounding
+    (``TestPolarWeightNormInitMatchesDense`` pins it). Training then moves the radius and angle parameters.
 
     .. note::
         ``build()`` materializes the seed kernel on the host with NumPy to compute
@@ -409,8 +390,8 @@ class PolarWeightNorm(keras.layers.Layer):
     :type radius_regularizer: Union[str, keras.regularizers.Regularizer, None]
     :param angle_regularizer: Regularizer on the angle parameters. A regularizer
         pulling level 2 and higher angles toward ``pi / 4`` imposes a
-        Gaussian-direction prior; the module docstring has the measured level
-        statistics. Defaults to ``None``.
+        Gaussian-direction prior; the module docstring states the level
+        structure and ``TestPolarAngleLevels`` pins it. Defaults to ``None``.
     :type angle_regularizer: Union[str, keras.regularizers.Regularizer, None]
     :param bias_regularizer: Regularizer on the bias. Defaults to ``None``.
     :type bias_regularizer: Union[str, keras.regularizers.Regularizer, None]
@@ -601,7 +582,8 @@ class PolarWeightNorm(keras.layers.Layer):
         # DECISION plan-2026-12-11T080448-328a5896/D-005: draw the seed in the
         # variable dtype, like Dense. Do NOT draw it in float32 and upcast: under a
         # float64 policy that is another random draw, and a fresh layer then misses
-        # the Dense kernel by up to 1.322 instead of 7.974e-13. float32 and mixed_float16
+        # the Dense kernel by order one instead of float64 rounding
+        # (TestPolarWeightNormInitMatchesDense). float32 and mixed_float16
         # seeds are bit-identical either way. The arithmetic runs in the statistics
         # dtype, so a pure float16 policy still encodes in float32.
         stat_dtype = statistics_dtype(self.variable_dtype)
@@ -664,9 +646,8 @@ class PolarWeightNorm(keras.layers.Layer):
 
         Decodes the angles at unit radius, slices the padding off, renormalizes
         the slice, then scales each row by its radius. Every column of the result
-        has L2 norm ``|radius[j]|`` to rounding; measured in float32, worst
-        deviation ``2.384e-07`` over ``fan_in`` in {5, 7, 8, 16, 32, 64, 128}
-        crossed with ``units`` in {1, 2, 4, 6, 16, 64, 128}.
+        has L2 norm ``|radius[j]|`` to rounding
+        (``test_exact_norm_at_init``, ``test_exact_norm_after_optimizer_step``).
 
         Runs on every forward pass. There is no cached kernel.
 

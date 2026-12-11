@@ -289,6 +289,18 @@ def test_zero_centered_vs_standard_rms_norm_difference(sample_inputs_non_zero_me
     ), "Zero-centered RMS norm should produce different results than standard RMS norm for non-zero mean inputs"
 
 
+@pytest.mark.parametrize("epsilon", [1e-6, 1e-3, 1e-1])
+@pytest.mark.parametrize("scale", [3.0, 1e-2, 1e-3])
+def test_zero_centered_norm_matches_layer_normalization_without_center(epsilon: float, scale: float) -> None:
+    """The same function as ``LayerNormalization(center=False)``, epsilon-dominated regime included."""
+    x = (np.random.default_rng(6).normal(size=(4, 16)) * scale + 0.5 * scale).astype("float32")
+    ours = ZeroCenteredRMSNorm(epsilon=epsilon, use_scale=False)(x)
+    keras_ln = keras.layers.LayerNormalization(epsilon=epsilon, center=False, scale=False)(x)
+    np.testing.assert_allclose(
+        keras.ops.convert_to_numpy(ours), keras.ops.convert_to_numpy(keras_ln), rtol=0, atol=1e-5
+    )
+
+
 def test_zero_centered_norm_already_centered_inputs(sample_inputs_2d: tf.Tensor) -> None:
     """Test behavior with inputs that already have approximately zero mean."""
     # Center the inputs manually first

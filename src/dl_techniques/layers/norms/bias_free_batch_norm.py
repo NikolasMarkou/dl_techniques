@@ -91,9 +91,11 @@ Degree-1 homogeneity holds only at inference (``training=False``). During
 training the layer uses the per-batch variance, and since
 ``var(alpha x) = alpha^2 var(x)`` the ``alpha`` cancels in the ratio
 ``alpha x / sqrt(alpha^2 var(x))``. The training-mode forward pass is therefore
-scale-INVARIANT (degree 0), not degree-1 homogeneous. Measured with
-``alpha = 7``: ``max|f(7x) - f(x)| = 2.861e-06`` in training mode, while
-``max|f(7x) - 7 f(x)| = 3.948e+01``. This train/inference split is unavoidable
+scale-INVARIANT (degree 0), not degree-1 homogeneous: in training mode
+``f(alpha x)`` equals ``f(x)`` up to the epsilon term, and so misses
+``alpha f(x)`` by the full ``(alpha - 1) f(x)``
+(``test_bias_free_batch_norm.py::TestBiasFreeBatchNormHomogeneity::
+test_training_mode_is_scale_invariant``). This train/inference split is unavoidable
 for the whole BatchNorm family and is acceptable here because both the
 deployment path and the Miyasawa reading are inference-time. Always probe
 homogeneity with ``training=False``.
@@ -157,8 +159,8 @@ class BiasFreeBatchNorm(keras.layers.Layer):
         ``supports_masking`` is left ``False`` even though stock
         ``keras.layers.BatchNormalization`` sets it. In training the batch
         variance is reduced over every non-channel axis, so perturbing one
-        ``(sample, token)`` slot moves other tokens by up to ``1.761e+00`` and
-        other SAMPLES by up to ``2.331e+00``. Measured on a ``(3, 5, 8)`` input;
+        ``(sample, token)`` slot moves other tokens AND other SAMPLES
+        (``test_the_norms_propagate_masks.py::test_the_token_coupled_exclusions_really_leak``);
         the inference path leaks exactly ``0.0``. A mask propagated through this
         layer would describe outputs that were computed from the padding it
         marks.
@@ -409,9 +411,10 @@ class BiasFreeBatchNorm(keras.layers.Layer):
     ) -> keras.KerasTensor:
         """Apply variance-only normalization.
 
-        Measured after one training pass at ``momentum=0.9``: the EMA update
-        matches ``0.9 * running_var + 0.1 * batch_var`` to ``0.000e+00``, and the
-        inference output matches ``x / sqrt(running_var + eps)`` to ``9.537e-07``.
+        A training pass updates ``running_var <- momentum * running_var +
+        (1 - momentum) * batch_var``; the inference output is
+        ``x / sqrt(running_var + eps)``, times ``gamma`` when ``use_scale``. Both
+        hold to float32 rounding.
 
         :param inputs: Input tensor. Statistics and scale are kept along ``axis``;
             the reduction runs over every other axis.

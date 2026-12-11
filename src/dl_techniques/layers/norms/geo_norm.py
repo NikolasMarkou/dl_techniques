@@ -466,9 +466,9 @@ class GeoNorm(keras.layers.Layer):
         tangent = update - along * x
         if self.reorthogonalize:
             # A second Gram-Schmidt pass. One pass leaves a radial residue in float32
-            # when s is nearly parallel to x: measured relative norm error 1.7e-06
-            # at c=10, 2e-05 at c=100, 1.9e-04 at c=1000, against 3e-08 with the
-            # second pass.
+            # when s is nearly parallel to x, growing with the parallel share; the
+            # second pass brings the norm error back to rounding level
+            # (test_geo_norm.py::TestReorthogonalization).
             along_again = keras.ops.sum(x * tangent, axis=-1, keepdims=True) / radius_sq
             tangent = tangent - along_again * x
         tangent_norm = keras.ops.sqrt(keras.ops.maximum(
@@ -504,8 +504,8 @@ class GeoNorm(keras.layers.Layer):
         """Per-token diagnostics for one step. Never called by ``call()``.
 
         The clamp is silent by design: once ``||v|| / ||x||`` exceeds ``clamp``,
-        theta is constant and the MAGNITUDE of ``s`` receives no gradient. Measured
-        with ``x, s ~ N(0, I)``: 96% of tokens saturated at d=64 and 100% at d=768.
+        theta is constant and the MAGNITUDE of ``s`` receives no gradient. With
+        ``x, s ~ N(0, I)`` most tokens saturate at d=64, and the share grows with d.
         Use this method to see whether a block is pinned there.
 
         :param inputs: ``[x, s]``, the state and the sublayer output.

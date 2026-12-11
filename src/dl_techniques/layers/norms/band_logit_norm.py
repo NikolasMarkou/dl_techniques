@@ -73,10 +73,10 @@ class BandLogitNorm(_FeatureAxisMaskingMixin, keras.layers.Layer):
     The norm sums over ``axis``, so it is an L2 norm and not an RMS
     (``sqrt(mean(x ** 2))``), despite this layer sitting beside the RMS family.
 
-    ``supports_masking`` holds only while ``axis`` is the feature axis (measured
-    cross-position leak on a ``(3, 5, 8)`` input: ``0.0`` at ``axis=-1``,
-    ``0.914`` at ``axis=1``); ``_FeatureAxisMaskingMixin`` in ``_masking.py``
-    decides it.
+    ``supports_masking`` holds only while ``axis`` is the feature axis: no
+    cross-position leak at ``axis=-1``, a large one at ``axis=1``
+    (``test_the_norms_propagate_masks.py``); ``_FeatureAxisMaskingMixin`` in
+    ``_masking.py`` decides it.
 
     .. warning::
         **At the trailing axis the scale is one trained scalar.**
