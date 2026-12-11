@@ -1,17 +1,17 @@
-"""Shared argument validation and statistics helpers for ``layers/norms/``.
+"""Shared argument validation for ``layers/norms/``.
 
-Before this module the package carried six copies of the axis type check, six
-copies of the sum-of-squares L2 norm and four copies of the band map, and the
-copies disagreed: ``RMSNorm(axis=3)`` raised ``IndexError``, ``RMSNorm(axis=-4)``
-sized its weight from axis 2 and then failed inside the backend,
-``DynamicTanh(axis=[2, 1])`` silently reinterpreted memory, and
-``LogitNorm(axis="a")`` constructed and failed later on a string comparison.
+The module holds the axis type check (``canonical_axis``), the axis resolver
+that ``build()`` runs against the input rank (``resolve_axes``), the
+positive-and-finite check for stabilizers (``require_positive``) and the two
+gains the band families apply before their sigmoid or tanh.
 
-Everything here is deliberately small and free of layer state. Each helper raises
-before a backend ever sees the value, with the message shape the package uses:
-``"<arg> must be <rule>, got <value!r>"``.
+Everything here is deliberately small and free of layer state. Each helper
+raises before a backend ever sees the value. ``canonical_axis`` and
+``require_positive`` use the package's message shape,
+``"<arg> must be <rule>, got <value!r>"``; ``resolve_axes`` prefixes its
+messages with the owning class name.
 
-See ``decisions.md`` D-006 of plan ``plan-2026-12-11T070325-3daebcd6``.
+The decision that created the module is ``plan-2026-12-11T070325-3daebcd6/D-006``.
 """
 
 import math
@@ -33,7 +33,7 @@ __all__ = [
 AxisSpec = Union[int, Sequence[int]]
 
 #: The two gains the band families apply to their logit before the sigmoid/tanh.
-#: They were bare ``5.0`` and ``4`` literals in five files.
+#: One definition each, imported by every band class.
 BAND_SIGMOID_GAIN = 5.0
 BAND_TANH_GAIN = 4.0
 
@@ -92,7 +92,8 @@ def resolve_axes(
 
     The ORDER of a multi-axis spec is preserved unless ``sort`` is set. Sorting
     is a behaviour change: ``RMSNorm`` keeps a non-ascending tuple on purpose
-    (D-004) because its broadcast depends on the order the caller wrote.
+    (``plan-2026-08-25T195813-d5a035ab/D-004``) because its broadcast depends on
+    the order the caller wrote.
 
     :param axis: The canonicalized axis spec.
     :type axis: AxisSpec

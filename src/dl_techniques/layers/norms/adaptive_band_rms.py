@@ -44,6 +44,7 @@ References
 ----------
 
 [1] Zhang, B., & Sennrich, R. (2019). "Root Mean Square Layer Normalization."
+    Advances in Neural Information Processing Systems, 32.
     https://arxiv.org/abs/1910.07467
 """
 
@@ -57,7 +58,7 @@ from typing import Any, Dict, Optional, Union, Tuple, List
 from dl_techniques.utils.logger import logger
 from dl_techniques.utils.dtype_policy import statistics_dtype
 from dl_techniques.utils.keras_registration import register_dl_technique
-from dl_techniques.layers.norms._common import BAND_SIGMOID_GAIN, BAND_TANH_GAIN
+from dl_techniques.layers.norms._common import BAND_SIGMOID_GAIN
 from dl_techniques.layers.norms._common import AxisSpec, canonical_axis, resolve_axes
 
 # ---------------------------------------------------------------------
@@ -158,7 +159,8 @@ class _AdaptiveBandRMSBase(keras.layers.Layer):
 
     def _compute_param_shape_and_axes(
         self,
-        input_shape: Tuple[Optional[int], ...]
+        input_shape: Tuple[Optional[int], ...],
+        resolved_axes: Tuple[int, ...],
     ) -> Tuple[Tuple[int, ...], List[int]]:
         """Decide the broadcast shape of the scale, and which axes get their own scale.
 
@@ -174,41 +176,19 @@ class _AdaptiveBandRMSBase(keras.layers.Layer):
         :param input_shape: Shape of the input tensor, including the batch
             dimension.
         :type input_shape: Tuple[Optional[int], ...]
+        :param resolved_axes: The axes ``resolve_axes`` returned in ``build()``:
+            non-negative, ascending, unique, and never the batch axis. The bounds,
+            duplicate and batch-axis checks live there, not here.
+        :type resolved_axes: Tuple[int, ...]
 
         :return: ``(param_shape, scaling_axes)``. ``param_shape`` is the scale's
             shape without the batch dimension; ``scaling_axes`` lists the axes
             that get an independent scale.
         :rtype: Tuple[Tuple[int, ...], List[int]]
 
-        :raises ValueError: If an axis names the batch dimension.
-        :raises ValueError: If an axis is out of bounds for the input rank.
         :raises ValueError: If a normalized axis has an undefined (None) size.
         """
         rank = len(input_shape)
-
-        # Normalize axis to positive integers
-        if isinstance(self.axis, int):
-            axes = [self.axis]
-        else:
-            axes = list(self.axis)
-
-        # Convert negative indices and validate
-        resolved_axes = []
-        for ax in axes:
-            if ax < 0:
-                ax = rank + ax
-            if ax == 0:
-                raise ValueError(
-                    "axis 0 (batch dimension) cannot be normalized"
-                )
-            if ax < 0 or ax >= rank:
-                raise ValueError(
-                    f"axis {ax} is out of bounds for input with {rank} dimensions"
-                )
-            resolved_axes.append(ax)
-
-        # Remove duplicates and sort
-        resolved_axes = sorted(set(resolved_axes))
 
         # Check for global normalization (all non-batch axes)
         is_global = (
@@ -260,8 +240,9 @@ class _AdaptiveBandRMSBase(keras.layers.Layer):
 
         :raises ValueError: If the axis configuration is invalid for this rank.
         """
-        # Validation only: raises on an axis this input rank cannot have.
-        resolve_axes(
+        # Raises on an axis this input rank cannot have, on a repeated axis and on
+        # the batch axis, before anything else runs.
+        resolved_axes = resolve_axes(
             self.axis,
             len(input_shape),
             owner=type(self).__name__,
@@ -273,7 +254,7 @@ class _AdaptiveBandRMSBase(keras.layers.Layer):
 
         # Compute parameter configuration
         self._param_shape, self._scaling_axes = self._compute_param_shape_and_axes(
-            input_shape
+            input_shape, resolved_axes
         )
 
         # Calculate number of scaling parameters needed
@@ -436,7 +417,7 @@ class _AdaptiveBandRMSBase(keras.layers.Layer):
         # with the stat_dtype cast above and must not be deleted. dense_layer returns
         # its COMPUTE dtype, float16 under mixed_float16, and `fp32 * fp16` raises
         # InvalidArgumentError (measured). Do NOT hardcode "float32" here: stat_dtype
-        # keeps a float64 policy in float64. See decisions.md D-005.
+        # keeps a float64 policy in float64.
         output = normalized * keras.ops.cast(scale_factors, stat_dtype)
 
         # Cast back to original dtype
@@ -620,10 +601,15 @@ class AdaptiveBandRMS(_AdaptiveBandRMSBase):
         as an RMS floor, which never binds for ``epsilon < 1`` because
         ``sqrt(ms + epsilon) > epsilon`` there (owner item O10). Must be positive. Defaults to 1e-7.
     :type epsilon: float
-    :param band_initializer: Initializer for the internal ``Dense`` kernel.
-        Defaults to ``"zeros"``, which starts the scale at the MIDDLE of the
-        band, not at 1.0. Pass an initializer with a large positive bias to start
-        near the band's upper edge.
+    :param band_initializer: Initializer for the internal ``Dense`` KERNEL, the
+        weight that multiplies the per-sample log-RMS. The ``Dense`` bias is
+        always initialized to zeros; no argument reaches it. The default
+        ``"zeros"`` makes the band logits zero for every input, so the scale
+        starts at the MIDDLE of the band, not at 1.0. A nonzero kernel makes the
+        starting scale depend on the input's magnitude instead: a positive
+        constant kernel puts a small-RMS input near the lower edge and a large-RMS
+        input near the upper edge. No kernel initializer starts every input at
+        the upper edge.
     :type band_initializer: Union[str, keras.initializers.Initializer]
     :param band_regularizer: Regularizer for the internal ``Dense`` kernel.
         Defaults to None.

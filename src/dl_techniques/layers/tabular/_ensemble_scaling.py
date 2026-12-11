@@ -23,19 +23,20 @@ registration. So this module declares no ``@register_dl_technique``, and the
 MODULE is underscore-prefixed because it is private to this package -- import
 the leaf layer modules, not this one.
 
-Follows the ``layers/norms/_masking.py`` precedent, which MEASURED carries
-privacy on the module name ALONE: ``_masking.py`` declares
-``__all__ = ["normalizes_only_the_feature_axis"]`` -- a single, NON-underscore
-public function -- and all seven of its importers spell
-``from dl_techniques.layers.norms._masking import
-normalizes_only_the_feature_axis``. So the names exported here carry no second
-underscore either. A double-private symbol that sibling modules and a test must
+Follows the precedent ``layers/norms/_masking.py`` set when this module was
+written: privacy carried on the module name ALONE, with a plain-named export
+(``normalizes_only_the_feature_axis``, still in its ``__all__``) that sibling
+modules imported across module boundaries. ``_masking.py`` has since moved on:
+its importers now take its underscore-prefixed ``_FeatureAxisMaskingMixin``,
+and the plain-named function has no importer outside that module. The rule
+here stands on its own: the names exported here carry no second underscore. A
+double-private symbol that sibling modules and a test must
 import across module boundaries is what linters and readers flag; the
 underscore-prefixed module already says "package-private", and repeating it on
 the symbol says nothing new while making every legitimate import look like a
 violation.
 
-See ``decisions.md`` D-007 of plan ``plan-2026-09-07T095804-b821967f``.
+The decision is ``plan-2026-09-07T095804-b821967f/D-007``.
 """
 
 import keras
@@ -63,11 +64,11 @@ __all__ = ["EnsembleInitDistribution", "ensemble_scaling_initializer"]
 # initializers depending on which layer you asked. Import from here instead.
 # Do NOT promote this to a public `common.py` either -- that name is reserved
 # for semi-public infrastructure, which neither symbol is.
-# Do NOT re-add a leading underscore to either exported name. The
-# `layers/norms/_masking.py` precedent this module follows puts the underscore
-# on the MODULE only and exports the plain name
-# `normalizes_only_the_feature_axis` (its `__all__`), which all seven of its
-# importers import unchanged. See decisions.md D-007, corrected by D-010.
+# Do NOT re-add a leading underscore to either exported name. The underscore
+# belongs on the MODULE only, the convention `layers/norms/_masking.py` followed
+# when this module was written (its plain-named `normalizes_only_the_feature_axis`
+# export); that module's importers now use its underscore-prefixed mixin, so it
+# is no longer the live example. Corrected by plan-2026-09-07T095804-b821967f/D-010.
 
 EnsembleInitDistribution = Literal['ones', 'normal', 'random-signs']
 

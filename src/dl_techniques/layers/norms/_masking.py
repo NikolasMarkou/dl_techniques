@@ -29,11 +29,11 @@ at batch 4. The test asserts the leak is large, never a specific digit.
 So the rule lives here once, and so does the flag. ``_FeatureAxisMaskingMixin``
 derives ``supports_masking`` from ``self.axis`` and the rank its ``build()``
 records, so the classes that inherit it neither call the rule nor set the flag.
-Since plan ``plan-2026-12-11T080448-328a5896`` (R2 and R4) those are five
-classes: ``_RMSNormBase``, ``_BandRMSBase``, ``BandLogitNorm``, ``LogitNorm``
-and ``MaxLogitNorm``, which carry the flag for the seven public classes.
+The classes that inherit it are ``_RMSNormBase``, ``_BandRMSBase``,
+``BandLogitNorm``, ``LogitNorm`` and ``MaxLogitNorm``; the two private bases
+carry the flag for their public twins.
 
-See ``decisions.md`` D-012 of plan ``plan-2026-08-25T195813-d5a035ab``.
+The decision is ``plan-2026-08-25T195813-d5a035ab/D-012``.
 """
 
 from typing import Optional, Sequence, Union
@@ -47,7 +47,7 @@ __all__ = ["normalizes_only_the_feature_axis", "_FeatureAxisMaskingMixin"]
 # Do NOT set it True in __init__: at axis=1 the leak is 0.914-23.068 on (3, 5, 8).
 # Do NOT test the spelling `axis == -1` instead: axis=2 at rank 3 IS the feature
 # axis and leaks 0.0, so test_the_norms_propagate_masks.py::
-# test_the_feature_axis_configurations_still_claim_masking fails. See decisions.md D-012.
+# test_the_feature_axis_configurations_still_claim_masking fails.
 
 
 def normalizes_only_the_feature_axis(
@@ -178,7 +178,7 @@ class _FeatureAxisMaskingMixin:
     # and a stored flag is the 14 duplicated call sites this replaced.
     # Do NOT let a host reach super().build() once built: every host returns early
     # then, so the flag keeps its first-build answer and compute_mask (B4) is what
-    # re-decides per call. See decisions.md D-004.
+    # re-decides per call.
     @property
     def supports_masking(self) -> bool:
         """``True`` only while ``self.axis`` names the feature axis and nothing else.

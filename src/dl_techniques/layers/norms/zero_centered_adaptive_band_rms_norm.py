@@ -43,6 +43,7 @@ References
 ----------
 
 [1] Zhang, B., & Sennrich, R. (2019). "Root Mean Square Layer Normalization."
+    Advances in Neural Information Processing Systems, 32.
     https://arxiv.org/abs/1910.07467
 """
 

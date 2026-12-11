@@ -470,8 +470,8 @@ class TestTheFactoryEpsilonIsNotTheLayerDefault:
         assert len(diverging) == 11, (
             f"the number of registry types whose factory epsilon differs from "
             f"their own class default changed from 11 to {len(diverging)}: "
-            f"{diverging}. That is the headline number in the factory's "
-            "not-a-drop-in warning."
+            f"{diverging}. The factory's not-a-drop-in warning says this is "
+            "'most bare-constructible types'; re-read it if that is no longer true."
         )
 
     @pytest.mark.parametrize("norm_type", _EPSILON_UNCONSTRUCTIBLE_BARE)

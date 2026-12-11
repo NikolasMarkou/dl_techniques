@@ -48,7 +48,6 @@ from dl_techniques.layers.norms._common import require_positive
 # reproducible to more digits than that.
 # The constraint is overridable - pass gamma_constraint=None - but that must be an
 # explicit choice, never a silent one.
-# The originating plan directory is gone; this comment is the record.
 _GAMMA_FLOOR = 1e-3
 
 
@@ -190,65 +189,17 @@ class EnergyLayerNorm(keras.layers.Layer):
       ``1.001358e-05``, and the fp16 minimum subnormal is about ``6e-8``), so
       ``sqrt(0 + eps)`` does not become ``sqrt(0)``. The forward pass is finite.
 
-    **The BACKWARD pass used to be a different matter under** ``mixed_float16``
-    **— FIXED 2026-08-28; do not re-derive the historical numbers below against
-    the current code, they will not reproduce.** The gradient of ``rsqrt``
-    carries ``(var + eps)^(-3/2)``, which overflows fp16 for a near-constant
-    token. Until 2026-08-28 ``call()`` ran that arithmetic in the compute dtype,
-    so under ``mixed_float16`` the layer returned a FINITE forward and a **NaN
-    input gradient**. Measured then on a ``(1, 1, 8)`` input filled with ``3.0``
-    and one element raised by ``1e-3`` (fp16 variance ``4.172e-07``): the forward
-    output was finite at every epsilon tried, but the gradient was **NaN** for
-    ``epsilon <= 1.481e-05`` and finite for ``epsilon >= 1.482e-05`` — and the
-    shipped default ``epsilon=1e-5`` sat inside the NaN region. The float32
-    control on the same input was finite at ``epsilon=1e-6``
-    (``max|grad| = 1.4219e+03``), which is what identified it as an fp16 RANGE
-    limit rather than a mathematical singularity, and therefore as a dtype bug.
-
-    ``call()`` now computes the statistics in
-    ``statistics_dtype(inputs.dtype)`` (``dl_techniques.utils.dtype_policy``)
-    and casts the result back, the same template as ``rms_norm.py``. Measured
-    before vs after on a
-    ``(1, 2, 8)`` input whose token 0 is ``[3.0] * 7 + [3.001]`` (variance
-    ``1.09375e-07``, small but NONZERO — an exactly constant token measures the
-    SAFE case), taking the gradient of ``sum(y ** 2)`` w.r.t. the input, GPU,
-    TF32 disabled:
-
-    .. code-block:: text
-
-        arm                            grad finite BEFORE   AFTER    max|grad| AFTER
-        mixed_float16 @ eps=1e-5       False (8 of 16 NaN)  True     3.1475e+02
-        float32       @ eps=1e-5       True                 True     1.7122e+02
-        mixed_float16 @ eps=1e-3       True                 True     3.4160e+00
-
-    The 8 NaNs were exactly token 0's 8 components. The float32 forward output is
-    BITWISE identical before and after (max abs diff ``0.0``): this was a dtype
-    fix, not a change of the layer's math.
-
-    The training-path consequence was the reason it mattered. Under
-    ``mixed_float16``, ``fit()`` wraps the optimizer in a ``LossScaleOptimizer``,
-    whose job is to SKIP a non-finite step — so a NaN gradient produced no error
-    and no warning, just a model that did not train. Measured on
-    ``Input(2, 8) -> Dense(8, identity, no bias) -> EnergyLayerNorm(eps=1e-5)``
-    with ``LossScaleOptimizer(SGD(0.1))``: BEFORE, the gradient was NaN at every
-    one of 30 steps, the dynamic loss scale decayed ``32768 -> 0.0``, the loss
-    was pinned at ``0.5228752493858337`` for the first 12 steps and ended HIGHER
-    than it started. AFTER, the gradient is merely too large for fp16 at the
-    initial loss scale — ``inf``, not ``NaN``, which is exactly the condition
-    ``LossScaleOptimizer`` exists to handle — so the scale backs off
-    ``32768 -> 1024`` over 5 steps and the model then trains normally:
-    ``0.5198928713798523`` at step 0 down to ``5.235e-05`` at step 29, total
-    ``|delta W| = 95.80``. A 5-step trace is therefore too short to observe
-    recovery; that is loss-scale warm-up, not the defect.
-
-    An ordinary token was never affected, before or after: a standard-normal
-    ``(2, 4, 8)`` input at ``epsilon=1e-5`` gave a finite gradient at 20 of 20
-    ``keras.random.normal`` seeds, with ``max|grad|`` in
-    ``[3.876e-03, 1.523e-02]`` under the same ``sum(y ** 2)`` loss as the float32
-    control above; at ``numpy.random.default_rng(0)`` it measured ``7.5684e-03``,
-    and so did ``seed=11``. The loss is part of the claim: a plain ``sum(y)``
-    loss makes the input gradient cancel and reads ``0.0`` at ``seed=2``, and it
-    does not reproduce the ``1.4219e+03`` float32 control above.
+    **The backward pass under** ``mixed_float16`` **is finite.** The gradient
+    of ``rsqrt`` carries ``(var + eps)^(-3/2)``, which overflows float16 for a
+    near-constant token, so ``call()`` computes the statistics in
+    ``statistics_dtype(inputs.dtype)`` and casts the result back. The decision
+    ``plan-2026-08-28T122601-61a91416/D-008`` records the failure that rule
+    fixes: a finite forward pass with a NaN input gradient at the default
+    ``epsilon=1e-5``, which ``fit()``'s ``LossScaleOptimizer`` skipped step after
+    step without an error, leaving a model that did not train.
+    ``test_energy_layer_norm.py::TestDtypePolicies::test_no_nan_under_mixed_precision``
+    takes the input gradient on a near-constant token under every dtype policy
+    and pins it finite.
 
     **Mitigation for a caller who sees a training-stability cliff** (loss spikes
     on a batch with heavy padding, or in the first steps before activations
@@ -285,7 +236,8 @@ class EnergyLayerNorm(keras.layers.Layer):
         either way. No single figure is quoted because two matched-weight
         protocols disagree in the third digit; the sign flip is the claim.
         Pass ``None`` to disable it, which is a legitimate thing to want but
-        must be an explicit choice. See the D-010 anchor above.
+        must be an explicit choice. See the
+        ``plan_2026-07-13_57c9833e/D-010`` anchor above.
     :type gamma_constraint: Optional[keras.constraints.Constraint]
     :param kwargs: Additional keyword arguments for ``keras.layers.Layer``.
     :type kwargs: Any
@@ -334,7 +286,6 @@ class EnergyLayerNorm(keras.layers.Layer):
     # Lagrangian is not a term in it, so a method here would have zero call sites. Summing
     # it into the block's energy would make the descent test assert on the wrong quantity.
     # Omitted per the use-before-reuse / earned-abstraction rule.
-    # The originating plan directory is gone; this comment is the record.
 
     # Sentinel: distinguishes "caller said nothing" (-> apply the default positivity floor)
     # from "caller explicitly said None" (-> an unconstrained gamma, chosen on purpose).
@@ -395,7 +346,6 @@ class EnergyLayerNorm(keras.layers.Layer):
         # turns on the same null direction: at gamma == 0 it is the WHOLE space and
         # dg/dx is the zero matrix, PSD but vacuous.
         # Reused, not re-written, from `dl_techniques.constraints.value_range_constraint`.
-        # The originating plan directory is gone; this comment is the record.
         self.gamma_constraint = (
             ValueRangeConstraint(min_value=_GAMMA_FLOOR)
             if gamma_constraint is self._DEFAULT_CONSTRAINT
@@ -444,7 +394,8 @@ class EnergyLayerNorm(keras.layers.Layer):
         # tests/test_layers/test_norms/test_energy_layer_norm.py, not only by the shape
         # assertion below.
         #
-        # The constraint below applies the positivity floor by default (D-010).
+        # The constraint below applies the positivity floor by default
+        # (plan_2026-07-13_57c9833e/D-010).
         self.gamma = self.add_weight(
             name="gamma",
             shape=(),
@@ -485,11 +436,8 @@ class EnergyLayerNorm(keras.layers.Layer):
         INPUT gradient under ``mixed_float16`` at the shipped default
         ``epsilon=1e-5`` (8 of 16 components, exactly the near-constant token's,
         at token variance ``1.09375e-07``) while the FORWARD pass stayed finite —
-        so a forward-only check cannot see it. Fixed 2026-08-28; the class
-        docstring carries the full before/after trace, including the
-        ``LossScaleOptimizer`` run that turned it into a silently non-training
-        model. The float32 forward output is bitwise unchanged by the fix
-        (max abs diff ``0.0``), so this is a dtype fix and not a math change.
+        so a forward-only check cannot see it. The class docstring names the
+        decision that records it and the test that pins the gradient finite.
 
         :param inputs: Input tensor of shape ``(..., D)``.
         :type inputs: keras.KerasTensor
@@ -507,9 +455,8 @@ class EnergyLayerNorm(keras.layers.Layer):
         # gamma/sqrt(eps) drops 10x), a substitution two prior plans already refused.
         # `rsqrt`'s gradient carries (var + eps)^(-3/2), which overflows fp16 for a
         # near-constant token; computing it in fp16 gave a FINITE forward and a NaN input
-        # gradient at the shipped default eps=1e-5. See the call() docstring for the
-        # measured before/after and decisions.md D-008.
-        # Template: rms_norm.py:362-372 (the in-package upcast pattern).
+        # gradient at the shipped default eps=1e-5. Template: the upcast in
+        # RMSNorm's call() (the in-package pattern).
         out_dtype = inputs.dtype
         stat_dtype = statistics_dtype(out_dtype)
         x = keras.ops.cast(inputs, stat_dtype)
@@ -554,7 +501,8 @@ class EnergyLayerNorm(keras.layers.Layer):
     def get_config(self) -> Dict[str, Any]:
         """Return the full constructor configuration for serialization.
 
-        ``gamma_constraint`` is serialized EXPLICITLY (D-010). If it were dropped
+        ``gamma_constraint`` is serialized EXPLICITLY
+        (``plan_2026-07-13_57c9833e/D-010``). If it were dropped
         here, a saved model would reload with an unconstrained gamma and could
         then train itself into energy ascent, which is the defect the constraint
         exists to stop. ``keras.constraints.get()`` in ``__init__`` accepts the

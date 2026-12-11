@@ -132,8 +132,8 @@ class DynamicTanh(keras.layers.Layer):
         call sites passing a non-positive value, and only the CONFIG value is
         checked. A checkpoint whose LEARNED ``alpha`` weight is negative still
         loads and reproduces its outputs exactly (measured: restored
-        ``alpha = -0.5``, ``max|delta| = 0.0``). See ``decisions.md`` D-014 of
-        ``plan-2026-08-25T195813-d5a035ab``.
+        ``alpha = -0.5``, ``max|delta| = 0.0``). The decision is
+        ``plan-2026-08-25T195813-d5a035ab/D-014``.
     :raises ValueError: If an entry of ``axis`` is out of bounds for the input
         rank. Raised in ``build()``.
 
@@ -208,7 +208,7 @@ class DynamicTanh(keras.layers.Layer):
         # everything else routes through the factory by string), and no site in `src/`
         # or `tests/` passes a non-positive alpha_init_value except the two tests that
         # exist to pin this guard. If a real checkpoint ever turns up, DELETE this
-        # guard - do not weaken it silently. See decisions.md D-014 and
+        # guard - do not weaken it silently. Pinned by
         # tests/test_layers/test_norms/test_the_negative_alpha_init_is_checkpoint_visible.py
         if alpha_init_value <= 0:
             raise ValueError("alpha_init_value must be a positive number")

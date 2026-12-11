@@ -21,8 +21,7 @@ What is exported
   :func:`create_normalization_from_config`, :func:`get_normalization_info`,
   :func:`validate_normalization_config` and the ``NormalizationType`` alias.
 
-``__all__`` names 18 classes, 2 module-level functions, 4 factory functions and
-1 type alias: 25 names in total.
+``__all__`` names exactly the items above.
 
 Choosing a layer
 ----------------
@@ -33,15 +32,16 @@ Prefer the factory when the layer type comes from a config::
 
     layer = create_normalization_layer("rms_norm", axis=-1)
 
-``NormalizationType`` lists the 19 accepted string keys. Import a class directly
+``NormalizationType`` lists the accepted string keys. Import a class directly
 when the type is fixed at authoring time.
 
 Note
 ----
 
-Most of these layers preserve the input shape. Three factory keys do not.
-``decoupled_max_logit``, ``dml_plus_center`` and ``dml_plus_focal`` all reduce
-the normalized axis away. Measured on a ``(3, 5, 8)`` input at the default
+Most of these layers preserve the input shape. ``decoupled_max_logit``,
+``dml_plus_center`` and ``dml_plus_focal`` do not: they reduce the normalized
+axis away, and ``get_normalization_info()`` records it per key. On a
+``(3, 5, 8)`` input at the default
 ``axis=-1``: ``decoupled_max_logit`` returns a 3-tuple of ``(3, 5)`` tensors,
 ``dml_plus_center`` a 2-tuple shaped ``(3, 5)`` and ``(3, 5, 1)`` -- its norm
 factor keeps the reduced axis at size 1 -- and ``dml_plus_focal`` a single

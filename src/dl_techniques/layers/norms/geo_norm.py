@@ -44,6 +44,15 @@ The angular ``clamp`` (default ``pi / 4``, the paper's best) caps the raw ratio
 the maximum rotation at block ``k`` is therefore ``alpha * clamp / (k + 1)``.
 Setting ``clamp=None`` disables clamping.
 
+**With** ``clamp=None`` **the step wraps around the sphere.** Nothing then bounds
+``theta``, and ``out`` is periodic in it with period ``2 * pi``. At ``theta = pi / 2``
+the output points along ``s``'s tangent direction; past that a LARGER update moves
+the output back AWAY from ``s``; ``theta = pi`` maps ``x`` to ``-x``,
+``theta = 3 * pi / 2`` points against ``s``, and ``theta = 2 * pi`` returns ``x``
+unchanged. The norm is preserved throughout, so nothing in the output's
+magnitude reveals the wrap. Keep a clamp unless the update's size relative to
+``||x||`` is bounded some other way.
+
 A SECOND clamp is applied after the decay, and only under the ``linear`` and
 ``sqrt`` schedules, because that is where the paper's Appendix D listing applies
 one. Its harmonic branch computes the same clamp and then discards it, so
@@ -149,7 +158,8 @@ class GeoNorm(keras.layers.Layer):
         decay(k)``. Defaults to 1.0.
     :type alpha: float
     :param clamp: Upper bound on the raw angle ``||v|| / ||x||`` in radians, applied
-        before the decay, or ``None`` to disable it. Defaults to ``pi / 4``.
+        before the decay, or ``None`` to disable it, which lets a large update wrap
+        around the sphere (see the module docstring). Defaults to ``pi / 4``.
     :type clamp: Optional[float]
     :param total_layers: ``T``, the number of blocks. Required for
         ``schedule='linear'``, ignored otherwise.

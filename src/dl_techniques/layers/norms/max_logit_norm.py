@@ -33,7 +33,10 @@ tensor, so a caller cannot swap one of these layers for another and cannot treat
 them like the rest of the ``norms`` package.
 
 References:
-    - "Decoupling MaxLogit for Out-of-Distribution Detection".
+    - Zhang, Z., & Xiang, X. (2023). "Decoupling MaxLogit for
+      Out-of-Distribution Detection". In Proceedings of the IEEE/CVF Conference
+      on Computer Vision and Pattern Recognition (CVPR), pp. 3388-3397.
+      doi:10.1109/CVPR52729.2023.00330
 """
 
 import keras
@@ -455,7 +458,7 @@ class DecoupledMaxLogit(keras.layers.Layer):
     ) -> Tuple[keras.KerasTensor, keras.KerasTensor, keras.KerasTensor]:
         """Return the combined score and both of its components.
 
-        The reduced axis is gone from all three results, so this call changes
+        The reduced axis is removed from all three results, so this call changes
         the rank of its input.
 
         :param inputs: Input logits tensor.
@@ -561,9 +564,8 @@ class DMLPlus(keras.layers.Layer):
     ``DecoupledMaxLogit``'s components exactly: measured ``max|focal -
     max_cosine| = 0.000e+00`` and ``max|center[0] - max_norm| = 0.000e+00``.
 
-    ``normalized`` is computed on both paths, but only ``"focal"`` reads it. The
-    ``"center"`` path discards it and reads ``norm`` instead, which is why the
-    diagram forks at ``norm`` rather than at ``normalized``.
+    ``normalized`` is computed only on the ``"focal"`` path. The ``"center"`` path
+    reads ``norm`` alone, which is why the diagram forks at ``norm``.
 
     ``supports_masking`` stays at the ``keras.layers.Layer`` default of
     ``False``, since both settings drop the reduced axis.
@@ -579,18 +581,18 @@ class DMLPlus(keras.layers.Layer):
         │ norm = sqrt(sum(square(inputs), axis,               │
         │        keepdims=True) + eps)       (B, 1)           │
         └─────────────┬─────────────────────────┬─────────────┘
-                      │                         │
+                      │ model_type              │ model_type
+                      │   == "focal"            │   == "center"
                       ▼                         │
         ┌───────────────────────────┐           │
         │ normalized =              │           │
         │   inputs / norm  (B, C)   │           │
         └─────────────┬─────────────┘           │
-                      │ model_type              │ model_type
-                      │   == "focal"            │   == "center"
+                      │                         │
                       ▼                         ▼
         ┌───────────────────────────┐  ┌────────────────────────────┐
         │ max(normalized,           │  │ max_norm =                 │
-        │     axis=axis)            │  │   max(norm, axis=axis)     │
+        │     axis=axis)            │  │   squeeze(norm, axis=axis) │
         └─────────────┬─────────────┘  └─────────┬───────────┬──────┘
                       │ (B,)                     │ (B,)      │ (B, 1)
                       ▼                          ▼           ▼

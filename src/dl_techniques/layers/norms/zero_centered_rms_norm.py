@@ -2,9 +2,17 @@
 
 ``ZeroCenteredRMSNorm`` subtracts the mean over the normalization axes, divides
 by the RMS of the centered values, and multiplies by an optional learnable
-``scale``. Centering is what separates it from ``RMSNorm``: it stops the mean of
-the activations drifting, which is the failure Qwen3-Next reports as abnormal
-growth of normalization weights.
+``scale``. Centering the activations is what separates it from ``RMSNorm``.
+
+**This is not Qwen3-Next's "zero-centered" RMSNorm.** In Qwen3-Next the word
+refers to the GAIN, not the activations. Its model card [1] lists a
+"zero-centered and weight-decayed layernorm", and the Hugging Face transformers
+implementation [2] (``Qwen3NextRMSNorm``, a ``GemmaRMSNorm``) initializes the
+weight to zeros and multiplies the RMS-normalized input by ``(1 + weight)``, with
+no mean subtraction. A gain stored as an offset from 1 is what makes weight decay
+pull it towards 1 rather than 0. This layer does the opposite on both counts: it
+subtracts the activation mean, and its ``scale`` is an ordinary gain initialized
+to ones. The class name stays; renaming it is an open owner question.
 
 Computation
 -----------
@@ -42,9 +50,13 @@ tensor to exactly ``[[0, 0, 0, 0]]``, while float64 statistics return
 References
 ----------
 
-[1] Used in the Qwen3-Next model to stop abnormal growth of layer normalization
-    weights.
-[2] Zhang, B., & Sennrich, R. (2019). "Root Mean Square Layer Normalization."
+[1] Qwen Team. Qwen3-Next-80B-A3B-Instruct model card, "Stability
+    Optimizations". https://huggingface.co/Qwen/Qwen3-Next-80B-A3B-Instruct
+[2] Hugging Face transformers, ``Qwen3NextRMSNorm`` and ``GemmaRMSNorm``.
+    https://github.com/huggingface/transformers/blob/main/src/transformers/models/qwen3_next/modular_qwen3_next.py
+    and .../models/gemma/modeling_gemma.py
+[3] Zhang, B., & Sennrich, R. (2019). "Root Mean Square Layer Normalization."
+    Advances in Neural Information Processing Systems, 32.
     https://arxiv.org/abs/1910.07467
 """
 
@@ -63,10 +75,10 @@ class ZeroCenteredRMSNorm(_RMSNormBase):
     """Center over the normalization axis, then normalize by the root mean square.
 
     Subtracts the mean over ``axis``, divides by ``sqrt(mean(centered ** 2) +
-    epsilon)``, and multiplies by an optional learnable ``scale``. Centering stops
-    the activation mean drifting, which is the failure Qwen3-Next reports as
-    abnormal growth of normalization weights. The output has the same shape and
-    dtype as the input.
+    epsilon)``, and multiplies by an optional learnable ``scale``. The output has
+    the same shape and dtype as the input. Despite the name, this is not
+    Qwen3-Next's zero-centered RMSNorm, which centers the gain and not the
+    activations; the module docstring has the sources.
 
     .. note::
         This is the same function as

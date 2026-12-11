@@ -5,6 +5,11 @@ temperature. It owns no weights, and the temperature is a hyperparameter rather
 than a learned value. The published motivation is calibration: bounding the
 logit magnitude stops the softmax growing arbitrarily confident.
 
+In the paper [1] LogitNorm is a TRAINING LOSS, a modification of the
+cross-entropy loss that normalizes the logits inside it, and test-time scoring
+uses the plain softmax. This class adapts that normalization into a layer, so
+it also runs at inference unless the caller removes it.
+
 Computation
 -----------
 
@@ -28,7 +33,10 @@ that follows.
 References
 ----------
 
-[1] "Mitigating Neural Network Overconfidence with Logit Normalization"
+[1] Wei, H., Xie, R., Cheng, H., Feng, L., An, B., & Li, Y. (2022).
+    "Mitigating Neural Network Overconfidence with Logit Normalization".
+    Proceedings of the 39th International Conference on Machine Learning
+    (ICML), PMLR 162:23631-23644. https://arxiv.org/abs/2205.09310
 """
 
 import keras

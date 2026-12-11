@@ -61,9 +61,10 @@ is the other "response normalization" in this package and is **not** a substitut
 Neighbourhood **local**, across channels     **global**, over all positions
 Operation     **divides** by a denominator    **multiplies** by a score, then
                                               adds the input back
-Weights       none -- fixed hyperparameters    ``gamma``, ``beta`` are trainable
+Weights       one non-trainable ``(C, C)``     ``gamma``, ``beta`` are trainable
+              band, ``neighbourhood_band``
 Rank support  3 or 4                          2, 3 or 4
-Paper         Krizhevsky et al. 2012          Liu et al. 2022
+Paper         Krizhevsky et al. 2012 [1]      Woo et al. 2023 [3]
 ============  ==============================  ==============================
 
 References
@@ -74,10 +75,16 @@ References
     LRN is Section 3.4; the ``n=5, alpha=1e-4, beta=0.75, k=1`` constants are
     reported in Section 4 and are the reason the default neighbourhood is 5.
     https://papers.nips.cc/paper_files/paper/2012/hash/c399862d3b9d6b76c8436e924a68c45b-Abstract.html
-[2] Jain, S., & Wallace, J. M. (2013). "Supervised Learning of Image
-    Restoration with Convolutional Networks". arXiv:1307.3065. The first
-    controlled ablation of LRN against BatchNorm; cited as the reason the technique
-    is historical rather than current practice.
+[2] Simonyan, K., & Zisserman, A. (2014). "Very Deep Convolutional Networks for
+    Large-Scale Image Recognition". arXiv:1409.1556 (ICLR 2015). Section 2.1
+    reports that LRN does not improve performance on ILSVRC, and Section 4.1
+    compares the same network with and without it. That is an LRN-versus-nothing
+    ablation, not LRN against BatchNorm; it is the reason the technique is
+    treated as historical here.
+[3] Woo, S., Debnath, S., Hu, R., Chen, X., Liu, Z., Kweon, I. S., & Xie, S.
+    (2023). "ConvNeXt V2: Co-designing and Scaling ConvNets with Masked
+    Autoencoders". CVPR 2023, pp. 16133-16142. arXiv:2301.00808. Introduces
+    Global Response Normalization (GRN).
 """
 
 import keras
@@ -254,11 +261,11 @@ class LocalResponseNormalization(keras.layers.Layer):
     def build(self, input_shape: Tuple[Optional[int], ...]) -> None:
         """Resolve the channel axis and build the neighbourhood band matrix.
 
-        The band matrix is a **constant**, not a weight: it is derived entirely from
-        ``depth_radius`` and the channel count, holds no learned value, and stays
-        ``trainable=False``. It is therefore created with ``add_weight(
-        trainable=False)`` rather than as a bare tensor, for two reasons that were
-        both measured:
+        The band matrix is this layer's one weight: a non-trainable ``(C, C)``
+        weight named ``neighbourhood_band``. It is derived entirely from
+        ``depth_radius`` and the channel count and holds no learned value. It is
+        created with ``add_weight(trainable=False)`` rather than as a bare tensor,
+        for two reasons that were both measured:
 
         * **Graph safety.** A bare ``keras.ops`` tensor built inside ``build()`` is
           created in whatever graph is active at the time. Keras builds a sublayer

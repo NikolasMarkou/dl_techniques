@@ -48,6 +48,16 @@ class TestFactoryConstruction:
         with pytest.raises(ValueError):
             create_normalization_layer("does_not_exist")
 
+    def test_the_literal_and_the_registry_hold_the_same_keys(self):
+        """The factory docs point at ``NormalizationType`` for the key list."""
+        import typing
+
+        from dl_techniques.layers.norms.factory import NormalizationType, _REGISTRY
+
+        literal_keys = typing.get_args(NormalizationType)
+        assert len(literal_keys) == len(set(literal_keys))
+        assert set(literal_keys) == set(_REGISTRY)
+
 
 class TestF1ValidateWhitelist:
     """Pins F1: regularizer/initializer params must be accepted by validate."""

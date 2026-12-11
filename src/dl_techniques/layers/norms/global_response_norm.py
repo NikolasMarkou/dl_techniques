@@ -40,8 +40,9 @@ References
 ----------
 
 [1] Woo, S., et al. (2023). "ConvNeXt V2: Co-designing and Scaling ConvNets with
-    Masked Autoencoders". arXiv:2301.00808
-[2] Liu, Z., et al. (2022). "A ConvNet for the 2020s". arXiv:2201.03545
+    Masked Autoencoders". CVPR 2023, pp. 16133-16142. arXiv:2301.00808
+[2] Liu, Z., et al. (2022). "A ConvNet for the 2020s". CVPR 2022.
+    arXiv:2201.03545
 """
 
 import keras
@@ -121,7 +122,8 @@ class GlobalResponseNormalization(keras.layers.Layer):
     :param gamma_initializer: Initializer for the ``gamma`` scale weight.
         Defaults to ``'ones'``. The ConvNeXt V2 paper initializes gamma to zero,
         which makes GRN an identity at initialization; pass ``'zeros'`` to
-        reproduce that. ``ConvNextV2Block`` does (D-036 of plan 98b866fb), so the
+        reproduce that. ``ConvNextV2Block`` does
+        (``plan-2026-11-03T221936-98b866fb/D-036``), so the
         block follows the paper while this layer's default is unchanged.
     :type gamma_initializer: Union[str, keras.initializers.Initializer]
     :param beta_initializer: Initializer for the ``beta`` offset weight. Defaults

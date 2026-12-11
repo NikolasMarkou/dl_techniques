@@ -10,15 +10,17 @@ with the Keras version and a stale number in prose is worse than none.
 Three things a caller has to know before using this module.
 
 **1. The factory imposes its own epsilon.** Every type that takes an ``epsilon``
-gets ``1e-6`` unless the caller passes one. For 11 of the 16 bare-constructible
-types that is not the class's own default. Rewriting
+gets ``1e-6`` unless the caller passes one. For most bare-constructible types
+that is not the class's own default. Rewriting
 ``keras.layers.BatchNormalization()`` as ``create_normalization_layer('batch_norm')``
 divides epsilon by 1000. The full measured table and the reasoning are in
 ``create_normalization_layer``'s own ``.. warning::``. Instantiate the class
 directly if you want its own default.
 
-**2. Three types are not shape-preserving, and two of those do not return a single
-tensor.** Measured on a ``(3, 5, 8)`` input at the default ``axis=-1``:
+**2. Not every type is shape-preserving, and not every type returns a single
+tensor.** ``_REGISTRY`` records both per type, and ``get_normalization_info()``
+exposes them as ``'shape_preserving'`` and ``'output_arity'``. On a ``(3, 5, 8)``
+input at the default ``axis=-1``:
 ``decoupled_max_logit`` returns a 3-tuple of ``(3, 5)`` tensors,
 ``dml_plus_center`` a 2-tuple shaped ``(3, 5)`` and ``(3, 5, 1)``, and
 ``dml_plus_focal`` a single ``(3, 5)`` tensor. A config-driven caller that swaps
@@ -27,11 +29,10 @@ tensor.** Measured on a ``(3, 5, 8)`` input at the default ``axis=-1``:
 
 **3. ``get_normalization_info()[t]['parameters']`` is documentation, not a
 whitelist.** The validator derives its accepted set from the target class's real
-constructor signature, in ``_accepted_params``. Measured at HEAD: for all 19 of 19
-types the curated list omits at least one kwarg the factory accepts. The size
-of that gap depends on the installed Keras version, so it is measured by the test
-rather than quoted here. Using the curated list as the whitelist is
-exactly the bug that was fixed, twice.
+constructor signature, in ``_accepted_params``. For every type the curated list
+omits at least one kwarg the factory accepts, and the size of that gap depends on
+the installed Keras version. Using the curated list as the whitelist is exactly
+the bug ``_accepted_params`` exists to prevent.
 
 Public surface:
 
@@ -55,7 +56,7 @@ import dataclasses
 import functools
 import inspect
 from types import MappingProxyType
-from typing import Optional, Dict, Any, Literal, Mapping, Set, Tuple
+from typing import Optional, Dict, Any, Literal, Mapping
 
 # ---------------------------------------------------------------------
 # local imports
@@ -96,20 +97,19 @@ NormalizationType = Literal[
 # Validation whitelist — DERIVED from the real constructors, never hand-maintained.
 # ---------------------------------------------------------------------
 
-# The class each type actually instantiates. 18 keys, matching the 18 names in
-# `NormalizationType`. Single source of truth, kept honest by
-# `test_type_to_class_matches_what_the_builder_returns` in
+# `_REGISTRY` below is the single source of truth for the registered types. Its key
+# set is the `NormalizationType` literal above. The class map derived from it is kept
+# honest by `test_type_to_class_matches_what_the_builder_returns` in
 # tests/test_layers/test_norms/test_factory.py, which builds every type and compares
-# `type(layer)` against this map. It therefore cannot silently drift from the
-# if/elif chain in `create_normalization_layer`.
+# `type(layer)` against the map.
 @dataclasses.dataclass(frozen=True)
 class _NormSpec:
     """One registered normalization type.
 
-    Adding a type used to mean editing six places: the ``NormalizationType``
-    literal, ``_TYPE_TO_CLASS``, an if/elif arm, the ``supported_types`` list,
-    the info dict and the validator, plus three derived sets. Everything
-    structural now lives here.
+    Everything structural about a type lives here: the class, how the factory's
+    ``epsilon`` binds to it, the kwargs the factory forces, and the output
+    contract. The derived sets below and ``_TYPE_TO_CLASS`` are computed from
+    ``_REGISTRY``.
 
     :param cls: The class this key instantiates.
     :type cls: type
@@ -208,11 +208,11 @@ def _accepted_params(normalization_type: str) -> frozenset:
     The set is DERIVED from ``inspect.signature`` of the target class. It is not a
     hand-maintained list. That distinction is the whole reason this function exists.
     A hand-kept whitelist drifts the moment someone adds a constructor argument, and
-    the validator then rejects a parameter the builder accepts. That happened twice:
-    once on the band and GRN initializers, and once on ``gamma_constraint`` for
-    ``energy_layer_norm``. Both originating plan directories have been reaped. The
-    second case is still recorded in this file, by the DECISION anchor comment inside
-    ``get_normalization_info``'s ``'energy_layer_norm'`` entry.
+    the validator then rejects a parameter the builder accepts. That happened on the
+    band and GRN initializers, and on ``gamma_constraint`` for
+    ``energy_layer_norm``. The second case is recorded by the
+    ``plan_2026-07-14_e5955791/D-004`` anchor inside ``get_normalization_info``'s
+    ``'energy_layer_norm'`` entry.
 
     The set is built in four steps: the target class's own named constructor
     parameters, plus ``_FACTORY_LEVEL_PARAMS``, plus ``_KERAS_BASE_PARAMS``, minus
@@ -220,8 +220,8 @@ def _accepted_params(normalization_type: str) -> frozenset:
 
     ``get_normalization_info()[t]['parameters']`` is a separate, curated
     DOCUMENTATION list of the parameters people commonly pass. It is no longer the
-    validation whitelist, so it can be incomplete without breaking a caller. Measured
-    at HEAD, it is incomplete for all 19 of 19 types, by 113 ``(type, kwarg)`` pairs.
+    validation whitelist, so it can be incomplete without breaking a caller, and it
+    is incomplete for every type.
 
     :param normalization_type: A registered normalization type. Must be a key of
         ``_TYPE_TO_CLASS``.
@@ -325,10 +325,11 @@ def create_normalization_layer(
         epsilon: Optional[float] = None,
         **kwargs: Any
 ) -> keras.layers.Layer:
-    """Build one of the 19 registered normalization layers.
+    """Build one registered normalization layer.
 
-    One entry point for the two Keras normalization layers and the seventeen from this
-    package. Unknown kwargs raise: for every registered type the builder calls
+    One entry point for Keras' ``LayerNormalization`` and ``BatchNormalization``
+    and for this package's classes. Unknown kwargs raise: for every registered
+    type the builder calls
     :func:`validate_normalization_config` first, and that rejects any keyword the
     target class does not declare.
 
@@ -341,41 +342,38 @@ def create_normalization_layer(
                                     │
                                     ▼
         ┌─────────────────────────────────────────────────────────┐
-        │ if normalization_type in _TYPE_TO_CLASS:                │
+        │ a registered type, BEFORE dispatch:                     │
         │     validate_normalization_config(type, **kwargs)       │
-        │ an UNKNOWN type skips this and reaches the else arm,    │
-        │ which raises with the supported-type list               │
+        │     _check_epsilon_conflict(type, epsilon, kwargs)      │
+        │ an unregistered type skips both                         │
         └───────────────────────────┬─────────────────────────────┘
                                     │
                                     ▼
         ┌─────────────────────────────────────────────────────────┐
-        │ layer_kwargs = kwargs.copy()                            │
-        │ layer_kwargs['name'] = name   (only when name is given) │
+        │ epsilon None -> 1e-6; a value given for a type with no  │
+        │ stabilizer logs a warning and is not passed             │
+        │ an unregistered type raises, naming every supported one │
         └───────────────────────────┬─────────────────────────────┘
                                     │
                                     ▼
-              the if/elif chain: one arm per registry type
-              ┌─────────────────────┼─────────────────────┐
-              ▼                     ▼                     ▼
-          16 arms:            1 arm:                1 arm:
-          setdefault          global_               dynamic_tanh
-          ('epsilon',         response_norm         pops
-           epsilon)           sets eps =            'epsilon'
-                              epsilon when          (DynamicTanh
-          2 of them           'eps' is not          has none)
-          (dml_plus_*)        already given
-          also force
-          model_type
-
-          Every arm returns <target class>(**layer_kwargs).
+        ┌─────────────────────────────────────────────────────────┐
+        │ _construct: spec = _REGISTRY[type]                      │
+        │   name set only when given                              │
+        │   spec.epsilon_kwarg ('epsilon', 'eps' or None):        │
+        │     setdefault(epsilon_kwarg, epsilon), then            │
+        │     require_positive on the bound value                 │
+        │   spec.forced_kwargs applied (dml_plus_* model_type)    │
+        │   return spec.cls(**layer_kwargs)                       │
+        └─────────────────────────────────────────────────────────┘
 
     .. warning::
 
        **THIS IS NOT A DROP-IN REPLACEMENT FOR CONSTRUCTING THE LAYER DIRECTLY.**
        The factory imposes its own ``epsilon=1e-6`` on every type that accepts one
-       (via ``setdefault``), which for **11 of the 16 bare-constructible registry
-       types** is NOT the value that class would have chosen for itself.
-       MEASURED 2026-08-23 on keras 3.8.0, factory default vs class own default:
+       (via ``setdefault``), which for **most bare-constructible registry types**
+       is NOT the value that class would have chosen for itself. Factory default
+       vs class own default; the guard named below pins every row except
+       ``local_response_norm``'s:
 
        ============================================  =========  =========  =========
        ``normalization_type``                        factory    class own  ratio
@@ -390,53 +388,53 @@ def create_normalization_layer(
        ``rms_norm``, ``zero_centered_rms_norm``,     ``1e-6``   ``1e-6``   1x
        ``bias_free_batch_norm``,
        ``global_response_norm``
-       ``dynamic_tanh``                              (popped)   n/a        n/a
+       ``dynamic_tanh``, ``local_response_norm``     (not       n/a        n/a
+                                                     passed)
        ``dml_plus_focal``, ``dml_plus_center``       ``1e-6``   n/a        not bare
        ============================================  =========  =========  =========
 
        So **rewriting ``keras.layers.BatchNormalization()`` as
        ``create_normalization_layer('batch_norm')`` divides epsilon by 1000**,
        silently, and changes inference on every affected layer. This is not
-       hypothetical. It was proposed for ``mobilenet`` and ``cbam`` (189 layers)
-       and rejected on this measurement. The record is
-       ``plans/plan-2026-08-22T035419-a11304c8/decisions.md`` D-202. The guard is
+       hypothetical. It was proposed for the ``mobilenet`` and ``cbam`` layers and
+       rejected on this measurement
+       (``plan-2026-08-22T035419-a11304c8/D-202``). The guard is
        ``tests/test_layers/test_norms/test_the_norm_factory_family_is_pinned.py::
        TestTheFactoryEpsilonIsNotTheLayerDefault``.
 
        If you want a layer's own default, **instantiate the class directly**.
        ``epsilon=None`` means the factory default 1e-6, never the class default. That
-       was proposed and rejected; D-202 records why.
+       was proposed and rejected; ``plan-2026-08-22T035419-a11304c8/D-202`` records
+       why.
 
-    :param normalization_type: Which of the 19 registered types to build. The names
-        are 'layer_norm', 'batch_norm', 'bias_free_batch_norm', 'rms_norm',
-        'zero_centered_rms_norm', 'zero_centered_band_rms_norm',
-        'zero_centered_adaptive_band_rms_norm', 'band_rms', 'adaptive_band_rms',
-        'band_logit_norm', 'global_response_norm', 'logit_norm', 'max_logit_norm',
-        'decoupled_max_logit', 'dml_plus_focal', 'dml_plus_center', 'dynamic_tanh'
-        and 'energy_layer_norm'. Use 'bias_free_batch_norm' for the variance-only,
+    :param normalization_type: Which registered type to build. The names are the
+        ``NormalizationType`` literal, the key set of ``_REGISTRY``. Use
+        'bias_free_batch_norm' for the variance-only,
         fixed-statistic layer that stays degree-1 homogeneous (``f(a*x) = a*f(x)``)
         at inference, with no ``moving_mean`` and no ``beta``. Bias-free and
         Miyasawa denoisers need that.
     :type normalization_type: NormalizationType
     :param name: Layer name. When ``None`` the layer takes Keras' default naming.
     :type name: Optional[str]
-    :param epsilon: Constant for numerical stability, defaulting to 1e-6. Applied
-        with ``setdefault``, so an explicit ``epsilon`` in ``kwargs`` wins. This
-        1e-6 is the FACTORY's choice and differs from most classes' own defaults.
-        Read the warning above before relying on it.
-    :type epsilon: float
+    :param epsilon: Constant for numerical stability. ``None`` (the default) means
+        the factory default 1e-6. It binds to the class's own stabilizer keyword
+        with ``setdefault``, so for ``global_response_norm`` an ``eps`` in
+        ``kwargs`` is kept, and an ``epsilon`` and an ``eps`` that differ raise.
+        This 1e-6 is the FACTORY's choice and differs from most classes' own
+        defaults. Read the warning above before relying on it.
+    :type epsilon: Optional[float]
     :param kwargs: Keyword arguments forwarded to the target class. Common ones are
         ``axis``, ``center``, ``scale``, ``use_scale``, ``momentum`` (batch_norm and
         bias_free_batch_norm), ``max_band_width``, ``temperature``, ``constant``,
         ``alpha_init_value`` and ``eps`` (global_response_norm). Any keyword the
         target class does not declare raises.
-    :return: The configured layer. **Three types are not shape-preserving, and two
-        of those do not return a single tensor.** Measured on a ``(3, 5, 8)`` input
-        at the default ``axis=-1``: ``decoupled_max_logit`` returns a **3-tuple**
+    :return: The configured layer. **Not every type is shape-preserving or returns
+        a single tensor**; ``get_normalization_info()`` says which. On a
+        ``(3, 5, 8)`` input at the default ``axis=-1``: ``decoupled_max_logit`` returns a **3-tuple**
         ``(combined score, MaxCosine, MaxNorm)`` of ``(3, 5)`` tensors;
         ``dml_plus_center`` returns a **2-tuple** ``(MaxNorm score, norm factor)``
         shaped ``(3, 5)`` and ``(3, 5, 1)``; ``dml_plus_focal`` returns a
-        **single** ``(3, 5)`` tensor. All three reduce the normalized axis away.
+        **single** ``(3, 5)`` tensor. These reduce the normalized axis away.
         ``max_logit_norm`` does NOT: it reduces with ``keepdims=True`` and then
         divides, so ``(3, 5, 8)`` stays ``(3, 5, 8)``. ``norms/README.md`` carries
         the same table.
@@ -475,15 +473,13 @@ def create_normalization_layer(
     # raises `ValueError: Invalid parameters for dml_plus_focal: {'model_type'}`, and
     # that is what HEAD does. The raise is the fix working, not a stale comment.
     # DO NOT replace `_accepted_params` with a hand-written whitelist. It derives from
-    # the target class's real `inspect.signature`, and a hand-kept list drifted twice.
-    # DO NOT move this call into the if/elif chain; it must run for every arm.
-    # Unknown types skip validation and reach the `else` arm, whose error names the
-    # supported types. The validator's own unknown-type message does not, and tests
-    # pin the richer one. Pre-flight before this edit: 200 call sites repo-wide, zero
-    # passing a kwarg outside `_accepted_params`, under both a static AST sweep and a
-    # runtime recorder over the 11,031 tests of tests/test_layers/. The one runtime hit
-    # was a test feeding garbage and asserting a raise. See that plan's decisions.md
-    # D-016.
+    # the target class's real `inspect.signature`, and a hand-kept list drifted.
+    # DO NOT move this call after dispatch; it must run before `_construct` for every
+    # registered type. Unknown types skip validation and reach the unknown-type raise
+    # below, whose error names the supported types. The validator's own unknown-type
+    # message does not, and tests pin the richer one. The pre-flight that cleared this
+    # change, a static sweep and a runtime recorder over the call sites, is
+    # plan-2026-08-18T140459-7991552f/D-016.
     if normalization_type in _TYPE_TO_CLASS:
         validate_normalization_config(normalization_type, **kwargs)
         _check_epsilon_conflict(normalization_type, epsilon, kwargs)
@@ -512,7 +508,7 @@ def create_normalization_layer(
 
 
 def get_normalization_info() -> Dict[str, Dict[str, Any]]:
-    """Describe all 19 registered normalization types.
+    """Describe every registered normalization type.
 
     Each entry carries a ``'description'``, a ``'parameters'`` list and a
     ``'use_case'`` string. Intended for documentation, help text and configuration
@@ -521,14 +517,14 @@ def get_normalization_info() -> Dict[str, Dict[str, Any]]:
     .. warning::
        The ``'parameters'`` list is **documentation**, a curated set of the
        parameters callers commonly pass. It is **NOT** the validation whitelist and
-       is **NOT** exhaustive. Measured at HEAD: for all 19 of 19 types it omits at
-       least one kwarg the factory accepts. ``layer_norm`` alone omits 12 and ``batch_norm`` 14, because both
-       accept every Keras ``LayerNormalization`` / ``BatchNormalization`` kwarg.
-       Nothing in any list is rejected: measured, 0 documented-but-rejected pairs.
+       is **NOT** exhaustive. For every type it omits at least one kwarg the
+       factory accepts. ``layer_norm`` and ``batch_norm`` omit the most, because
+       both accept every Keras ``LayerNormalization`` / ``BatchNormalization``
+       kwarg. Nothing in any list is rejected.
 
        For the accepted set, call :func:`validate_normalization_config`, whose
        whitelist is DERIVED from the target class's real constructor signature. See
-       ``_accepted_params``. A hand-maintained whitelist drifted twice and made the
+       ``_accepted_params``. A hand-maintained whitelist drifted and made the
        validator reject parameters the builder accepts. Deriving it makes that bug
        unrepresentable.
 
@@ -588,7 +584,7 @@ def get_normalization_info() -> Dict[str, Dict[str, Any]]:
             'use_case': 'Classification tasks with logit magnitude control'
         },
         'global_response_norm': {
-            'description': 'Global Response Normalization from ConvNeXt',
+            'description': 'Global Response Normalization from ConvNeXt V2',
             'parameters': ['eps', 'gamma_initializer', 'beta_initializer',
                            'gamma_regularizer', 'beta_regularizer', 'activity_regularizer'],
             'use_case': 'ConvNeXt-style architectures and vision_heads models'
@@ -635,15 +631,14 @@ def get_normalization_info() -> Dict[str, Dict[str, Any]]:
             # DECISION plan_2026-07-14_e5955791/D-004 (SUPERSEDED in mechanism, kept for
             # history): 'gamma_constraint' looks redundant here. Keep it. It is a real
             # EnergyLayerNorm ctor kwarg that pins gamma > 0, which is what keeps the
-            # Lagrangian's Hessian PSD (see 57c9833e/D-010, in energy_layer_norm.py). It
+            # Lagrangian's Hessian PSD (see plan_2026-07-13_57c9833e/D-010, in
+            # energy_layer_norm.py). It
             # was added to the class and not to this list, so the validator REJECTED a
             # parameter the builder accepted. Adding the string here patched the symptom,
             # not the mechanism. The validator now derives its whitelist from the real
             # ctor signature via `_accepted_params`, so this list is documentation only
-            # and cannot break a caller by being incomplete. Measured at HEAD: it is
-            # incomplete for all 19 of 19 types, by 113 (type, kwarg) pairs, and the
-            # validator accepts every one of them anyway.
-            # The originating plan directory is gone; this comment is the record.
+            # and cannot break a caller by being incomplete. It is incomplete for
+            # every type, and the validator accepts every omitted kwarg anyway.
             'parameters': ['epsilon', 'gamma_initializer', 'delta_initializer',
                            'gamma_constraint'],
             'use_case': 'Energy Transformer blocks, where the norm must be the derivative of a Lagrangian for the energy-descent guarantee to hold'
@@ -668,10 +663,10 @@ def validate_normalization_config(
     """Check that a set of kwargs is valid for one normalization type.
 
     Two stages. First, every provided key must be in ``_accepted_params`` for that
-    type. Second, a handful of types get a value check: ``max_band_width`` must be
-    in ``(0, 1)``, ``temperature`` and ``alpha_init_value`` must be positive,
-    ``constant`` must be a positive number, ``momentum`` must be in ``[0, 1]``, and
-    ``epsilon`` must be positive for the RMS and bias-free families.
+    type. Second, the layer is constructed through the builder's own path,
+    ``_construct``, so every value check the target class makes applies (for
+    example ``max_band_width`` in ``(0, 1)``), plus a positive, finite check on
+    the stabilizer of every type that has one.
 
     :func:`create_normalization_layer` calls this for every registered type before
     it builds. Calling it directly is useful for validating a config file before a
@@ -701,7 +696,7 @@ def validate_normalization_config(
     # DERIVED from the target class's real signature — NOT from
     # `get_normalization_info()['parameters']`, which is a curated documentation list and
     # drifts. Using a hand-maintained list as the whitelist made this function reject
-    # parameters `create_normalization_layer` accepts, twice (see `_accepted_params`).
+    # parameters `create_normalization_layer` accepts (see `_accepted_params`).
     # The invariant, pinned by `TestValidatorAgreesWithBuilder`:
     #     anything the BUILDER accepts, the VALIDATOR must accept.
     valid_params = _accepted_params(normalization_type)
@@ -716,9 +711,8 @@ def validate_normalization_config(
         )
 
     # One source of truth. The value checks this function used to mirror by hand
-    # disagreed with the classes for 13 measured configurations (epsilon <= 0 for
-    # seven types, eps for GRN, alpha and depth_radius for LRN, a non-int axis for
-    # two more). Constructing through the builder's own path cannot drift.
+    # disagreed with the classes (epsilon, GRN's eps, LRN's alpha and depth_radius,
+    # a non-int axis). Constructing through the builder's own path cannot drift.
     # `epsilon` is a NAMED parameter of the builder, so it never reaches this
     # function through the builder. A DIRECT call passes it as a kwarg, and
     # forwarding it to the class would reject a configuration the builder

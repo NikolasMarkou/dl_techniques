@@ -63,7 +63,7 @@ from dl_techniques.layers.norms._common import AxisSpec, canonical_axis, resolve
 # would be filed under the wrong family without any error, and
 # test_topolm_ffn.py asserts a zero-centered layer is not an RMSNorm. The base
 # is never registered: the public classes keep their own names, registry keys,
-# auto-names and weight paths. See this plan's decisions.md D-003.
+# auto-names and weight paths.
 class _RMSNormBase(_FeatureAxisMaskingMixin, keras.layers.Layer):
     """The shared implementation of ``RMSNorm`` and ``ZeroCenteredRMSNorm``.
 
@@ -188,7 +188,7 @@ class _RMSNormBase(_FeatureAxisMaskingMixin, keras.layers.Layer):
             # 'scale' is stored at param_shape. Measured: axis=-1 on a (2, 4, 8)
             # input stores (8,), not the full-rank (1, 1, 8). Do NOT widen it that
             # way; every saved .keras holding either twin would stop loading. call()
-            # reshapes for broadcast instead. See that plan's decisions.md D-004.
+            # reshapes for broadcast instead.
             rank = len(input_shape)
             if resolved_axes == list(range(rank - len(resolved_axes), rank)):
                 # The normalized axes are exactly the trailing axes, in ascending
@@ -208,7 +208,7 @@ class _RMSNormBase(_FeatureAxisMaskingMixin, keras.layers.Layer):
                 # where the backend used to fail on the first call. Do NOT key the
                 # raise on "the normalized sizes differ": (2, 5, 4, 5) at axis
                 # (2, 1) has sizes 4 and 5 and runs, while (2, 4, 4, 5) at axis
-                # (2, 1) has equal sizes and fails. See decisions.md D-012.
+                # (2, 1) has equal sizes and fails.
                 trailing = input_shape[rank - len(param_shape):]
                 if any(
                     dim is not None and size not in (1, dim) and dim != 1

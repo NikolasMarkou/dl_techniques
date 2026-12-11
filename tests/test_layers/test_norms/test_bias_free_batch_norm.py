@@ -174,6 +174,72 @@ class TestBiasFreeBatchNormHomogeneity:
         )
 
 
+class TestTheModuleHomogeneityTableReDerives:
+    """D4: the module docstring's table is one protocol, and this test is it.
+
+    Input ``keras.random.normal((16, 32), seed=0) + 1.0``; the BatchNorm-family
+    rows are primed by one ``training=True`` pass; every number is read at
+    ``training=False`` as ``max|f(a x) - a f(x)| / max|a f(x)|``. Pinned on CPU,
+    because the float32-noise digits are device-specific. The relation is the
+    claim; the table digits are checked at ``rtol=1e-3`` so the docstring can name
+    this test instead of carrying a second, unrecorded protocol.
+    """
+
+    ALPHAS = (2.0, 3.0, 1000.0)
+    TABLE = {
+        "bias_free_use_scale": (0.0, 7.658e-08, 1.176e-07),
+        "bias_free_no_scale": (0.0, 7.658e-08, 1.176e-07),
+        "batch_norm_primed": (1.590e-03, 2.121e-03, 3.178e-03),
+        "batch_norm_center_false": (1.590e-03, 2.121e-03, 3.178e-03),
+        "batch_norm_unprimed": (0.0, 7.654e-08, 1.176e-07),
+        "layer_norm": (4.998e-01, 6.665e-01, 9.990e-01),
+    }
+
+    @staticmethod
+    def _measure() -> dict:
+        import tensorflow as tf
+
+        with tf.device("/CPU:0"):
+            x = keras.random.normal((16, 32), seed=0) + 1.0
+            rows = {
+                "bias_free_use_scale": (BiasFreeBatchNorm(use_scale=True), True),
+                "bias_free_no_scale": (BiasFreeBatchNorm(use_scale=False), True),
+                "batch_norm_primed": (keras.layers.BatchNormalization(), True),
+                "batch_norm_center_false": (
+                    keras.layers.BatchNormalization(center=False), True
+                ),
+                "batch_norm_unprimed": (keras.layers.BatchNormalization(), False),
+                "layer_norm": (keras.layers.LayerNormalization(), False),
+            }
+            out = {}
+            for key, (layer, prime) in rows.items():
+                if prime:
+                    layer(x, training=True)
+                fx = keras.ops.convert_to_numpy(layer(x, training=False))
+                errors = []
+                for alpha in TestTheModuleHomogeneityTableReDerives.ALPHAS:
+                    fax = keras.ops.convert_to_numpy(layer(alpha * x, training=False))
+                    errors.append(
+                        float(np.max(np.abs(fax - alpha * fx)) / np.max(np.abs(alpha * fx)))
+                    )
+                out[key] = tuple(errors)
+            return out
+
+    def test_the_bias_free_layer_is_homogeneous_and_primed_batch_norm_is_not(self) -> None:
+        measured = self._measure()
+        for key in ("bias_free_use_scale", "bias_free_no_scale"):
+            assert max(measured[key]) < 1e-6, (key, measured[key])
+        for i, alpha in enumerate(self.ALPHAS):
+            floor = max(measured["bias_free_use_scale"][i], 1e-12)
+            assert measured["batch_norm_primed"][i] >= 1e3 * floor, (alpha, measured)
+        assert measured["batch_norm_center_false"] == measured["batch_norm_primed"]
+
+    def test_the_table_digits_re_derive(self) -> None:
+        measured = self._measure()
+        for key, expected in self.TABLE.items():
+            np.testing.assert_allclose(measured[key], expected, rtol=1e-3, atol=0, err_msg=key)
+
+
 class TestBiasFreeBatchNormSerialization:
     """.keras save/load round-trip through a tiny functional model (SC3)."""
 

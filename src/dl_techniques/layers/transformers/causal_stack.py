@@ -74,10 +74,11 @@ from .transformer import TransformerLayer
 #: ``keras.layers.LayerNormalization``'s own default, and it is kept rather than
 #: moved to the norm factory's ``1e-6``. Two repository rulings forbid the
 #: silent swap: ``create_normalization_layer``'s own docstring carries a
-#: ``.. warning::`` block ("THIS IS NOT A DROP-IN REPLACEMENT", with a measured
-#: 11-of-16 divergence table) and states there is no ``epsilon=None`` sentinel
-#: meaning "use the class default"; and decision D-202 rejected exactly this
-#: rewrite for ``mobilenet``/``cbam`` (189 sites) on measurement.
+#: ``.. warning::`` block ("THIS IS NOT A DROP-IN REPLACEMENT", with the table of
+#: factory versus class-default epsilons) and says ``epsilon=None`` means the
+#: factory default, never the class default; and
+#: ``plan-2026-08-22T035419-a11304c8/D-202`` rejected exactly this rewrite for
+#: ``mobilenet``/``cbam`` on measurement.
 #:
 #: MEASURED consequence of the alternative, on ``PatchCausalTransformer`` at
 #: ``dim=32, depth=2, num_heads=2, max_patches=8``, seed-pinned: moving this one

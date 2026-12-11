@@ -44,6 +44,7 @@ References
 ----------
 
 [1] Zhang, B., & Sennrich, R. (2019). "Root Mean Square Layer Normalization."
+    Advances in Neural Information Processing Systems, 32.
     https://arxiv.org/abs/1910.07467
 """
 
@@ -256,8 +257,7 @@ class _BandRMSBase(_FeatureAxisMaskingMixin, keras.layers.Layer):
         # band_param reads float16, so the following `normalized * scale` raises
         # InvalidArgumentError. Do NOT hardcode "float32"; stat_dtype keeps the
         # multiply in the policy's statistics dtype
-        # (DECISION plan-2026-08-25T195813-d5a035ab/D-005). The originating plan
-        # directory plan_2026-05-14_3764496e is gone, so this comment is the record.
+        # (DECISION plan-2026-08-25T195813-d5a035ab/D-005).
         band_param_stat = keras.ops.cast(self.band_param, stat_dtype)
         band_activation = keras.ops.sigmoid(BAND_SIGMOID_GAIN * band_param_stat)
 

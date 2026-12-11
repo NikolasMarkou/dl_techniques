@@ -36,9 +36,11 @@ Mathematical Formulation
 
 Why variance-only, with no mean and no beta
 -------------------------------------------
-Measured in this repository at inference on the nonzero-mean input
+One protocol, at inference, on the nonzero-mean input
 ``keras.random.normal((16, 32), seed=0) + 1.0``, statistics primed by one
-``training=True`` pass. The metric is ``max|f(a x) - a f(x)| / max|a f(x)|``:
+``training=True`` pass. The metric is ``max|f(a x) - a f(x)| / max|a f(x)|``.
+``tests/test_layers/test_norms/test_bias_free_batch_norm.py::
+TestTheModuleHomogeneityTableReDerives`` re-derives every row on CPU:
 
 .. code-block:: text
 
@@ -51,8 +53,7 @@ Measured in this repository at inference on the nonzero-mean input
     keras LayerNormalization               4.998e-01   6.665e-01   9.990e-01
 
 The input construction is part of the claim. The BatchNorm rows scale with how
-far the input mean is from zero, so their digits move with the draw: over seeds
-0, 1 and 2 the ``a = 2`` entry ranges ``1.590e-03`` to ``2.029e-03``. What holds
+far the input mean is from zero, so their digits move with the draw. What holds
 at every draw is the STRUCTURE -- the two BiasFreeBatchNorm rows and the
 UNPRIMED row at float32 zero, the two primed BatchNorm rows equal to each other,
 and the LayerNormalization row at ``|1 - a| / a`` to three digits. It is not
@@ -64,14 +65,13 @@ Two of those rows are controls, and they identify the mechanism rather than just
 observing an effect:
 
 * ``BatchNormalization(center=False)`` removes ``beta`` but keeps the moving-mean
-  subtraction, and it is non-homogeneous by exactly the same amount -- measured
-  bit-identical to the primed default at all three seeds. So the mean
+  subtraction, and it is non-homogeneous by exactly the same amount: the test
+  asserts it equals the primed default. So the mean
   subtraction alone is enough to break the property.
 * An UNPRIMED ``BatchNormalization``, whose ``moving_mean`` is still at its zero
   initializer so the subtraction is a no-op, is as homogeneous as this layer.
-  After one training pass its ``moving_mean`` becomes nonzero (measured
-  ``max|moving_mean| = 1.3164e-02`` at seed 0, ``1.32e-02`` to ``1.54e-02`` over
-  seeds 0-2) and the property is gone. So it is the NONZERO moving mean that
+  After one training pass its ``moving_mean`` becomes nonzero and the property
+  no longer holds. So it is the NONZERO moving mean that
   breaks it, not the layer's structure.
 
 Stock Keras ``BatchNormalization`` creates and subtracts a ``moving_mean``
@@ -104,9 +104,12 @@ value is not yet data-meaningful until the EMA has seen real batches.
 
 References
 ----------
-    - Mohan et al. (2020), "Robust and Interpretable Blind Image Denoising via
-      Bias-Free Convolutional Neural Networks." (bias-free / scaling-generalization)
+    - Mohan, S., Kadkhodaie, Z., Simoncelli, E. P., & Fernandez-Granda, C.
+      (2020). "Robust and Interpretable Blind Image Denoising via Bias-Free
+      Convolutional Neural Networks." ICLR 2020. arXiv:1906.05478
+      (bias-free / scaling-generalization)
     - Miyasawa (1961); Tweedie / Robbins empirical-Bayes score relation.
+      UNVERIFIED: titles and venues not checked against the sources.
 """
 
 import numbers
@@ -132,10 +135,10 @@ class BiasFreeBatchNorm(keras.layers.Layer):
     learnable per-channel scale ``gamma``, no mean subtraction and no additive
     ``beta``. At inference this is exactly
     ``y = gamma * x / sqrt(running_var + eps)``, which is linear in ``x`` and so
-    satisfies ``f(alpha x) = alpha f(x)``. Measured relative error at
-    ``alpha = 1000``: ``9.001e-08``, against ``5.512e-03`` for stock
-    ``keras.layers.BatchNormalization``. The module docstring above has the full
-    table and the two controls that pin down the mechanism.
+    satisfies ``f(alpha x) = alpha f(x)``; stock
+    ``keras.layers.BatchNormalization`` does not, once its moving mean is primed.
+    The module docstring above has the table, its one protocol, the test that
+    re-derives it, and the two controls that pin down the mechanism.
 
     Weight list, measured: ``use_scale=True`` gives ``['gamma', 'running_var']``
     with ``gamma`` trainable and ``running_var`` not; ``use_scale=False`` gives
@@ -353,12 +356,11 @@ class BiasFreeBatchNorm(keras.layers.Layer):
         # EMA-updated in training) and an optional trainable gamma. Do NOT add a
         # moving_mean or a beta here: stock Keras BatchNormalization subtracts a
         # moving_mean whatever `center` says, and that subtraction is what makes it
-        # NON-homogeneous. Re-measured here at inference on a (16, 32) input with a
-        # nonzero mean, statistics primed by one training pass, f(1000 x) vs 1000 f(x):
-        # stock BatchNorm rel err 5.512e-03, BatchNormalization(center=False) the same to
-        # every digit, an UNPRIMED BatchNorm (moving_mean still 0) 8.777e-08, and this
-        # layer 9.001e-08. Adding either weight would reintroduce the audited bug.
-        # The originating plan directory is gone; this comment is the record.
+        # NON-homogeneous. The module docstring's table and its test,
+        # TestTheModuleHomogeneityTableReDerives, show it: primed stock BatchNorm and
+        # BatchNormalization(center=False) fail by the same amount, while an UNPRIMED
+        # BatchNorm (moving_mean still 0) and this layer hold at float32 noise.
+        # Adding either weight would reintroduce the audited bug.
         # DECISION plan-2026-08-18T123346-c3c4a681/D-002: moving statistics live
         # in the VARIABLE dtype, never the compute dtype, and are read with autocast
         # DISABLED. Under `mixed_float16` the variable dtype is float32 while the compute
@@ -367,7 +369,6 @@ class BiasFreeBatchNorm(keras.layers.Layer):
         # the update. Do NOT drop `dtype=`/`autocast=False`, and do NOT move the statistics
         # to the compute dtype to line the dtypes up - that turns the mixed_float16 path
         # into a float16 accumulator. Mirrors keras.layers.BatchNormalization.build.
-        # See decisions.md D-002.
         self.running_var = self.add_weight(
             name="running_var",
             shape=(dim,),
@@ -423,7 +424,8 @@ class BiasFreeBatchNorm(keras.layers.Layer):
         # Statistics dtype: float32 at minimum (numerical stability under
         # mixed precision), but float64 when the layer really is float64 -
         # a hardcoded "float32" here made the layer raise a dtype TypeError
-        # under any non-float32 policy. See D-002 in build().
+        # under any non-float32 policy. See the
+        # plan-2026-08-18T123346-c3c4a681/D-002 anchor in build().
         stat_dtype = statistics_dtype(out_dtype)
         x_stat = keras.ops.cast(inputs, stat_dtype)
 

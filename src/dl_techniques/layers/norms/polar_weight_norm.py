@@ -22,11 +22,11 @@ Contents: :func:`polar_encode`, :func:`polar_decode` and the
     ``layers/norms/``. It was converted from Google ``Args:`` style in a knowing,
     recorded deviation from the "never convert a file wholesale" rule in
     ``src/dl_techniques/AGENTS.md``. The reasoning: that rule exists to stop a
-    blanket style claim being applied to a mixed tree, and this package is not
-    mixed. Measured at the time, ``layers/norms/`` was 15 of 17 files Sphinx, this
-    one file Google and zero files carrying both, so this file was a lone outlier
-    rather than one sample from a mixed population. The ruling is
-    ``plans/plan-2026-08-27T162655-0261908f/decisions.md`` D-002.
+    blanket style claim being applied to a mixed tree, and this package was not
+    mixed. At the time this was the only Google-style file in the package and no
+    file carried both styles, so it was a lone outlier rather than one sample
+    from a mixed population. The ruling is
+    ``plan-2026-08-27T162655-0261908f/D-002``.
 
 Mathematical foundation
 -----------------------
@@ -43,13 +43,11 @@ the symmetric expansion ``(r, psi) -> (r cos psi, r sin psi)`` (PolarQuant
 Algorithm 1). Both maps use ``keras.ops`` only, and both operate on 2-D tensors
 shaped ``(N, d)``.
 
-Measured round-trip error of ``polar_decode(*polar_encode(x))`` against ``x`` in
-float32, on ``keras.random.normal((4, d), seed=0)``: ``1.490e-07`` at ``d = 2``,
-``3.576e-07`` at ``d = 8``, ``7.153e-07`` at ``d = 64``. Those are sample maxima
-over 4 rows, so they grow with the row count: the same three at
-``keras.random.normal((1000, d), seed=0)`` are ``4.768e-07``, ``7.153e-07`` and
-``1.192e-06``. The error stays at the rounding scale of the input dtype; the
-exact digits do not reproduce at another row count.
+The round-trip error of ``polar_decode(*polar_encode(x))`` against ``x`` stays at
+the rounding scale of the input dtype. It is a sample maximum, so it grows with
+the row count, and its digits do not reproduce at another row count or draw.
+``test_polar_weight_norm.py::TestPolarTransform::test_roundtrip`` pins the
+float32 tolerance.
 
 Properties
 ----------
@@ -86,8 +84,7 @@ column still has norm ``|radius|``, so the exact-norm property does not show it.
 in practice nothing bounds it. Measured at ``fan_in = 5``: the gain grows tenfold
 for every tenfold drop in ``||slice||``, at ``epsilon`` ``1e-12`` and ``1e-6``
 alike; ``test_the_padding_cliff_gain_grows_as_one_over_the_slice_norm`` pins that
-ratio. A floor or a padding-mass penalty is owner item O9 of
-``plan-2026-12-11T080448-328a5896``.
+ratio. A floor or a padding-mass penalty is an open owner item (O9).
 
 **Angular prior, optional.** An ``angle_regularizer`` that pulls level 2 and
 higher angles toward ``pi / 4`` imposes a Gaussian-direction prior. PolarQuant
@@ -121,7 +118,7 @@ has not been tuned for production inference throughput.
 References
 ----------
 - PolarQuant: Quantizing KV Caches with Polar Transformation. Han, Kacham,
-  Mirrokni, Karbasi, Zandieh. arXiv:2502.02617 (2025). The paper notes that the
+  Karbasi, Mirrokni, Zandieh. arXiv:2502.02617 (2025). The paper notes that the
   transform's principles "extend beyond KV cache compression, offering potential
   applications in LLM weight quantization". This module is a training-time
   variant of that idea.

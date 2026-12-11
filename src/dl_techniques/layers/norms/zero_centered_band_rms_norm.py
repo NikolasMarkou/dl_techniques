@@ -17,7 +17,9 @@ For an input ``x`` reduced over ``axis``::
     s = (1 - alpha) + alpha * sigmoid(5.0 * band_param)
     output = (centered / rms) * s
 
-Centering stops the activation mean drifting. Using ``mean(centered ** 2)``
+The centering is of the activations, as in ``ZeroCenteredRMSNorm``, whose
+module docstring explains why that is not Qwen3-Next's "zero-centered" RMSNorm
+(a gain stored as an offset from 1). Using ``mean(centered ** 2)``
 rather than a sum keeps the normalization independent of the width of the
 normalized axis, so the band constraint means the same thing in a 64-wide and a
 512-wide layer.
@@ -42,8 +44,8 @@ tensor to exactly ``[[0, 0, 0, 0]]``, while float64 statistics return
 References
 ----------
 
-[1] Builds on the zero-centering used in the Qwen3-Next model.
-[2] Zhang, B., & Sennrich, R. (2019). "Root Mean Square Layer Normalization."
+[1] Zhang, B., & Sennrich, R. (2019). "Root Mean Square Layer Normalization."
+    Advances in Neural Information Processing Systems, 32.
     https://arxiv.org/abs/1910.07467
 """
 

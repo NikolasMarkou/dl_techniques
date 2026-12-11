@@ -511,5 +511,36 @@ class TestBandLogitNormEdgeCases:
         assert out[1, 0] < 0
 
 
+class TestTheBandScaleIsInputAdaptiveOnlyAtANonTrailingAxis:
+    """B5: the inner LayerNormalization sees a length-1 last axis only at axis=-1.
+
+    At the trailing axis the L2-length tensor is ``(..., 1)``, so the band scale is
+    one trained scalar and every row's output L2 norm is the same. At ``axis=1`` the
+    length tensor keeps the feature axis, the sublayer really normalizes over it, and
+    the per-row output norms spread across the band. This pins the property, never
+    the digits.
+    """
+
+    @staticmethod
+    def _row_norms(axis: int) -> np.ndarray:
+        x = np.random.default_rng(0).standard_normal((3, 5, 8)).astype("float32")
+        layer = BandLogitNorm(max_band_width=0.5, axis=axis)
+        out = keras.ops.convert_to_numpy(layer(x))
+        return np.sqrt(np.sum(out ** 2, axis=axis))
+
+    def test_the_row_norms_are_constant_at_the_trailing_axis(self):
+        norms = self._row_norms(-1)
+        np.testing.assert_allclose(norms, norms.flat[0], rtol=1e-6)
+
+    def test_the_row_norms_vary_at_a_non_trailing_axis(self):
+        norms = self._row_norms(1)
+        assert np.all(norms >= 0.5 - 1e-6) and np.all(norms <= 1.0 + 1e-6)
+        # A spread of a sizeable part of the band, not rounding noise.
+        assert norms.max() - norms.min() > 0.1, (
+            f"axis=1 row norms span only {norms.min()}..{norms.max()}; the "
+            "input-adaptive path is documented as live at a non-trailing axis."
+        )
+
+
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])
