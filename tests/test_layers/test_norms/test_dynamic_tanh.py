@@ -129,7 +129,7 @@ class TestDynamicTanh:
         layer = DynamicTanh(axis=5)  # Invalid axis for typical tensors
         input_tensor = np.random.normal(0, 1, (4, 32)).astype(np.float32)
 
-        with pytest.raises(ValueError, match="Axis .* is out of bounds"):
+        with pytest.raises(ValueError, match="axis .* is out of bounds"):
             layer(input_tensor)
 
     def test_build_negative_axis_conversion(self):
@@ -682,7 +682,7 @@ class TestDynamicTanhEdgeCases:
         layer = DynamicTanh(axis=10)
         input_tensor = np.random.normal(0, 1, (4, 8)).astype(np.float32)
 
-        with pytest.raises(ValueError, match="Axis 10 is out of bounds for tensor of dimension 2"):
+        with pytest.raises(ValueError, match="axis 10 is out of bounds for tensor of dimension 2"):
             layer(input_tensor)
 
     def test_multiple_axis_validation(self):
@@ -690,7 +690,7 @@ class TestDynamicTanhEdgeCases:
         layer = DynamicTanh(axis=[1, 5])  # Second axis is invalid
         input_tensor = np.random.normal(0, 1, (4, 8)).astype(np.float32)
 
-        with pytest.raises(ValueError, match="Axis 5 is out of bounds for tensor of dimension 2"):
+        with pytest.raises(ValueError, match="axis 5 is out of bounds for tensor of dimension 2"):
             layer(input_tensor)
 
     def test_empty_tensor(self):

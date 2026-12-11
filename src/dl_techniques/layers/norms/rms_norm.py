@@ -53,6 +53,7 @@ from dl_techniques.layers.norms._masking import (
     _FeatureAxisMaskingMixin,
 )
 from dl_techniques.utils.keras_registration import register_dl_technique
+from dl_techniques.layers.norms._common import canonical_axis, resolve_axes
 
 # ---------------------------------------------------------------------
 
@@ -218,7 +219,7 @@ class RMSNorm(_FeatureAxisMaskingMixin, keras.layers.Layer):
         self._validate_inputs(axis, epsilon)
 
         # Store ALL configuration parameters - required for get_config()
-        self.axis = axis
+        self.axis = canonical_axis(axis, allow_sequence=True)
         self.epsilon = epsilon
         self.use_scale = use_scale
         self.scale_initializer = keras.initializers.get(scale_initializer)
@@ -275,6 +276,13 @@ class RMSNorm(_FeatureAxisMaskingMixin, keras.layers.Layer):
         :raises ValueError: If a normalized axis has a dynamic (None) dimension
             while ``use_scale=True``.
         """
+        self._resolved_axes = resolve_axes(
+            self.axis,
+            len(input_shape),
+            owner=type(self).__name__,
+            forbid_batch=False,
+            sort=False,
+        )
         if self.built:
             return
 
@@ -422,8 +430,8 @@ class RMSNorm(_FeatureAxisMaskingMixin, keras.layers.Layer):
         """
         config = super().get_config()
         config.update({
-            "axis": self.axis,
-            "epsilon": self.epsilon,
+            "axis": list(self.axis) if isinstance(self.axis, tuple) else self.axis,
+            "epsilon": float(self.epsilon),
             "use_scale": self.use_scale,
             "scale_initializer": keras.initializers.serialize(self.scale_initializer),
         })

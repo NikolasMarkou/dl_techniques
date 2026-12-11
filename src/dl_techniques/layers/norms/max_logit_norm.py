@@ -49,6 +49,7 @@ from dl_techniques.layers.norms._masking import (
     _FeatureAxisMaskingMixin,
 )
 from dl_techniques.utils.keras_registration import register_dl_technique
+from dl_techniques.layers.norms._common import canonical_axis, resolve_axes
 from dl_techniques.utils.dtype_policy import statistics_dtype
 
 # ---------------------------------------------------------------------
@@ -162,7 +163,7 @@ class MaxLogitNorm(_FeatureAxisMaskingMixin, keras.layers.Layer):
         self._validate_inputs(epsilon)
 
         # Store ALL configuration parameters - required for get_config()
-        self.axis = axis
+        self.axis = canonical_axis(axis, allow_sequence=False)
         self.epsilon = epsilon
 
         # supports_masking is a promise about the AXIS, not about the class: it holds
@@ -194,6 +195,13 @@ class MaxLogitNorm(_FeatureAxisMaskingMixin, keras.layers.Layer):
         :param input_shape: Shape tuple of the input tensor.
         :type input_shape: Tuple[Optional[int], ...]
         """
+        self._resolved_axes = resolve_axes(
+            self.axis,
+            len(input_shape),
+            owner=type(self).__name__,
+            forbid_batch=False,
+            sort=False,
+        )
         if self.built:
             return
 
@@ -260,8 +268,8 @@ class MaxLogitNorm(_FeatureAxisMaskingMixin, keras.layers.Layer):
         """
         config = super().get_config()
         config.update({
-            "axis": self.axis,
-            "epsilon": self.epsilon,
+            "axis": list(self.axis) if isinstance(self.axis, tuple) else self.axis,
+            "epsilon": float(self.epsilon),
         })
         return config
 
@@ -397,7 +405,7 @@ class DecoupledMaxLogit(keras.layers.Layer):
 
         # Store ALL configuration parameters - required for get_config()
         self.constant = constant
-        self.axis = axis
+        self.axis = canonical_axis(axis, allow_sequence=False)
         self.epsilon = epsilon
 
         logger.debug(f"Initialized DecoupledMaxLogit with constant={constant}, axis={axis}, epsilon={epsilon}")
@@ -417,6 +425,27 @@ class DecoupledMaxLogit(keras.layers.Layer):
             raise ValueError(f"constant must be positive, got {constant}")
         if epsilon <= 0:
             raise ValueError(f"epsilon must be positive, got {epsilon}")
+
+    def build(self, input_shape: Tuple[Optional[int], ...]) -> None:
+        """Resolve the normalization axis against the input rank.
+
+        The layer owns no weights, so ``build`` exists only to refuse an axis
+        that does not exist for this rank before the reduction reaches the
+        backend.
+
+        :param input_shape: Shape tuple of the input tensor.
+        :type input_shape: Tuple[Optional[int], ...]
+
+        :raises ValueError: If ``axis`` is out of range for this rank.
+        """
+        self._resolved_axes = resolve_axes(
+            self.axis,
+            len(input_shape),
+            owner=type(self).__name__,
+            forbid_batch=False,
+            sort=False,
+        )
+        super().build(input_shape)
 
     def call(
         self,
@@ -506,8 +535,8 @@ class DecoupledMaxLogit(keras.layers.Layer):
         config = super().get_config()
         config.update({
             "constant": self.constant,
-            "axis": self.axis,
-            "epsilon": self.epsilon,
+            "axis": list(self.axis) if isinstance(self.axis, tuple) else self.axis,
+            "epsilon": float(self.epsilon),
         })
         return config
 
@@ -641,7 +670,7 @@ class DMLPlus(keras.layers.Layer):
 
         # Store ALL configuration parameters - required for get_config()
         self.model_type = model_type
-        self.axis = axis
+        self.axis = canonical_axis(axis, allow_sequence=False)
         self.epsilon = epsilon
 
         logger.debug(f"Initialized DMLPlus with model_type={model_type}, axis={axis}, epsilon={epsilon}")
@@ -662,6 +691,27 @@ class DMLPlus(keras.layers.Layer):
             raise ValueError(f"model_type must be 'focal' or 'center', got {model_type}")
         if epsilon <= 0:
             raise ValueError(f"epsilon must be positive, got {epsilon}")
+
+    def build(self, input_shape: Tuple[Optional[int], ...]) -> None:
+        """Resolve the normalization axis against the input rank.
+
+        The layer owns no weights, so ``build`` exists only to refuse an axis
+        that does not exist for this rank before the reduction reaches the
+        backend.
+
+        :param input_shape: Shape tuple of the input tensor.
+        :type input_shape: Tuple[Optional[int], ...]
+
+        :raises ValueError: If ``axis`` is out of range for this rank.
+        """
+        self._resolved_axes = resolve_axes(
+            self.axis,
+            len(input_shape),
+            owner=type(self).__name__,
+            forbid_batch=False,
+            sort=False,
+        )
+        super().build(input_shape)
 
     def call(
         self,
@@ -754,8 +804,8 @@ class DMLPlus(keras.layers.Layer):
         config = super().get_config()
         config.update({
             "model_type": self.model_type,
-            "axis": self.axis,
-            "epsilon": self.epsilon,
+            "axis": list(self.axis) if isinstance(self.axis, tuple) else self.axis,
+            "epsilon": float(self.epsilon),
         })
         return config
 

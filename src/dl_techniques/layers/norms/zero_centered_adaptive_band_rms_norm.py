@@ -57,6 +57,7 @@ from typing import Any, Dict, Optional, Union, Tuple, List
 from dl_techniques.utils.logger import logger
 from dl_techniques.utils.dtype_policy import statistics_dtype
 from dl_techniques.utils.keras_registration import register_dl_technique
+from dl_techniques.layers.norms._common import canonical_axis, resolve_axes
 
 # ---------------------------------------------------------------------
 
@@ -295,7 +296,7 @@ class ZeroCenteredAdaptiveBandRMS(keras.layers.Layer):
 
         # Store ALL configuration parameters for get_config().
         self.max_band_width = max_band_width
-        self.axis = axis
+        self.axis = canonical_axis(axis, allow_sequence=True)
         self.epsilon = epsilon
         self.band_initializer = keras.initializers.get(band_initializer)
         self.band_regularizer = keras.regularizers.get(band_regularizer)
@@ -446,6 +447,13 @@ class ZeroCenteredAdaptiveBandRMS(keras.layers.Layer):
 
         :raises ValueError: If the axis configuration is invalid for this rank.
         """
+        self._resolved_axes = resolve_axes(
+            self.axis,
+            len(input_shape),
+            owner=type(self).__name__,
+            forbid_batch=True,
+            sort=True,
+        )
         if self.built:
             return
 
@@ -620,8 +628,8 @@ class ZeroCenteredAdaptiveBandRMS(keras.layers.Layer):
         config.update(
             {
                 "max_band_width": self.max_band_width,
-                "axis": self.axis,
-                "epsilon": self.epsilon,
+                "axis": list(self.axis) if isinstance(self.axis, tuple) else self.axis,
+                "epsilon": float(self.epsilon),
                 "band_initializer": keras.initializers.serialize(
                     self.band_initializer
                 ),

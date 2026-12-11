@@ -22,6 +22,7 @@ from dl_techniques.utils.logger import logger
 from dl_techniques.utils.dtype_policy import statistics_dtype
 from dl_techniques.constraints.value_range_constraint import ValueRangeConstraint
 from dl_techniques.utils.keras_registration import register_dl_technique
+from dl_techniques.layers.norms._common import require_positive
 
 # ---------------------------------------------------------------------
 
@@ -50,6 +51,13 @@ from dl_techniques.utils.keras_registration import register_dl_technique
 # explicit choice, never a silent one.
 # The originating plan directory is gone; this comment is the record.
 _GAMMA_FLOOR = 1e-3
+
+
+#: Distinguishes "caller said nothing" (apply the positivity floor) from "caller
+#: said None" (no constraint). A module-level identity object, because a string
+#: sentinel can be produced by a JSON round trip and would then fall through to
+#: constraints.get("<that string>"), which raises.
+_DEFAULT_CONSTRAINT = object()
 
 
 @register_dl_technique("dl_techniques.layers.norms.energy_layer_norm")
@@ -332,7 +340,10 @@ class EnergyLayerNorm(keras.layers.Layer):
     # Sentinel: distinguishes "caller said nothing" (-> apply the default positivity floor)
     # from "caller explicitly said None" (-> an unconstrained gamma, chosen on purpose).
     # Without it, `gamma_constraint=None` could not turn the constraint OFF.
-    _DEFAULT_CONSTRAINT = "__default__"
+    # Module-level identity object (see _DEFAULT_CONSTRAINT above): a string
+    # sentinel can be produced by a JSON round trip and would then fall through
+    # to constraints.get("__default__"), which raises.
+    _DEFAULT_CONSTRAINT = _DEFAULT_CONSTRAINT
 
     def __init__(
         self,
@@ -364,11 +375,9 @@ class EnergyLayerNorm(keras.layers.Layer):
         super().__init__(**kwargs)
 
         # ----- validation -----
-        if not isinstance(epsilon, (int, float)) or epsilon <= 0:
-            raise ValueError(f"epsilon must be a positive number, got {epsilon}")
-
-        # ----- store ALL configuration -----
-        self.epsilon = float(epsilon)
+        # A bool is an int subclass, so `epsilon=True` used to be accepted as 1.0,
+        # while a numpy scalar was rejected even though it is a real number.
+        self.epsilon = require_positive("epsilon", epsilon)
         self.gamma_initializer = initializers.get(gamma_initializer)
         self.delta_initializer = initializers.get(delta_initializer)
 
@@ -443,7 +452,7 @@ class EnergyLayerNorm(keras.layers.Layer):
             initializer=self.gamma_initializer,
             constraint=self.gamma_constraint,
             trainable=True,
-            dtype=self.dtype,
+            dtype=self.variable_dtype,
         )
 
         # delta is a VECTOR of dim D (the Lagrangian's linear term).
@@ -452,7 +461,7 @@ class EnergyLayerNorm(keras.layers.Layer):
             shape=(int(feature_dim),),
             initializer=self.delta_initializer,
             trainable=True,
-            dtype=self.dtype,
+            dtype=self.variable_dtype,
         )
 
         super().build(input_shape)

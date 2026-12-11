@@ -419,7 +419,7 @@ class TestAdaptiveBandRMS:
 
         # Check values are correct
         assert config["max_band_width"] == 0.3
-        assert config["axis"] == (1, 2)
+        assert config["axis"] == [1, 2]
         assert config["epsilon"] == 1e-6
 
         logger.info("Config completeness test passed")

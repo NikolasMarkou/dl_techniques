@@ -126,7 +126,7 @@ class TestEnergyLayerNorm:
 
     @pytest.mark.parametrize("bad_epsilon", [0.0, -1e-5, -1.0])
     def test_invalid_config(self, bad_epsilon):
-        with pytest.raises(ValueError, match="epsilon must be a positive number"):
+        with pytest.raises(ValueError, match="epsilon must be positive"):
             EnergyLayerNorm(epsilon=bad_epsilon)
 
     def test_forward_pass(self, layer, sample_input, input_shape):

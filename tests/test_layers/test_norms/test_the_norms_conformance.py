@@ -374,16 +374,16 @@ SEQUENCE_AXIS_CASES = {
 }
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="B9: a numpy scalar epsilon is not JSON serializable, and a tuple axis "
-    "comes back from a JSON round trip as a list",
-)
 @pytest.mark.parametrize("case", C3_CASES, ids=[c.id for c in C3_CASES])
 def test_c3_the_configuration_survives_a_json_round_trip(case):
     """A tuple axis and a numpy scalar must not leak into ``get_config()``."""
     axis = (-2, -1) if case.id in SEQUENCE_AXIS_CASES else -1
-    layer = case.build(axis=axis, epsilon=np.float32(1e-6))
+    # Not every axis-carrying class has an epsilon; DynamicTanh does not, and
+    # Keras raises ValueError (not TypeError) for an unrecognized keyword.
+    layer = case.build(axis=axis)
+    takes_epsilon = "epsilon" in inspect.signature(type(layer).__init__).parameters
+    if takes_epsilon:
+        layer = case.build(axis=axis, epsilon=np.float32(1e-6))
     config = layer.get_config()
     reloaded = type(layer).from_config(json.loads(json.dumps(config)))
     assert reloaded.get_config() == config, (
@@ -455,20 +455,20 @@ BAD_AXES = [
 # message naming ``axis``. Each is a B6 hole; the strict xfail makes the fix
 # announce itself as an XPASS.
 C6_KNOWN_BAD = {
-    "AdaptiveBandRMS": {"bool", "duplicate"},
-    "ZeroCenteredAdaptiveBandRMS": {"bool", "duplicate"},
-    "RMSNorm": {"bool", "duplicate", "out_of_range_negative", "out_of_range_positive"},
-    "ZeroCenteredRMSNorm": {"bool", "duplicate", "out_of_range_negative", "out_of_range_positive"},
-    "BandRMS": {"bool", "duplicate", "out_of_range_negative", "out_of_range_positive"},
-    "ZeroCenteredBandRMSNorm": {"bool", "duplicate", "out_of_range_negative", "out_of_range_positive"},
-    "BandLogitNorm": {"bool", "float", "str", "out_of_range_negative", "out_of_range_positive"},
-    "LogitNorm": {"bool", "float", "str", "out_of_range_negative", "out_of_range_positive"},
-    "MaxLogitNorm": {"bool", "float", "str", "out_of_range_negative", "out_of_range_positive"},
-    "DecoupledMaxLogit": {"bool", "duplicate", "float", "str", "out_of_range_negative", "out_of_range_positive"},
-    "DMLPlus-focal": {"bool", "duplicate", "float", "str", "out_of_range_negative", "out_of_range_positive"},
-    "DMLPlus-center": {"bool", "duplicate", "float", "str", "out_of_range_negative", "out_of_range_positive"},
+    "AdaptiveBandRMS": set(),
+    "ZeroCenteredAdaptiveBandRMS": set(),
+    "RMSNorm": set(),
+    "ZeroCenteredRMSNorm": set(),
+    "BandRMS": set(),
+    "ZeroCenteredBandRMSNorm": set(),
+    "BandLogitNorm": set(),
+    "LogitNorm": set(),
+    "MaxLogitNorm": set(),
+    "DecoupledMaxLogit": set(),
+    "DMLPlus-focal": set(),
+    "DMLPlus-center": set(),
     "BiasFreeBatchNorm": set(),
-    "DynamicTanh": {"bool", "duplicate", "float", "str"},
+    "DynamicTanh": set(),
 }
 
 
@@ -770,11 +770,6 @@ def test_b3_a_non_integer_layer_idx_is_refused(k):
 # ---------------------------------------------------------------------
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="B5.3: a tuple axis reaches build() and dies on list indices, instead of "
-    "being refused by the constructor",
-)
 def test_b5_a_tuple_axis_is_refused_at_construction():
     with pytest.raises((TypeError, ValueError)) as excinfo:
         N.BandLogitNorm(axis=(1, 2)).build((3, 5, 8))
@@ -817,11 +812,6 @@ B6_CASES = [
 ]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="B6: an out-of-range, duplicate or non-ascending axis reaches the backend "
-    "as an IndexError or an InvalidArgumentError",
-)
 @pytest.mark.parametrize("name,builder", B6_CASES, ids=[c[0] for c in B6_CASES])
 def test_b6_a_bad_axis_never_reaches_the_backend(name, builder):
     data = np.random.default_rng(0).normal(size=(2, 4, 8)).astype("float32")
@@ -849,11 +839,6 @@ def test_b8_conflicting_epsilon_and_eps_are_refused():
 # ---------------------------------------------------------------------
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="B9: a tuple axis comes back as a list and a numpy scalar is not JSON "
-    "serializable",
-)
 def test_b9_a_tuple_axis_survives_a_json_round_trip():
     layer = N.RMSNorm(axis=(-2, -1))
     config = layer.get_config()
@@ -861,10 +846,6 @@ def test_b9_a_tuple_axis_survives_a_json_round_trip():
     assert reloaded.get_config() == config
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="B9: a numpy scalar epsilon is not JSON serializable",
-)
 def test_b9_a_numpy_epsilon_survives_a_json_round_trip():
     layer = N.RMSNorm(epsilon=np.float32(1e-6))
     config = layer.get_config()

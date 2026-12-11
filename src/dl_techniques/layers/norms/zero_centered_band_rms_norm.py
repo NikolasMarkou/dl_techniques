@@ -62,6 +62,7 @@ from dl_techniques.layers.norms._masking import (
     _FeatureAxisMaskingMixin,
 )
 from dl_techniques.utils.keras_registration import register_dl_technique
+from dl_techniques.layers.norms._common import canonical_axis, resolve_axes
 
 
 # ---------------------------------------------------------------------
@@ -250,7 +251,7 @@ class ZeroCenteredBandRMSNorm(_FeatureAxisMaskingMixin, keras.layers.Layer):
 
         # Store ALL configuration parameters - required for get_config()
         self.max_band_width = max_band_width
-        self.axis = axis
+        self.axis = canonical_axis(axis, allow_sequence=True)
         self.epsilon = epsilon
         self.band_initializer = initializers.get(band_initializer)
 
@@ -319,6 +320,13 @@ class ZeroCenteredBandRMSNorm(_FeatureAxisMaskingMixin, keras.layers.Layer):
             may be None.
         :type input_shape: Tuple[Optional[int], ...]
         """
+        self._resolved_axes = resolve_axes(
+            self.axis,
+            len(input_shape),
+            owner=type(self).__name__,
+            forbid_batch=False,
+            sort=False,
+        )
         if self.built:
             return
 
@@ -447,8 +455,8 @@ class ZeroCenteredBandRMSNorm(_FeatureAxisMaskingMixin, keras.layers.Layer):
         config = super().get_config()
         config.update({
             "max_band_width": self.max_band_width,
-            "axis": self.axis,
-            "epsilon": self.epsilon,
+            "axis": list(self.axis) if isinstance(self.axis, tuple) else self.axis,
+            "epsilon": float(self.epsilon),
             "band_initializer": initializers.serialize(self.band_initializer),
             "band_regularizer": regularizers.serialize(self.band_regularizer),
         })

@@ -47,6 +47,7 @@ from dl_techniques.layers.norms._masking import (
     _FeatureAxisMaskingMixin,
 )
 from dl_techniques.utils.keras_registration import register_dl_technique
+from dl_techniques.layers.norms._common import canonical_axis, resolve_axes
 from dl_techniques.utils.dtype_policy import statistics_dtype
 
 
@@ -191,7 +192,7 @@ class BandLogitNorm(_FeatureAxisMaskingMixin, keras.layers.Layer):
 
         # Every constructor argument is stored, because get_config() must return
         # all of them.
-        self.axis = axis
+        self.axis = canonical_axis(axis, allow_sequence=False)
         self.epsilon = epsilon
         self.max_band_width = max_band_width
 
@@ -247,6 +248,13 @@ class BandLogitNorm(_FeatureAxisMaskingMixin, keras.layers.Layer):
         :param input_shape: Shape of the input tensor.
         :type input_shape: tuple
         """
+        self._resolved_axes = resolve_axes(
+            self.axis,
+            len(input_shape),
+            owner=type(self).__name__,
+            forbid_batch=False,
+            sort=False,
+        )
         if self.built:
             return
 
@@ -336,8 +344,8 @@ class BandLogitNorm(_FeatureAxisMaskingMixin, keras.layers.Layer):
         """
         config = super().get_config()
         config.update({
-            "axis": self.axis,
-            "epsilon": self.epsilon,
+            "axis": list(self.axis) if isinstance(self.axis, tuple) else self.axis,
+            "epsilon": float(self.epsilon),
             "max_band_width": self.max_band_width
         })
         return config

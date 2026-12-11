@@ -26,6 +26,7 @@ from keras import ops, constraints, initializers, regularizers
 
 from dl_techniques.utils.logger import logger
 from dl_techniques.utils.keras_registration import register_dl_technique
+from dl_techniques.layers.norms._common import canonical_axis, resolve_axes
 
 # ---------------------------------------------------------------------
 
@@ -216,7 +217,8 @@ class DynamicTanh(keras.layers.Layer):
         # Store ALL configuration parameters. self.axis keeps the constructor value
         # verbatim (never mutated by build) so get_config is build-state-independent;
         # the build-normalized (positive) axes live in self._norm_axis.
-        self.axis = list(axis) if isinstance(axis, (list, tuple)) else [axis]
+        canonical = canonical_axis(axis, allow_sequence=True)
+        self.axis = [canonical] if isinstance(canonical, int) else list(canonical)
         self._norm_axis: Optional[List[int]] = None
         # Static broadcast tuple for weight/bias, derived once in build(). Kept
         # None here so the `if self.built: return` early exit in build() can
@@ -263,6 +265,13 @@ class DynamicTanh(keras.layers.Layer):
         :raises ValueError: If an entry of ``axis`` is out of bounds for the
             input rank.
         """
+        self._resolved_axes = resolve_axes(
+            self.axis,
+            len(input_shape),
+            owner=type(self).__name__,
+            forbid_batch=False,
+            sort=False,
+        )
         if self.built:
             return
 
@@ -291,7 +300,7 @@ class DynamicTanh(keras.layers.Layer):
             shape=(),
             initializer=lambda shape, dtype: ops.cast(self.alpha_init_value, dtype),
             trainable=True,
-            dtype=self.dtype
+            dtype=self.variable_dtype
         )
 
         # Weight: affine transformation scaling
@@ -302,7 +311,7 @@ class DynamicTanh(keras.layers.Layer):
             regularizer=self.kernel_regularizer,
             constraint=self.kernel_constraint,
             trainable=True,
-            dtype=self.dtype
+            dtype=self.variable_dtype
         )
 
         # Bias: affine transformation offset
@@ -313,7 +322,7 @@ class DynamicTanh(keras.layers.Layer):
             regularizer=self.bias_regularizer,
             constraint=self.bias_constraint,
             trainable=True,
-            dtype=self.dtype
+            dtype=self.variable_dtype
         )
 
         # Static broadcast tuple: every value is known here (param_shape comes

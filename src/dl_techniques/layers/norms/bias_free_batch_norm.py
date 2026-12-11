@@ -489,8 +489,8 @@ class BiasFreeBatchNorm(keras.layers.Layer):
         """
         config = super().get_config()
         config.update({
-            "axis": self.axis,
-            "epsilon": self.epsilon,
+            "axis": list(self.axis) if isinstance(self.axis, tuple) else self.axis,
+            "epsilon": float(self.epsilon),
             "momentum": self.momentum,
             "use_scale": self.use_scale,
         })
