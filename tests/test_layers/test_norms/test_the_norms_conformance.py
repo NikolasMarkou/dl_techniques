@@ -43,8 +43,8 @@ live in ``test_the_norm_statistics_follow_the_dtype_policy.py``; exact oracles f
 six classes fixed by B1 live in the B1 section below. Writing an exact oracle for all
 18 classes would duplicate every per-class test file.
 
-**Known-open defects** are pinned with ``xfail(strict=True)`` and the audit ID, so each
-one XPASSes loudly when it is fixed. The xfails are removed by the PR that fixes them.
+**A known-open defect** is pinned with ``xfail(strict=True)`` and the audit ID, so it
+XPASSes loudly when it is fixed. The PR that fixes it removes the xfail.
 
 Where each audit ID is pinned:
 
@@ -66,7 +66,9 @@ B6      ``test_c6_a_bad_axis_is_refused_by_the_layer`` (60 measured pairs),
         and the batch-axis warning (``test_b6_..._batch_...``)
 B7      ``test_c8_the_validator_and_the_builder_agree``
 B8      ``test_b8_conflicting_epsilon_and_eps_are_refused``
-B9      ``test_c3_the_configuration_survives_a_json_round_trip`` and the
+B9      ``test_c3_the_configuration_survives_a_json_round_trip``,
+        ``test_c3_a_numpy_hyperparameter_is_stored_json_native``,
+        ``test_c3_a_bool_numeric_hyperparameter_is_refused`` and the
         ``test_b9_...`` cases, including a NumPy integer axis
 B10     ``test_c2_...`` for ``PolarWeightNorm`` and the float64 oracle in
         ``test_polar_weight_norm.py``
@@ -404,6 +406,57 @@ def test_c3_the_configuration_survives_a_json_round_trip(case):
     )
 
 
+# Every numeric constructor hyperparameter of every class, read off the signature.
+# A numeric default qualifies; ``axis`` has its own B9/C6 tests. Two integer
+# parameters have no numeric default and are listed by hand with a legal value.
+# A class with a required argument gets it from ``_REQUIRED``.
+_REQUIRED = {"DMLPlus": {"model_type": "focal"}, "PolarWeightNorm": {"units": 8}}
+_NON_NUMERIC_DEFAULT = {("PolarWeightNorm", "units"): 8, ("GeoNorm", "total_layers"): 6}
+_EXTRA = {("GeoNorm", "total_layers"): {"schedule": "linear"}}
+
+
+def _numeric_hyperparameters():
+    params, seen = [], set()
+    for case in CASES:
+        cls = type(case.build())
+        if cls in seen:
+            continue
+        seen.add(cls)
+        for p in inspect.signature(cls.__init__).parameters.values():
+            default = _NON_NUMERIC_DEFAULT.get((cls.__name__, p.name), p.default)
+            if p.name == "axis" or isinstance(default, bool) or not isinstance(default, (int, float)):
+                continue
+            params.append(pytest.param(cls, p.name, default, id=f"{cls.__name__}-{p.name}"))
+    return params
+
+
+def _kwargs(cls, name, value):
+    kwargs = dict(_REQUIRED.get(cls.__name__, {}))
+    kwargs.update(_EXTRA.get((cls.__name__, name), {}))
+    kwargs[name] = value
+    return kwargs
+
+
+@pytest.mark.parametrize("cls,name,default", _numeric_hyperparameters())
+def test_c3_a_numpy_hyperparameter_is_stored_json_native(cls, name, default):
+    """A NumPy scalar is accepted and stored as a Python ``float`` (``int`` for an
+    integer parameter), so ``json.dumps(get_config())`` succeeds and round-trips."""
+    native = int if isinstance(default, int) else float
+    value = np.int64(default) if native is int else np.float32(default)
+    config = cls(**_kwargs(cls, name, value)).get_config()
+    assert type(config[name]) is native, f"{cls.__name__}.{name} stored as {type(config[name])!r}"
+    reloaded = cls.from_config(json.loads(json.dumps(config)))
+    assert reloaded.get_config() == config
+
+
+@pytest.mark.parametrize("flag", [True, False], ids=["True", "False"])
+@pytest.mark.parametrize("cls,name,default", _numeric_hyperparameters())
+def test_c3_a_bool_numeric_hyperparameter_is_refused(cls, name, default, flag):
+    """``True`` is the number 1 to Python and never what a caller meant."""
+    with pytest.raises((TypeError, ValueError), match=name):
+        cls(**_kwargs(cls, name, flag))
+
+
 # ---------------------------------------------------------------------
 # C4: .keras round trip
 # ---------------------------------------------------------------------
@@ -463,43 +516,13 @@ BAD_AXES = [
     ("float", 1.5),
 ]
 
-# Measured on this tree: the (case, bad-axis) pairs that are NOT refused with a
-# message naming ``axis``. Each is a B6 hole; the strict xfail makes the fix
-# announce itself as an XPASS.
-C6_KNOWN_BAD = {
-    "AdaptiveBandRMS": set(),
-    "ZeroCenteredAdaptiveBandRMS": set(),
-    "RMSNorm": set(),
-    "ZeroCenteredRMSNorm": set(),
-    "BandRMS": set(),
-    "ZeroCenteredBandRMSNorm": set(),
-    "BandLogitNorm": set(),
-    "LogitNorm": set(),
-    "MaxLogitNorm": set(),
-    "DecoupledMaxLogit": set(),
-    "DMLPlus-focal": set(),
-    "DMLPlus-center": set(),
-    "BiasFreeBatchNorm": set(),
-    "DynamicTanh": set(),
-}
-
-
 def _c6_params():
     params = []
     for case in C5_CASES:
         for name, axis in BAD_AXES:
             if isinstance(axis, tuple) and case.id in ("LogitNorm", "MaxLogitNorm", "BandLogitNorm", "BiasFreeBatchNorm"):
                 continue  # these classes document an int-only axis
-            marks = []
-            if name in C6_KNOWN_BAD.get(case.id, ()):
-                marks.append(
-                    pytest.mark.xfail(
-                        strict=True,
-                        reason="B6: this axis is not validated; it reaches the backend "
-                        "as an IndexError, an InvalidArgumentError, or is accepted",
-                    )
-                )
-            params.append(pytest.param(case, axis, id=f"{case.id}-{name}", marks=marks))
+            params.append(pytest.param(case, axis, id=f"{case.id}-{name}"))
     return params
 
 
@@ -701,6 +724,21 @@ def test_b1_the_float32_answer_is_unchanged(name, builder, shape, scale):
     reference = _numpy(builder()(data))
     assert all(np.isfinite(a).all() for a in reference)
     assert all(float(np.max(np.abs(a))) > 1e-6 for a in reference)
+
+
+@pytest.mark.parametrize("channels", [96, 512])
+def test_b1_the_lrn_neighbourhood_sum_does_not_overflow_in_half_precision(
+    mixed_float16_policy, channels
+):
+    """At input RMS 50 one squared activation is near fp16's 65504, so a window
+    of five overflows unless the sum runs in ``statistics_dtype``."""
+    case = CASES_BY_ID["LocalResponseNormalization"]
+    data = case.make_input((2, 14, 14, channels), scale=50.0)
+    y16 = _numpy(N.LocalResponseNormalization()(data))[0]
+    y32 = _numpy(N.LocalResponseNormalization(dtype="float32")(data))[0]
+    assert np.isfinite(y16).all()
+    error = float(np.max(np.abs(y16 - y32)) / np.max(np.abs(y32)))
+    assert error <= 2e-3, f"max|y16 - y32| / max|y32| = {error:.3e}"
 
 
 # ---------------------------------------------------------------------

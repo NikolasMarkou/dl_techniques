@@ -16,6 +16,7 @@ That is why ``supports_masking`` is set ``True`` unconditionally here, while the
 RMS-family layers in this package have to decide it from the axis.
 """
 
+import numbers
 import keras
 from typing import Optional, Union, Dict, Any, List, Tuple
 
@@ -190,7 +191,7 @@ class DynamicTanh(keras.layers.Layer):
         super().__init__(**kwargs)
 
         # Validate alpha initialization value
-        if not isinstance(alpha_init_value, (int, float)):
+        if isinstance(alpha_init_value, bool) or not isinstance(alpha_init_value, numbers.Real):
             raise ValueError(f"alpha_init_value must be a number, got {type(alpha_init_value)}")
         # Sign check mirrored from validate_normalization_config's 'dynamic_tanh'
         # branch in factory.py (same message). A non-positive alpha flips the

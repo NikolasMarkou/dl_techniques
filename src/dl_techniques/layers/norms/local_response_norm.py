@@ -87,6 +87,7 @@ References
     Global Response Normalization (GRN).
 """
 
+import numbers
 import keras
 from typing import Any, Dict, Optional, Tuple
 
@@ -96,6 +97,8 @@ from typing import Any, Dict, Optional, Tuple
 
 from dl_techniques.utils.logger import logger
 from dl_techniques.utils.keras_registration import register_dl_technique
+from dl_techniques.utils.dtype_policy import statistics_dtype
+from dl_techniques.layers.norms._common import require_positive
 
 # ---------------------------------------------------------------------
 
@@ -221,7 +224,7 @@ class LocalResponseNormalization(keras.layers.Layer):
         """
         super().__init__(**kwargs)
 
-        if isinstance(depth_radius, bool) or not isinstance(depth_radius, int):
+        if isinstance(depth_radius, bool) or not isinstance(depth_radius, numbers.Integral):
             raise ValueError(
                 f"depth_radius must be an int, got {depth_radius!r} of type "
                 f"{type(depth_radius).__name__}"
@@ -230,19 +233,16 @@ class LocalResponseNormalization(keras.layers.Layer):
             raise ValueError(
                 f"depth_radius must be non-negative, got {depth_radius}"
             )
-        if alpha <= 0:
-            raise ValueError(f"alpha must be positive, got {alpha}")
-        if beta <= 0:
-            raise ValueError(f"beta must be positive, got {beta}")
-        if k <= 0:
-            raise ValueError(f"k must be positive, got {k}")
+        require_positive("alpha", alpha)
+        require_positive("beta", beta)
+        require_positive("k", k)
         if data_format not in (None, "channels_last", "channels_first"):
             raise ValueError(
                 f"data_format must be 'channels_last', 'channels_first' or None, "
                 f"got {data_format!r}"
             )
 
-        self.depth_radius = depth_radius
+        self.depth_radius = int(depth_radius)
         self.alpha = float(alpha)
         self.beta = float(beta)
         self.k = float(k)
@@ -369,16 +369,23 @@ class LocalResponseNormalization(keras.layers.Layer):
         moved = keras.ops.moveaxis(inputs, self._channel_axis, -1)
         # The channel count comes from the BAND, which is square by construction, so
         # this stays correct even when `moved`'s static last axis is None.
-        flat = keras.ops.reshape(moved, (-1, self.band.shape[0]))
+        # The window sum runs in the statistics dtype: under mixed_float16 one squared
+        # activation at input RMS 50 is already near fp16's 65504, so a window of five
+        # overflowed and the output lost most of its value. The band weight is stored
+        # in compute_dtype and cast here.
+        out_dtype = inputs.dtype
+        stat_dtype = statistics_dtype(out_dtype)
+        flat = keras.ops.cast(keras.ops.reshape(moved, (-1, self.band.shape[0])), stat_dtype)
+        band = keras.ops.cast(self.band, stat_dtype)
 
         # S[n, c] = sum over the window of squared[c] -> flat @ band, with band
         # symmetric in (row, column) so this orientation sums over columns.
-        summed = keras.ops.matmul(keras.ops.square(flat), self.band)
+        summed = keras.ops.matmul(keras.ops.square(flat), band)
 
         denominator = keras.ops.power(
             self.k + self.alpha * summed, self.beta
         )
-        normalized = keras.ops.divide(flat, denominator)
+        normalized = keras.ops.cast(keras.ops.divide(flat, denominator), out_dtype)
 
         # Restore the RUNTIME shape rather than the static one: a symbolic KerasTensor
         # carries a partially known shape, (None, 56, 56, 96), and reshape() rejects a

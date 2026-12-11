@@ -56,7 +56,7 @@ from dl_techniques.utils.logger import logger
 from dl_techniques.layers.norms._masking import _FeatureAxisMaskingMixin
 from dl_techniques.utils.keras_registration import register_dl_technique
 from dl_techniques.layers.norms._common import BAND_TANH_GAIN
-from dl_techniques.layers.norms._common import canonical_axis, resolve_axes
+from dl_techniques.layers.norms._common import canonical_axis, require_positive, resolve_axes
 from dl_techniques.utils.dtype_policy import statistics_dtype
 
 
@@ -201,7 +201,7 @@ class BandLogitNorm(_FeatureAxisMaskingMixin, keras.layers.Layer):
         # all of them.
         self.axis = canonical_axis(axis, allow_sequence=False)
         self.epsilon = epsilon
-        self.max_band_width = max_band_width
+        self.max_band_width = float(max_band_width)
 
         # Creating the sublayer here is the Keras 3 pattern: construction does not
         # need the input shape. build() builds it against the L2-length shape.
@@ -240,8 +240,7 @@ class BandLogitNorm(_FeatureAxisMaskingMixin, keras.layers.Layer):
             raise ValueError(
                 f"max_band_width must be between 0 and 1, got {max_band_width}"
             )
-        if epsilon <= 0:
-            raise ValueError(f"epsilon must be positive, got {epsilon}")
+        require_positive("epsilon", epsilon)
 
     def build(self, input_shape) -> None:
         """Build the ``LayerNormalization`` sublayer.

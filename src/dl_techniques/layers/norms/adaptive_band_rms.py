@@ -59,7 +59,7 @@ from dl_techniques.utils.logger import logger
 from dl_techniques.utils.dtype_policy import statistics_dtype
 from dl_techniques.utils.keras_registration import register_dl_technique
 from dl_techniques.layers.norms._common import BAND_SIGMOID_GAIN
-from dl_techniques.layers.norms._common import AxisSpec, canonical_axis, resolve_axes
+from dl_techniques.layers.norms._common import AxisSpec, canonical_axis, require_positive, resolve_axes
 
 # ---------------------------------------------------------------------
 
@@ -114,7 +114,7 @@ class _AdaptiveBandRMSBase(keras.layers.Layer):
         self._validate_config(max_band_width, epsilon)
 
         # Store ALL configuration - required for get_config()
-        self.max_band_width = max_band_width
+        self.max_band_width = float(max_band_width)
         self.axis = canonical_axis(axis, allow_sequence=True)
         self.epsilon = epsilon
         self.band_initializer = keras.initializers.get(band_initializer)
@@ -154,8 +154,7 @@ class _AdaptiveBandRMSBase(keras.layers.Layer):
             raise ValueError(
                 f"max_band_width must be between 0 and 1, got {max_band_width}"
             )
-        if epsilon <= 0:
-            raise ValueError(f"epsilon must be positive, got {epsilon}")
+        require_positive("epsilon", epsilon)
 
     def _compute_param_shape_and_axes(
         self,

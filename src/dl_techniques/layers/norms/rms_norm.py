@@ -50,7 +50,7 @@ from dl_techniques.utils.logger import logger
 from dl_techniques.utils.dtype_policy import statistics_dtype
 from dl_techniques.layers.norms._masking import _FeatureAxisMaskingMixin
 from dl_techniques.utils.keras_registration import register_dl_technique
-from dl_techniques.layers.norms._common import AxisSpec, canonical_axis, resolve_axes
+from dl_techniques.layers.norms._common import AxisSpec, canonical_axis, require_positive, resolve_axes
 
 # ---------------------------------------------------------------------
 
@@ -133,8 +133,7 @@ class _RMSNormBase(_FeatureAxisMaskingMixin, keras.layers.Layer):
 
         :raises ValueError: If epsilon is not positive.
         """
-        if epsilon <= 0:
-            raise ValueError(f"epsilon must be positive, got {epsilon}")
+        require_positive("epsilon", epsilon)
 
     def build(self, input_shape: Tuple[Optional[int], ...]) -> None:
         """Create the ``scale`` weight.

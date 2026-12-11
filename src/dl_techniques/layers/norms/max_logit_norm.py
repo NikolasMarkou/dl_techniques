@@ -49,7 +49,7 @@ from typing import Optional, Tuple, Dict, Any, Union, Literal
 from dl_techniques.utils.logger import logger
 from dl_techniques.layers.norms._masking import _FeatureAxisMaskingMixin
 from dl_techniques.utils.keras_registration import register_dl_technique
-from dl_techniques.layers.norms._common import canonical_axis, resolve_axes
+from dl_techniques.layers.norms._common import canonical_axis, require_positive, resolve_axes
 from dl_techniques.utils.dtype_policy import statistics_dtype
 
 # ---------------------------------------------------------------------
@@ -192,8 +192,7 @@ class MaxLogitNorm(_FeatureAxisMaskingMixin, keras.layers.Layer):
 
         :raises ValueError: If ``epsilon`` is not strictly positive.
         """
-        if epsilon <= 0:
-            raise ValueError(f"epsilon must be positive, got {epsilon}")
+        require_positive("epsilon", epsilon)
 
     def build(self, input_shape: Tuple[Optional[int], ...]) -> None:
         """Check ``axis`` against the input rank. The layer owns no weights.
@@ -407,7 +406,7 @@ class DecoupledMaxLogit(keras.layers.Layer):
         self._validate_config(constant, epsilon)
 
         # Store ALL configuration parameters - required for get_config()
-        self.constant = constant
+        self.constant = float(constant)
         self.axis = canonical_axis(axis, allow_sequence=False)
         self.epsilon = epsilon
 
@@ -424,10 +423,8 @@ class DecoupledMaxLogit(keras.layers.Layer):
         :raises ValueError: If ``constant`` is not strictly positive.
         :raises ValueError: If ``epsilon`` is not strictly positive.
         """
-        if constant <= 0:
-            raise ValueError(f"constant must be positive, got {constant}")
-        if epsilon <= 0:
-            raise ValueError(f"epsilon must be positive, got {epsilon}")
+        require_positive("constant", constant)
+        require_positive("epsilon", epsilon)
 
     def build(self, input_shape: Tuple[Optional[int], ...]) -> None:
         """Resolve the normalization axis against the input rank.
@@ -684,8 +681,7 @@ class DMLPlus(keras.layers.Layer):
         """
         if model_type not in ["focal", "center"]:
             raise ValueError(f"model_type must be 'focal' or 'center', got {model_type}")
-        if epsilon <= 0:
-            raise ValueError(f"epsilon must be positive, got {epsilon}")
+        require_positive("epsilon", epsilon)
 
     def build(self, input_shape: Tuple[Optional[int], ...]) -> None:
         """Resolve the normalization axis against the input rank.

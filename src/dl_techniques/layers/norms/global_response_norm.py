@@ -55,6 +55,7 @@ from typing import Any, Dict, Optional, Union, Tuple
 from dl_techniques.utils.logger import logger
 from dl_techniques.utils.keras_registration import register_dl_technique
 from dl_techniques.utils.dtype_policy import statistics_dtype
+from dl_techniques.layers.norms._common import require_positive
 
 # ---------------------------------------------------------------------
 
@@ -204,8 +205,7 @@ class GlobalResponseNormalization(keras.layers.Layer):
         # rest of this package uses.
         super().__init__(activity_regularizer=activity_regularizer, **kwargs)
 
-        if eps <= 0:
-            raise ValueError(f"eps must be positive, got {eps}")
+        require_positive("eps", eps)
 
         self.eps = eps
         self.use_beta = use_beta

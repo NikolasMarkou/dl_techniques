@@ -128,6 +128,7 @@ References
   ``tests/test_initializers/test_polar_initializer.py``.
 """
 
+import numbers
 import keras
 import numpy as np
 from typing import Any, Callable, Dict, List, Optional, Tuple, Union
@@ -141,6 +142,7 @@ from dl_techniques.utils.dtype_policy import statistics_dtype
 from dl_techniques.utils.logger import logger
 from dl_techniques.utils.keras_registration import register_dl_technique
 from dl_techniques.utils.tensors import is_power_of_two
+from dl_techniques.layers.norms._common import require_positive
 
 # ---------------------------------------------------------------------
 # Recursive Cartesian <-> Polar transform (paper Definition 1 / Algorithm 1)
@@ -544,8 +546,9 @@ class PolarWeightNorm(keras.layers.Layer):
     def _validate_config(self, units: int, epsilon: float) -> None:
         """Reject an invalid ``units`` or ``epsilon`` at construction time.
 
-        The ``units`` check is an ``isinstance(units, int)`` test, so a ``float``
-        is rejected even when it is whole. Measured: ``units=3.0`` raises.
+        The ``units`` check is an integer-type test (a NumPy integer passes and is
+        stored as ``int``), so a ``float`` is rejected even when it is whole and a
+        ``bool`` is rejected outright. Measured: ``units=3.0`` raises.
 
         :param units: The candidate output width.
         :type units: int
@@ -556,10 +559,9 @@ class PolarWeightNorm(keras.layers.Layer):
         :raises ValueError: If ``units`` is not a positive ``int``.
         :raises ValueError: If ``epsilon`` is not strictly positive.
         """
-        if not isinstance(units, int) or units <= 0:
+        if isinstance(units, bool) or not isinstance(units, numbers.Integral) or units <= 0:
             raise ValueError(f"units must be a positive integer, got {units}")
-        if epsilon <= 0:
-            raise ValueError(f"epsilon must be positive, got {epsilon}")
+        require_positive("epsilon", epsilon)
 
     def build(self, input_shape: Tuple[Optional[int], ...]) -> None:
         """Create ``radius``, ``angles`` and the optional ``bias``.

@@ -130,3 +130,22 @@ class TestValidateStillReturnsTrue:
     def test_return_value_is_literally_true(self):
         assert validate_normalization_config('dynamic_tanh', alpha_init_value=0.5) is True
         assert validate_normalization_config('decoupled_max_logit', constant=1.0) is True
+
+
+class TestANonFiniteEpsilonOnAnEpsilonFreeType:
+    """``local_response_norm`` and ``dynamic_tanh`` have no epsilon. A direct
+    ``validate_normalization_config(t, epsilon=...)`` refuses the key outright; the
+    builder takes ``epsilon`` as a named argument and drops a finite value with a
+    warning. A nan or inf epsilon is never a valid request, so both refuse it."""
+
+    @pytest.mark.parametrize("norm_type", ["local_response_norm", "dynamic_tanh"])
+    @pytest.mark.parametrize("bad", [float("nan"), float("inf"), float("-inf")],
+                             ids=["nan", "inf", "minus_inf"])
+    def test_validate_and_create_both_refuse_it(self, norm_type, bad):
+        assert _validate_accepts(norm_type, epsilon=bad) is False
+        with pytest.raises(ValueError, match="epsilon must be finite"):
+            create_normalization_layer(norm_type, epsilon=bad)
+
+    @pytest.mark.parametrize("norm_type", ["local_response_norm", "dynamic_tanh"])
+    def test_a_finite_epsilon_is_still_dropped_by_the_builder(self, norm_type):
+        assert _create_accepts(norm_type, epsilon=1e-3) is True

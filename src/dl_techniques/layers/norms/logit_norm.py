@@ -49,7 +49,7 @@ from typing import Any, Dict, Optional, Tuple
 from dl_techniques.utils.logger import logger
 from dl_techniques.layers.norms._masking import _FeatureAxisMaskingMixin
 from dl_techniques.utils.keras_registration import register_dl_technique
-from dl_techniques.layers.norms._common import canonical_axis, resolve_axes
+from dl_techniques.layers.norms._common import canonical_axis, require_positive, resolve_axes
 from dl_techniques.utils.dtype_policy import statistics_dtype
 
 # ---------------------------------------------------------------------
@@ -162,7 +162,7 @@ class LogitNorm(_FeatureAxisMaskingMixin, keras.layers.Layer):
 
         # Every constructor argument is stored, because get_config() must return
         # all of them.
-        self.temperature = temperature
+        self.temperature = float(temperature)
         self.axis = canonical_axis(axis, allow_sequence=False)
         self.epsilon = epsilon
 
@@ -179,10 +179,8 @@ class LogitNorm(_FeatureAxisMaskingMixin, keras.layers.Layer):
         :raises ValueError: If temperature is not positive.
         :raises ValueError: If epsilon is not positive.
         """
-        if temperature <= 0:
-            raise ValueError(f"temperature must be positive, got {temperature}")
-        if epsilon <= 0:
-            raise ValueError(f"epsilon must be positive, got {epsilon}")
+        require_positive("temperature", temperature)
+        require_positive("epsilon", epsilon)
 
     def build(self, input_shape: Tuple[Optional[int], ...]) -> None:
         """Check ``axis`` against the input rank. The layer owns no weights.

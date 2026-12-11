@@ -123,6 +123,7 @@ from typing import Optional, Any, Dict, Tuple
 from dl_techniques.utils.logger import logger
 from dl_techniques.utils.dtype_policy import statistics_dtype
 from dl_techniques.utils.keras_registration import register_dl_technique
+from dl_techniques.layers.norms._common import require_positive
 
 # ---------------------------------------------------------------------
 
@@ -286,13 +287,17 @@ class BiasFreeBatchNorm(keras.layers.Layer):
 
         :raises ValueError: If ``epsilon`` is not strictly positive.
         :raises ValueError: If ``momentum`` is outside ``[0, 1]``.
+        :raises TypeError: If ``momentum`` is a bool or not a real number.
         :raises TypeError: If ``axis`` is not an ``int``.
         """
         super().__init__(**kwargs)
 
         # Validate configuration early.
-        if epsilon <= 0:
-            raise ValueError(f"epsilon must be positive, got {epsilon}")
+        require_positive("epsilon", epsilon)
+        if isinstance(momentum, bool) or not isinstance(momentum, numbers.Real):
+            raise TypeError(
+                f"momentum must be a real number, got {type(momentum).__name__}: {momentum!r}"
+            )
         if not (0.0 <= momentum <= 1.0):
             raise ValueError(f"momentum must be in [0, 1], got {momentum}")
         if isinstance(axis, bool) or not isinstance(axis, numbers.Integral):
@@ -302,7 +307,7 @@ class BiasFreeBatchNorm(keras.layers.Layer):
         # int() turns a NumPy integer into a JSON-native Python int.
         self.axis = int(axis)
         self.epsilon = epsilon
-        self.momentum = momentum
+        self.momentum = float(momentum)
         self.use_scale = use_scale
         # Resolved against the input rank in build(); call() reads it rather than
         # re-deriving it, so a rank change cannot silently pick another axis.

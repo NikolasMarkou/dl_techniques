@@ -88,19 +88,19 @@ Per-type factory behavior, read from each `_NormSpec`:
 
 - `epsilon_kwarg='epsilon'` (the default): `layer_kwargs.setdefault('epsilon', epsilon)`. That covers every type not named in the next two bullets, including `dml_plus_focal` / `dml_plus_center`.
 - `global_response_norm` (`epsilon_kwarg='eps'`): `setdefault('eps', epsilon)`, so an `eps` the caller passed is kept; an `epsilon` and an `eps` that differ raise `ValueError` (`_check_epsilon_conflict`).
-- `local_response_norm` and `dynamic_tanh` (`epsilon_kwarg=None`, `_EPSILON_FREE_TYPES`): `epsilon` is never forwarded. `epsilon` is a named parameter of the builder (`Optional[float] = None`), so the validator never sees it; the builder logs a warning when an explicit value is given for one of these two and builds anyway, because callers pass `epsilon` for any configured type. Calling `validate_normalization_config` directly with `epsilon=` does raise for both (`_FACTORY_DROPPED_PARAMS`).
+- `local_response_norm` and `dynamic_tanh` (`epsilon_kwarg=None`, `_EPSILON_FREE_TYPES`): `epsilon` is never forwarded. `epsilon` is a named parameter of the builder (`Optional[float] = None`), so the validator never sees it; the builder logs a warning when an explicit finite value is given for one of these two and builds anyway, because callers pass `epsilon` for any configured type; a nan or inf raises `ValueError`, as the validator does. Calling `validate_normalization_config` directly with `epsilon=` does raise for both (`_FACTORY_DROPPED_PARAMS`).
 - The bound stabilizer goes through `require_positive`, so nan, inf, zero and negative values raise even for the stock Keras classes.
 - `dml_plus_focal` / `dml_plus_center`: `forced_kwargs` set `model_type` to `'focal'` / `'center'` after the epsilon binding. A caller-passed `model_type` is rejected by the validator.
 
 Class constructors (defaults as in code):
 
-- `RMSNorm`, `ZeroCenteredRMSNorm`: `axis=-1, epsilon=1e-6, use_scale=True, scale_initializer="ones"`. `axis` int or tuple of ints; `TypeError` otherwise. `ValueError` if epsilon <= 0, or a normalized axis is dynamic with `use_scale=True`.
+- `RMSNorm`, `ZeroCenteredRMSNorm`: `axis=-1, epsilon=1e-6, use_scale=True, scale_initializer="ones"`. `axis` int or tuple of ints; `TypeError` otherwise. `ValueError` if epsilon is not positive and finite, or a normalized axis is dynamic with `use_scale=True`.
 - `BandRMS`, `ZeroCenteredBandRMSNorm`: `max_band_width=0.1, axis=-1, epsilon=1e-7, band_initializer="zeros", band_regularizer=None`.
 - `AdaptiveBandRMS`, `ZeroCenteredAdaptiveBandRMS`: same signature; `band_regularizer` stays None. Axis 0, out-of-range axes and `None`-sized normalized axes raise `ValueError` in `build()`. Input rank must be 2 or more.
 - `BandLogitNorm(max_band_width=0.01, axis=-1, epsilon=1e-7)`, `LogitNorm(temperature=0.04, axis=-1, epsilon=1e-7)`, `MaxLogitNorm(axis=-1, epsilon=1e-7)`, `DecoupledMaxLogit(constant=1.0, axis=-1, epsilon=1e-7)`, `DMLPlus(model_type, axis=-1, epsilon=1e-7)` (`model_type` required, `"focal"` or `"center"`).
 - `BiasFreeBatchNorm(axis=-1, epsilon=1e-6, momentum=0.99, use_scale=True)`: `axis` must be an `int` (`TypeError`), channel dim static.
 - `GlobalResponseNormalization(eps=1e-6, gamma_initializer='ones', beta_initializer='zeros', gamma_regularizer=None, beta_regularizer=None, activity_regularizer=None, use_beta=True)`.
-- `LocalResponseNormalization(depth_radius=2, alpha=1e-4, beta=0.75, k=1.0, data_format=None)`: `depth_radius` a non-negative non-bool `int`; `alpha`, `beta`, `k` > 0; `data_format` in `None`, `'channels_last'`, `'channels_first'` (`None` resolves to `keras.config.image_data_format()`); `channels_first` needs rank 4.
+- `LocalResponseNormalization(depth_radius=2, alpha=1e-4, beta=0.75, k=1.0, data_format=None)`: `depth_radius` a non-negative non-bool integer (a NumPy integer is stored as `int`); `alpha`, `beta`, `k` > 0; `data_format` in `None`, `'channels_last'`, `'channels_first'` (`None` resolves to `keras.config.image_data_format()`); `channels_first` needs rank 4.
 - `DynamicTanh(axis=-1, alpha_init_value=0.5, kernel_initializer='ones', bias_initializer='zeros', kernel_regularizer=None, bias_regularizer=None, kernel_constraint=None, bias_constraint=None)`: `axis` int or list; stored as a list.
 - `EnergyLayerNorm(epsilon=1e-5, gamma_initializer='ones', delta_initializer='zeros', gamma_constraint=<sentinel>)`.
 - `GeoNorm(schedule="harmonic", alpha=1.0, clamp=pi/4, total_layers=None, epsilon=1e-6, reorthogonalize=False)`, called as `GeoNorm()([x, s], layer_idx=0)`. `schedule` is `harmonic` (`1/(k+1)`), `sqrt` (`1/sqrt(k+1)`) or `linear` (`(T-k)/T`, needs `total_layers`); `clamp=None` turns the angle clamp off, and a large update then wraps around the sphere. Not a factory key: the factory's contract is one tensor in, one out.
@@ -138,7 +138,7 @@ Weights by layer:
 - **The registry keys and the `NormalizationType` literal are public API.** Adding, renaming or removing a key is a breaking change. The literal and `_REGISTRY` must hold the same keys; `test_factory.py::TestFactoryConstruction::test_the_literal_and_the_registry_hold_the_same_keys` pins that.
 - **The factory epsilon (1e-6) differs from the class default** for most types. Table (factory vs class), pinned by `test_the_norm_factory_family_is_pinned.py::TestTheFactoryEpsilonIsNotTheLayerDefault`: `layer_norm`, `batch_norm` 1e-6 vs 1e-3 (1000x); `energy_layer_norm` 1e-6 vs 1e-5; `band_rms`, `adaptive_band_rms`, `band_logit_norm`, `logit_norm`, `max_logit_norm`, `decoupled_max_logit`, `dml_plus_focal`, `dml_plus_center`, `zero_centered_band_rms_norm`, `zero_centered_adaptive_band_rms_norm` 1e-6 vs 1e-7; `rms_norm`, `zero_centered_rms_norm`, `bias_free_batch_norm`, `global_response_norm` 1e-6 vs 1e-6. The `epsilon=None` default of the factory means "the factory default 1e-6", not "the class default". Do not route an existing direct `keras.layers.BatchNormalization()` through the factory without passing `epsilon=1e-3`.
 - **`supports_masking` is a promise about the axis.** `_masking._FeatureAxisMaskingMixin` owns it as a read-only property: `normalizes_only_the_feature_axis(self.axis, rank)`, with the rank its cooperative `build()` records (`None` before build, so only the spelling `-1` counts). Its hosts (`_RMSNormBase`, `_BandRMSBase`, `BandLogitNorm`, `LogitNorm`, `MaxLogitNorm`) never assign it; they end `build()` with `super().build(input_shape)` and return early once built. Do not assign `supports_masking` in a host, and do not test the spelling `axis == -1` (axis 2 on rank 3 is the feature axis). `DynamicTanh` and `EnergyLayerNorm` set it `True` unconditionally (elementwise or last-axis-only). `AdaptiveBandRMS`, `ZeroCenteredAdaptiveBandRMS`, `BiasFreeBatchNorm`, GRN, LRN, `DecoupledMaxLogit` and `DMLPlus` leave it `False` and must not claim it.
-- **Statistics dtype.** `rms_norm`, `zero_centered_rms_norm`, `band_rms`, `zero_centered_band_rms_norm`, both adaptive classes, `bias_free_batch_norm`, `energy_layer_norm`, `geo_norm`, `global_response_norm`, `logit_norm`, `band_logit_norm`, all three `max_logit_norm` classes and `polar_weight_norm` (kernel rebuild, matmul and bias) compute in `statistics_dtype(input_dtype)` (from `dl_techniques.utils.dtype_policy`) and cast back. Do not hardcode `"float32"`. In the band classes `band_param` is cast to `stat_dtype` before use, and in the adaptive classes the `Dense` output is cast to `stat_dtype` before the multiply (both needed under `mixed_float16`). `BandLogitNorm` casts its inner `LayerNormalization` output back to `stat_dtype` before the multiply. Inner sublayers take `dtype=self.dtype_policy`.
+- **Statistics dtype.** `rms_norm`, `zero_centered_rms_norm`, `band_rms`, `zero_centered_band_rms_norm`, both adaptive classes, `bias_free_batch_norm`, `energy_layer_norm`, `geo_norm`, `global_response_norm`, `logit_norm`, `band_logit_norm`, all three `max_logit_norm` classes, `local_response_norm` (its band weight is cast to `stat_dtype`) and `polar_weight_norm` (kernel rebuild, matmul and bias) compute in `statistics_dtype(input_dtype)` (from `dl_techniques.utils.dtype_policy`) and cast back. Do not hardcode `"float32"`. In the band classes `band_param` is cast to `stat_dtype` before use, and in the adaptive classes the `Dense` output is cast to `stat_dtype` before the multiply (both needed under `mixed_float16`). `BandLogitNorm` casts its inner `LayerNormalization` output back to `stat_dtype` before the multiply. Inner sublayers take `dtype=self.dtype_policy`.
 - **Weight shapes are checkpoint-visible.** Do not widen `RMSNorm.scale` to full rank; `call()` reshapes for broadcast.
 - **Do not sort an unsorted `axis` tuple in `RMSNorm` / `ZeroCenteredRMSNorm`.** A tuple like `(-1, -2)` keeps the legacy broadcast of the stored scale against the trailing dimensions. Where that broadcast would fail or change the output shape (a size-1 input dimension expanded by the scale), `build()` raises a `ValueError` naming the ascending spelling (`plan-2026-12-11T080448-328a5896/D-012`); where it gives back the input shape, the layer runs as before. The documented spelling is ascending.
 - **`EnergyLayerNorm.gamma` stays a scalar with a positive floor.** `_GAMMA_FLOOR = 1e-3` via `ValueRangeConstraint`, chosen over `NonNeg` because `gamma == 0` makes the Hessian vacuous. The sentinel `_DEFAULT_CONSTRAINT` separates "not given" (apply floor) from an explicit `None` (no constraint); `get_config()` serializes the constraint so reload keeps it. Do not add a `lagrangian()` / `energy()` method; the block energy of the consumer does not include this term.
@@ -166,7 +166,7 @@ External: `keras` (Keras 3, `keras.ops` for math), `numpy` (only `polar_weight_n
 - Unknown type: `ValueError("Unknown normalization type: '<x>'. Supported types: ...")` from the builder.
 - Misspelled or unsupported kwarg: `ValueError("Invalid parameters for <type>: {...}. Valid parameters: [...]")`.
 - Out-of-range value: `ValueError` from the class's own check, reached through `_construct` on the builder and validator paths and directly otherwise. A non-positive or non-finite factory stabilizer raises `require_positive`'s `epsilon must be positive, got ...` (or `... must be finite ...`).
-- `epsilon=` passed to the builder for `local_response_norm` or `dynamic_tanh`: a logged warning, and the value is not passed.
+- `epsilon=` passed to the builder for `local_response_norm` or `dynamic_tanh`: a logged warning, and the value is not passed; a nan or inf `ValueError("epsilon must be finite, ...")`.
 - `RMSNorm` / `ZeroCenteredRMSNorm` with a non-ascending `axis` whose stored scale does not broadcast to the trailing dimensions (fails, or expands a size-1 one): `ValueError` in `build()`.
 - Adaptive band layers built with `axis=(1, 2)` then called at another resolution: `InvalidArgumentError` on the multiply (CPU message `Incompatible shapes ...`).
 - `RMSNorm` / `ZeroCenteredRMSNorm` with `use_scale=True` and a dynamic normalized dimension: `ValueError` in `build()`.
@@ -210,10 +210,11 @@ it: a departure is a defect to fix or an open owner question, never a precedent.
    `LocalResponseNormalization`, `EnergyLayerNorm`, `GeoNorm` and
    `PolarWeightNorm` take no `axis`.
 4. **`call()` does every reduction and every variable read in
-   `statistics_dtype(inputs.dtype)`** and returns `inputs.dtype`. Departures:
-   `LocalResponseNormalization` computes in its compute dtype (its band weight is
-   built in `compute_dtype`), and `DynamicTanh` is elementwise in the compute
-   dtype with no reduction.
+   `statistics_dtype(inputs.dtype)`** and returns `inputs.dtype`.
+   `LocalResponseNormalization` casts its band weight, which is built in
+   `compute_dtype`, to the statistics dtype before the window sum. The one
+   departure is `DynamicTanh`, which is elementwise in the compute dtype with no
+   reduction.
 5. **The epsilon form is declared per class** and never changed: `add` is
    `sqrt(s + eps)` (RMS and band families, MaxLogit, GRN's norm, BFBN, Energy),
    `floor` is `sqrt(max(s, eps))` (LogitNorm, BandLogitNorm, GeoNorm with
@@ -230,11 +231,11 @@ it: a departure is a defect to fix or an open owner question, never a precedent.
    `output_arity`), not in prose. Outside the factory, `PolarWeightNorm` maps
    `(..., fan_in)` to `(..., units)` and `GeoNorm` takes a two-tensor list.
 8. **`get_config()` covers every constructor argument and is JSON-stable**: a
-   tuple axis serializes as a list, and every `epsilon` (and GeoNorm's `alpha`
-   and `clamp`) as a Python float. Not yet for the other numeric
-   hyperparameters: a NumPy scalar passed as `max_band_width`, `temperature`,
-   `constant` or `momentum` is stored as passed and fails `json.dumps`, and
-   `DynamicTanh` refuses a NumPy `alpha_init_value`.
+   tuple axis serializes as a list, and every numeric hyperparameter as a
+   Python `float` (`int` for an integer one), so a NumPy scalar argument
+   survives `json.dumps`. A `bool` passed as a number raises. Pinned for every
+   class by `test_c3_a_numpy_hyperparameter_is_stored_json_native` and
+   `test_c3_a_bool_numeric_hyperparameter_is_refused`.
 9. **Type hints are complete, and a parameter is documented once, in the class
    docstring.** Several older classes still repeat their parameters in an
    `__init__` docstring; new code does not.

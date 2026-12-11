@@ -55,6 +55,7 @@ import keras
 import dataclasses
 import functools
 import inspect
+import math
 from types import MappingProxyType
 from typing import Optional, Dict, Any, Literal, Mapping
 
@@ -312,8 +313,8 @@ def _construct(
         layer_kwargs['name'] = name
     if spec.epsilon_kwarg is not None:
         layer_kwargs.setdefault(spec.epsilon_kwarg, epsilon)
-        # Checked here rather than in each class: the two stock Keras classes
-        # accept nan and inf, and several package classes test only `<= 0`.
+        # Checked here as well as in each package class: the two stock Keras
+        # classes accept nan and inf.
         require_positive(spec.epsilon_kwarg, layer_kwargs[spec.epsilon_kwarg])
     layer_kwargs.update(spec.forced_kwargs)
     return spec.cls(**layer_kwargs)
@@ -350,8 +351,9 @@ def create_normalization_layer(
                                     │
                                     ▼
         ┌─────────────────────────────────────────────────────────┐
-        │ epsilon None -> 1e-6; a value given for a type with no  │
-        │ stabilizer logs a warning and is not passed             │
+        │ epsilon None -> 1e-6; a finite value given for a type   │
+        │ with no stabilizer logs a warning and is not passed,    │
+        │ and a nan or inf there raises                           │
         │ an unregistered type raises, naming every supported one │
         └───────────────────────────┬─────────────────────────────┘
                                     │
@@ -450,6 +452,8 @@ def create_normalization_layer(
     :raises ValueError: If a type-specific value is out of range, for example
         ``max_band_width`` outside ``(0, 1)`` or a non-positive ``temperature``.
         Raised by :func:`validate_normalization_config`.
+    :raises ValueError: If ``epsilon`` is nan or inf, for every type, including
+        the two that drop a finite one.
     :raises TypeError: If the target class rejects a kwarg's type.
 
     Example:
@@ -485,8 +489,11 @@ def create_normalization_layer(
         _check_epsilon_conflict(normalization_type, epsilon, kwargs)
 
     # `epsilon=None` means "not given". A type with no epsilon says so when one was
-    # given; every other type falls back to the factory default, 1e-6.
+    # given; every other type falls back to the factory default, 1e-6. A nan or inf
+    # is never a valid request, so it raises here as the direct validator call does.
     if epsilon is not None and normalization_type in _EPSILON_FREE_TYPES:
+        if not math.isfinite(epsilon):
+            raise ValueError(f"epsilon must be finite, got {epsilon!r}")
         logger.warning(
             f"create_normalization_layer: '{normalization_type}' has no epsilon; "
             f"epsilon={epsilon} is ignored."

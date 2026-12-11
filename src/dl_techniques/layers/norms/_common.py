@@ -2,8 +2,9 @@
 
 The module holds the axis type check (``canonical_axis``), the axis resolver
 that ``build()`` runs against the input rank (``resolve_axes``), the
-positive-and-finite check for stabilizers (``require_positive``) and the two
-gains the band families apply before their sigmoid or tanh.
+positive-and-finite check for stabilizers and the other strictly positive
+hyperparameters (``require_positive``) and the two gains the band families
+apply before their sigmoid or tanh.
 
 Everything here is deliberately small and free of layer state. Each helper
 raises before a backend ever sees the value. ``canonical_axis`` and
