@@ -1410,3 +1410,49 @@ class TestOutputModeValidation:
         `PoolingStrategy`, so the membership check must pass it through)."""
         with pytest.raises(ValueError, match="output_mode='cls' requires use_cls_token=True"):
             TextEncoder(**self.CFG, output_mode='cls', use_cls_token=False)
+
+
+class TestFunctionalModelReload:
+    """Completion fix 9.5 (plan-2026-12-11T133644-321957aa/D-032): a TextEncoder used as a
+    layer of a functional model with a FIXED batch size could not be loaded from ``.keras``.
+
+    Keras rebuilds the layer from ``build_config={'input_shape': [batch, seq]}``, a plain
+    shape stored as a list, and ``build`` read every list as a list of shapes, so its
+    ``input_shape[0]`` was the int batch size ("object of type 'int' has no len()").
+    """
+
+    CFG = dict(vocab_size=50, embed_dim=16, depth=2, num_heads=2, max_seq_len=8,
+               dropout_rate=0.0, attention_dropout_rate=0.0, embed_dropout_rate=0.0)
+
+    @pytest.mark.parametrize("batch_size", [None, 2])
+    @pytest.mark.parametrize("normalization_position", ["post", "pre", "geo"])
+    def test_a_functional_model_reloads_with_equal_outputs(
+            self, batch_size, normalization_position):
+        encoder = TextEncoder(**self.CFG, normalization_position=normalization_position)
+        inputs = layers.Input(shape=(8,), batch_size=batch_size, dtype='int32')
+        model = models.Model(inputs, encoder(inputs))
+        ids = np.random.default_rng(0).integers(0, 50, size=(2, 8)).astype('int32')
+        expected = model.predict(ids, verbose=0)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "model.keras")
+            model.save(path)
+            reloaded = keras.models.load_model(path)
+            actual = reloaded.predict(ids, verbose=0)
+        np.testing.assert_array_equal(actual, expected)
+        assert np.abs(expected).max() > 0.0
+
+    @pytest.mark.parametrize("shape", [(2, 8), [2, 8], (None, 8), [None, 8]])
+    def test_a_plain_shape_builds_whatever_its_container(self, shape):
+        encoder = TextEncoder(**self.CFG)
+        encoder.build(shape)
+        assert encoder.built
+
+    def test_a_list_of_shapes_still_uses_the_first_as_the_main_input(self):
+        encoder = TextEncoder(**self.CFG)
+        encoder.build([(2, 8), (2, 8)])
+        assert encoder.built
+
+    def test_a_plain_shape_over_max_seq_len_still_raises_from_a_list(self):
+        encoder = TextEncoder(**self.CFG)
+        with pytest.raises(ValueError, match="seq_len=9 exceeds max_seq_len=8"):
+            encoder.build([2, 9])

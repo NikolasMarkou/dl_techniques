@@ -281,3 +281,105 @@ class TestQkNormTypeMustNormalizeEachHeadVectorAlone:
     def test_the_last_axis_spelled_either_way_is_accepted(self, axis):
         out = _layer(qk_norm_type="rms_norm", qk_norm_kwargs={"axis": axis})(_x())
         assert tuple(out.shape) == (BATCH, SEQ, DIM)
+
+
+# ---------------------------------------------------------------------------
+# Completion fix 9.5 (plan-2026-12-11T133644-321957aa/D-032): `axis` is not the only
+# constructor argument that moves the normalized axis. `local_response_norm` takes
+# `data_format`; 'channels_first' makes it treat axis 1 of (batch, seq, heads, head_dim),
+# the SEQUENCE axis, as channels, so every q/k is normalized over neighbouring and future tokens.
+# ---------------------------------------------------------------------------
+
+# Every constructor parameter of the 14 allowed norm classes, split by what it does to the axis.
+AXIS_SELECTING_PARAMS = {"axis", "data_format"}
+AXIS_NEUTRAL_PARAMS = {
+    "alpha", "alpha_init_value", "band_initializer", "band_regularizer", "beta",
+    "beta_constraint", "beta_initializer", "beta_regularizer", "bias_constraint",
+    "bias_initializer", "bias_regularizer", "center", "delta_initializer", "depth_radius",
+    "epsilon", "gamma_constraint", "gamma_initializer", "gamma_regularizer", "k",
+    "max_band_width", "rms_scaling", "scale", "scale_initializer", "temperature",
+    "use_scale", "weight_constraint", "weight_initializer", "weight_regularizer",
+}
+
+
+def _allowed_constructor_params():
+    import inspect
+
+    from dl_techniques.layers.attention.gated_attention import GATED_QK_NORM_TYPES
+    from dl_techniques.layers.norms.factory import _REGISTRY
+
+    found = {}
+    for key in sorted(GATED_QK_NORM_TYPES):
+        parameters = inspect.signature(_REGISTRY[key].cls.__init__).parameters
+        found[key] = {n for n in parameters if n not in ("self", "name", "kwargs")}
+    return found
+
+
+class TestNoQkNormKwargMovesTheNormalizedAxis:
+    def test_every_constructor_parameter_of_an_allowed_norm_is_classified(self):
+        """A new parameter (or a new allowed key) must be classified as axis-selecting or
+        axis-neutral here, so a second `data_format` cannot slip past the guard unseen."""
+        for key, names in _allowed_constructor_params().items():
+            unclassified = names - AXIS_SELECTING_PARAMS - AXIS_NEUTRAL_PARAMS
+            assert not unclassified, (key, sorted(unclassified))
+
+    def test_only_local_response_norm_takes_data_format(self):
+        owners = {k for k, n in _allowed_constructor_params().items() if "data_format" in n}
+        assert owners == {"local_response_norm"}
+
+    def test_channels_first_makes_the_norm_itself_mix_sequence_positions(self):
+        """The measurement the refusal rests on: at channels_first the sequence axis is the
+        channel axis, so moving one (b, s, h) vector moves the norm output at other tokens."""
+        from dl_techniques.layers.norms.factory import create_normalization_layer
+
+        x = np.random.RandomState(0).randn(2, 3, 4, 8).astype("float32") + 0.5
+        moved = x.copy()
+        moved[0, 0, 0, :] += 1.0
+        reach = {}
+        for data_format in ("channels_last", "channels_first"):
+            norm = create_normalization_layer(
+                "local_response_norm", name="probe", data_format=data_format)
+            norm.build(x.shape)
+            leak = np.abs(np.asarray(norm(x)) - np.asarray(norm(moved)))
+            leak[0, 0, 0, :] = 0.0
+            reach[data_format] = float(leak.max())
+        assert reach["channels_last"] == 0.0
+        assert reach["channels_first"] > 1e-5
+
+    @pytest.mark.parametrize("data_format", ["channels_first", "NCHW", ""])
+    def test_a_data_format_other_than_channels_last_is_refused(self, data_format):
+        with pytest.raises(ValueError, match="data_format"):
+            _layer(qk_norm_type="local_response_norm",
+                   qk_norm_kwargs={"data_format": data_format})
+
+    def test_channels_last_spelled_or_defaulted_is_accepted_and_per_vector(self):
+        for kwargs in (None, {}, {"data_format": "channels_last"}, {"data_format": None}):
+            layer = _layer(qk_norm_type="local_response_norm", qk_norm_kwargs=kwargs)
+            out = layer(_x())
+            assert tuple(out.shape) == (BATCH, SEQ, DIM), kwargs
+            assert layer.q_norm.data_format == "channels_last", kwargs
+
+    def test_a_channels_first_keras_default_is_refused_too(self):
+        """Leaving `data_format` out means the Keras image data format; under channels_first
+        that is the same leak, so the guard reads the effective value."""
+        previous = keras.config.image_data_format()
+        keras.config.set_image_data_format("channels_first")
+        try:
+            with pytest.raises(ValueError, match="data_format"):
+                _layer(qk_norm_type="local_response_norm")
+            _layer(qk_norm_type="rms_norm")
+        finally:
+            keras.config.set_image_data_format(previous)
+
+    def test_the_refusal_also_holds_through_the_factory_and_from_config(self):
+        from dl_techniques.layers.attention.factory import create_attention_layer
+
+        bad = {"qk_norm_type": "local_response_norm",
+               "qk_norm_kwargs": {"data_format": "channels_first"}}
+        with pytest.raises(ValueError, match="data_format"):
+            create_attention_layer("gated", dim=DIM, num_heads=HEADS, **bad)
+        config = _layer().get_config()
+        config.update(bad)
+        # Keras re-raises a constructor error from from_config as a TypeError naming it.
+        with pytest.raises(TypeError, match="data_format must be 'channels_last'"):
+            GatedAttention.from_config(config)

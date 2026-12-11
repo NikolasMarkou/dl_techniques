@@ -209,7 +209,8 @@ class GatedAttention(keras.layers.Layer):
         on its own). A type that pools batch, sequence or heads (``batch_norm``,
         ``global_response_norm``) or changes the shape (``decoupled_max_logit``,
         ``dml_plus_*``) raises ``ValueError``, as does a ``qk_norm_kwargs`` ``axis``
-        other than the last.
+        other than the last or a ``data_format`` other than ``'channels_last'``
+        (``local_response_norm`` would normalize over the sequence axis).
     :type qk_norm_type: str
     :param qk_norm_kwargs: Optional keyword arguments forwarded to the
         QK-normalization layer's constructor. ``None`` means that layer's
@@ -462,7 +463,8 @@ class GatedAttention(keras.layers.Layer):
         :type qk_norm_kwargs: Dict[str, Any] or None
         :raises TypeError: If ``qk_norm_type`` is not a ``str``.
         :raises ValueError: If the type is outside :data:`GATED_QK_NORM_TYPES`, or
-            ``qk_norm_kwargs`` names an ``axis`` other than the last one.
+            ``qk_norm_kwargs`` names an ``axis`` other than the last one or a
+            ``data_format`` other than ``'channels_last'``.
         """
         if not isinstance(qk_norm_type, str):
             raise TypeError(
@@ -482,6 +484,25 @@ class GatedAttention(keras.layers.Layer):
                 f"qk_norm_kwargs axis must be the last axis (-1 or 3) of the "
                 f"(batch, seq, heads, head_dim) tensor, got {axis!r}"
             )
+        # DECISION plan-2026-12-11T133644-321957aa/D-032: ``data_format`` is the second
+        # argument that moves the normalized axis (only ``local_response_norm`` takes it;
+        # a test classifies every constructor parameter of the 14 allowed norms). At
+        # 'channels_first' the SEQUENCE axis is the channel axis, so each q/k is normalized
+        # over neighbouring and future tokens. Do NOT check only ``axis``. Left unset it
+        # means the Keras image data format, so that effective value is the one checked.
+        if qk_norm_type == 'local_response_norm' or (
+                qk_norm_kwargs and 'data_format' in qk_norm_kwargs):
+            data_format = (qk_norm_kwargs or {}).get('data_format')
+            if data_format is None:
+                data_format = keras.config.image_data_format()
+            if data_format != 'channels_last':
+                raise ValueError(
+                    f"qk_norm_kwargs data_format must be 'channels_last' (the default "
+                    f"Keras image data format must be too, when it is left unset), got "
+                    f"{data_format!r}: at 'channels_first' the sequence axis of the "
+                    f"(batch, seq, heads, head_dim) tensor is normalized, mixing "
+                    f"neighbouring and future tokens into q and k"
+                )
 
     def _validate_inputs(
         self,

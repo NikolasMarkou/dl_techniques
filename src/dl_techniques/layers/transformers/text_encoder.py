@@ -494,6 +494,30 @@ class TextEncoder(keras.layers.Layer):
                 name="sincos_positional_embeddings"
             )
 
+    @staticmethod
+    def _token_id_shape(input_shape: Any) -> Any:
+        """Pick the token-id shape out of whatever ``build`` or ``compute_output_shape`` got.
+
+        :param input_shape: A dict of shapes (key ``'input_ids'``), a list of shapes, or one
+            shape given as a tuple or as a list such as ``[batch, seq]``.
+        :type input_shape: Union[Tuple, List, Dict]
+        :return: The shape of the token ids: a tuple, or ``None`` when ``input_shape`` is.
+        :rtype: Optional[Tuple[Optional[int], ...]]
+        """
+        if isinstance(input_shape, dict):
+            return input_shape['input_ids']
+        if isinstance(input_shape, list) and input_shape and isinstance(
+                input_shape[0], (list, tuple)):
+            return input_shape[0]  # a list OF shapes: the first is the token-id shape
+        if isinstance(input_shape, list):
+            # DECISION plan-2026-12-11T133644-321957aa/D-032: a plain shape stored as a
+            # list, ``[batch, seq]``, is what Keras hands ``build`` when it reloads a
+            # functional model from ``build_config``. Do NOT read every list as a list of
+            # shapes: ``input_shape[0]`` was then the int batch size ("object of type
+            # 'int' has no len()") and a ``None`` batch silently skipped every guard.
+            return tuple(input_shape)
+        return input_shape
+
     def build(self, input_shape: Union[Tuple[Optional[int], ...], List[Tuple[Optional[int], ...]], Dict[str, Any]]) -> None:
         """Build the text encoder and all sub-layers.
 
@@ -506,12 +530,7 @@ class TextEncoder(keras.layers.Layer):
         if self.built:
             return
 
-        if isinstance(input_shape, dict):
-            main_input_shape = input_shape['input_ids']
-        elif isinstance(input_shape, list):
-            main_input_shape = input_shape[0]
-        else:
-            main_input_shape = input_shape
+        main_input_shape = self._token_id_shape(input_shape)
 
         if main_input_shape is not None and len(main_input_shape) != 2:
             raise ValueError(
@@ -846,12 +865,7 @@ class TextEncoder(keras.layers.Layer):
         :return: Output shape (depends on ``output_mode``).
         :rtype: Tuple[Optional[int], ...]
         """
-        if isinstance(input_shape, dict):
-            main_input_shape = input_shape['input_ids']
-        elif isinstance(input_shape, list):
-            main_input_shape = input_shape[0]
-        else:
-            main_input_shape = input_shape
+        main_input_shape = self._token_id_shape(input_shape)
 
         batch_size = main_input_shape[0]
         seq_len = main_input_shape[1]
