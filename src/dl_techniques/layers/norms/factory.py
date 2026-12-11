@@ -758,9 +758,16 @@ def validate_normalization_config(
     call_kwargs = dict(kwargs)
     explicit_epsilon = call_kwargs.pop('epsilon', None)
     _check_epsilon_conflict(normalization_type, explicit_epsilon, call_kwargs)
+    # DECISION plan-2026-12-11T080448-328a5896/D-002
+    # The throwaway layer gets a fixed private name unless the caller gave one. An
+    # unnamed construction takes a Keras auto-name uid, so every unnamed factory layer
+    # came out as `rms_norm_1` instead of `rms_norm`, and later names and weight paths
+    # shifted. DO NOT pass `None` here, and DO NOT "fix" this by building only once in
+    # the builder: D-017 above requires the builder to call this function. Pinned by
+    # tests/test_layers/test_norms/test_the_factory_keeps_keras_default_names.py.
     _construct(
         normalization_type,
-        None,
+        None if 'name' in call_kwargs else '_normalization_config_probe',
         1e-6 if explicit_epsilon is None else explicit_epsilon,
         call_kwargs,
     )
