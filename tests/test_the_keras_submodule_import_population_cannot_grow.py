@@ -80,8 +80,11 @@ ROOTS = ("src", "tests")
 #: 390 / 371 after ``tests/test_layers/test_activations/{test_golu,test_hard_activations,test_relu_k,test_squash}.py`` were converted to ``import keras`` (the same plan, step 10); the measured population is 393 / 374, the 3 more being the baseline-red new files.
 #: 389 / 370 after ``tests/test_layers/test_activations/test_gelu_tanh.py`` was converted to ``import keras`` (the same plan, step 14); the measured population is 392 / 373, the 3 more being the same baseline-red new files.
 #: 389 / 370 measured, pin unchanged, after those 3 new files (``losses/affine_invariant_loss.py``, ``metrics/brier_score.py``, ``metrics/depth_metrics.py``) were converted to ``import keras`` (plan-2026-12-10T072556-dd446df6, step 2).
-#: 385 / 366 after the norms twin collapse left ``band_rms.py`` and the three zero-centered twins with no ``from keras import`` (plan-2026-12-11T080448-328a5896, step 2).
-#: 382 / 363 after ``norms/{bias_free_batch_norm,dynamic_tanh,energy_layer_norm}.py`` were converted to ``import keras`` (the same plan, step 6).
+#: 385 / 366 after the norms twin collapse left ``band_rms.py`` and the three
+#: zero-centered twins with no ``from keras import`` (plan-2026-12-11T080448-328a5896,
+#: step 2).
+#: 382 / 363 after ``norms/{bias_free_batch_norm,dynamic_tanh,energy_layer_norm}.py``
+#: were converted to ``import keras`` (the same plan, step 6).
 #: Edit it in the commit that converts a file (delete its line) or, with a
 #: recorded reason, adds a statement.
 KERAS_SUBMODULE_IMPORTS: Dict[str, int] = {

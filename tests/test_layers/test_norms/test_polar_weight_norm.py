@@ -271,8 +271,10 @@ class TestPolarWeightNormPrecision:
             one_hot = tf.constant(np.eye(5, dtype="float32")[4:5])
             with tf.GradientTape() as tape:
                 y = layer(one_hot)[0, 0]
-            gains.append(float(np.linalg.norm(keras.ops.convert_to_numpy(tape.gradient(y, layer.angles)))))
-            column = keras.ops.convert_to_numpy(layer(tf.constant(np.eye(5, dtype="float32"))))[:, 0]
+            grad = keras.ops.convert_to_numpy(tape.gradient(y, layer.angles))
+            gains.append(float(np.linalg.norm(grad)))
+            full = layer(tf.constant(np.eye(5, dtype="float32")))
+            column = keras.ops.convert_to_numpy(full)[:, 0]
             np.testing.assert_allclose(np.linalg.norm(column), s / (s + epsilon), rtol=0, atol=1e-5)
         ratios = [b / a for a, b in zip(gains, gains[1:])]
         assert all(5.0 < r < 20.0 for r in ratios), f"gains {gains}, per-decade ratios {ratios}"
@@ -299,14 +301,20 @@ class TestPolarAngleLevels:
 
 class TestPolarWeightNormInitMatchesDense:
     @pytest.mark.parametrize("fan_in,units", [(5, 4), (16, 6), (64, 8)])
-    def test_a_float64_layer_reproduces_the_dense_kernel_of_the_same_seed(self, float64_policy, fan_in, units):
+    def test_a_float64_layer_reproduces_the_dense_kernel_of_the_same_seed(
+        self, float64_policy, fan_in, units
+    ):
         """The seed kernel is drawn in the variable dtype, like ``Dense``.
 
         Decision ``plan-2026-12-11T080448-328a5896/D-005``.
         """
-        polar = PolarWeightNorm(units, kernel_initializer=keras.initializers.GlorotUniform(seed=7))
+        polar = PolarWeightNorm(
+            units, kernel_initializer=keras.initializers.GlorotUniform(seed=7)
+        )
         polar.build((None, fan_in))
-        dense = keras.layers.Dense(units, kernel_initializer=keras.initializers.GlorotUniform(seed=7))
+        dense = keras.layers.Dense(
+            units, kernel_initializer=keras.initializers.GlorotUniform(seed=7)
+        )
         dense.build((None, fan_in))
         kernel = ops.convert_to_numpy(polar._reconstruct_kernel())
         assert kernel.dtype == np.float64

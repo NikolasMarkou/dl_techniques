@@ -291,8 +291,11 @@ def test_zero_centered_vs_standard_rms_norm_difference(sample_inputs_non_zero_me
 
 @pytest.mark.parametrize("epsilon", [1e-6, 1e-3, 1e-1])
 @pytest.mark.parametrize("scale", [3.0, 1e-2, 1e-3])
-def test_zero_centered_norm_matches_layer_normalization_without_center(epsilon: float, scale: float) -> None:
-    """The same function as ``LayerNormalization(center=False)``, epsilon-dominated regime included."""
+def test_zero_centered_norm_matches_layer_normalization_without_center(
+    epsilon: float, scale: float
+) -> None:
+    """The same function as ``LayerNormalization(center=False)``, epsilon-dominated
+    regime included."""
     x = (np.random.default_rng(6).normal(size=(4, 16)) * scale + 0.5 * scale).astype("float32")
     ours = ZeroCenteredRMSNorm(epsilon=epsilon, use_scale=False)(x)
     keras_ln = keras.layers.LayerNormalization(epsilon=epsilon, center=False, scale=False)(x)

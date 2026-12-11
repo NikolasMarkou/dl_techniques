@@ -426,7 +426,11 @@ def _numeric_hyperparameters():
         seen.add(cls)
         for p in inspect.signature(cls.__init__).parameters.values():
             default = _NON_NUMERIC_DEFAULT.get((cls.__name__, p.name), p.default)
-            if p.name == "axis" or isinstance(default, bool) or not isinstance(default, (int, float)):
+            if (
+                p.name == "axis"
+                or isinstance(default, bool)
+                or not isinstance(default, (int, float))
+            ):
                 continue
             params.append(pytest.param(cls, p.name, default, id=f"{cls.__name__}-{p.name}"))
     return params
@@ -979,7 +983,9 @@ B6_NON_ASCENDING_KEPT = [
     "shape,axis,ascending", B6_NON_ASCENDING_REFUSED,
     ids=[f"{s}-{a}" for s, a, _ in B6_NON_ASCENDING_REFUSED],
 )
-def test_c6_a_non_ascending_axis_whose_scale_cannot_broadcast_is_refused(cls, shape, axis, ascending):
+def test_c6_a_non_ascending_axis_whose_scale_cannot_broadcast_is_refused(
+    cls, shape, axis, ascending
+):
     """The layer names the ascending spelling instead of failing in the backend or
     returning a shape other than the input's (the scale cannot broadcast TO it)."""
     data = np.random.default_rng(0).normal(size=shape).astype("float32")
@@ -1108,7 +1114,9 @@ def test_b9_a_tuple_of_numpy_integers_is_accepted_and_stored_as_ints(case):
     [(1, (2, 6, 8)), ((1, 2), (2, 4, 6, 8)), ([1, 2], (2, 4, 6, 8))],
     ids=["1", "tuple12", "list12"],
 )
-def test_the_rms_pair_runs_under_mixed_float16_at_a_non_trailing_axis(mixed_float16_policy, cls, axis, shape):
+def test_the_rms_pair_runs_under_mixed_float16_at_a_non_trailing_axis(
+    mixed_float16_policy, cls, axis, shape
+):
     """The reshaped scale read float16 and met a float32 tensor: "cannot compute Mul".
 
     Same metric and bound as C1 (``max|y16 - y32| / max|y32| <= 2e-3``), with a
@@ -1117,7 +1125,8 @@ def test_the_rms_pair_runs_under_mixed_float16_at_a_non_trailing_axis(mixed_floa
     data = np.random.default_rng(0).normal(size=shape).astype("float32")
     layer32 = cls(axis=axis, dtype="float32")
     layer32.build(shape)
-    layer32.scale.assign(np.random.default_rng(1).uniform(0.5, 1.5, size=tuple(layer32.scale.shape)).astype("float32"))
+    scale = np.random.default_rng(1).uniform(0.5, 1.5, size=tuple(layer32.scale.shape))
+    layer32.scale.assign(scale.astype("float32"))
     y32 = np.asarray(layer32(data), dtype=np.float64)
 
     layer16 = cls(axis=axis)

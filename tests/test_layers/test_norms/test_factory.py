@@ -491,7 +491,9 @@ def _epsilon_carrying_types():
 
 
 @pytest.mark.parametrize("norm_type", _epsilon_carrying_types())
-@pytest.mark.parametrize("bad", [float("nan"), float("inf"), float("-inf")], ids=["nan", "inf", "minus_inf"])
+@pytest.mark.parametrize(
+    "bad", [float("nan"), float("inf"), float("-inf")], ids=["nan", "inf", "minus_inf"]
+)
 def test_a_non_finite_epsilon_is_refused(norm_type, bad):
     """Before step 5, 16 types accepted ``epsilon=nan`` and 17 accepted ``inf``."""
     with pytest.raises(ValueError, match="epsilon|eps"):

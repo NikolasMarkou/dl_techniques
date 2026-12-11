@@ -359,7 +359,8 @@ class PolarWeightNorm(keras.layers.Layer):
     ``build()`` draws a seed kernel from ``kernel_initializer`` in the variable
     dtype and encodes it, so a fresh layer reproduces the ``Dense`` kernel that the
     same initializer and seed would give, to rounding
-    (``TestPolarWeightNormInitMatchesDense`` pins it). Training then moves the radius and angle parameters.
+    (``TestPolarWeightNormInitMatchesDense`` pins it). Training then moves the radius
+    and angle parameters.
 
     .. note::
         ``build()`` materializes the seed kernel on the host with NumPy to compute

@@ -61,7 +61,9 @@ from dl_techniques.utils.dtype_policy import statistics_dtype
 from dl_techniques.layers.norms._masking import _FeatureAxisMaskingMixin
 from dl_techniques.utils.keras_registration import register_dl_technique
 from dl_techniques.layers.norms._common import BAND_SIGMOID_GAIN
-from dl_techniques.layers.norms._common import AxisSpec, canonical_axis, require_positive, resolve_axes
+from dl_techniques.layers.norms._common import (
+    AxisSpec, canonical_axis, require_positive, resolve_axes,
+)
 
 # ---------------------------------------------------------------------
 

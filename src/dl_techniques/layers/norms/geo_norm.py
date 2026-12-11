@@ -253,7 +253,9 @@ class GeoNorm(keras.layers.Layer):
         if not math.isfinite(epsilon):
             raise ValueError(f"epsilon must be finite, got {epsilon!r}")
         if total_layers is not None and (
-            isinstance(total_layers, bool) or not isinstance(total_layers, numbers.Integral) or total_layers <= 0
+            isinstance(total_layers, bool)
+            or not isinstance(total_layers, numbers.Integral)
+            or total_layers <= 0
         ):
             raise ValueError(f"total_layers must be a positive integer or None, got {total_layers!r}")
         if schedule == "linear" and total_layers is None:

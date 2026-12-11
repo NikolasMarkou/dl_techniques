@@ -52,7 +52,9 @@ from dl_techniques.utils.logger import logger
 from dl_techniques.utils.dtype_policy import statistics_dtype
 from dl_techniques.layers.norms._masking import _FeatureAxisMaskingMixin
 from dl_techniques.utils.keras_registration import register_dl_technique
-from dl_techniques.layers.norms._common import AxisSpec, canonical_axis, require_positive, resolve_axes
+from dl_techniques.layers.norms._common import (
+    AxisSpec, canonical_axis, require_positive, resolve_axes,
+)
 
 # ---------------------------------------------------------------------
 
@@ -210,8 +212,9 @@ class _RMSNormBase(_FeatureAxisMaskingMixin, keras.layers.Layer):
                 # trailing dimension either fails in the backend or expands a
                 # size-1 input dimension ((2, 1, 4) at axis (2, 1) returned
                 # (2, 4, 4); plan-2026-12-11T080448-328a5896/D-014). Do NOT key
-                # the raise on "the normalized sizes differ": (2, 5, 4, 5) at axis (2, 1) has sizes 4 and 5 and runs,
-                # while (2, 4, 4, 5) at axis (2, 1) has equal sizes and fails.
+                # the raise on "the normalized sizes differ": (2, 5, 4, 5) at
+                # axis (2, 1) has sizes 4 and 5 and runs, while (2, 4, 4, 5) at
+                # axis (2, 1) has equal sizes and fails.
                 # The check is static only: a dimension unknown here (None) is
                 # skipped, so a run-time size of 1 is still expanded. Pinned as a
                 # known limit by test_b6_known_limit_a_dimension_unknown_at_build_

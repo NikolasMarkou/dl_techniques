@@ -38,9 +38,10 @@ from dl_techniques.layers.norms._common import require_positive
 # Do NOT remove this default to "match the paper". The paper never trains gamma
 # negative; this layer is trainable and ships to people who will. Measured at HEAD with
 # the constraint overridden: gamma = -1.0 flips the sign of every NONZERO eigenvalue of
-# dg/dx (see the sibling D-010 anchor in __init__ - the ZERO eigenvalue of the constant
-# direction survives at every gamma), and an EnergyTransformer block then RISES in
-# energy instead of falling. Protocol, since the magnitudes move with the draw:
+# dg/dx (see the sibling plan_2026-07-13_57c9833e/D-010 anchor in __init__ - the ZERO
+# eigenvalue of the constant direction survives at every gamma), and an EnergyTransformer
+# block then RISES in energy instead of falling. Protocol, since the magnitudes move
+# with the draw:
 # embed_dim 32, 4 heads, head_dim 8, hopfield_dim 64, 12 steps, step_size 0.1,
 # eps 1e-5, weights and input held IDENTICAL across the two gamma arms; at seeds
 # 0/5/42 the energy is non-increasing at gamma = +1.0 and increasing at gamma = -1.0
@@ -334,9 +335,10 @@ class EnergyLayerNorm(keras.layers.Layer):
         # constant c (test_energy_layer_norm.py::TestJacobianSpectrum asserts
         # J @ 1 == 0 to rounding). Do NOT "prove" the sign by asserting all
         # eigenvalues are negative - that zero eigenvalue lands on either side of 0
-        # at rounding level and the assertion passes by luck. The sibling D-010 anchor at _GAMMA_FLOOR
-        # turns on the same null direction: at gamma == 0 it is the WHOLE space and
-        # dg/dx is the zero matrix, PSD but vacuous.
+        # at rounding level and the assertion passes by luck. The sibling
+        # plan_2026-07-13_57c9833e/D-010 anchor at _GAMMA_FLOOR turns on the same
+        # null direction: at gamma == 0 it is the WHOLE space and dg/dx is the zero
+        # matrix, PSD but vacuous.
         # Reused, not re-written, from `dl_techniques.constraints.value_range_constraint`.
         self.gamma_constraint = (
             ValueRangeConstraint(min_value=_GAMMA_FLOOR)

@@ -439,8 +439,9 @@ def create_normalization_layer(
         target class does not declare raises.
     :return: The configured layer. **Not every type is shape-preserving or returns
         a single tensor**; ``get_normalization_info()`` says which. On a
-        ``(3, 5, 8)`` input at the default ``axis=-1``: ``decoupled_max_logit`` returns a **3-tuple**
-        ``(combined score, MaxCosine, MaxNorm)`` of ``(3, 5)`` tensors;
+        ``(3, 5, 8)`` input at the default ``axis=-1``: ``decoupled_max_logit``
+        returns a **3-tuple** ``(combined score, MaxCosine, MaxNorm)`` of ``(3, 5)``
+        tensors;
         ``dml_plus_center`` returns a **2-tuple** ``(MaxNorm score, norm factor)``
         shaped ``(3, 5)`` and ``(3, 5, 1)``; ``dml_plus_focal`` returns a
         **single** ``(3, 5)`` tensor. These reduce the normalized axis away.
