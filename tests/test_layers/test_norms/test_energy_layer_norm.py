@@ -404,9 +404,9 @@ class TestJacobianSymmetry:
     """
 
     @staticmethod
-    def _jacobian(layer, x_np):
+    def _jacobian(layer, x_np, dtype=tf.float32):
         """J[i, j] = d g_i / d x_j for a SINGLE token vector."""
-        x = tf.Variable(x_np.reshape(1, 1, -1), dtype=tf.float32)
+        x = tf.Variable(x_np.reshape(1, 1, -1), dtype=dtype)
         with tf.GradientTape() as tape:
             g = layer(x, training=False)
             g_flat = tf.reshape(g, [-1])                       # (D,)
@@ -441,16 +441,17 @@ class TestJacobianSpectrum:
     One eigenvalue at float32 zero (the constant direction mean subtraction removes),
     one RADIAL eigenvalue ``gamma * eps / (var + eps) ** 1.5`` and ``D - 2`` BULK
     eigenvalues at ``gamma / sqrt(var + eps)``. The relations are asserted, never the
-    draw's digits.
+    draw's digits. The radial eigenvalue is about ``1e-5`` of the bulk, the size of
+    float32 Jacobian noise, so that test runs the layer in float64.
     """
 
     EPS = 1e-5
 
-    def _spectrum(self, gamma, x_np):
-        layer = EnergyLayerNorm(epsilon=self.EPS, gamma_constraint=None)
+    def _spectrum(self, gamma, x_np, dtype="float32"):
+        layer = EnergyLayerNorm(epsilon=self.EPS, gamma_constraint=None, dtype=dtype)
         layer.build((1, 1, x_np.size))
         layer.gamma.assign(gamma)
-        j = TestJacobianSymmetry._jacobian(layer, x_np).astype("float64")
+        j = TestJacobianSymmetry._jacobian(layer, x_np, dtype=dtype).astype("float64")
         return j, np.sort(np.linalg.eigvalsh((j + j.T) / 2.0))
 
     @pytest.mark.parametrize("seed", [0, 1, 2])
@@ -459,11 +460,11 @@ class TestJacobianSpectrum:
         var = float(np.var(x.astype("float64")))
         bulk = 1.7 / np.sqrt(var + self.EPS)
         radial = 1.7 * self.EPS / (var + self.EPS) ** 1.5
-        j, ev = self._spectrum(1.7, x)
+        j, ev = self._spectrum(1.7, x, dtype="float64")
         noise = 1e-5 * bulk
         assert abs(ev[0]) < noise, f"null eigenvalue {ev[0]:.3e}"
         assert np.max(np.abs(j @ np.ones(8))) < noise, "the constant direction is not null"
-        np.testing.assert_allclose(ev[1], radial, rtol=0.05, atol=noise)
+        np.testing.assert_allclose(ev[1], radial, rtol=1e-6, atol=0.0)
         np.testing.assert_allclose(ev[2:], bulk, rtol=1e-4)
 
     def test_a_constant_token_hits_the_eps_ceiling_and_stays_psd(self):

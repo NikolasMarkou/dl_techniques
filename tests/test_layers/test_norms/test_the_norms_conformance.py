@@ -77,6 +77,7 @@ B11     ``test_c10_every_attribute_read_in_call_exists_after_init`` for
         ``LocalResponseNormalization``
 R2      ``test_a_zero_centered_twin_is_a_sibling_not_a_subclass``
 D-011   ``test_the_rms_pair_runs_under_mixed_float16_at_a_non_trailing_axis``
+        (decision ``plan-2026-12-11T080448-328a5896/D-011``)
 ======  ==========================================================================
 """
 
@@ -1096,7 +1097,8 @@ def test_b9_a_tuple_of_numpy_integers_is_accepted_and_stored_as_ints(case):
 
 
 # ---------------------------------------------------------------------
-# D-011: the RMS pair at a non-trailing axis under mixed_float16
+# plan-2026-12-11T080448-328a5896/D-011: the RMS pair at a non-trailing axis under
+# mixed_float16
 # ---------------------------------------------------------------------
 
 

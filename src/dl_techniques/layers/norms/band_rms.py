@@ -27,7 +27,8 @@ at ``1 - max_band_width / 2`` for every row, to float32 rounding
 ends of the band are reachable during training: ``band_param = -5`` and ``+5``
 put ``s`` within float32 rounding of ``1 - max_band_width`` and ``1``, because
 ``sigmoid(-25)`` and ``1 - sigmoid(25)`` are below float32 resolution
-(``test_normalization_bound_invariant_after_assign`` keeps the RMS in the band
+(``test_band_param_at_five_puts_the_scale_at_the_band_end`` pins both ends;
+``test_normalization_bound_invariant_after_assign`` keeps the RMS in the band
 there).
 
 Statistics run in ``statistics_dtype(input_dtype)`` (defined in
@@ -322,7 +323,7 @@ class BandRMS(_BandRMSBase):
     (``test_mathematical_correctness_at_init``). Training reaches both ends of
     the band: ``band_param = -5`` and ``+5`` put ``s`` within float32 rounding of
     ``1 - max_band_width`` and ``1``
-    (``test_normalization_bound_invariant_after_assign``).
+    (``test_band_param_at_five_puts_the_scale_at_the_band_end``).
 
     Statistics run in ``statistics_dtype(input_dtype)``: float32 at minimum,
     float64 under a float64 policy. The result is cast back to the input dtype

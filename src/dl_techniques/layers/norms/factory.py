@@ -425,7 +425,12 @@ def create_normalization_layer(
         with ``setdefault``, so for ``global_response_norm`` an ``eps`` in
         ``kwargs`` is kept, and an ``epsilon`` and an ``eps`` that differ raise.
         This 1e-6 is the FACTORY's choice and differs from most classes' own
-        defaults. Read the warning above before relying on it.
+        defaults. Read the warning above before relying on it. A NumPy scalar
+        (``np.float64(1e-5)``) behaves exactly like a Python float. A 0-d
+        array or tensor (``np.array(1e-5)``, ``tf.constant(1e-5)``) is not: every
+        type that takes an epsilon raises ``TypeError`` ("must be a real number"),
+        while ``dynamic_tanh`` and ``local_response_norm`` log it as ignored and
+        drop it like any finite value. Pass ``float(eps)``.
     :type epsilon: Optional[float]
     :param kwargs: Keyword arguments forwarded to the target class. Common ones are
         ``axis``, ``center``, ``scale``, ``use_scale``, ``momentum`` (batch_norm and
@@ -735,7 +740,8 @@ def validate_normalization_config(
     # unnamed construction takes a Keras auto-name uid, so every unnamed factory layer
     # came out as `rms_norm_1` instead of `rms_norm`, and later names and weight paths
     # shifted. DO NOT pass `None` here, and DO NOT "fix" this by building only once in
-    # the builder: D-017 above requires the builder to call this function. Pinned by
+    # the builder: plan-2026-08-18T140459-7991552f/D-017 above requires the builder
+    # to call this function. Pinned by
     # tests/test_layers/test_norms/test_the_factory_keeps_keras_default_names.py.
     _construct(
         normalization_type,

@@ -300,7 +300,10 @@ class TestPolarAngleLevels:
 class TestPolarWeightNormInitMatchesDense:
     @pytest.mark.parametrize("fan_in,units", [(5, 4), (16, 6), (64, 8)])
     def test_a_float64_layer_reproduces_the_dense_kernel_of_the_same_seed(self, float64_policy, fan_in, units):
-        """D-005: the seed kernel is drawn in the variable dtype, like ``Dense``."""
+        """The seed kernel is drawn in the variable dtype, like ``Dense``.
+
+        Decision ``plan-2026-12-11T080448-328a5896/D-005``.
+        """
         polar = PolarWeightNorm(units, kernel_initializer=keras.initializers.GlorotUniform(seed=7))
         polar.build((None, fan_in))
         dense = keras.layers.Dense(units, kernel_initializer=keras.initializers.GlorotUniform(seed=7))

@@ -20,7 +20,8 @@ with ``m = mean(x ** 2)``, so it reaches 1 only while ``m`` is far above
 -- the same order as the default ``epsilon=1e-6`` -- and the output RMS lands
 near ``1/sqrt(2)``, well below 1, while at input scale 1 it is 1 to float32
 rounding. The exact value at low scale depends on the draw; the closed form
-does not, and ``test_rms_norm.py::test_norm_mathematical_correctness`` pins it.
+does not, and ``test_rms_norm.py::test_the_output_rms_is_the_closed_form_at_high_and_low_scale``
+pins it at both scales.
 
 Statistics run in ``statistics_dtype(input_dtype)`` (defined in
 ``dl_techniques.utils.dtype_policy``). That is float32 for float16 and float32
@@ -208,13 +209,14 @@ class _RMSNormBase(_FeatureAxisMaskingMixin, keras.layers.Layer):
                 # input shape: a scale dimension that is neither 1 nor the matching
                 # trailing dimension either fails in the backend or expands a
                 # size-1 input dimension ((2, 1, 4) at axis (2, 1) returned
-                # (2, 4, 4); D-014). Do NOT key the raise on "the normalized sizes
-                # differ": (2, 5, 4, 5) at axis (2, 1) has sizes 4 and 5 and runs,
+                # (2, 4, 4); plan-2026-12-11T080448-328a5896/D-014). Do NOT key
+                # the raise on "the normalized sizes differ": (2, 5, 4, 5) at axis (2, 1) has sizes 4 and 5 and runs,
                 # while (2, 4, 4, 5) at axis (2, 1) has equal sizes and fails.
                 # The check is static only: a dimension unknown here (None) is
                 # skipped, so a run-time size of 1 is still expanded. Pinned as a
                 # known limit by test_b6_known_limit_a_dimension_unknown_at_build_
-                # time_is_not_checked; the fix is an owner decision (D-015).
+                # time_is_not_checked; the fix is an owner decision
+                # (plan-2026-12-11T080448-328a5896/D-015).
                 trailing = input_shape[rank - len(param_shape):]
                 if any(
                     dim is not None and size not in (1, dim)

@@ -170,6 +170,25 @@ def test_norm_mathematical_correctness(sample_inputs_2d: tf.Tensor) -> None:
     assert np.allclose(outputs.numpy(), expected, rtol=1e-5, atol=1e-6)
 
 
+@pytest.mark.parametrize("input_scale", [1.0, 1e-3])
+def test_the_output_rms_is_the_closed_form_at_high_and_low_scale(input_scale: float) -> None:
+    """Output RMS == ``sqrt(m / (m + epsilon))``, ``m = mean(x ** 2)``, per row.
+
+    At input scale 1e-3, ``m`` is the same order as ``epsilon``, so epsilon is visible:
+    a layer that drops it returns RMS 1 there and fails. The unit-scale fixture of
+    ``test_norm_mathematical_correctness`` cannot see epsilon at its tolerance.
+    """
+    eps = 1e-6
+    x = (np.random.default_rng(0).standard_normal((4, 64)) * input_scale).astype("float32")
+    out = RMSNorm(axis=-1, use_scale=False, epsilon=eps)(x).numpy().astype("float64")
+
+    m = np.mean(x.astype("float64") ** 2, axis=-1)
+    expected_rms = np.sqrt(m / (m + eps))
+    if input_scale < 1.0:
+        assert np.all(expected_rms < 0.9), "probe no longer puts m near epsilon"
+    np.testing.assert_allclose(np.sqrt(np.mean(out ** 2, axis=-1)), expected_rms, rtol=1e-5)
+
+
 def test_norm_with_scale_correctness(sample_inputs_2d: tf.Tensor) -> None:
     """Test mathematical correctness with learnable scale."""
     # Initialize with known scale values

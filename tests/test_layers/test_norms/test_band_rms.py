@@ -210,6 +210,31 @@ class TestBandRMS:
             f"max={per_sample_rms.max()} above band for band_param={band_param_value}"
         )
 
+    @pytest.mark.parametrize("band_param_value", [-5.0, 5.0])
+    def test_band_param_at_five_puts_the_scale_at_the_band_end(
+        self, input_tensor_2d, band_param_value: float
+    ):
+        """``band_param = -5 / +5`` put ``s`` at ``1 - max_band_width`` / ``1``.
+
+        ``s = (1 - w) + w * sigmoid(5 * band_param)``, so the exact distance from the
+        band end is ``w * sigmoid(-25)``, which is below float32 resolution. ``s`` is
+        recovered per row as output RMS / ``sqrt(m / (m + epsilon))``.
+        """
+        alpha, eps = 0.2, 1e-7
+        layer = BandRMS(max_band_width=alpha, epsilon=eps, band_initializer="zeros")
+        _ = layer(input_tensor_2d)  # build
+        layer.band_param.assign(band_param_value)
+        out = keras.ops.convert_to_numpy(layer(input_tensor_2d)).astype("float64")
+
+        m = np.mean(input_tensor_2d.astype("float64") ** 2, axis=-1)
+        s_rows = np.sqrt(np.mean(out ** 2, axis=-1)) / np.sqrt(m / (m + eps))
+        band_end = 1.0 - alpha if band_param_value < 0 else 1.0
+        gap = alpha / (1.0 + np.exp(25.0))  # w * sigmoid(-25), exact from the formula
+        tol = gap + 8 * np.finfo(np.float32).eps  # plus float32 rounding of the output
+        assert np.all(np.abs(s_rows - band_end) <= tol), (
+            f"s={s_rows} not at band end {band_end} (tol {tol:.2e})"
+        )
+
     def test_mathematical_correctness_at_init(self, input_tensor_2d):
         """
         Closed-form check: output == (x / RMS) * (1 - α/2) at init.
