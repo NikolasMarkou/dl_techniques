@@ -210,6 +210,10 @@ class _RMSNormBase(_FeatureAxisMaskingMixin, keras.layers.Layer):
                 # (2, 4, 4); D-014). Do NOT key the raise on "the normalized sizes
                 # differ": (2, 5, 4, 5) at axis (2, 1) has sizes 4 and 5 and runs,
                 # while (2, 4, 4, 5) at axis (2, 1) has equal sizes and fails.
+                # The check is static only: a dimension unknown here (None) is
+                # skipped, so a run-time size of 1 is still expanded. Pinned as a
+                # known limit by test_b6_known_limit_a_dimension_unknown_at_build_
+                # time_is_not_checked; the fix is an owner decision (D-015).
                 trailing = input_shape[rank - len(param_shape):]
                 if any(
                     dim is not None and size not in (1, dim)
@@ -413,9 +417,12 @@ class RMSNorm(_RMSNormBase):
         such as ``(-1, -2)``, keeps the legacy broadcast rather than a corrected
         one, because ``build()`` orders the scale's dimensions by the order the
         axes were WRITTEN: the stored scale multiplies the trailing dimensions.
-        Where that broadcast would fail or change the output shape, ``build()``
-        raises a ``ValueError`` naming the ascending spelling. Use an ascending
-        tuple.
+        ``build()`` checks that broadcast on the dimensions known at build time
+        and, where it would fail or change the output shape, raises a
+        ``ValueError`` naming the ascending spelling. A dimension unknown at build
+        time (``None``) is not checked: built on ``keras.Input((1, None, 4))`` with
+        ``axis=(3, 1)``, a run-time size of 1 there comes back as 4, with no error.
+        Use an ascending tuple.
     :type axis: Union[int, Tuple[int, ...]]
     :param epsilon: Constant added inside the square root for numerical
         stability. Must be positive. Typical range is [1e-8, 1e-5]. Defaults to
@@ -447,7 +454,8 @@ class RMSNorm(_RMSNormBase):
     :raises ValueError: If a normalized axis has a dynamic (None) dimension while
         ``use_scale=True``.
     :raises ValueError: If a non-ascending axis tuple leaves a ``scale`` that
-        does not broadcast to the input shape, with ``use_scale=True``.
+        does not broadcast to the input dimensions known at build time, with
+        ``use_scale=True``.
 
     Example:
 

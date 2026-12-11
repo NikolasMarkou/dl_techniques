@@ -62,8 +62,9 @@ B5      ``test_b5_a_tuple_axis_is_refused_at_construction`` (the two behaviour p
         below it pass today and document what the layer really does)
 B6      ``test_c6_a_bad_axis_is_refused_by_the_layer`` (60 measured pairs),
         ``test_b6_a_bad_axis_never_reaches_the_backend``, the non-ascending RMS
-        pair (``test_c6_a_non_ascending_axis_...``, ``test_b6_a_non_ascending_...``)
-        and the batch-axis warning (``test_b6_..._batch_...``)
+        pair (``test_c6_a_non_ascending_axis_...``, ``test_b6_a_non_ascending_...``,
+        and its static-only limit ``test_b6_known_limit_...``) and the batch-axis
+        warning (``test_b6_..._batch_...``)
 B7      ``test_c8_the_validator_and_the_builder_agree``
 B8      ``test_b8_conflicting_epsilon_and_eps_are_refused``
 B9      ``test_c3_the_configuration_survives_a_json_round_trip``,
@@ -1008,6 +1009,18 @@ def test_b6_a_non_ascending_axis_that_runs_today_keeps_its_numbers(cls, shape, a
     out = np.asarray(layer(data))
     assert out.shape == shape
     np.testing.assert_allclose(out, expected, rtol=1e-5, atol=1e-6)
+
+
+@pytest.mark.parametrize("cls", RMS_PAIR, ids=[c.__name__ for c in RMS_PAIR])
+def test_b6_known_limit_a_dimension_unknown_at_build_time_is_not_checked(cls):
+    """KNOWN LIMIT, pinned as current behaviour, not as a contract. The non-ascending
+    check in ``build()`` sees only the dimensions known there, so a ``None`` one is
+    skipped and a run-time size of 1 is still expanded by the (4, 1) scale. A fix
+    (owner decision: plan-2026-12-11T080448-328a5896/D-015) flips this test."""
+    inp = keras.Input((1, None, 4))
+    model = keras.Model(inp, cls(axis=(3, 1))(inp))
+    assert tuple(model.output.shape) == (None, 1, None, 4)
+    assert tuple(model(np.ones((2, 1, 1, 4), "float32")).shape) == (2, 1, 4, 4)
 
 
 AXIS_ZERO_CLASSES = [N.RMSNorm, N.BandRMS, N.DynamicTanh]

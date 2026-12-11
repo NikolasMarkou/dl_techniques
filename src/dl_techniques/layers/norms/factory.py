@@ -314,8 +314,10 @@ def _construct(
     if spec.epsilon_kwarg is not None:
         layer_kwargs.setdefault(spec.epsilon_kwarg, epsilon)
         # Checked here as well as in each package class: the two stock Keras
-        # classes accept nan and inf.
-        require_positive(spec.epsilon_kwarg, layer_kwargs[spec.epsilon_kwarg])
+        # classes accept nan and inf. The checked float is what is forwarded, so
+        # a NumPy epsilon still gives a JSON-native config in the Keras classes.
+        layer_kwargs[spec.epsilon_kwarg] = require_positive(
+            spec.epsilon_kwarg, layer_kwargs[spec.epsilon_kwarg])
     layer_kwargs.update(spec.forced_kwargs)
     return spec.cls(**layer_kwargs)
 

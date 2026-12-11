@@ -9,6 +9,8 @@ Covers:
 - known validation failures still raise.
 """
 
+import json
+
 import keras
 import numpy as np
 import pytest
@@ -496,3 +498,16 @@ def test_a_non_finite_epsilon_is_refused(norm_type, bad):
         create_normalization_layer(norm_type, epsilon=bad)
     with pytest.raises(ValueError, match="epsilon|eps"):
         validate_normalization_config(norm_type, epsilon=bad)
+
+
+@pytest.mark.parametrize("norm_type", _epsilon_carrying_types())
+def test_a_numpy_epsilon_is_forwarded_as_a_python_float(norm_type):
+    """The factory checks a NumPy epsilon and forwards the checked float, so the
+    stored config is JSON-native for every class, the two stock Keras classes
+    included (before step 5.3 they stored the raw ``np.float32``)."""
+    from dl_techniques.layers.norms.factory import _REGISTRY
+
+    key = _REGISTRY[norm_type].epsilon_kwarg
+    config = create_normalization_layer(norm_type, epsilon=np.float32(1e-5)).get_config()
+    assert type(config[key]) is float
+    json.dumps(config)
