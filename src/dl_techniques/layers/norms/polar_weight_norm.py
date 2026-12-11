@@ -48,13 +48,13 @@ float32, on ``keras.random.normal((4, d), seed=0)``: ``1.490e-07`` at ``d = 2``,
 ``3.576e-07`` at ``d = 8``, ``7.153e-07`` at ``d = 64``. Those are sample maxima
 over 4 rows, so they grow with the row count: the same three at
 ``keras.random.normal((1000, d), seed=0)`` are ``4.768e-07``, ``7.153e-07`` and
-``1.192e-06``. The error stays at float32 rounding scale; the exact digits do
-not reproduce at another row count.
+``1.192e-06``. The error stays at the rounding scale of the input dtype; the
+exact digits do not reproduce at another row count.
 
 Properties
 ----------
 **Exact per-unit norm.** After build and after every optimizer step,
-``||kernel[:, j]||_2`` equals ``|radius[j]|`` to float32 rounding. Measured
+``||kernel[:, j]||_2`` equals ``|radius[j]|`` to rounding. Measured in float32,
 worst deviation ``2.384e-07`` over ``fan_in`` in {5, 7, 8, 16, 32, 64, 128}
 crossed with ``units`` in {1, 2, 4, 6, 16, 64, 128}. The worst case moves around
 that grid, so treat ``2.384e-07`` as the sweep's maximum, not a proven bound.
@@ -64,16 +64,30 @@ regularizers or learning rates.
 **Initialization matches Dense.** ``build()`` samples a seed kernel from
 ``kernel_initializer``, encodes it, and stores the resulting radius and angles. A
 freshly built layer therefore reproduces the ``Dense`` kernel that the same
-initializer and seed would have produced, to within float32 error. Measured
-worst ``max|polar_kernel - dense_kernel| = 1.788e-07`` over ``fan_in`` in
-{5, 7, 8, 16, 32, 64} crossed with ``units`` in {4, 6, 16, 64, 128}. It is not
-bit-identical; do not assert equality.
+initializer and seed would have produced, to rounding: the seed is drawn in the
+variable dtype. Measured in float32, worst
+``max|polar_kernel - dense_kernel| = 1.788e-07`` over ``fan_in`` in
+{5, 7, 8, 16, 32, 64} crossed with ``units`` in {4, 6, 16, 64, 128}, and
+``7.974e-13`` on the same grid under a float64 policy. It is not bit-identical; do
+not assert equality.
 
 **Any fan_in.** A non-power-of-two ``fan_in`` is zero-padded to the next power of
 two. The reconstructed direction is sliced back to ``fan_in`` and renormalized,
 which preserves the exact-norm property. The cost is up to about twice the angle
 parameters. Measured angles per unit against ``fan_in - 1``: ratio ``1.000`` at
 ``fan_in = 32``, ``1.938`` at ``fan_in = 17``, ``1.969`` at ``fan_in = 33``.
+
+The renormalization has a conditioning cliff. Its gain is ``1 / ||slice||``, where
+``||slice||`` is the share of the decoded unit direction that falls in the first
+``fan_in`` coordinates. As training moves that mass into the padding coordinates,
+the gradient through the slice grows as ``1 / ||slice||``, while the reconstructed
+column still has norm ``|radius|``, so the exact-norm property does not show it.
+``epsilon`` caps the gain only near ``1 / epsilon`` (``1e12`` at the default), so
+in practice nothing bounds it. Measured at ``fan_in = 5``: the gain grows tenfold
+for every tenfold drop in ``||slice||``, at ``epsilon`` ``1e-12`` and ``1e-6``
+alike; ``test_the_padding_cliff_gain_grows_as_one_over_the_slice_norm`` pins that
+ratio. A floor or a padding-mass penalty is owner item O9 of
+``plan-2026-12-11T080448-328a5896``.
 
 **Angular prior, optional.** An ``angle_regularizer`` that pulls level 2 and
 higher angles toward ``pi / 4`` imposes a Gaussian-direction prior. PolarQuant
@@ -126,6 +140,7 @@ from typing import Any, Dict, List, Optional, Tuple, Union
 # ---------------------------------------------------------------------
 
 from dl_techniques.layers.activations.common import resolve_activation, serialize_activation
+from dl_techniques.utils.dtype_policy import statistics_dtype
 from dl_techniques.utils.logger import logger
 from dl_techniques.utils.keras_registration import register_dl_technique
 from dl_techniques.utils.tensors import is_power_of_two
@@ -187,8 +202,9 @@ def polar_encode(
     emits ``atan2(b, a)`` for every pair, and replaces the pair by its magnitude.
     After ``log2(d)`` levels one radius is left.
 
-    :func:`polar_decode` is the exact inverse, up to float32 error. Measured
-    ``max|decode(encode(x)) - x|`` on ``keras.random.normal((4, d), seed=0)``:
+    :func:`polar_decode` is the exact inverse, up to rounding in the input dtype.
+    Measured ``max|decode(encode(x)) - x|`` on float32
+    ``keras.random.normal((4, d), seed=0)``:
     ``1.490e-07`` at ``d = 2``, ``3.576e-07`` at ``d = 8``, ``7.153e-07`` at
     ``d = 64``. Each is a maximum over 4 rows and grows with the row count; see
     the module docstring for the same triple at 1000 rows.
@@ -343,8 +359,8 @@ class PolarWeightNorm(keras.layers.Layer):
           x: (batch, ..., fan_in) ─►│
                                     ▼
         ┌─────────────────────────────────────────────────────────┐
-        │ out = matmul(cast(x, float32), kernel)                  │
-        │ out = out + cast(bias, float32)   (optional; only when  │
+        │ out = matmul(cast(x, stat), kernel)                     │
+        │ out = out + cast(bias, stat)      (optional; only when  │
         │                                    use_bias is True)    │
         │ out = activation(out)                                   │
         │ out = cast(out, x.dtype)                                │
@@ -354,16 +370,16 @@ class PolarWeightNorm(keras.layers.Layer):
                       output: (batch, ..., units)
 
     ``d`` is ``next_pow2(fan_in)``. The top two boxes are
-    ``_reconstruct_kernel``; the bottom box is ``call``. The forward pass runs in
-    float32 whatever the compute dtype is, and casts back at the end. Measured
-    under ``mixed_float16``: the variables stay float32 and the output comes back
-    float16.
+    ``_reconstruct_kernel``; the bottom box is ``call``. All three boxes run in
+    ``stat = statistics_dtype(x.dtype)``, and the output is cast back to
+    ``x.dtype``. Under ``mixed_float16`` that is the full-precision path for a
+    half-precision input, and under a float64 policy the forward pass is float64
+    end to end.
 
-    ``build()`` samples a seed kernel from ``kernel_initializer`` and encodes it,
-    so a fresh layer reproduces the ``Dense`` kernel that the same initializer and
-    seed would give, to float32 rounding: measured worst ``1.788e-07`` over
-    ``fan_in`` in {5, 7, 8, 16, 32, 64} crossed with ``units`` in
-    {4, 6, 16, 64, 128}. Training then moves the radius and angle parameters.
+    ``build()`` draws a seed kernel from ``kernel_initializer`` in the variable
+    dtype and encodes it, so a fresh layer reproduces the ``Dense`` kernel that the
+    same initializer and seed would give, to rounding (the module docstring has the
+    measured figures). Training then moves the radius and angle parameters.
 
     .. note::
         ``build()`` materializes the seed kernel on the host with NumPy to compute
@@ -386,22 +402,23 @@ class PolarWeightNorm(keras.layers.Layer):
     :param kernel_initializer: Initializer for the SEED kernel that is encoded
         into the initial radius and angles. It is not kept as a weight. Defaults
         to ``'glorot_uniform'``.
-    :type kernel_initializer: Union[str, Any]
+    :type kernel_initializer: Union[str, keras.initializers.Initializer]
     :param bias_initializer: Initializer for the bias. Defaults to ``'zeros'``.
-    :type bias_initializer: Union[str, Any]
+    :type bias_initializer: Union[str, keras.initializers.Initializer]
     :param radius_regularizer: Regularizer on the per-unit radius. Defaults to
         ``None``.
-    :type radius_regularizer: Optional[Union[str, Any]]
+    :type radius_regularizer: Union[str, keras.regularizers.Regularizer, None]
     :param angle_regularizer: Regularizer on the angle parameters. A regularizer
         pulling level 2 and higher angles toward ``pi / 4`` imposes a
         Gaussian-direction prior; the module docstring has the measured level
         statistics. Defaults to ``None``.
-    :type angle_regularizer: Optional[Union[str, Any]]
+    :type angle_regularizer: Union[str, keras.regularizers.Regularizer, None]
     :param bias_regularizer: Regularizer on the bias. Defaults to ``None``.
-    :type bias_regularizer: Optional[Union[str, Any]]
+    :type bias_regularizer: Union[str, keras.regularizers.Regularizer, None]
     :param epsilon: Added to the slice norm before dividing, so a direction whose
-        first ``fan_in`` components are all zero cannot divide by zero. Must be
-        strictly positive. Defaults to 1e-12.
+        first ``fan_in`` components are all zero cannot divide by zero. It does not
+        bound the slice gain of a non-power-of-two ``fan_in`` (module docstring,
+        **Any fan_in**). Must be strictly positive. Defaults to 1e-12.
     :type epsilon: float
     :param kwargs: Additional keyword arguments for ``keras.layers.Layer``.
     :type kwargs: Any
@@ -463,11 +480,11 @@ class PolarWeightNorm(keras.layers.Layer):
         units: int,
         activation: Optional[Union[str, Any]] = None,
         use_bias: bool = True,
-        kernel_initializer: Union[str, Any] = "glorot_uniform",
-        bias_initializer: Union[str, Any] = "zeros",
-        radius_regularizer: Optional[Union[str, Any]] = None,
-        angle_regularizer: Optional[Union[str, Any]] = None,
-        bias_regularizer: Optional[Union[str, Any]] = None,
+        kernel_initializer: Union[str, keras.initializers.Initializer] = "glorot_uniform",
+        bias_initializer: Union[str, keras.initializers.Initializer] = "zeros",
+        radius_regularizer: Union[str, keras.regularizers.Regularizer, None] = None,
+        angle_regularizer: Union[str, keras.regularizers.Regularizer, None] = None,
+        bias_regularizer: Union[str, keras.regularizers.Regularizer, None] = None,
         epsilon: float = 1e-12,
         **kwargs: Any,
     ) -> None:
@@ -484,15 +501,15 @@ class PolarWeightNorm(keras.layers.Layer):
         :type use_bias: bool
         :param kernel_initializer: Initializer for the seed kernel that is encoded
             into the initial radius and angles.
-        :type kernel_initializer: Union[str, Any]
+        :type kernel_initializer: Union[str, keras.initializers.Initializer]
         :param bias_initializer: Initializer for the bias.
-        :type bias_initializer: Union[str, Any]
+        :type bias_initializer: Union[str, keras.initializers.Initializer]
         :param radius_regularizer: Regularizer on the per-unit radius.
-        :type radius_regularizer: Optional[Union[str, Any]]
+        :type radius_regularizer: Union[str, keras.regularizers.Regularizer, None]
         :param angle_regularizer: Regularizer on the angle parameters.
-        :type angle_regularizer: Optional[Union[str, Any]]
+        :type angle_regularizer: Union[str, keras.regularizers.Regularizer, None]
         :param bias_regularizer: Regularizer on the bias.
-        :type bias_regularizer: Optional[Union[str, Any]]
+        :type bias_regularizer: Union[str, keras.regularizers.Regularizer, None]
         :param epsilon: Added to the slice norm before dividing. Must be strictly
             positive.
         :type epsilon: float
@@ -551,8 +568,9 @@ class PolarWeightNorm(keras.layers.Layer):
     def build(self, input_shape: Tuple[Optional[int], ...]) -> None:
         """Create ``radius``, ``angles`` and the optional ``bias``.
 
-        Samples a seed kernel from ``kernel_initializer``, splits it into per-unit
-        norms and unit directions, zero-pads the directions to ``_padded_dim`` when
+        Draws a seed kernel from ``kernel_initializer`` in the variable dtype,
+        splits it in ``statistics_dtype`` of that dtype into per-unit norms and unit
+        directions, zero-pads the directions to ``_padded_dim`` when
         ``fan_in`` is not a power of two, and encodes them. The resulting radius
         and angle arrays become the initial values of the two trainable weights,
         which is what makes a fresh layer match a ``Dense`` built from the same
@@ -582,12 +600,19 @@ class PolarWeightNorm(keras.layers.Layer):
         # Sample a seed kernel and encode it into the initial (radius, angles), so
         # the layer starts equivalent to a Dense with the same kernel_initializer.
         # seed_kernel is (fan_in, units), matching Dense's kernel layout.
+        # DECISION plan-2026-12-11T080448-328a5896/D-005: draw the seed in the
+        # variable dtype, like Dense. Do NOT draw it in float32 and upcast: under a
+        # float64 policy that is another random draw, and a fresh layer then misses
+        # the Dense kernel by up to 1.322 instead of 7.974e-13. float32 and mixed_float16
+        # seeds are bit-identical either way. The arithmetic runs in the statistics
+        # dtype, so a pure float16 policy still encodes in float32.
+        stat_dtype = statistics_dtype(self.variable_dtype)
         seed_kernel = keras.ops.convert_to_numpy(
-            self.kernel_initializer((fan_in, self.units), dtype="float32")
+            self.kernel_initializer((fan_in, self.units), dtype=self.variable_dtype)
         )
         # Transpose to (units, fan_in) so each ROW is one output unit's weight
         # vector, which is the layout polar_encode expects.
-        cols = seed_kernel.T.astype("float32")
+        cols = seed_kernel.T.astype(stat_dtype)
         # norms is (units,), one L2 norm per output unit.
         norms = np.linalg.norm(cols, axis=1)
         # A zero column would divide by zero, so substitute 1.0 for the division
@@ -598,16 +623,16 @@ class PolarWeightNorm(keras.layers.Layer):
         if d > fan_in:
             dirs = np.pad(dirs, ((0, 0), (0, d - fan_in)))
         # The encoded radius is discarded: dirs is already unit norm, so it is 1.
-        _, angles0 = polar_encode(keras.ops.convert_to_tensor(dirs.astype("float32")))
+        _, angles0 = polar_encode(keras.ops.convert_to_tensor(dirs.astype(stat_dtype)))
         # angles0 is (units, d-1), radius0 is (units,).
         angles0 = keras.ops.convert_to_numpy(angles0)
-        radius0 = norms.astype("float32")
+        radius0 = norms.astype(stat_dtype)
 
         self.radius = self.add_weight(
             name="radius",
             shape=(self.units,),
             initializer=lambda shape, dtype=None: keras.ops.convert_to_tensor(
-                radius0, dtype=dtype or "float32"
+                radius0, dtype=dtype or self.variable_dtype
             ),
             trainable=True,
             regularizer=self.radius_regularizer,
@@ -616,7 +641,7 @@ class PolarWeightNorm(keras.layers.Layer):
             name="angles",
             shape=(self.units, d - 1),
             initializer=lambda shape, dtype=None: keras.ops.convert_to_tensor(
-                angles0, dtype=dtype or "float32"
+                angles0, dtype=dtype or self.variable_dtype
             ),
             trainable=True,
             regularizer=self.angle_regularizer,
@@ -636,24 +661,30 @@ class PolarWeightNorm(keras.layers.Layer):
         )
         super().build(input_shape)
 
-    def _reconstruct_kernel(self) -> keras.KerasTensor:
+    def _reconstruct_kernel(self, dtype: Optional[str] = None) -> keras.KerasTensor:
         """Rebuild the Cartesian kernel from ``radius`` and ``angles``.
 
         Decodes the angles at unit radius, slices the padding off, renormalizes
         the slice, then scales each row by its radius. Every column of the result
-        has L2 norm ``|radius[j]|`` to float32 rounding; measured worst deviation
-        ``2.384e-07`` over ``fan_in`` in {5, 7, 8, 16, 32, 64, 128} crossed with
-        ``units`` in {1, 2, 4, 6, 16, 64, 128}.
+        has L2 norm ``|radius[j]|`` to rounding; measured in float32, worst
+        deviation ``2.384e-07`` over ``fan_in`` in {5, 7, 8, 16, 32, 64, 128}
+        crossed with ``units`` in {1, 2, 4, 6, 16, 64, 128}.
 
-        Runs on every forward pass. There is no cached kernel. The whole
-        computation is done in float32, whatever the compute dtype is.
+        Runs on every forward pass. There is no cached kernel.
 
-        :return: The kernel, shaped ``(fan_in, units)``, ready for ``matmul``.
+        :param dtype: The dtype the whole rebuild runs in. ``call()`` passes
+            ``statistics_dtype(inputs.dtype)``. ``None`` means
+            ``statistics_dtype(self.variable_dtype)``, the same dtype under every
+            standard policy.
+        :type dtype: Optional[str]
+        :return: The kernel, shaped ``(fan_in, units)``, in ``dtype``, ready for
+            ``matmul``.
         :rtype: keras.KerasTensor
         """
-        angles = keras.ops.cast(self.angles, "float32")
-        radius = keras.ops.cast(self.radius, "float32")
-        ones = keras.ops.ones((self.units, 1), dtype="float32")
+        dtype = dtype or statistics_dtype(self.variable_dtype)
+        angles = keras.ops.cast(self.angles, dtype)
+        radius = keras.ops.cast(self.radius, dtype)
+        ones = keras.ops.ones((self.units, 1), dtype=dtype)
         # Decoding at radius 1 gives (units, d) rows of unit norm over all d.
         full = polar_decode(ones, angles)
         # Drop the zero padding: (units, fan_in). When fan_in < d these rows no
@@ -675,9 +706,10 @@ class PolarWeightNorm(keras.layers.Layer):
     ) -> keras.KerasTensor:
         """Rebuild the kernel, then apply the dense transform.
 
-        Casts the input to float32, reconstructs the kernel, matmuls, adds the
-        bias when ``use_bias`` is ``True``, applies the activation and casts back
-        to the input dtype. Measured under ``mixed_float16``: the input reaches
+        Casts the input to ``statistics_dtype(inputs.dtype)``, reconstructs the
+        kernel in that dtype, matmuls, adds the bias when ``use_bias`` is ``True``,
+        applies the activation and casts back to the input dtype. Measured under
+        ``mixed_float16``: the input reaches
         ``call()`` as float16, so the output is float16 while the variables stay
         float32.
 
@@ -692,34 +724,14 @@ class PolarWeightNorm(keras.layers.Layer):
             dtype.
         :rtype: keras.KerasTensor
         """
-        inputs_fp32 = keras.ops.cast(inputs, "float32")
-        kernel = self._reconstruct_kernel()
-        outputs = keras.ops.matmul(inputs_fp32, kernel)
+        stat_dtype = statistics_dtype(inputs.dtype)
+        inputs_stat = keras.ops.cast(inputs, stat_dtype)
+        kernel = self._reconstruct_kernel(stat_dtype)
+        outputs = keras.ops.matmul(inputs_stat, kernel)
         if self.use_bias:
-            outputs = keras.ops.add(outputs, keras.ops.cast(self.bias, "float32"))
+            outputs = keras.ops.add(outputs, keras.ops.cast(self.bias, stat_dtype))
         # DECISION plan-2026-08-28T122601-61a91416/D-003: apply the activation
-        # UNCONDITIONALLY. Do NOT "restore the safety check" by wrapping this in
-        # `if self.activation is not None:` -- that guard's false arm is
-        # UNREACHABLE. `__init__` (see the `self.activation` assignment above)
-        # resolves it through `keras.activations.get(activation)`, which returns
-        # `keras.activations.linear` for `None` -- measured on the pinned Keras
-        # 3.8.0, and a true dtype-preserving identity at float16/32/64. The
-        # guard therefore documented a `None` case that cannot occur and
-        # contradicted this class's own `:ivar activation:` entry, which
-        # already states the attribute is never `None`. Deletion measured
-        # behaviour-preserving: forward output BIT-identical (uint32 view) at
-        # BOTH `activation=None` and `activation='relu'`, before and after, plus
-        # a matching `.keras` round-trip and `get_config()` at each.
-        # Discrepancy note (plan-2026-09-15T094955-31fbe3db/D-009, added after the
-        # D-003 block above -- that block's text is left untouched by this note):
-        # the D-003 block's "resolves it through `keras.activations.get(activation)`"
-        # description is now imprecise. `__init__` actually resolves `self.activation`
-        # via `resolve_activation`, not a direct `keras.activations.get` call.
-        # `resolve_activation`'s own `None` branch returns `keras.activations.linear`
-        # WITHOUT delegating to `keras.activations.get` at all -- it short-circuits
-        # before that call. The end result D-003 measured (identity at `None`,
-        # `keras.activations.linear`) is still correct; only the intermediate
-        # call path description is stale.
+        # unconditionally, it is never None (call path: plan-2026-09-15T094955-31fbe3db/D-009).
         outputs = self.activation(outputs)
         return keras.ops.cast(outputs, inputs.dtype)
 

@@ -205,3 +205,74 @@ class TestPolarWeightNormIntegration:
         losses = hist.history["loss"]
         assert np.all(np.isfinite(losses))
         assert losses[-1] < losses[0]
+
+
+def _float64_reference(layer, x):
+    """Float64 NumPy transcription of the class docstring's forward formula.
+
+    Independent of the code under test: it never calls ``polar_decode`` or
+    ``_reconstruct_kernel``, so it cannot share their compute dtype. It reads only the
+    layer's own weights.
+    """
+    angles = np.asarray(layer.angles.numpy(), dtype=np.float64)
+    radius = np.asarray(layer.radius.numpy(), dtype=np.float64)
+    sizes, m = [], angles.shape[1] + 1
+    while m > 1:
+        m //= 2
+        sizes.append(m)
+    levels = np.split(angles, np.cumsum(sizes)[:-1], axis=1)
+    full = np.ones((angles.shape[0], 1))
+    for psi in reversed(levels):
+        # (r, psi) -> (r cos psi, r sin psi), each pair interleaved in place.
+        full = np.stack([full * np.cos(psi), full * np.sin(psi)], axis=-1)
+        full = full.reshape(angles.shape[0], -1)
+    sliced = full[:, : x.shape[-1]]
+    unit = sliced / (np.sqrt(np.sum(sliced ** 2, axis=-1, keepdims=True)) + layer.epsilon)
+    out = x.astype(np.float64) @ (unit * radius[:, None]).T
+    return out + np.asarray(layer.bias.numpy(), dtype=np.float64)
+
+
+class TestPolarWeightNormPrecision:
+    @pytest.mark.parametrize("fan_in,units", [(64, 8), (5, 6), (16, 8), (100, 32)])
+    def test_the_float64_policy_matches_a_float64_reference(self, float64_policy, fan_in, units):
+        """B10: under a float64 policy the forward pass runs in float64.
+
+        Measured before the fix: 2.2e-7 to 1.0e-6 (the rebuild and matmul ran in
+        float32). After it: about 1e-15.
+        """
+        x = np.random.default_rng(0).normal(size=(4, fan_in))
+        layer = PolarWeightNorm(units, bias_initializer="random_normal")
+        y = layer(x)
+        assert keras.backend.standardize_dtype(y.dtype) == "float64"
+        assert all(w.dtype == "float64" for w in layer.weights)
+        err = float(np.max(np.abs(keras.ops.convert_to_numpy(y) - _float64_reference(layer, x))))
+        assert err <= 1e-12, f"max|layer - float64 reference| = {err:.3e} (bound 1e-12)"
+
+    @pytest.mark.parametrize("epsilon", [1e-12, 1e-6])
+    def test_the_padding_cliff_gain_grows_as_one_over_the_slice_norm(self, epsilon):
+        """A non-power-of-two fan_in renormalizes the slice with gain ``1/||slice||``.
+
+        ``fan_in=5`` pads to ``d=8``. The angles put a share ``s`` of the direction in
+        coordinate 0 and the rest in padding coordinate 5. The gradient of
+        ``kernel[4, 0]`` with respect to the angles is ``sqrt(1 - s^2) / s``: it grows
+        tenfold for every tenfold drop in ``s``, at the default ``epsilon`` and at
+        ``1e-6`` alike. The kernel column keeps norm ``s / (s + epsilon)``, which is
+        ``|radius|`` to rounding at the default, so the exact-norm property does not
+        reveal the cliff. A floor or a padding-mass penalty is owner item O9.
+        """
+        gains = []
+        for s in (1e-1, 1e-2, 1e-3, 1e-4):
+            layer = PolarWeightNorm(1, use_bias=False, epsilon=epsilon)
+            layer.build((None, 5))
+            # Levels [4 | 2 | 1]: the top angle splits the halves, level-1 angle 2
+            # sends the second half's mass to coordinate 5 (padding).
+            angles = np.array([[0.0, 0.0, np.pi / 2, 0.0, 0.0, 0.0, np.arccos(s)]])
+            layer.set_weights([np.ones((1,)), angles])
+            one_hot = tf.constant(np.eye(5, dtype="float32")[4:5])
+            with tf.GradientTape() as tape:
+                y = layer(one_hot)[0, 0]
+            gains.append(float(np.linalg.norm(keras.ops.convert_to_numpy(tape.gradient(y, layer.angles)))))
+            column = keras.ops.convert_to_numpy(layer(tf.constant(np.eye(5, dtype="float32"))))[:, 0]
+            np.testing.assert_allclose(np.linalg.norm(column), s / (s + epsilon), rtol=0, atol=1e-5)
+        ratios = [b / a for a, b in zip(gains, gains[1:])]
+        assert all(5.0 < r < 20.0 for r in ratios), f"gains {gains}, per-decade ratios {ratios}"

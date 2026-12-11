@@ -30,6 +30,12 @@ relative error is not measurable here: GRN at input scale 1.0 has near-zero outp
 whose denominator dominates, and the naive form reported 3.2e+05 on a correct layer.
 This file uses ``max|y16 - y32| / max|y32|``, which is scale-stable.
 
+**Shared weights (C1, C2).** Both criteria give the layer under test the reference
+layer's weights before comparing. ``PolarWeightNorm`` draws a random seed kernel, so
+two independent builds differ by the draw alone (measured ``1.70`` relative between
+two float32 layers) and the comparison would measure the initializer, not the dtype
+path. Every other Case builds identical weights twice, so for them it is a no-op.
+
 **C2 scope.** Implemented as dtype fidelity across every class: under a float64
 policy the layer must not reproduce the float32-truncated answer on a probe whose
 values collapse in float32. Exact float64 NumPy oracles for the six RMS/band classes
@@ -59,7 +65,8 @@ B7      ``test_c8_the_validator_and_the_builder_agree``
 B8      ``test_b8_conflicting_epsilon_and_eps_are_refused``
 B9      ``test_c3_the_configuration_survives_a_json_round_trip`` and the two
         ``test_b9_...`` cases
-B10     ``test_c1_...`` for ``PolarWeightNorm``
+B10     ``test_c2_...`` for ``PolarWeightNorm`` and the float64 oracle in
+        ``test_polar_weight_norm.py``
 B11     ``test_c10_every_attribute_read_in_call_exists_after_init`` for
         ``LocalResponseNormalization``
 R2      ``test_a_zero_centered_twin_is_a_sibling_not_a_subclass``
@@ -227,6 +234,15 @@ def _flat(y):
     return np.concatenate([a.ravel() for a in _numpy(y)])
 
 
+def _share_weights(case, source, target, data):
+    """Build ``target`` on ``data``, then give it ``source``'s weights.
+
+    See the module docstring's shared-weights note for why C1 and C2 need this.
+    """
+    case.call(target, data)
+    target.set_weights(source.get_weights())
+
+
 def _expected_shapes(case, layer, input_shape):
     declared = layer.compute_output_shape(
         [input_shape, input_shape] if case.pair else input_shape
@@ -248,23 +264,12 @@ def _c1_params():
     for case in C1_CASES:
         for shape_index, shape_name in ((0, "classes"), (1, "map")):
             for rms, rms_name in ((1.0, "rms1"), (20.0, "rms20")):
-                marks = []
-                if case.id == "PolarWeightNorm":
-                    marks.append(
-                        pytest.mark.xfail(
-                            strict=True,
-                            reason="B10: the reconstruction and matmul hardcode "
-                            "float32, and the fp16 path differs from float32 by "
-                            "0.499 relative at rms 1",
-                        )
-                    )
                 params.append(
                     pytest.param(
                         case,
                         shape_index,
                         rms,
                         id=f"{case.id}-{shape_name}-{rms_name}",
-                        marks=marks,
                     )
                 )
     return params
@@ -284,6 +289,7 @@ def test_c1_mixed_float16_stays_finite_and_close_to_float32(mixed_float16_policy
 
     layer16 = case.build()
     tensor = [tf.constant(d) for d in data] if case.pair else tf.constant(data)
+    _share_weights(case, layer32, layer16, tensor)
     with tf.GradientTape() as tape:
         tape.watch(tensor)
         out = case.call(layer16, tensor)
@@ -341,12 +347,13 @@ def test_c2_the_float64_policy_is_not_silently_float32(case, float64_policy):
     probe = probe.astype("float64")
     data = [probe, probe] if case.pair else probe
 
-    layer = case.build()
-    got = _flat(case.call(layer, data))
-
     layer32 = case.build(dtype="float32")
     data32 = [d.astype("float32") for d in data] if case.pair else data.astype("float32")
     reference32 = _flat(case.call(layer32, data32))
+
+    layer = case.build()
+    _share_weights(case, layer32, layer, data)
+    got = _flat(case.call(layer, data))
 
     separation = float(np.max(np.abs(got - reference32)))
     assert separation > 1e-9, (
