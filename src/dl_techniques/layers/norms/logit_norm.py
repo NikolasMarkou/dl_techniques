@@ -39,10 +39,7 @@ from typing import Any, Dict, Optional, Tuple
 # ---------------------------------------------------------------------
 
 from dl_techniques.utils.logger import logger
-from dl_techniques.layers.norms._masking import (
-    normalizes_only_the_feature_axis,
-    _FeatureAxisMaskingMixin,
-)
+from dl_techniques.layers.norms._masking import _FeatureAxisMaskingMixin
 from dl_techniques.utils.keras_registration import register_dl_technique
 from dl_techniques.layers.norms._common import canonical_axis, resolve_axes
 from dl_techniques.utils.dtype_policy import statistics_dtype
@@ -63,14 +60,10 @@ class LogitNorm(_FeatureAxisMaskingMixin, keras.layers.Layer):
     ``temperature = 1.0`` gives ``[0.183, 0.730]`` and ``temperature = 0.01``
     gives ``[18.257, 73.030]``.
 
-    ``supports_masking`` is a promise about the AXIS, not about the class. It is
-    ``True`` only while the normalized axis is the trailing (feature) axis. At
-    ``axis=-1`` every position is normalized on its own, and the measured
-    cross-position leak on a ``(3, 5, 8)`` input is exactly ``0.0``. Normalizing
-    the token axis couples positions: the measured leak at ``axis=1`` on the same
-    input is ``23.068``. The flag is ``False`` there, so Keras drops the mask and
-    says so. ``__init__`` decides from the spelling alone, because only ``-1``
-    names the trailing axis at every rank. ``build()`` then makes it exact.
+    ``supports_masking`` holds only while ``axis`` is the feature axis (measured
+    cross-position leak on a ``(3, 5, 8)`` input: ``0.0`` at ``axis=-1``,
+    ``23.068`` at ``axis=1``); ``_FeatureAxisMaskingMixin`` in ``_masking.py``
+    decides it.
 
     **Architecture Overview:**
 
@@ -165,12 +158,6 @@ class LogitNorm(_FeatureAxisMaskingMixin, keras.layers.Layer):
         self.axis = canonical_axis(axis, allow_sequence=False)
         self.epsilon = epsilon
 
-        # supports_masking is a promise about the AXIS, not about the class. It
-        # holds only while the normalized axis is the trailing (feature) axis.
-        # Only the spelling `-1` names that axis at every rank, so that is all
-        # __init__ can decide. build() makes the answer exact.
-        self.supports_masking = normalizes_only_the_feature_axis(axis)
-
         logger.debug(f"Initialized LogitNorm with temperature={temperature}, axis={axis}, epsilon={epsilon}")
 
     def _validate_inputs(self, temperature: float, epsilon: float) -> None:
@@ -190,11 +177,10 @@ class LogitNorm(_FeatureAxisMaskingMixin, keras.layers.Layer):
             raise ValueError(f"epsilon must be positive, got {epsilon}")
 
     def build(self, input_shape: Tuple[Optional[int], ...]) -> None:
-        """Decide ``supports_masking`` against the now-known input rank.
+        """Check ``axis`` against the input rank. The layer owns no weights.
 
-        The layer owns no weights. This override exists only to make the masking
-        promise exact. ``axis`` may be spelled non-negatively, and whether such a
-        spelling names the feature axis or the token axis depends on the rank.
+        ``super().build()`` lets ``_FeatureAxisMaskingMixin`` record the rank, and
+        runs only on the first build, so ``supports_masking`` keeps that answer.
 
         :param input_shape: Shape tuple of the input tensor.
         :type input_shape: Tuple[Optional[int], ...]
@@ -208,13 +194,6 @@ class LogitNorm(_FeatureAxisMaskingMixin, keras.layers.Layer):
         )
         if self.built:
             return
-
-        # Refine the __init__ estimate now that the rank is known. Keras reads
-        # supports_masking inside __call__, which runs build() first, so this is
-        # the value that decides whether the mask survives.
-        self.supports_masking = normalizes_only_the_feature_axis(
-            self.axis, rank=len(input_shape)
-        )
 
         super().build(input_shape)
 

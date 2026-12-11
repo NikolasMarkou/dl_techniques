@@ -83,15 +83,10 @@ class ZeroCenteredRMSNorm(_RMSNormBase):
     float64 under a float64 policy. The result is cast back to the input dtype
     before it is returned.
 
-    ``supports_masking`` is a promise about the AXIS, not about the class. It is
-    ``True`` only while every normalized axis is the trailing (feature) axis. At
-    the default ``axis=-1`` each position is centered and scaled from its own
-    statistics, and the measured cross-position leak on a ``(3, 5, 8)`` input is
-    exactly ``0.0`` in both training regimes. Normalizing the token axis couples
-    positions: the measured leak at ``axis=1`` on the same input is ``2.189``.
-    The flag is ``False`` there, so Keras drops the mask and says so.
-    ``__init__`` decides from the spelling alone, because only ``-1`` names the
-    trailing axis at every rank. ``build()`` then makes it exact.
+    ``supports_masking`` holds only while every normalized axis is the feature
+    axis (measured cross-position leak on a ``(3, 5, 8)`` input: ``0.0`` at
+    ``axis=-1``, ``2.189`` at ``axis=1``); ``_FeatureAxisMaskingMixin`` in
+    ``_masking.py`` decides it.
 
     **Architecture Overview:**
 

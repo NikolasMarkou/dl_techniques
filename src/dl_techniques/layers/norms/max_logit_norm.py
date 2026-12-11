@@ -44,10 +44,7 @@ from typing import Optional, Tuple, Dict, Any, Union, Literal
 # ---------------------------------------------------------------------
 
 from dl_techniques.utils.logger import logger
-from dl_techniques.layers.norms._masking import (
-    normalizes_only_the_feature_axis,
-    _FeatureAxisMaskingMixin,
-)
+from dl_techniques.layers.norms._masking import _FeatureAxisMaskingMixin
 from dl_techniques.utils.keras_registration import register_dl_technique
 from dl_techniques.layers.norms._common import canonical_axis, resolve_axes
 from dl_techniques.utils.dtype_policy import statistics_dtype
@@ -93,17 +90,10 @@ class MaxLogitNorm(_FeatureAxisMaskingMixin, keras.layers.Layer):
     by zero. Measured on a zero input the norm is ``sqrt(1e-7)`` =
     ``3.1623e-04`` and the output is exactly ``0.0``.
 
-    ``supports_masking`` is decided from the RESOLVED normalization axis, not set
-    unconditionally. It is ``True`` only while the normalized axis is the
-    trailing (feature) axis of the input. At ``axis=-1`` the output at one
-    position is a function of that position only: measured cross-position leak
-    exactly ``0.000000`` on a ``(3, 5, 8)`` input. Normalizing over the TOKEN
-    axis couples positions instead, measured leak ``0.922736`` at ``axis=1`` on
-    the same input, and there the flag is ``False`` so Keras drops the mask and
-    says so. The decision is made in ``__init__`` from the spelling, since only
-    ``-1`` names the trailing axis at every rank, and made exact in ``build()``.
-    Measured on a rank-3 input: ``axis=2`` starts ``False`` in ``__init__`` and
-    becomes ``True`` after ``build()``.
+    ``supports_masking`` holds only while ``axis`` is the feature axis (measured
+    cross-position leak on a ``(3, 5, 8)`` input: ``0.0`` at ``axis=-1``,
+    ``0.922736`` at ``axis=1``); ``_FeatureAxisMaskingMixin`` in ``_masking.py``
+    decides it.
 
     ``DecoupledMaxLogit`` and ``DMLPlus`` carry no such flag. They reduce the
     axis away, so the mask shape would no longer match the output shape, and
@@ -143,7 +133,7 @@ class MaxLogitNorm(_FeatureAxisMaskingMixin, keras.layers.Layer):
     :ivar epsilon: The configured epsilon, stored exactly as passed.
     :vartype epsilon: float
     :ivar supports_masking: ``True`` only while ``axis`` names the trailing axis.
-        Set in ``__init__`` from the spelling and corrected in ``build()``.
+        A property of ``_FeatureAxisMaskingMixin``.
     :vartype supports_masking: bool
 
     :raises ValueError: If ``epsilon`` is not strictly positive. Measured:
@@ -189,12 +179,6 @@ class MaxLogitNorm(_FeatureAxisMaskingMixin, keras.layers.Layer):
         self.axis = canonical_axis(axis, allow_sequence=False)
         self.epsilon = epsilon
 
-        # supports_masking is a promise about the AXIS, not about the class: it holds
-        # only while the normalized axis is the trailing (feature) axis. Decided here
-        # from the spelling alone - `-1` names the trailing axis at every rank - and
-        # made exact in build(), where the input rank is finally known.
-        self.supports_masking = normalizes_only_the_feature_axis(axis)
-
         logger.debug(f"Initialized MaxLogitNorm with axis={axis}, epsilon={epsilon}")
 
     def _validate_inputs(self, epsilon: float) -> None:
@@ -209,11 +193,10 @@ class MaxLogitNorm(_FeatureAxisMaskingMixin, keras.layers.Layer):
             raise ValueError(f"epsilon must be positive, got {epsilon}")
 
     def build(self, input_shape: Tuple[Optional[int], ...]) -> None:
-        """Decide ``supports_masking`` against the now-known input rank.
+        """Check ``axis`` against the input rank. The layer owns no weights.
 
-        The layer owns no weights, so this override exists solely to make the
-        masking promise exact: ``axis`` may be spelled non-negatively, and whether
-        it names the feature axis or the token axis depends on the rank.
+        ``super().build()`` lets ``_FeatureAxisMaskingMixin`` record the rank, and
+        runs only on the first build, so ``supports_masking`` keeps that answer.
 
         :param input_shape: Shape tuple of the input tensor.
         :type input_shape: Tuple[Optional[int], ...]
@@ -227,13 +210,6 @@ class MaxLogitNorm(_FeatureAxisMaskingMixin, keras.layers.Layer):
         )
         if self.built:
             return
-
-        # Refine the __init__ estimate now that the rank is known. Keras reads
-        # supports_masking inside __call__, which runs build() first, so this is the
-        # value that decides whether the mask actually survives.
-        self.supports_masking = normalizes_only_the_feature_axis(
-            self.axis, rank=len(input_shape)
-        )
 
         super().build(input_shape)
 

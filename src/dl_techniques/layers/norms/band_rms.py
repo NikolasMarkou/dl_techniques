@@ -56,10 +56,7 @@ from typing import Any, Dict, Optional, Union, Tuple
 
 from dl_techniques.utils.logger import logger
 from dl_techniques.utils.dtype_policy import statistics_dtype
-from dl_techniques.layers.norms._masking import (
-    normalizes_only_the_feature_axis,
-    _FeatureAxisMaskingMixin,
-)
+from dl_techniques.layers.norms._masking import _FeatureAxisMaskingMixin
 from dl_techniques.utils.keras_registration import register_dl_technique
 from dl_techniques.layers.norms._common import BAND_SIGMOID_GAIN
 from dl_techniques.layers.norms._common import AxisSpec, canonical_axis, resolve_axes
@@ -131,12 +128,6 @@ class _BandRMSBase(_FeatureAxisMaskingMixin, keras.layers.Layer):
         # Initialize weight attributes - created in build()
         self.band_param = None
 
-        # supports_masking is a promise about the AXIS, not about the class: it holds
-        # only while the normalized axis is the trailing (feature) axis. Decided here
-        # from the spelling alone - `-1` names the trailing axis at every rank - and
-        # made exact in build(), where the input rank is finally known.
-        self.supports_masking = normalizes_only_the_feature_axis(axis)
-
         logger.debug(
             f"Initialized {type(self).__name__} with max_band_width={max_band_width}, "
             f"axis={axis}, epsilon={epsilon}"
@@ -178,7 +169,7 @@ class _BandRMSBase(_FeatureAxisMaskingMixin, keras.layers.Layer):
             )
 
     def build(self, input_shape: Tuple[Optional[int], ...]) -> None:
-        """Create the scalar ``band_param`` weight and settle the masking promise.
+        """Create the scalar ``band_param`` weight.
 
         Runs on the first call, when the input rank is known. ``band_param`` has
         shape ``()``, so its size does not depend on the input shape.
@@ -196,13 +187,6 @@ class _BandRMSBase(_FeatureAxisMaskingMixin, keras.layers.Layer):
         )
         if self.built:
             return
-
-        # Refine the __init__ estimate now that the rank is known. Keras reads
-        # supports_masking inside __call__, which runs build() first, so this is the
-        # value that decides whether the mask actually survives.
-        self.supports_masking = normalizes_only_the_feature_axis(
-            self.axis, rank=len(input_shape)
-        )
 
         # Create a single scalar band parameter using add_weight().
         # shape=() is a scalar: one number scales the whole tensor.
@@ -363,15 +347,10 @@ class BandRMS(_BandRMSBase):
     float64 under a float64 policy. The result is cast back to the input dtype
     before it is returned.
 
-    ``supports_masking`` is a promise about the AXIS, not about the class. It is
-    ``True`` only while every normalized axis is the trailing (feature) axis. At
-    the default ``axis=-1`` the band scale is one global number and the RMS is
-    per-position, so the measured cross-position leak on a ``(3, 5, 8)`` input is
-    exactly ``0.0`` in both training regimes. Normalizing the token axis couples
-    positions: the measured leak at ``axis=1`` on the same input is ``1.960``.
-    The flag is ``False`` there, so Keras drops the mask and says so.
-    ``__init__`` decides from the spelling alone, because only ``-1`` names the
-    trailing axis at every rank. ``build()`` then makes it exact.
+    ``supports_masking`` holds only while every normalized axis is the feature
+    axis (measured cross-position leak on a ``(3, 5, 8)`` input: ``0.0`` at
+    ``axis=-1``, ``1.960`` at ``axis=1``); ``_FeatureAxisMaskingMixin`` in
+    ``_masking.py`` decides it.
 
     **Architecture Overview:**
 

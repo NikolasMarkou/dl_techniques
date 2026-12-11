@@ -26,9 +26,12 @@ The guard test that pins the same behaviour,
 number -- ``max_logit_norm`` measures ``0.922736`` at batch 3 and ``0.910089``
 at batch 4. The test asserts the leak is large, never a specific digit.
 
-So the rule lives here once. All seven flag-carrying classes call it instead of
-re-deriving the test per file. Measured: exactly seven modules in this package
-import it, and each one calls it twice, in ``__init__`` and again in ``build()``.
+So the rule lives here once, and so does the flag. ``_FeatureAxisMaskingMixin``
+derives ``supports_masking`` from ``self.axis`` and the rank its ``build()``
+records, so the classes that inherit it neither call the rule nor set the flag.
+Since plan ``plan-2026-12-11T080448-328a5896`` (R2 and R4) those are five
+classes: ``_RMSNormBase``, ``_BandRMSBase``, ``BandLogitNorm``, ``LogitNorm``
+and ``MaxLogitNorm``, which carry the flag for the seven public classes.
 
 See ``decisions.md`` D-012 of plan ``plan-2026-08-25T195813-d5a035ab``.
 """
@@ -127,10 +130,18 @@ def normalizes_only_the_feature_axis(
 
 
 class _FeatureAxisMaskingMixin:
-    """Re-decide the mask on every call instead of freezing it at the first build.
+    """Own ``supports_masking`` for a layer that stores its axis as ``self.axis``.
 
-    ``supports_masking`` is a promise about the axis, and Keras freezes it: it is
-    estimated in ``__init__``, refined once in ``build()``, and never revisited.
+    Put the mixin before ``keras.layers.Layer`` in the bases, and end the host's
+    ``build()`` with ``super().build(input_shape)``. The host does nothing else.
+
+    **The flag** is the property :attr:`supports_masking`. It answers
+    :func:`normalizes_only_the_feature_axis` at two moments. Before ``build()``
+    only the spelling ``-1`` counts. After ``build()`` the answer is exact for
+    the rank recorded there. Measured on a rank-3 input: ``axis=2`` reads
+    ``False`` before ``build()`` and ``True`` after it.
+
+    **The per-call decision.** Keras decides the flag once, at the first build.
     A layer built at one rank and reused at another therefore keeps the promise
     it made at the FIRST rank. Measured: ``LogitNorm(axis=1)`` built on ``(4, 10)``
     reports ``True``, and reused on ``(4, 5, 10)`` it still propagates the mask
@@ -142,10 +153,10 @@ class _FeatureAxisMaskingMixin:
     layer whose flag is ``False`` still has its mask destroyed by Keras itself,
     with its own warning, and never reaches this method.
 
-    The flag itself is left alone on purpose. ``test_the_norms_propagate_masks.py``
+    The flag keeps the first-build rank on purpose. ``test_the_norms_propagate_masks.py``
     asserts that a token-axis configuration does NOT advertise ``supports_masking``
-    after build, so the honest per-call decision belongs here and not in a
-    blanket ``supports_masking = True``.
+    after build, so the honest per-call decision belongs in ``compute_mask`` and
+    not in a blanket ``supports_masking = True``.
 
     Keras does not emit its "this layer does not support masking" warning when
     ``compute_mask`` returns ``None`` (measured on Keras 3.8), so this mixin logs
@@ -155,6 +166,37 @@ class _FeatureAxisMaskingMixin:
     #: Set on the instance the first time a mask is dropped, so the log does not
     #: repeat on every batch. A class attribute keeps it readable before __init__.
     _mask_drop_warned = False
+
+    #: Input rank recorded by the first completed ``build()``; ``None`` before it.
+    _masking_rank: Optional[int] = None
+
+    # DECISION plan-2026-12-11T080448-328a5896/D-004
+    # supports_masking is a read-only property here, derived from self.axis and the
+    # rank build() records. Keras 3.8 Layer.__init__ writes `_supports_masking`
+    # directly, never through the setter, so the property does not collide with it.
+    # Do NOT assign self.supports_masking in a host class again: there is no setter,
+    # and a stored flag is the 14 duplicated call sites this replaced.
+    # Do NOT let a host reach super().build() once built: every host returns early
+    # then, so the flag keeps its first-build answer and compute_mask (B4) is what
+    # re-decides per call. See decisions.md D-004.
+    @property
+    def supports_masking(self) -> bool:
+        """``True`` only while ``self.axis`` names the feature axis and nothing else.
+
+        :return: The answer for the spelling before ``build()``, and for the rank
+            recorded by ``build()`` after it.
+        :rtype: bool
+        """
+        return normalizes_only_the_feature_axis(self.axis, rank=self._masking_rank)
+
+    def build(self, input_shape) -> None:
+        """Record the input rank, then continue the ``build()`` chain.
+
+        :param input_shape: Shape tuple of the input tensor.
+        :type input_shape: tuple
+        """
+        self._masking_rank = len(input_shape)
+        super().build(input_shape)
 
     def compute_mask(self, inputs, mask=None):
         """Return ``mask`` only when ``axis`` is the feature axis at THIS rank.
