@@ -9,6 +9,7 @@ import pytest
 import tensorflow as tf
 from keras import ops
 
+from dl_techniques.layers.norms import polar_weight_norm
 from dl_techniques.layers.norms.polar_weight_norm import (
     PolarWeightNorm,
     polar_encode,
@@ -249,35 +250,149 @@ class TestPolarWeightNormPrecision:
         assert err <= 1e-12, f"max|layer - float64 reference| = {err:.3e} (bound 1e-12)"
 
     @pytest.mark.parametrize("epsilon", [1e-12, 1e-6])
-    def test_the_padding_cliff_gain_grows_as_one_over_the_slice_norm(self, epsilon):
-        """A non-power-of-two fan_in renormalizes the slice with gain ``1/||slice||``.
+    def test_the_slice_gain_stays_bounded_as_the_slice_mass_shrinks(self, epsilon):
+        """Owner item O9: no conditioning cliff at a non-power-of-two fan_in.
 
         ``fan_in=5`` pads to ``d=8``. The angles put a share ``s`` of the direction in
-        coordinate 0 and the rest in padding coordinate 5. The gradient of
-        ``kernel[4, 0]`` with respect to the angles is ``sqrt(1 - s^2) / s``: it grows
-        tenfold for every tenfold drop in ``s``, at the default ``epsilon`` and at
-        ``1e-6`` alike. The kernel column keeps norm ``s / (s + epsilon)``, which is
-        ``|radius|`` to rounding at the default, so the exact-norm property does not
-        reveal the cliff. A floor or a padding-mass penalty is owner item O9.
+        coordinate 0 and aim level-1 angle 2 at padding coordinate 5, which is a
+        forced node and therefore decodes as ``(1, 0)``. Before the fix the padding
+        took the mass and the gradient of ``kernel[4, 0]`` grew tenfold per decade
+        of ``s`` (measured 9.95e0 at ``s=1e-1`` to 9.70e5 at ``s=1e-6``). Now the
+        slice keeps unit norm and the gradient is ``s``, bounded by 1.
         """
-        gains = []
-        for s in (1e-1, 1e-2, 1e-3, 1e-4):
+        for s in (1e-1, 1e-2, 1e-3, 1e-4, 1e-5, 1e-6):
             layer = PolarWeightNorm(1, use_bias=False, epsilon=epsilon)
             layer.build((None, 5))
-            # Levels [4 | 2 | 1]: the top angle splits the halves, level-1 angle 2
-            # sends the second half's mass to coordinate 5 (padding).
             angles = np.array([[0.0, 0.0, np.pi / 2, 0.0, 0.0, 0.0, np.arccos(s)]])
             layer.set_weights([np.ones((1,)), angles])
             one_hot = tf.constant(np.eye(5, dtype="float32")[4:5])
             with tf.GradientTape() as tape:
                 y = layer(one_hot)[0, 0]
             grad = keras.ops.convert_to_numpy(tape.gradient(y, layer.angles))
-            gains.append(float(np.linalg.norm(grad)))
-            full = layer(tf.constant(np.eye(5, dtype="float32")))
-            column = keras.ops.convert_to_numpy(full)[:, 0]
-            np.testing.assert_allclose(np.linalg.norm(column), s / (s + epsilon), rtol=0, atol=1e-5)
-        ratios = [b / a for a, b in zip(gains, gains[1:])]
-        assert all(5.0 < r < 20.0 for r in ratios), f"gains {gains}, per-decade ratios {ratios}"
+            assert np.linalg.norm(grad) <= 1.0, f"s={s}: gradient norm {np.linalg.norm(grad):.3e}"
+            identity = tf.constant(np.eye(5, dtype="float32"))
+            column = keras.ops.convert_to_numpy(layer(identity))[:, 0]
+            np.testing.assert_allclose(np.linalg.norm(column), 1.0, rtol=0, atol=1e-5)
+
+
+def _no_forced_nodes(d, fan_in):
+    """The tree rule before owner item O9: no node is forced, padding is reachable."""
+    return [None] * len(_level_sizes(d))
+
+
+class TestThePaddingIsUnreachable:
+    """Owner item O9: a node whose sin child covers only padding decodes as ``(1, 0)``."""
+
+    @pytest.mark.parametrize("fan_in", [5, 17, 33, 100])
+    def test_the_decoded_slice_has_unit_norm_for_any_angles(self, fan_in):
+        d = _next_power_of_two(fan_in)
+        angles = np.random.default_rng(fan_in).uniform(-np.pi, np.pi, size=(64, d - 1))
+        ones = np.ones((64, 1), "float32")
+        decoded = polar_decode(ones, angles.astype("float32"), fan_in=fan_in)
+        full = keras.ops.convert_to_numpy(decoded)
+        assert np.all(full[:, fan_in:] == 0.0)
+        norms = np.linalg.norm(full[:, :fan_in], axis=1)
+        np.testing.assert_allclose(norms, 1.0, rtol=0, atol=1e-6)
+
+    @pytest.mark.parametrize("fan_in", [3, 5, 17, 33, 100])
+    def test_decode_inverts_encode_on_the_first_fan_in_coordinates(self, fan_in):
+        """Coordinates from ``fan_in`` on are padding: ignored by encode, zero after decode."""
+        d = _next_power_of_two(fan_in)
+        x = np.random.default_rng(fan_in).normal(size=(11, d)).astype("float32")
+        radius, angles = polar_encode(keras.ops.convert_to_tensor(x), fan_in=fan_in)
+        recon = keras.ops.convert_to_numpy(polar_decode(radius, angles, fan_in=fan_in))
+        np.testing.assert_allclose(recon[:, :fan_in], x[:, :fan_in], rtol=0, atol=1e-5)
+        assert np.all(recon[:, fan_in:] == 0.0)
+
+    def test_the_slice_keeps_unit_norm_through_training(self):
+        """300 Adam steps at ``fan_in=5`` from perturbed angles: ``||slice||`` stays 1.
+
+        Before the fix the minimum drifted below 1 (0.9933 from the unperturbed init).
+        The perturbation moves the forced angles off 0, where their gradient would
+        otherwise be exactly zero and hide a decode that ignores the forced nodes.
+        """
+        rng = np.random.default_rng(0)
+        x = rng.normal(size=(256, 5)).astype("float32")
+        y = rng.normal(size=(256, 8)).astype("float32")
+        keras.utils.set_random_seed(0)
+        layer = PolarWeightNorm(8, use_bias=False)
+        layer(x[:1])
+        noise = rng.normal(scale=0.3, size=layer.angles.shape).astype("float32")
+        layer.angles.assign(keras.ops.convert_to_numpy(layer.angles) + noise)
+        optimizer = keras.optimizers.Adam(0.05)
+        for _ in range(300):
+            with tf.GradientTape() as tape:
+                loss = tf.reduce_mean((layer(x) - y) ** 2)
+            grads = tape.gradient(loss, layer.trainable_variables)
+            optimizer.apply_gradients(zip(grads, layer.trainable_variables))
+        full = keras.ops.convert_to_numpy(
+            polar_decode(np.ones((8, 1), "float32"), layer.angles, fan_in=5)
+        )
+        np.testing.assert_allclose(np.linalg.norm(full[:, :5], axis=1), 1.0, rtol=0, atol=1e-6)
+
+    @pytest.mark.parametrize("fan_in", [5, 8, 17, 64])
+    def test_a_fresh_layer_is_bit_identical_to_the_rule_without_forced_nodes(
+        self, fan_in, monkeypatch
+    ):
+        """At init the forced nodes change no output bit; at a power of two, no angle either."""
+        x = np.random.default_rng(fan_in).normal(size=(4, fan_in)).astype("float32")
+
+        def fresh():
+            layer = PolarWeightNorm(6, kernel_initializer=keras.initializers.GlorotUniform(seed=3))
+            layer.build((None, fan_in))
+            return layer
+
+        forced = fresh()
+        with monkeypatch.context() as patch:
+            patch.setattr(polar_weight_norm, "_forced_nodes", _no_forced_nodes)
+            plain = fresh()
+            plain_out = keras.ops.convert_to_numpy(plain(x))
+        forced_out = keras.ops.convert_to_numpy(forced(x))
+        np.testing.assert_array_equal(forced_out.view(np.uint32), plain_out.view(np.uint32))
+        if fan_in == _next_power_of_two(fan_in):
+            forced_angles = keras.ops.convert_to_numpy(forced.angles)
+            plain_angles = keras.ops.convert_to_numpy(plain.angles)
+            np.testing.assert_array_equal(
+                forced_angles.view(np.uint32), plain_angles.view(np.uint32)
+            )
+
+    @pytest.mark.parametrize("fan_in", [8, 64])
+    def test_a_power_of_two_output_is_bit_identical_for_any_angles(self, fan_in, monkeypatch):
+        x = np.random.default_rng(fan_in).normal(size=(4, fan_in)).astype("float32")
+        layer = PolarWeightNorm(6)
+        layer.build((None, fan_in))
+        noise = np.random.default_rng(1).normal(scale=0.3, size=layer.angles.shape)
+        layer.angles.assign(keras.ops.convert_to_numpy(layer.angles) + noise.astype("float32"))
+        forced_out = keras.ops.convert_to_numpy(layer(x))
+        with monkeypatch.context() as patch:
+            patch.setattr(polar_weight_norm, "_forced_nodes", _no_forced_nodes)
+            plain_out = keras.ops.convert_to_numpy(layer(x))
+        np.testing.assert_array_equal(forced_out.view(np.uint32), plain_out.view(np.uint32))
+
+    def test_the_forced_nodes_of_fan_in_5(self):
+        masks = polar_weight_norm._forced_nodes(8, 5)
+        assert [m.astype(int).tolist() for m in masks[:2]] == [[0, 0, 1, 0], [0, 1]]
+        assert masks[2] is None
+        assert polar_weight_norm._forced_nodes(8, 8) == [None, None, None]
+
+    @pytest.mark.parametrize("fan_in,error", [(0, ValueError), (9, ValueError),
+                                              (5.0, TypeError), (True, TypeError)])
+    def test_a_bad_fan_in_is_refused(self, fan_in, error):
+        with pytest.raises(error, match="fan_in must be"):
+            polar_decode(np.ones((1, 1), "float32"), np.zeros((1, 7), "float32"), fan_in=fan_in)
+
+    def test_a_parent_of_a_forced_node_takes_the_sign_of_the_passed_up_coordinate(self):
+        """The angle range property that changes: level >= 2 is no longer within ``[0, pi/2]``.
+
+        At ``fan_in=5`` coordinate 4 passes up through two forced nodes (angle 0) as a
+        signed value, so the top angle is ``atan2(x4, ||x[:4]||)`` in ``[-pi/2, pi/2]``.
+        """
+        x = keras.random.normal((4096, 8), seed=11)
+        _, angles = polar_encode(x, fan_in=5)
+        angles = keras.ops.convert_to_numpy(angles)
+        assert np.all(angles[:, [2, 5]] == 0.0)
+        top = angles[:, -1]
+        assert top.min() < 0.0 and top.min() >= -np.pi / 2 and top.max() <= np.pi / 2
 
 
 class TestPolarAngleLevels:

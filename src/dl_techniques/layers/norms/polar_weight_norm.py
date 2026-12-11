@@ -73,16 +73,24 @@ parameters: a unit stores ``next_power_of_two(fan_in) - 1`` angles against
 ``fan_in - 1``, a ratio of ``1`` at ``fan_in = 32``, ``31 / 16`` at
 ``fan_in = 17`` and ``63 / 32`` at ``fan_in = 33``.
 
-The renormalization has a conditioning cliff. Its gain is ``1 / ||slice||``, where
-``||slice||`` is the share of the decoded unit direction that falls in the first
-``fan_in`` coordinates. As training moves that mass into the padding coordinates,
-the gradient through the slice grows as ``1 / ||slice||``, while the reconstructed
-column still has norm ``|radius|``, so the exact-norm property does not show it.
-``epsilon`` caps the gain only near ``1 / epsilon`` (``1e12`` at the default), so
-in practice nothing bounds it. Measured at ``fan_in = 5``: the gain grows tenfold
-for every tenfold drop in ``||slice||``, at ``epsilon`` ``1e-12`` and ``1e-6``
-alike; ``test_the_padding_cliff_gain_grows_as_one_over_the_slice_norm`` pins that
-ratio. A floor or a padding-mass penalty is an open owner item (O9).
+The padding is unreachable (owner item O9). A tree node whose sin child covers only
+padding coordinates, and whose cos child holds a real one, is a forced node: it
+decodes with ``(cos, sin) = (1, 0)`` whatever its stored angle, and encodes as angle
+0 with the cos child passed up signed (:func:`polar_encode`, :func:`polar_decode`,
+argument ``fan_in``). The padding coordinates therefore decode to exactly zero, the
+slice keeps unit norm for every angle value, and the renormalization gain is 1.
+There is no floor, no penalty and no extra hyperparameter. A power-of-two
+``fan_in`` has no forced node, so its path is unchanged. The stored angles of
+forced nodes, and of the all-padding subtrees under them, get zero gradient.
+
+Before this rule the slice gain was ``1 / ||slice||`` and nothing bounded it: at
+``fan_in = 5`` the gradient of ``kernel[4, 0]`` grew tenfold per decade of slice
+mass (9.95e0 at ``||slice|| = 1e-1``, 9.70e5 at ``1e-6``); it is now ``1e-1`` to
+``1e-6``, bounded by 1 (``test_the_slice_gain_stays_bounded_as_the_slice_mass_shrinks``).
+A fresh layer's output is bit-identical to the old rule at every ``fan_in``
+(``test_a_fresh_layer_is_bit_identical_to_the_rule_without_forced_nodes``), but a
+trained padded-``fan_in`` angle set decodes to a different kernel, because the
+old rule let the forced nodes' angles move mass into the padding.
 
 **Angular prior, optional.** An ``angle_regularizer`` that pulls level 2 and
 higher angles toward ``pi / 4`` imposes a Gaussian-direction prior. PolarQuant
@@ -95,7 +103,12 @@ the concentration and the narrowing do not
 Level 1 is the exception and is why the prior is scoped to level 2 and above. Its
 angles come from ``atan2`` on signed coordinates and spread over ``[-pi, pi]``.
 From level 2 on, both ``atan2`` arguments are radii and therefore non-negative, so
-the angles land in ``[0, pi / 2]`` and tighten with each level.
+the angles land in ``[0, pi / 2]`` and tighten with each level. That holds for a
+power-of-two ``fan_in`` only. With padding, a forced node passes a signed value up,
+so the angle of its parent spans ``[-pi / 2, pi / 2]``, and the forced node's own
+angle is 0. Measured over ``fan_in`` 2 to 130: level 2 and higher angles lie in
+``[-1.5565, 1.5703]``, negative at levels 2 to 8. A prior centred on ``pi / 4``
+pulls those parents toward the wrong sign.
 
 Performance
 -----------
@@ -180,8 +193,50 @@ def _level_sizes(d: int) -> List[int]:
     return sizes
 
 
+def _forced_nodes(d: int, fan_in: Optional[int]) -> List[Optional[np.ndarray]]:
+    """Return, per tree level, the nodes that ``fan_in`` padding forces to ``(1, 0)``.
+
+    A node is forced when its sin child covers only padding coordinates (indices
+    ``>= fan_in``) and its cos child holds at least one real coordinate. Shared by
+    :func:`polar_encode` and :func:`polar_decode`, so both walk the same tree.
+    Measured: ``d=8, fan_in=5`` forces node 2 of level 1, node 1 of level 2 and
+    nothing at level 3.
+
+    :param d: The padded dimension, a power of two.
+    :type d: int
+    :param fan_in: The count of real coordinates, ``1 <= fan_in <= d``, or ``None``
+        for no padding.
+    :type fan_in: Optional[int]
+    :return: One entry per level, largest level first (the order of
+        :func:`_level_sizes`): a boolean array of the level's node count, or
+        ``None`` when the level has no forced node.
+    :rtype: List[Optional[np.ndarray]]
+    :raises TypeError: If ``fan_in`` is neither ``None`` nor an integer.
+    :raises ValueError: If ``fan_in`` is outside ``[1, d]``.
+    """
+    sizes = _level_sizes(d)
+    if fan_in is None:
+        return [None] * len(sizes)
+    if isinstance(fan_in, bool) or not isinstance(fan_in, numbers.Integral):
+        raise TypeError(f"fan_in must be an int or None, got {fan_in!r}")
+    if not 1 <= fan_in <= d:
+        raise ValueError(f"fan_in must be in [1, {d}], got {fan_in!r}")
+    # DECISION plan-2026-12-11T133644-321957aa/D-013: force the padding-only sin
+    # children instead of flooring the slice norm or penalizing padding mass. A floor
+    # still allows a gain of 1/floor and adds a config key; a penalty changes the loss.
+    masks: List[Optional[np.ndarray]] = []
+    span = 1
+    for m in sizes:
+        cos_start = 2 * span * np.arange(m)
+        forced = (cos_start + span >= fan_in) & (cos_start < fan_in)
+        masks.append(forced if forced.any() else None)
+        span *= 2
+    return masks
+
+
 def polar_encode(
     x: keras.KerasTensor,
+    fan_in: Optional[int] = None,
 ) -> Tuple[keras.KerasTensor, keras.KerasTensor]:
     """Convert Cartesian coordinates to the polar code (paper Algorithm 1, ``Polar``).
 
@@ -198,9 +253,20 @@ def polar_encode(
     non-negative, so its angles land in ``[0, pi / 2]``. The sample extrema move
     with the draw; the containment does not (``TestPolarAngleLevels``).
 
+    With ``fan_in`` set, coordinates ``fan_in`` and above are padding. A forced
+    node (its sin child is all padding, :func:`_forced_nodes`) emits angle 0 and
+    passes its cos child up unchanged, sign included, so the padding never reaches
+    the radius. That changes the range above: the parent of a forced node pairs a
+    signed value, so its angle spans ``[-pi / 2, pi / 2]`` instead of
+    ``[0, pi / 2]``. Pinned by
+    ``test_a_parent_of_a_forced_node_takes_the_sign_of_the_passed_up_coordinate``.
+
     :param x: 2-D tensor ``(N, d)`` whose last dimension is a power of two and is
         statically known.
     :type x: keras.KerasTensor
+    :param fan_in: The count of real coordinates, ``1 <= fan_in <= d``. ``None``
+        (the default) means no padding and forces no node.
+    :type fan_in: Optional[int]
     :return: ``(radius, angles)``. ``radius`` is ``(N, 1)``. ``angles`` is
         ``(N, d - 1)``, the concatenation of levels 1 to ``log2(d)`` with sizes
         ``[d/2, d/4, ..., 1]``. For ``d == 1`` ``angles`` is ``(N, 0)``.
@@ -209,6 +275,8 @@ def polar_encode(
         ``polar_encode requires a statically known last dim.``
     :raises ValueError: If the last dimension is not a power of two. Measured:
         ``d=3`` raises ``Last dim must be a power of two, got d=3.``
+    :raises TypeError: If ``fan_in`` is neither ``None`` nor an integer.
+    :raises ValueError: If ``fan_in`` is outside ``[1, d]``.
     """
     d = x.shape[-1]
     if d is None:
@@ -219,7 +287,7 @@ def polar_encode(
     r = x
     angle_levels: List[keras.KerasTensor] = []
     m = d
-    while m > 1:
+    for forced in _forced_nodes(d, fan_in):
         # Pair up adjacent coordinates: (..., m) -> (..., m/2, 2).
         # `a` holds the odd-indexed radii r_{2j-1}, `b` the even-indexed r_{2j}.
         pair = keras.ops.reshape(r, (-1, m // 2, 2))
@@ -227,9 +295,15 @@ def polar_encode(
         b = pair[:, :, 1]
         # Level 1 sees signed coordinates and emits angles in [-pi, pi]. From
         # level 2 on, `a` and `b` are magnitudes, so the angles fall in [0, pi/2].
-        angle_levels.append(keras.ops.arctan2(b, a))
+        angle = keras.ops.arctan2(b, a)
         # The magnitude of each pair becomes the radius vector for the next level.
-        r = keras.ops.sqrt(keras.ops.square(a) + keras.ops.square(b))
+        radius = keras.ops.sqrt(keras.ops.square(a) + keras.ops.square(b))
+        if forced is not None:
+            mask = keras.ops.convert_to_tensor(forced[None, :])
+            angle = keras.ops.where(mask, keras.ops.zeros_like(angle), angle)
+            radius = keras.ops.where(mask, a, radius)
+        angle_levels.append(angle)
+        r = radius
         m //= 2
 
     # After the loop `r` has been halved down to a single column: (N, 1).
@@ -247,6 +321,7 @@ def polar_encode(
 def polar_decode(
     radius: keras.KerasTensor,
     angles: keras.KerasTensor,
+    fan_in: Optional[int] = None,
 ) -> keras.KerasTensor:
     """Convert the polar code back to Cartesian (paper Algorithm 1, ``DeQuant``).
 
@@ -258,16 +333,27 @@ def polar_decode(
     ``radius`` argument is a free scale: passing ones yields unit-norm directions,
     which is what ``PolarWeightNorm._reconstruct_kernel`` does.
 
+    With ``fan_in`` set, every forced node (:func:`_forced_nodes`) decodes with
+    ``(cos, sin) = (1, 0)`` whatever its stored angle, so coordinates ``fan_in``
+    and above come back exactly zero and the first ``fan_in`` carry the whole
+    radius. The stored angles of forced nodes and of the padding below them get a
+    zero gradient.
+
     :param radius: Top-level radius, shaped ``(N, 1)``.
     :type radius: keras.KerasTensor
     :param angles: Angle levels shaped ``(N, d - 1)``, in the order
         :func:`polar_encode` emits them. The last dimension must be statically
         known.
     :type angles: keras.KerasTensor
+    :param fan_in: The count of real coordinates, ``1 <= fan_in <= d``. ``None``
+        (the default) means no padding and forces no node.
+    :type fan_in: Optional[int]
     :return: The Cartesian reconstruction, shaped ``(N, d)``.
     :rtype: keras.KerasTensor
     :raises ValueError: If the angle dimension is dynamic. Message:
         ``polar_decode requires a statically known angle dim.``
+    :raises TypeError: If ``fan_in`` is neither ``None`` nor an integer.
+    :raises ValueError: If ``fan_in`` is outside ``[1, d]``.
     """
     a_dim = angles.shape[-1]
     if a_dim is None:
@@ -284,9 +370,15 @@ def polar_decode(
     # Start from the single top-level radius, shape (N, 1), the r^(L) of the paper.
     r = radius
     # Walk levels top-down, smallest level first, interleaving cos/sin children.
-    for psi in reversed(splits):
-        a = r * keras.ops.cos(psi)
-        b = r * keras.ops.sin(psi)
+    for psi, forced in zip(reversed(splits), reversed(_forced_nodes(d, fan_in))):
+        cos = keras.ops.cos(psi)
+        sin = keras.ops.sin(psi)
+        if forced is not None:
+            mask = keras.ops.convert_to_tensor(forced[None, :])
+            cos = keras.ops.where(mask, keras.ops.ones_like(cos), cos)
+            sin = keras.ops.where(mask, keras.ops.zeros_like(sin), sin)
+        a = r * cos
+        b = r * sin
         # Stack to (N, m, 2) so that the reshape below interleaves each pair's
         # cos child and sin child into adjacent positions.
         stacked = keras.ops.stack([a, b], axis=-1)
@@ -321,7 +413,7 @@ class PolarWeightNorm(keras.layers.Layer):
                                     │
                                     ▼
         ┌─────────────────────────────────────────────────────────┐
-        │ full   = polar_decode(ones((units, 1)), angles)         │
+        │ full   = polar_decode(ones((units, 1)), angles, fan_in) │
         │          cos/sin tree, log2(d) levels      (units, d)   │
         │ sliced = full[:, :fan_in]              (units, fan_in)  │
         │ unit   = sliced / (||sliced||_2 + epsilon)              │
@@ -397,9 +489,10 @@ class PolarWeightNorm(keras.layers.Layer):
     :param bias_regularizer: Regularizer on the bias. Defaults to ``None``.
     :type bias_regularizer: Union[str, keras.regularizers.Regularizer, None]
     :param epsilon: Added to the slice norm before dividing, so a direction whose
-        first ``fan_in`` components are all zero cannot divide by zero. It does not
-        bound the slice gain of a non-power-of-two ``fan_in`` (module docstring,
-        **Any fan_in**). Must be strictly positive. Defaults to 1e-12.
+        first ``fan_in`` components are all zero cannot divide by zero. The slice
+        has unit norm at any ``fan_in`` (module docstring, **Any fan_in**), so the
+        division only removes rounding. Must be strictly positive. Defaults to
+        1e-12.
     :type epsilon: float
     :param kwargs: Additional keyword arguments for ``keras.layers.Layer``.
     :type kwargs: Any
@@ -604,7 +697,7 @@ class PolarWeightNorm(keras.layers.Layer):
         if d > fan_in:
             dirs = np.pad(dirs, ((0, 0), (0, d - fan_in)))
         # The encoded radius is discarded: dirs is already unit norm, so it is 1.
-        _, angles0 = polar_encode(keras.ops.convert_to_tensor(dirs.astype(stat_dtype)))
+        _, angles0 = polar_encode(keras.ops.convert_to_tensor(dirs.astype(stat_dtype)), fan_in)
         # angles0 is (units, d-1), radius0 is (units,).
         angles0 = keras.ops.convert_to_numpy(angles0)
         radius0 = norms.astype(stat_dtype)
@@ -665,10 +758,12 @@ class PolarWeightNorm(keras.layers.Layer):
         angles = keras.ops.cast(self.angles, dtype)
         radius = keras.ops.cast(self.radius, dtype)
         ones = keras.ops.ones((self.units, 1), dtype=dtype)
-        # Decoding at radius 1 gives (units, d) rows of unit norm over all d.
-        full = polar_decode(ones, angles)
-        # Drop the zero padding: (units, fan_in). When fan_in < d these rows no
-        # longer have unit norm, which is why the renormalization below is needed.
+        # Decoding at radius 1 gives (units, d) rows of unit norm whose padding
+        # coordinates are exactly zero (forced nodes, owner item O9).
+        full = polar_decode(ones, angles, self._fan_in)
+        # Drop the zero padding: (units, fan_in). The slice keeps unit norm to
+        # rounding, so the renormalization below has gain 1; it stays so the column
+        # norm is |radius| to rounding and a fresh layer's output keeps its bits.
         sliced = full[:, : self._fan_in]
         norm = keras.ops.sqrt(keras.ops.sum(keras.ops.square(sliced), axis=-1, keepdims=True))
         # epsilon guards a row whose first fan_in components are all zero.
