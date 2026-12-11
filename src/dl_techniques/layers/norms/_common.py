@@ -1,7 +1,8 @@
 """Shared argument validation for ``layers/norms/``.
 
 The module holds the axis type check (``canonical_axis``), the axis resolver
-that ``build()`` runs against the input rank (``resolve_axes``), the
+that ``build()`` runs against the input rank (``resolve_axes``), the layout of
+a weight stored in written axis order (``ascending_weight_layout``), the
 constructor-argument checkers (``require_positive``, ``require_int``,
 ``require_open_unit``, ``require_bool``, ``require_choice``,
 ``require_keras_spec``) and the two gains the band families apply before their
@@ -19,16 +20,15 @@ The decision that created the module is ``plan-2026-12-11T070325-3daebcd6/D-006`
 
 import math
 import numbers
-from typing import Any, Sequence, Tuple, Union
+from typing import Any, Optional, Sequence, Tuple, Union
 
 import numpy as np
-
-from dl_techniques.utils.logger import logger
 
 __all__ = [
     "AxisSpec",
     "canonical_axis",
     "resolve_axes",
+    "ascending_weight_layout",
     "require_positive",
     "require_int",
     "require_open_unit",
@@ -95,15 +95,20 @@ def resolve_axes(
     rank: int,
     *,
     owner: str,
-    forbid_batch: bool = False,
     sort: bool = False,
 ) -> Tuple[int, ...]:
     """Resolve an axis spec against a known input rank.
 
-    The ORDER of a multi-axis spec is preserved unless ``sort`` is set. Sorting
-    is a behaviour change: ``RMSNorm`` keeps a non-ascending tuple on purpose
-    (``plan-2026-08-25T195813-d5a035ab/D-004``) because its broadcast depends on
-    the order the caller wrote.
+    Axis 0 is the batch dimension, and every class of the package refuses it
+    (owner item O8): a per-sample statistic or weight over it would mix the
+    samples of a batch, or size a weight by the batch. A negative axis that
+    resolves to 0 (``-rank``) is refused the same way.
+
+    The ORDER of a multi-axis spec is preserved unless ``sort`` is set. A layer
+    that sizes a weight by the axes stores it in the written order
+    (``plan-2026-08-25T195813-d5a035ab/D-004``) and applies it transposed to
+    ascending order (``plan-2026-12-11T133644-321957aa/D-007``), so it needs the
+    written order back from here.
 
     :param axis: The canonicalized axis spec.
     :type axis: AxisSpec
@@ -111,10 +116,6 @@ def resolve_axes(
     :type rank: int
     :param owner: Class name, used in the error messages.
     :type owner: str
-    :param forbid_batch: Whether axis 0 must be refused. When it is not, axis 0
-        logs one warning. Call this from ``build()``, which runs once per layer,
-        so the factory's throwaway validation construction never logs it.
-    :type forbid_batch: bool
     :param sort: Whether to sort the resolved axes ascending.
     :type sort: bool
 
@@ -122,7 +123,7 @@ def resolve_axes(
     :rtype: Tuple[int, ...]
 
     :raises ValueError: If an axis is out of range, appears twice, or names the
-        batch dimension while ``forbid_batch`` is set.
+        batch dimension.
     """
     axes = (axis,) if isinstance(axis, numbers.Integral) else tuple(axis)
 
@@ -135,17 +136,9 @@ def resolve_axes(
                 f"{rank} (axis must be within [-{rank}, {rank}))"
             )
         if value == 0:
-            if forbid_batch:
-                raise ValueError(
-                    f"{owner}: axis 0 (the batch dimension) cannot be normalized, got "
-                    f"axis={entry!r}"
-                )
-            logger.warning(
-                "%s: axis=%r resolves to axis 0, the batch dimension, so the "
-                "statistics mix the samples of a batch and an output depends on the "
-                "batch it arrived in.",
-                owner,
-                entry,
+            raise ValueError(
+                f"{owner}: axis 0 (the batch dimension) cannot be normalized, got "
+                f"axis={entry!r}"
             )
         resolved.append(value)
 
@@ -156,6 +149,38 @@ def resolve_axes(
         )
 
     return tuple(sorted(resolved)) if sort else tuple(resolved)
+
+
+def ascending_weight_layout(
+    resolved_axes: Sequence[int], input_shape: Sequence[Optional[int]]
+) -> Tuple[Optional[Tuple[int, ...]], Tuple[Optional[int], ...]]:
+    """How to lay a weight stored in WRITTEN axis order onto the input.
+
+    A layer that sizes a weight by ``axis`` stores it with one dimension per
+    axis, in the order the caller wrote them
+    (``plan-2026-08-25T195813-d5a035ab/D-004``). To multiply the input it is
+    transposed by ``perm`` to ascending axis order and then reshaped to
+    ``broadcast_shape`` (``plan-2026-12-11T133644-321957aa/D-007``). Callers:
+    ``_RMSNormBase`` (``scale``) and ``DynamicTanh`` (``weight`` and ``bias``).
+
+    :param resolved_axes: Non-negative axes as ``resolve_axes(sort=False)``
+        returns them.
+    :type resolved_axes: Sequence[int]
+    :param input_shape: The input shape the layer is built on.
+    :type input_shape: Sequence[Optional[int]]
+
+    :return: ``(perm, broadcast_shape)``. ``perm`` is the argsort of
+        ``resolved_axes``, or ``None`` when they are already ascending (no
+        transpose needed). ``broadcast_shape`` has the input rank, the input's
+        size at each axis in ``resolved_axes`` and 1 elsewhere. Never raises.
+    :rtype: Tuple[Optional[Tuple[int, ...]], Tuple[Optional[int], ...]]
+    """
+    order = sorted(range(len(resolved_axes)), key=lambda i: resolved_axes[i])
+    perm = None if order == list(range(len(order))) else tuple(order)
+    broadcast_shape = tuple(
+        input_shape[i] if i in resolved_axes else 1 for i in range(len(input_shape))
+    )
+    return perm, broadcast_shape
 
 
 def _require_real(name: str, value: Any) -> float:

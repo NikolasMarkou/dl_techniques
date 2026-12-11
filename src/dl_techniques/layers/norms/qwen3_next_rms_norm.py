@@ -89,7 +89,7 @@ class Qwen3NextRMSNorm(_RMSNormBase):
 
     :param axis: Axis or axes reduced by the RMS statistic. The default -1 reduces
         the last dimension, which is the Hugging Face layer's only axis. Tuples,
-        non-trailing axes and the non-ascending carve-out behave exactly as on
+        non-trailing axes and non-ascending tuples behave exactly as on
         ``RMSNorm``; its ``axis`` parameter documents them.
     :type axis: Union[int, Tuple[int, ...]]
     :param epsilon: Constant added inside the square root. Must be positive.
@@ -112,9 +112,9 @@ class Qwen3NextRMSNorm(_RMSNormBase):
     :raises TypeError: If axis is not an int or a tuple of ints.
     :raises ValueError: If a normalized axis has a dynamic (None) dimension while
         ``use_scale=True``.
-    :raises ValueError: If a non-ascending axis tuple leaves a ``scale`` that does
-        not broadcast to the input dimensions known at build time, with
-        ``use_scale=True``.
+    :raises ValueError: If an axis is out of range for the input rank, repeated,
+        or names the batch dimension (axis 0, or ``-rank``). Raised in
+        ``build()``.
 
     Example:
 

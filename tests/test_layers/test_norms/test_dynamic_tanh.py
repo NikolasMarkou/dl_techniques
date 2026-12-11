@@ -623,10 +623,14 @@ class TestDynamicTanhEdgeCases:
         input_tensor = np.random.normal(0, 1, input_shape).astype(np.float32)
 
         # Test various negative axis values
-        for axis in [-1, -2, -3]:
+        for axis in [-1, -2]:
             layer = DynamicTanh(axis=axis)
             output = layer(input_tensor)
             assert output.shape == input_shape
+
+        # -3 resolves to axis 0, the batch dimension, which is refused (O8)
+        with pytest.raises(ValueError, match="batch dimension"):
+            DynamicTanh(axis=-3)(input_tensor)
 
     def test_multiple_calls_same_layer(self, input_tensor):
         """Test calling the same layer instance multiple times."""
@@ -702,13 +706,12 @@ class TestDynamicTanhEdgeCases:
         assert output.shape == input_tensor.shape
 
     def test_single_dimension_tensor(self):
-        """Test with 1D tensor."""
+        """A 1D tensor has only the batch axis: axis=-1 resolves to 0, refused (O8)."""
         layer = DynamicTanh()
         input_tensor = np.random.normal(0, 1, (32,)).astype(np.float32)
 
-        output = layer(input_tensor)
-        assert output.shape == input_tensor.shape
-        assert not np.any(np.isnan(output.numpy()))
+        with pytest.raises(ValueError, match="batch dimension"):
+            layer(input_tensor)
 
     def test_five_dimensional_tensor(self):
         """Test with 5D tensor."""

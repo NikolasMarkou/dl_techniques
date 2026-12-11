@@ -399,19 +399,21 @@ def test_mean_centered_norm_serialization_multi_axis(multi_axis_norm_params: Dic
 
 
 # Parametrized tests
-@pytest.mark.parametrize("axis", [-1, -2, 0, 1, (-2, -1), (-3, -2, -1)])
+@pytest.mark.parametrize("axis", [-1, -2, 1, (-2, -1), (-3, -2, -1), (3, 1)])
 def test_mean_centered_norm_different_axes(axis: Union[int, Tuple[int, ...]], sample_inputs_4d: tf.Tensor) -> None:
     """Test MeanCenteredRMSNorm with different axis configurations."""
     norm = MeanCenteredRMSNorm(axis=axis, use_scale=False)
 
-    try:
-        output = norm(sample_inputs_4d)
-        assert output.shape == sample_inputs_4d.shape
-        assert not keras.ops.any(keras.ops.isnan(output))
-    except (ValueError, tf.errors.InvalidArgumentError):
-        # Some axis configurations might be invalid for the given input shape
-        # This is expected behavior
-        pass
+    output = norm(sample_inputs_4d)
+    assert output.shape == sample_inputs_4d.shape
+    assert not keras.ops.any(keras.ops.isnan(output))
+
+
+@pytest.mark.parametrize("axis", [0, -4, (0, -1)])
+def test_mean_centered_norm_batch_axis_is_refused(axis: Union[int, Tuple[int, ...]], sample_inputs_4d: tf.Tensor) -> None:
+    """Axis 0 is the batch dimension; it is refused however it is spelled (O8)."""
+    with pytest.raises(ValueError, match="batch dimension"):
+        MeanCenteredRMSNorm(axis=axis, use_scale=False)(sample_inputs_4d)
 
 
 @pytest.mark.parametrize("epsilon", [1e-8, 1e-6, 1e-5, 1e-4])

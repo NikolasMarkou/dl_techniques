@@ -204,12 +204,12 @@ class MaxLogitNorm(_FeatureAxisMaskingMixin, keras.layers.Layer):
         :param input_shape: Shape tuple of the input tensor.
         :type input_shape: Tuple[Optional[int], ...]
         """
-        # Validation only: raises on an axis this input rank cannot have.
+        # Validation only: raises on an axis this input rank cannot have, and on
+        # axis 0, the batch dimension (owner item O8).
         resolve_axes(
             self.axis,
             len(input_shape),
             owner=type(self).__name__,
-            forbid_batch=False,
             sort=False,
         )
         if self.built:
@@ -436,14 +436,15 @@ class DecoupledMaxLogit(keras.layers.Layer):
         :param input_shape: Shape tuple of the input tensor.
         :type input_shape: Tuple[Optional[int], ...]
 
-        :raises ValueError: If ``axis`` is out of range for this rank.
+        :raises ValueError: If ``axis`` is out of range for this rank or names
+            the batch dimension (axis 0).
         """
-        # Validation only: raises on an axis this input rank cannot have.
+        # Validation only: raises on an axis this input rank cannot have, and on
+        # axis 0, the batch dimension (owner item O8).
         resolve_axes(
             self.axis,
             len(input_shape),
             owner=type(self).__name__,
-            forbid_batch=False,
             sort=False,
         )
         super().build(input_shape)
@@ -694,14 +695,15 @@ class DMLPlus(keras.layers.Layer):
         :param input_shape: Shape tuple of the input tensor.
         :type input_shape: Tuple[Optional[int], ...]
 
-        :raises ValueError: If ``axis`` is out of range for this rank.
+        :raises ValueError: If ``axis`` is out of range for this rank or names
+            the batch dimension (axis 0).
         """
-        # Validation only: raises on an axis this input rank cannot have.
+        # Validation only: raises on an axis this input rank cannot have, and on
+        # axis 0, the batch dimension (owner item O8).
         resolve_axes(
             self.axis,
             len(input_shape),
             owner=type(self).__name__,
-            forbid_batch=False,
             sort=False,
         )
         super().build(input_shape)

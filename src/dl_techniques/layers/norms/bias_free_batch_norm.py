@@ -125,7 +125,7 @@ from typing import Optional, Any, Dict, Tuple
 from dl_techniques.utils.logger import logger
 from dl_techniques.utils.dtype_policy import statistics_dtype
 from dl_techniques.utils.keras_registration import register_dl_technique
-from dl_techniques.layers.norms._common import require_bool, require_positive
+from dl_techniques.layers.norms._common import require_bool, require_positive, resolve_axes
 
 # ---------------------------------------------------------------------
 
@@ -249,8 +249,9 @@ class BiasFreeBatchNorm(keras.layers.Layer):
         accepted and stored as ``int``). Measured: ``axis=-1.0`` raises
         ``TypeError: axis must be an int, got float: -1.0``. Raised in
         ``__init__``.
-    :raises ValueError: If the channel dimension along ``axis`` is dynamic.
-        Raised in ``build()``.
+    :raises ValueError: If ``axis`` is out of range for the input rank or names
+        the batch dimension (axis 0, or ``-rank``), or if the channel dimension
+        along ``axis`` is dynamic. Raised in ``build()``.
 
     Example:
 
@@ -331,8 +332,9 @@ class BiasFreeBatchNorm(keras.layers.Layer):
         :param input_shape: Shape tuple; the channel axis must be static.
         :type input_shape: Tuple[Optional[int], ...]
 
-        :raises ValueError: If the channel dimension along ``axis`` is dynamic.
-            Measured: ``build((None, None))`` raises ``ValueError:
+        :raises ValueError: If ``axis`` is out of range or names the batch
+            dimension (``resolve_axes``), or if the channel dimension along
+            ``axis`` is dynamic. Measured: ``build((None, None))`` raises ``ValueError:
             BiasFreeBatchNorm requires a static channel dimension along axis=-1,
             but input_shape (None, None) has a dynamic dimension there.``
         """
@@ -343,12 +345,9 @@ class BiasFreeBatchNorm(keras.layers.Layer):
         # Resolve ONCE, here, and refuse anything outside the rank. `%` used to
         # wrap silently: measured on a rank-4 input, axis=5 built running_var (4,)
         # (axis 1), axis=-6 gave (6,) and axis=7 gave (8,), with no error at all.
-        if not -rank <= self.axis < rank:
-            raise ValueError(
-                f"axis must satisfy -{rank} <= axis < {rank} for a rank-{rank} "
-                f"input, got axis={self.axis!r} with input_shape={input_shape}"
-            )
-        channel_axis = self.axis % rank
+        # Axis 0 is the batch dimension and is refused like everywhere in the
+        # package (owner item O8): it sized running_var by the batch.
+        (channel_axis,) = resolve_axes(self.axis, rank, owner=type(self).__name__)
         self._channel_axis = channel_axis
         dim = input_shape[channel_axis]
 

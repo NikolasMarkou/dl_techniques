@@ -170,12 +170,12 @@ class _BandRMSBase(_FeatureAxisMaskingMixin, keras.layers.Layer):
             may be None.
         :type input_shape: Tuple[Optional[int], ...]
         """
-        # Validation only: raises on an axis this input rank cannot have.
+        # Validation only: raises on an axis this input rank cannot have, and on
+        # axis 0, the batch dimension (owner item O8).
         resolve_axes(
             self.axis,
             len(input_shape),
             owner=type(self).__name__,
-            forbid_batch=False,
             sort=False,
         )
         if self.built:

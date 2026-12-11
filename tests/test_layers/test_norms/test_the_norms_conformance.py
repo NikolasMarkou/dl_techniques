@@ -64,10 +64,10 @@ B4      ``test_c7_a_layer_built_at_one_rank_does_not_keep_its_masking_promise_at
 B5      ``test_b5_a_tuple_axis_is_refused_at_construction`` (the two behaviour pins
         below it pass today and document what the layer really does)
 B6      ``test_c6_a_bad_axis_is_refused_by_the_layer`` (60 measured pairs),
-        ``test_b6_a_bad_axis_never_reaches_the_backend``, the non-ascending RMS
-        pair (``test_c6_a_non_ascending_axis_...``, ``test_b6_a_non_ascending_...``,
-        and its static-only limit ``test_b6_known_limit_...``) and the batch-axis
-        warning (``test_b6_..._batch_...``)
+        ``test_b6_a_bad_axis_never_reaches_the_backend``, every axis order of the
+        RMS family and DynamicTanh (``test_b6_every_axis_order_...``,
+        ``test_b6_a_dimension_unknown_...``, ``test_b6_dynamic_tanh_...``) and the
+        batch axis refused everywhere (``test_b6_..._batch_...``)
 B7      ``test_c8_the_validator_and_the_builder_agree``
 B8      ``test_b8_conflicting_epsilon_and_eps_are_refused``
 B9      ``test_c3_the_configuration_survives_a_json_round_trip``,
@@ -86,6 +86,7 @@ D-011   ``test_the_rms_pair_runs_under_mixed_float16_at_a_non_trailing_axis``
 
 import ast
 import inspect
+import itertools
 import json
 import math
 import re
@@ -114,7 +115,7 @@ class Case:
         *,
         probe=(2, 4, 8),
         shapes=((2, 1000), (2, 56, 56, 8)),
-        axes=(-3, -2, -1, 0, 1, 2),
+        axes=(-2, -1, 1, 2),
         key=None,
         pair=False,
         reduce_axis=False,
@@ -1061,129 +1062,142 @@ def test_a_mean_centered_twin_is_a_sibling_not_a_subclass(plain, centered):
 
 
 # ---------------------------------------------------------------------
-# B6: a non-ascending RMS axis, and axis 0
+# B6: every axis order of the RMS family and DynamicTanh, and axis 0
 # ---------------------------------------------------------------------
 
-RMS_PAIR = [N.RMSNorm, N.MeanCenteredRMSNorm]
+# (center, unit_offset) per class: the two flags of the shared RMS base.
+RMS_FAMILY = {
+    N.RMSNorm: (False, False),
+    N.MeanCenteredRMSNorm: (True, False),
+    N.Qwen3NextRMSNorm: (False, True),
+}
 
-# (input shape, axis, ascending spelling). The first four failed in the backend
-# before step 5 ("Incompatible shapes: [2,4,8] vs. [8,4]"): the stored scale cannot
-# broadcast. The rank-4 (2, 1) case has EQUAL normalized sizes and fails all the
-# same (the D-012 anchor of plan-2026-12-11T080448-328a5896 in rms_norm.py). The
-# last three ran before step 5.1 and returned the WRONG shape: the scale broadcast
-# expands a size-1 input dimension, (2, 1, 4) at axis (2, 1) came back (2, 4, 4).
-B6_NON_ASCENDING_REFUSED = [
-    ((2, 4, 8), (2, 1), (1, 2)),
-    ((2, 4, 8), (-1, -2), (-2, -1)),
-    ((2, 3, 4, 5), (3, 1), (1, 3)),
-    ((2, 4, 4, 5), (2, 1), (1, 2)),
-    ((2, 1, 4), (2, 1), (1, 2)),
-    ((2, 1, 4), (-1, -2), (-2, -1)),
-    ((2, 3, 1, 3), (3, 1), (1, 3)),
-]
-
-# (input shape, axis, use_scale). Each ran before step 5 and must keep running with
-# the same numbers: the stored scale broadcasts against the trailing dimensions and
-# the output keeps the input shape. The size-1 cases broadcast a size-1 SCALE
-# dimension, which never changes the shape.
-B6_NON_ASCENDING_KEPT = [
-    ((2, 4, 4), (2, 1), True),
-    ((2, 4, 8), (2, 1), False),
-    ((2, 5, 4, 5), (2, 1), True),
-    ((2, 3, 1, 3), (2, 1), True),
-    ((2, 1, 4), (2, 1), False),
+# The shapes of the step-8 grid (plan-2026-12-11T133644-321957aa). Every
+# permutation of 1 to 3 non-batch axes is run on each; the size-1 and the
+# equal-size dimensions are the ones a reshape or a trailing broadcast confuses.
+B6_GRID_SHAPES = [
+    (2, 4, 8), (2, 1, 4), (2, 4, 4), (2, 5, 4, 5), (2, 3, 1, 3), (2, 4, 4, 5), (2, 3, 4, 5),
 ]
 
 
-@pytest.mark.parametrize("cls", RMS_PAIR, ids=[c.__name__ for c in RMS_PAIR])
-@pytest.mark.parametrize(
-    "shape,axis,ascending", B6_NON_ASCENDING_REFUSED,
-    ids=[f"{s}-{a}" for s, a, _ in B6_NON_ASCENDING_REFUSED],
-)
-def test_c6_a_non_ascending_axis_whose_scale_cannot_broadcast_is_refused(
-    cls, shape, axis, ascending
-):
-    """The layer names the ascending spelling instead of failing in the backend or
-    returning a shape other than the input's (the scale cannot broadcast TO it)."""
-    data = np.random.default_rng(0).normal(size=shape).astype("float32")
-    with pytest.raises(ValueError) as excinfo:
-        cls(axis=axis)(data)
-    message = str(excinfo.value)
-    assert "ascending" in message and f"axis={ascending!r}" in message, message
+def _every_axis_order(rank):
+    return [
+        axis
+        for n in range(1, min(3, rank - 1) + 1)
+        for axis in itertools.permutations(range(1, rank), n)
+    ]
 
 
-@pytest.mark.parametrize("cls", RMS_PAIR, ids=[c.__name__ for c in RMS_PAIR])
-@pytest.mark.parametrize(
-    "shape,axis,use_scale", B6_NON_ASCENDING_KEPT,
-    ids=[f"{s}-{a}-scale{u}" for s, a, u in B6_NON_ASCENDING_KEPT],
-)
-def test_b6_a_non_ascending_axis_that_runs_today_keeps_its_numbers(cls, shape, axis, use_scale):
-    """The legacy broadcast is pinned: the stored scale multiplies the trailing dims."""
-    data = np.random.default_rng(1).normal(size=shape).astype("float32")
-    layer = cls(axis=axis, use_scale=use_scale)
-    layer.build(shape)
-    x = data.astype(np.float64)
-    if cls is N.MeanCenteredRMSNorm:
+def _ascending_weight(weight, axis, shape):
+    """The stored weight (axes in WRITTEN order) as a full-rank broadcast array."""
+    order = np.argsort(axis)
+    target = [1] * len(shape)
+    for a in sorted(axis):
+        target[a] = shape[a]
+    return np.transpose(np.asarray(weight, np.float64), order).reshape(target)
+
+
+def _rms_reference(x, axis, scale, center, unit_offset, epsilon):
+    x = x.astype(np.float64)
+    if center:
         x = x - x.mean(axis=axis, keepdims=True)
-    expected = x / np.sqrt(np.mean(x ** 2, axis=axis, keepdims=True) + layer.epsilon)
-    if use_scale:
-        scale = np.random.default_rng(2).uniform(0.5, 1.5, size=tuple(layer.scale.shape))
-        layer.scale.assign(scale.astype("float32"))
-        expected = expected * scale
+    y = x / np.sqrt(np.mean(x ** 2, axis=axis, keepdims=True) + epsilon)
+    s = _ascending_weight(scale, axis, x.shape)
+    return y * ((1.0 + s) if unit_offset else s)
+
+
+@pytest.mark.parametrize("cls", list(RMS_FAMILY), ids=[c.__name__ for c in RMS_FAMILY])
+@pytest.mark.parametrize("shape", B6_GRID_SHAPES, ids=[str(s) for s in B6_GRID_SHAPES])
+def test_b6_every_axis_order_applies_the_scale_on_the_axis_it_was_sized_for(cls, shape):
+    """#20/#21: the stored ``scale`` keeps the written axis order (D-004 of
+    plan-2026-08-25T195813-d5a035ab) and is applied transposed to ascending order,
+    so every spelling returns the input shape and the weight entry sized for an
+    axis multiplies that axis (plan-2026-12-11T133644-321957aa/D-007)."""
+    center, unit_offset = RMS_FAMILY[cls]
+    failures = []
+    for axis in _every_axis_order(len(shape)):
+        rng = np.random.default_rng(len(axis) * 100 + sum(axis))
+        data = rng.normal(size=shape).astype("float32")
+        layer = cls(axis=axis)
+        layer.build(shape)
+        assert tuple(layer.scale.shape) == tuple(shape[a] for a in axis)
+        scale = rng.uniform(0.5, 1.5, size=tuple(layer.scale.shape)).astype("float32")
+        layer.scale.assign(scale)
+        out = np.asarray(layer(data))
+        expected = _rms_reference(data, axis, scale, center, unit_offset, layer.epsilon)
+        if out.shape != shape or not np.allclose(out, expected, rtol=1e-5, atol=1e-5):
+            failures.append(axis)
+    assert not failures, f"{cls.__name__} {shape}: axis orders off the reference: {failures}"
+
+
+@pytest.mark.parametrize("cls", list(RMS_FAMILY), ids=[c.__name__ for c in RMS_FAMILY])
+def test_b6_a_dimension_unknown_at_build_time_keeps_the_input_shape(cls):
+    """Draft 20: a ``None`` dimension next to a non-ascending tuple. The scale is
+    transposed to ascending order, so a run-time size of 1 is never expanded."""
+    inp = keras.Input((1, None, 4))
+    layer = cls(axis=(3, 1))
+    model = keras.Model(inp, layer(inp))
+    assert tuple(model.output.shape) == (None, 1, None, 4)
+    scale = np.random.default_rng(5).uniform(0.5, 1.5, size=(4, 1)).astype("float32")
+    layer.scale.assign(scale)
+    data = np.random.default_rng(6).normal(size=(2, 1, 1, 4)).astype("float32")
+    out = np.asarray(model(data))
+    assert out.shape == (2, 1, 1, 4)
+    center, unit_offset = RMS_FAMILY[cls]
+    np.testing.assert_allclose(
+        out, _rms_reference(data, (3, 1), scale, center, unit_offset, layer.epsilon),
+        rtol=1e-5, atol=1e-5,
+    )
+
+
+@pytest.mark.parametrize(
+    "shape,axis",
+    [((2, 4, 8), [2, 1]), ((2, 4, 4), [-1, -2]), ((2, 3, 4, 5), [3, 1]), ((2, 3, 4, 5), [3, 2, 1])],
+    ids=["2_1", "minus1_minus2_equal_sizes", "3_1", "3_2_1"],
+)
+def test_b6_dynamic_tanh_applies_trained_weights_on_the_axes_they_were_sized_for(shape, axis):
+    """#18: ``weight`` and ``bias`` keep the written axis order and are applied
+    transposed; a reshape would scramble a trained weight across the axes."""
+    rng = np.random.default_rng(7)
+    data = rng.normal(size=shape).astype("float32")
+    layer = N.DynamicTanh(axis=axis)
+    layer.build(shape)
+    resolved = [a % len(shape) for a in axis]
+    assert tuple(layer.weight.shape) == tuple(shape[a] for a in resolved)
+    weight = rng.normal(size=tuple(layer.weight.shape)).astype("float32")
+    bias = rng.normal(size=tuple(layer.bias.shape)).astype("float32")
+    layer.weight.assign(weight)
+    layer.bias.assign(bias)
     out = np.asarray(layer(data))
+    alpha = float(np.asarray(layer.alpha))
+    expected = (
+        np.tanh(alpha * data.astype(np.float64)) * _ascending_weight(weight, resolved, shape)
+        + _ascending_weight(bias, resolved, shape)
+    )
     assert out.shape == shape
     np.testing.assert_allclose(out, expected, rtol=1e-5, atol=1e-6)
 
 
-@pytest.mark.parametrize("cls", RMS_PAIR, ids=[c.__name__ for c in RMS_PAIR])
-def test_b6_known_limit_a_dimension_unknown_at_build_time_is_not_checked(cls):
-    """KNOWN LIMIT, pinned as current behaviour, not as a contract. The non-ascending
-    check in ``build()`` sees only the dimensions known there, so a ``None`` one is
-    skipped and a run-time size of 1 is still expanded by the (4, 1) scale. A fix
-    (owner decision: plan-2026-12-11T080448-328a5896/D-015) flips this test."""
-    inp = keras.Input((1, None, 4))
-    model = keras.Model(inp, cls(axis=(3, 1))(inp))
-    assert tuple(model.output.shape) == (None, 1, None, 4)
-    assert tuple(model(np.ones((2, 1, 1, 4), "float32")).shape) == (2, 1, 4, 4)
+# O8: axis 0 is the batch dimension. Every class with an axis refuses it in
+# build(), spelled 0 or as the negative axis that resolves to 0 (-3 at rank 3).
+AXIS_ZERO_CASES = [c for c in CASES if c.axes is not None]
 
 
-AXIS_ZERO_CLASSES = [N.RMSNorm, N.BandRMSNorm, N.DynamicTanh]
-
-
-@pytest.mark.parametrize("cls", AXIS_ZERO_CLASSES, ids=[c.__name__ for c in AXIS_ZERO_CLASSES])
+@pytest.mark.parametrize("case", AXIS_ZERO_CASES, ids=[c.id for c in AXIS_ZERO_CASES])
 @pytest.mark.parametrize("axis", [0, -3], ids=["0", "minus3"])
-def test_b6_an_axis_on_the_batch_dimension_logs_one_warning(cls, axis, caplog):
+def test_b6_an_axis_on_the_batch_dimension_is_refused(case, axis):
+    data = case.make_input((2, 4, 8))
+    with pytest.raises(ValueError, match=r"axis 0 \(the batch dimension\) cannot be normalized"):
+        case.call(case.build(axis=axis), data)
+
+
+@pytest.mark.parametrize(
+    "key", [c.key for c in AXIS_ZERO_CASES], ids=[c.key for c in AXIS_ZERO_CASES]
+)
+def test_b6_the_factory_path_refuses_the_batch_axis(key):
     data = np.random.default_rng(0).normal(size=(2, 4, 8)).astype("float32")
-    with caplog.at_level("WARNING", logger="dl"):
-        layer = cls(axis=axis)
-        layer(data)
-        layer(data)
-    hits = [r.getMessage() for r in caplog.records if "batch dimension" in r.getMessage()]
-    assert len(hits) == 1, hits
-    assert cls.__name__ in hits[0]
-
-
-def test_b6_the_factory_logs_the_batch_axis_warning_once(caplog):
-    data = np.random.default_rng(0).normal(size=(2, 4, 8)).astype("float32")
-    with caplog.at_level("WARNING", logger="dl"):
-        F.create_normalization_layer("rms_norm", axis=0)(data)
-    assert sum("batch dimension" in r.getMessage() for r in caplog.records) == 1
-
-
-@pytest.mark.parametrize("cls", AXIS_ZERO_CLASSES, ids=[c.__name__ for c in AXIS_ZERO_CLASSES])
-def test_b6_a_feature_axis_logs_no_batch_warning(cls, caplog):
-    data = np.random.default_rng(0).normal(size=(2, 4, 8)).astype("float32")
-    with caplog.at_level("WARNING", logger="dl"):
-        cls(axis=-1)(data)
-    assert not any("batch dimension" in r.getMessage() for r in caplog.records)
-
-
-@pytest.mark.parametrize("cls", [N.AdaptiveBandRMSNorm, N.MeanCenteredAdaptiveBandRMSNorm])
-@pytest.mark.parametrize("axis", [0, -3], ids=["0", "minus3"])
-def test_b6_the_adaptive_pair_still_refuses_the_batch_axis(cls, axis):
-    data = np.random.default_rng(0).normal(size=(2, 4, 8)).astype("float32")
-    with pytest.raises(ValueError, match="batch"):
-        cls(axis=axis)(data)
+    with pytest.raises(ValueError, match="batch dimension"):
+        F.create_normalization_layer(key, axis=0)(data)
 
 
 # ---------------------------------------------------------------------
@@ -1226,11 +1240,11 @@ def test_b9_a_tuple_of_numpy_integers_is_accepted_and_stored_as_ints(case):
 # ---------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("cls", RMS_PAIR, ids=[c.__name__ for c in RMS_PAIR])
+@pytest.mark.parametrize("cls", list(RMS_FAMILY), ids=[c.__name__ for c in RMS_FAMILY])
 @pytest.mark.parametrize(
     "axis,shape",
-    [(1, (2, 6, 8)), ((1, 2), (2, 4, 6, 8)), ([1, 2], (2, 4, 6, 8))],
-    ids=["1", "tuple12", "list12"],
+    [(1, (2, 6, 8)), ((1, 2), (2, 4, 6, 8)), ([1, 2], (2, 4, 6, 8)), ((2, 1), (2, 4, 6, 8))],
+    ids=["1", "tuple12", "list12", "tuple21"],
 )
 def test_the_rms_pair_runs_under_mixed_float16_at_a_non_trailing_axis(
     mixed_float16_policy, cls, axis, shape

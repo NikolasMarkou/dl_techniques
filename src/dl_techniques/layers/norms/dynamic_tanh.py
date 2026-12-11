@@ -26,7 +26,8 @@ from typing import Optional, Union, Dict, Any, List, Tuple
 from dl_techniques.utils.logger import logger
 from dl_techniques.utils.keras_registration import register_dl_technique
 from dl_techniques.layers.norms._common import (
-    canonical_axis, require_keras_spec, require_positive, resolve_axes,
+    ascending_weight_layout, canonical_axis, require_keras_spec, require_positive,
+    resolve_axes,
 )
 
 # ---------------------------------------------------------------------
@@ -50,7 +51,10 @@ class DynamicTanh(keras.layers.Layer):
     chooses which dimensions get their own ``weight`` and ``bias`` entry.
     Measured on a ``(2, 4, 8)`` input: ``axis=-1`` gives ``weight.shape=(8,)``
     broadcast as ``(1, 1, 8)``, and ``axis=1`` gives ``(4,)`` broadcast as
-    ``(1, 4, 1)``.
+    ``(1, 4, 1)``. ``weight`` and ``bias`` keep the order the axes were written:
+    ``axis=[2, 1]`` stores ``(8, 4)``, and ``call()`` transposes them to
+    ascending order, ``(4, 8)``, before the broadcast, so every entry multiplies
+    the axis it was sized for. Axis 0, the batch dimension, is refused.
 
     **Architecture Overview:**
 
@@ -137,7 +141,8 @@ class DynamicTanh(keras.layers.Layer):
         ``alpha = -0.5``, ``max|delta| = 0.0``). The decision is
         ``plan-2026-08-25T195813-d5a035ab/D-014``.
     :raises ValueError: If an entry of ``axis`` is out of bounds for the input
-        rank. Raised in ``build()``.
+        rank, repeated, or names the batch dimension (axis 0, or ``-rank``).
+        Raised in ``build()``.
 
     Example:
 
@@ -217,9 +222,11 @@ class DynamicTanh(keras.layers.Layer):
         canonical = canonical_axis(axis, allow_sequence=True)
         self.axis = [canonical] if isinstance(canonical, int) else list(canonical)
         self._resolved_axes: Optional[List[int]] = None
-        # Static broadcast tuple for weight/bias, derived once in build(). Kept
-        # None here so the `if self.built: return` early exit in build() can
-        # never leave it undefined.
+        # Static transpose (written axis order -> ascending, None when already
+        # ascending) and broadcast tuple for weight/bias, derived once in build().
+        # Kept None here so the `if self.built: return` early exit in build()
+        # can never leave them undefined.
+        self._weight_perm: Optional[Tuple[int, ...]] = None
         self._broadcast_shape: Optional[Tuple[int, ...]] = None
         self.alpha_init_value = float(alpha_init_value)
 
@@ -266,19 +273,17 @@ class DynamicTanh(keras.layers.Layer):
         :type input_shape: Tuple[Optional[int], ...]
 
         :raises ValueError: If an entry of ``axis`` is out of bounds for the
-            input rank.
+            input rank, repeated, or names the batch dimension.
         """
         resolved_axes = resolve_axes(
             self.axis,
             len(input_shape),
             owner=type(self).__name__,
-            forbid_batch=False,
             sort=False,
         )
         if self.built:
             return
 
-        rank = len(input_shape)
         self._resolved_axes = list(resolved_axes)
 
         # Calculate parameter shape for weight and bias
@@ -316,13 +321,18 @@ class DynamicTanh(keras.layers.Layer):
             dtype=self.variable_dtype
         )
 
-        # Static broadcast tuple: every value is known here (param_shape comes
-        # from input_shape), so call() never has to re-derive it from a dynamic
-        # per-call shape query. Built by axis index, not by the order the axes
-        # were written, so it stays identical to the previous construction.
-        axis_to_size = dict(zip(self._resolved_axes, param_shape))
-        self._broadcast_shape = tuple(
-            axis_to_size[i] if i in axis_to_size else 1 for i in range(rank)
+        # Static transpose and broadcast tuple: every value is known here
+        # (param_shape comes from input_shape), so call() never has to re-derive
+        # them from a dynamic per-call shape query.
+        # DECISION plan-2026-12-11T133644-321957aa/D-007
+        # weight and bias are stored in the WRITTEN axis order (axis=[2, 1] on a
+        # (2, 4, 8) input stores (8, 4)) and call() transposes them to ascending
+        # order before the reshape. Do NOT reshape them without the transpose:
+        # the (8, 4) values then land on a (4, 8) grid, scrambling a trained
+        # weight across the axes. Do NOT sort the axes either: that changes the
+        # stored shape and every archive holding the layer.
+        self._weight_perm, self._broadcast_shape = ascending_weight_layout(
+            self._resolved_axes, input_shape
         )
 
         super().build(input_shape)
@@ -356,9 +366,14 @@ class DynamicTanh(keras.layers.Layer):
         # (2, 8, 16) input, where weight has shape (8,). On CPU the message is
         # `Incompatible shapes: [2,8,16] vs. [8]`; on GPU the same op reports
         # `required broadcastable shapes`. The reshape target is the static tuple
-        # computed in build().
-        weight_broadcasted = keras.ops.reshape(self.weight, self._broadcast_shape)
-        bias_broadcasted = keras.ops.reshape(self.bias, self._broadcast_shape)
+        # computed in build(), after the transpose of a non-ascending axis list
+        # to ascending order (DECISION plan-2026-12-11T133644-321957aa/D-007).
+        weight, bias = self.weight, self.bias
+        if self._weight_perm is not None:
+            weight = keras.ops.transpose(weight, self._weight_perm)
+            bias = keras.ops.transpose(bias, self._weight_perm)
+        weight_broadcasted = keras.ops.reshape(weight, self._broadcast_shape)
+        bias_broadcasted = keras.ops.reshape(bias, self._broadcast_shape)
 
         # Final affine transformation
         outputs = tanh_outputs * weight_broadcasted + bias_broadcasted

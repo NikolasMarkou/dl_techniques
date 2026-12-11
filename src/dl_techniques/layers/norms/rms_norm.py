@@ -53,8 +53,8 @@ from dl_techniques.utils.dtype_policy import statistics_dtype
 from dl_techniques.layers.norms._masking import _FeatureAxisMaskingMixin
 from dl_techniques.utils.keras_registration import register_dl_technique
 from dl_techniques.layers.norms._common import (
-    AxisSpec, canonical_axis, require_bool, require_keras_spec, require_positive,
-    resolve_axes,
+    AxisSpec, ascending_weight_layout, canonical_axis, require_bool,
+    require_keras_spec, require_positive, resolve_axes,
 )
 
 # ---------------------------------------------------------------------
@@ -137,10 +137,12 @@ class _RMSNormBase(_FeatureAxisMaskingMixin, keras.layers.Layer):
         # Initialize weight attributes - created in build()
         self.scale = None
 
-        # Broadcast shape used to reshape 'scale' in call(); computed in build().
-        # None means "no reshape needed" - see the DECISION anchor in build().
-        # Initialized here so build()'s `if self.built: return` early exit can
-        # never leave the attribute undefined.
+        # How call() lays the stored 'scale' onto the input; computed in build().
+        # _scale_perm transposes the written axis order to ascending order (None:
+        # already ascending), _broadcast_shape reshapes it (None: no reshape) -
+        # see the DECISION anchors in build(). Initialized here so build()'s
+        # `if self.built: return` early exit can never leave them undefined.
+        self._scale_perm = None
         self._broadcast_shape = None
 
         logger.debug(
@@ -169,15 +171,15 @@ class _RMSNormBase(_FeatureAxisMaskingMixin, keras.layers.Layer):
             may be None.
         :type input_shape: Tuple[Optional[int], ...]
 
-        :raises ValueError: If a normalized axis has a dynamic (None) dimension
-            while ``use_scale=True``.
+        :raises ValueError: If an axis is out of range, repeated or names the batch
+            dimension (axis 0), or if a normalized axis has a dynamic (None)
+            dimension while ``use_scale=True``.
         """
         # Resolved in the order the axes were written (sort=False, see below).
         resolved_axes = list(resolve_axes(
             self.axis,
             len(input_shape),
             owner=type(self).__name__,
-            forbid_batch=False,
             sort=False,
         ))
         if self.built:
@@ -211,54 +213,30 @@ class _RMSNormBase(_FeatureAxisMaskingMixin, keras.layers.Layer):
             # input stores (8,), not the full-rank (1, 1, 8). Do NOT widen it that
             # way; every saved .keras holding either twin would stop loading. call()
             # reshapes for broadcast instead.
+            # DECISION plan-2026-12-11T133644-321957aa/D-007
+            # param_shape follows the order the axes were WRITTEN, so for a
+            # non-ascending tuple (axis=(2, 1)) call() transposes the stored scale
+            # to ascending order before the reshape. Do NOT sort the axes here
+            # (that changes the stored shape, D-004), do NOT reshape the stored
+            # scale without the transpose (a reshape scrambles a trained weight
+            # across the axes), and do NOT broadcast it against the trailing
+            # dimensions (a size-1 input dimension gets expanded).
+            # DECISION plan-2026-12-11T080448-328a5896/D-012
+            # RETIRED by plan-2026-12-11T133644-321957aa/D-007: the raise for a
+            # non-ascending tuple whose scale did not broadcast against the
+            # trailing dimensions is gone; the transpose runs every spelling with
+            # the input shape, a dimension unknown here (None) included.
             rank = len(input_shape)
-            if resolved_axes == list(range(rank - len(resolved_axes), rank)):
-                # The normalized axes are exactly the trailing axes, in ascending
-                # order. `param_shape` already broadcasts against the input, so
-                # this path (axis=-1, the default) emits no reshape op at all.
-                self._broadcast_shape = None
-            elif any(b <= a for a, b in zip(resolved_axes, resolved_axes[1:])):
-                # Not strictly ascending (e.g. axis=(-1, -2)): build() orders the
-                # scale's dimensions by the order the axes were WRITTEN, so a
-                # broadcast shape derived from ascending order would silently
-                # reinterpret the stored weight. An unsorted 'axis' tuple is an
-                # unsupported spelling and keeps the legacy broadcast, the stored
-                # scale against the trailing dimensions. Do NOT "fix" this by
-                # sorting resolved_axes.
-                # DECISION plan-2026-12-11T080448-328a5896/D-012
-                # Raise exactly where that legacy broadcast does not give back the
-                # input shape: a scale dimension that is neither 1 nor the matching
-                # trailing dimension either fails in the backend or expands a
-                # size-1 input dimension ((2, 1, 4) at axis (2, 1) returned
-                # (2, 4, 4); plan-2026-12-11T080448-328a5896/D-014). Do NOT key
-                # the raise on "the normalized sizes differ": (2, 5, 4, 5) at
-                # axis (2, 1) has sizes 4 and 5 and runs, while (2, 4, 4, 5) at
-                # axis (2, 1) has equal sizes and fails.
-                # The check is static only: a dimension unknown here (None) is
-                # skipped, so a run-time size of 1 is still expanded. Pinned as a
-                # known limit by test_b6_known_limit_a_dimension_unknown_at_build_
-                # time_is_not_checked; the fix is an owner decision
-                # (plan-2026-12-11T080448-328a5896/D-015).
-                trailing = input_shape[rank - len(param_shape):]
-                if any(
-                    dim is not None and size not in (1, dim)
-                    for size, dim in zip(param_shape, trailing)
-                ):
-                    ascending = tuple(
-                        entry for _, entry in sorted(zip(resolved_axes, self.axis))
-                    )
-                    raise ValueError(
-                        f"{type(self).__name__}: axis={self.axis!r} is not in "
-                        f"ascending order, and its 'scale' of shape {param_shape} "
-                        f"does not broadcast to input_shape {tuple(input_shape)}. "
-                        f"Use the ascending spelling axis={ascending!r}."
-                    )
-                self._broadcast_shape = None
-            else:
-                broadcast_shape = [1] * rank
-                for ax, dim in zip(resolved_axes, param_shape):
-                    broadcast_shape[ax] = dim
-                self._broadcast_shape = tuple(broadcast_shape)
+            perm, broadcast_shape = ascending_weight_layout(resolved_axes, input_shape)
+            self._scale_perm = perm
+            if perm is not None or resolved_axes != list(
+                range(rank - len(resolved_axes), rank)
+            ):
+                self._broadcast_shape = broadcast_shape
+            # Otherwise the normalized axes are exactly the trailing axes, written
+            # in ascending order: `param_shape` already broadcasts against the
+            # input, so this path (axis=-1, the default) emits no transpose and
+            # no reshape, and _broadcast_shape stays None.
 
         # Always call parent build at the end
         super().build(input_shape)
@@ -311,10 +289,15 @@ class _RMSNormBase(_FeatureAxisMaskingMixin, keras.layers.Layer):
         # Apply learnable scale if enabled
         if self.use_scale:
             scale = self.scale
+            if self._scale_perm is not None:
+                # Written axis order -> ascending order (DECISION
+                # plan-2026-12-11T133644-321957aa/D-007 in build()). Measured:
+                # axis=(2, 1) on a (2, 4, 8) input stores (8, 4), applied as (4, 8).
+                scale = keras.ops.transpose(scale, self._scale_perm)
             if self._broadcast_shape is not None:
-                # Non-trailing normalization axes only: the stored weight shape is
-                # not broadcast-compatible with the input, so give it explicit 1s
-                # at the unnormalized axes here rather than in build()
+                # Non-trailing normalization axes: the weight is not broadcast-
+                # compatible with the input, so give it explicit 1s at the
+                # unnormalized axes here rather than in build()
                 # (DECISION plan-2026-08-25T195813-d5a035ab/D-004). Measured:
                 # axis=1 on a (2, 4, 8) input stores (4,) and reshapes to (1, 4, 1).
                 # The cast keeps the multiply in stat_dtype: under mixed_float16
@@ -440,16 +423,11 @@ class RMSNorm(_RMSNormBase):
         when the normalized axes are not the trailing ones. The ``axis=-1`` path
         emits no reshape op.
 
-        One spelling is carved out. An axis tuple that is not strictly ascending,
-        such as ``(-1, -2)``, keeps the legacy broadcast rather than a corrected
-        one, because ``build()`` orders the scale's dimensions by the order the
-        axes were WRITTEN: the stored scale multiplies the trailing dimensions.
-        ``build()`` checks that broadcast on the dimensions known at build time
-        and, where it would fail or change the output shape, raises a
-        ``ValueError`` naming the ascending spelling. A dimension unknown at build
-        time (``None``) is not checked: built on ``keras.Input((1, None, 4))`` with
-        ``axis=(3, 1)``, a run-time size of 1 there comes back as 4, with no error.
-        Use an ascending tuple.
+        The axes may be written in any order. ``scale`` keeps its dimensions in
+        the order the axes were WRITTEN (``axis=(2, 1)`` on a ``(2, 4, 8)`` input
+        stores ``(8, 4)``), and ``call()`` transposes it to ascending order before
+        the broadcast, so every entry multiplies the axis it was sized for and the
+        output has the input shape. Axis 0, the batch dimension, is refused.
     :type axis: Union[int, Tuple[int, ...]]
     :param epsilon: Constant added inside the square root for numerical
         stability. Must be positive. Typical range is [1e-8, 1e-5]. Defaults to
@@ -480,9 +458,9 @@ class RMSNorm(_RMSNormBase):
     :raises TypeError: If axis is not an int or a tuple of ints.
     :raises ValueError: If a normalized axis has a dynamic (None) dimension while
         ``use_scale=True``.
-    :raises ValueError: If a non-ascending axis tuple leaves a ``scale`` that
-        does not broadcast to the input dimensions known at build time, with
-        ``use_scale=True``.
+    :raises ValueError: If an axis is out of range for the input rank, repeated,
+        or names the batch dimension (axis 0, or ``-rank``). Raised in
+        ``build()``.
 
     Example:
 

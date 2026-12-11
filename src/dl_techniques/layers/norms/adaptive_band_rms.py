@@ -263,7 +263,6 @@ class _AdaptiveBandRMSBase(keras.layers.Layer):
             self.axis,
             len(input_shape),
             owner=type(self).__name__,
-            forbid_batch=True,
             sort=True,
         )
         if self.built:
@@ -445,7 +444,7 @@ class _AdaptiveBandRMSBase(keras.layers.Layer):
             weights, mask_rank = mask_weights(mask, x_stat)
             axes = resolve_axes(
                 self.axis, len(x_stat.shape), owner=type(self).__name__,
-                forbid_batch=True, sort=True,
+                sort=True,
             )
             if any(axis < mask_rank for axis in axes):
                 axis_weights = weights

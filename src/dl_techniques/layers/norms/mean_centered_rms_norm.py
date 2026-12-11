@@ -166,16 +166,11 @@ class MeanCenteredRMSNorm(_RMSNormBase):
         when the normalized axes are not the trailing ones. The ``axis=-1`` path
         emits no reshape op.
 
-        One spelling is carved out. An axis tuple that is not strictly ascending,
-        such as ``(-1, -2)``, keeps the legacy broadcast rather than a corrected
-        one, because ``build()`` orders the scale's dimensions by the order the
-        axes were WRITTEN: the stored scale multiplies the trailing dimensions.
-        ``build()`` checks that broadcast on the dimensions known at build time
-        and, where it would fail or change the output shape, raises a
-        ``ValueError`` naming the ascending spelling. A dimension unknown at build
-        time (``None``) is not checked: built on ``keras.Input((1, None, 4))`` with
-        ``axis=(3, 1)``, a run-time size of 1 there comes back as 4, with no error.
-        Use an ascending tuple.
+        The axes may be written in any order. ``scale`` keeps its dimensions in
+        the order the axes were WRITTEN (``axis=(2, 1)`` on a ``(2, 4, 8)`` input
+        stores ``(8, 4)``), and ``call()`` transposes it to ascending order before
+        the broadcast, so every entry multiplies the axis it was sized for and the
+        output has the input shape. Axis 0, the batch dimension, is refused.
     :type axis: Union[int, Tuple[int, ...]]
     :param epsilon: Constant added inside the square root for numerical
         stability. Must be positive. Typical range is [1e-8, 1e-5]. Defaults to
@@ -206,9 +201,9 @@ class MeanCenteredRMSNorm(_RMSNormBase):
     :raises TypeError: If axis is not an int or a tuple of ints.
     :raises ValueError: If a normalized axis has a dynamic (None) dimension while
         ``use_scale=True``.
-    :raises ValueError: If a non-ascending axis tuple leaves a ``scale`` that
-        does not broadcast to the input dimensions known at build time, with
-        ``use_scale=True``.
+    :raises ValueError: If an axis is out of range for the input rank, repeated,
+        or names the batch dimension (axis 0, or ``-rank``). Raised in
+        ``build()``.
 
     Example:
 
