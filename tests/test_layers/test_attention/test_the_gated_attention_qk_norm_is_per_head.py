@@ -207,8 +207,9 @@ class TestMixedPrecision:
 
 
 # ---------------------------------------------------------------------------
-# Completion fix 9.3 (D-030): only norms that normalize each (batch, seq, head) vector on
-# its own are legal q/k norms. The probe below is the measurement the allow-list rests on.
+# Completion fix 9.3 (plan-2026-12-11T133644-321957aa/D-030): only norms that normalize each
+# (batch, seq, head) vector on its own are legal q/k norms. The probe below is the
+# measurement the allow-list rests on.
 # ---------------------------------------------------------------------------
 
 REFUSED_QK_NORM_TYPES = [

@@ -1038,8 +1038,9 @@ class TestCreateQkNorms:
 
         ``GatedAttention`` creates its norms unconditionally and does NOT adopt the
         helper: through it ``qk_norm_type=None`` would silently build a layer with no
-        Q/K norms. Completion fix 9.3 (D-031) moved the refusal into the constructor's own
-        ``qk_norm_type`` check, which raises ``TypeError`` for a non-``str``.
+        Q/K norms. Completion fix 9.3 (plan-2026-12-11T133644-321957aa/D-031) moved the refusal into
+        the constructor's own ``qk_norm_type`` check, which raises ``TypeError`` for a
+        non-``str``.
         """
         from dl_techniques.layers.attention.gated_attention import GatedAttention
 

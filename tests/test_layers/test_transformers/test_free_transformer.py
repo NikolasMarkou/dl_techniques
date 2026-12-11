@@ -100,10 +100,11 @@ class TestFreeTransformerLayer:
                 'clamp': 0.4, 'reorthogonalize': True}
 
     def test_geo_norm_args_reach_the_geo_norms_and_not_the_encoder_norms(self, x):
-        """Completion fix 9.3 (D-030): ``attention_norm_args`` / ``ffn_norm_args`` are GeoNorm
-        arguments under ``'geo'``, but the same dicts also built the encoder's ``rms_norm``
-        pair, which refused ``layer_idx`` (``Invalid parameters for rms_norm``). The geo-only
-        keys now reach the geo norms alone."""
+        """Completion fix 9.3 (plan-2026-12-11T133644-321957aa/D-030):
+        ``attention_norm_args`` / ``ffn_norm_args`` are GeoNorm arguments under ``'geo'``, but
+        the same dicts also built the encoder's ``rms_norm`` pair, which refused ``layer_idx``
+        (``Invalid parameters for rms_norm``). The geo-only keys now reach the geo norms
+        alone."""
         layer = self._layer(use_free_transformer=True, normalization_position='geo',
                             num_latent_bits=3, attention_norm_args=dict(self.GEO_ARGS),
                             ffn_norm_args=dict(self.GEO_ARGS))

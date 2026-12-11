@@ -1484,9 +1484,10 @@ class TestGroupedQueryAttention:
         assert layer.k_linear.kernel.shape[-1] == layer.kv_dim
         assert layer.v_linear.kernel.shape[-1] == layer.kv_dim
 
-        # The Q/K norms are PER HEAD (step 3.1, D-026): one (head_dim,) vector shared by
-        # every head, so it does not follow the head count at all. V's norm still spans
-        # the whole kv_dim, which is what the GQA narrowing of D-071 applies to.
+        # The Q/K norms are PER HEAD (step 3.1, plan-2026-12-11T133644-321957aa/D-026):
+        # one (head_dim,) vector shared by every head, so it does not follow the head count
+        # at all. V's norm still spans the whole kv_dim, which is what the GQA narrowing
+        # of D-071 applies to.
         k_norm_w = layer.k_norm.weights
         assert k_norm_w, "k_norm has no weights; this assertion is vacuous"
         for w in k_norm_w:
@@ -1658,7 +1659,8 @@ class TestGroupedQueryAttention:
 
         # Copy every weight across by NAME-independent position, expanding the
         # three that are narrowed under GQA. k_norm is not one of them: since step 3.1
-        # (D-026) it is a per-head (head_dim,) vector, the same shape in both layers.
+        # (plan-2026-12-11T133644-321957aa/D-026) it is a per-head (head_dim,) vector, the
+        # same shape in both layers.
         narrowed = set()
         for sub in (gqa.k_linear, gqa.v_linear, gqa.v_norm):
             narrowed.update(id(w) for w in sub.weights)

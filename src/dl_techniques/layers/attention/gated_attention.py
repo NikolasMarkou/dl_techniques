@@ -24,8 +24,9 @@ References:
     - Zhang and Sennrich, 2019. Root Mean Square Layer Normalization. (https://arxiv.org/abs/1910.07467)
     - Touvron et al., 2023. LLaMA: Open and Efficient Foundation Language
       Models. (https://arxiv.org/abs/2302.13971)
-    - Hugging Face transformers, ``Qwen3NextAttention`` and ``Qwen3NextRMSNorm``.
-      (https://github.com/huggingface/transformers/blob/main/src/transformers/models/qwen3_next/modeling_qwen3_next.py)
+    - Hugging Face transformers, ``Qwen3NextAttention`` and ``Qwen3NextRMSNorm``,
+      at this URL:
+      https://github.com/huggingface/transformers/blob/main/src/transformers/models/qwen3_next/modeling_qwen3_next.py
 """
 
 import keras

@@ -330,7 +330,9 @@ def test_norm_different_axes(axis: Union[int, Tuple[int, ...]], sample_inputs_4d
 
 
 @pytest.mark.parametrize("axis", [0, -4, (0, -1)])
-def test_norm_batch_axis_is_refused(axis: Union[int, Tuple[int, ...]], sample_inputs_4d: tf.Tensor) -> None:
+def test_norm_batch_axis_is_refused(
+    axis: Union[int, Tuple[int, ...]], sample_inputs_4d: tf.Tensor
+) -> None:
     """Axis 0 is the batch dimension; it is refused however it is spelled (O8)."""
     with pytest.raises(ValueError, match="batch dimension"):
         RMSNorm(axis=axis, use_scale=False)(sample_inputs_4d)

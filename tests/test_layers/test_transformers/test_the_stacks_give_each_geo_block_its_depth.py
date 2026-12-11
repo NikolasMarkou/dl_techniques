@@ -153,8 +153,9 @@ class TestNonGeoStacksAreUnchanged:
 
 
 # ---------------------------------------------------------------------------
-# Completion fix 9.3 (D-030): stacks and blocks that document 'pre' and 'post' only
-# refuse 'geo' at construction instead of running every GeoNorm at k = 0.
+# Completion fix 9.3 (plan-2026-12-11T133644-321957aa/D-030): stacks and blocks that
+# document 'pre' and 'post' only refuse 'geo' at construction instead of running every
+# GeoNorm at k = 0.
 # ---------------------------------------------------------------------------
 
 def _vit(position):
