@@ -57,6 +57,7 @@ from typing import Any, Dict, Optional, Union, Tuple, List
 from dl_techniques.utils.logger import logger
 from dl_techniques.utils.dtype_policy import statistics_dtype
 from dl_techniques.utils.keras_registration import register_dl_technique
+from dl_techniques.layers.norms._common import BAND_SIGMOID_GAIN
 from dl_techniques.layers.norms._common import canonical_axis, resolve_axes
 
 # ---------------------------------------------------------------------
@@ -586,7 +587,7 @@ class ZeroCenteredAdaptiveBandRMS(keras.layers.Layer):
         log_rms = ops.log(rms_stats)
         band_logits = self.dense_layer(log_rms, training=training)
 
-        band_activation = ops.sigmoid(5.0 * band_logits)
+        band_activation = ops.sigmoid(BAND_SIGMOID_GAIN * band_logits)
         scale_factors = (1.0 - self.max_band_width) + (
             self.max_band_width * band_activation
         )

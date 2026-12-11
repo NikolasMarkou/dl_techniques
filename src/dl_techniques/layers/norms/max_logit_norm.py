@@ -55,6 +55,29 @@ from dl_techniques.utils.dtype_policy import statistics_dtype
 # ---------------------------------------------------------------------
 
 
+def _reduced_shape(
+        input_shape: Tuple[Optional[int], ...],
+        axis: int,
+) -> Tuple[Optional[int], ...]:
+    """Return ``input_shape`` with ``axis`` removed.
+
+    Shared by :class:`DecoupledMaxLogit` and :class:`DMLPlus`, whose
+    ``compute_output_shape`` methods were two copies of this loop.
+
+    :param input_shape: Shape tuple of the input tensor.
+    :type input_shape: Tuple[Optional[int], ...]
+    :param axis: The normalized axis.
+    :type axis: int
+
+    :return: The shape without the normalized axis.
+    :rtype: Tuple[Optional[int], ...]
+    """
+    shape = list(input_shape)
+    if axis == -1 or axis == len(shape) - 1:
+        return tuple(shape[:-1])
+    return tuple(shape[:axis] + shape[axis + 1:])
+
+
 @register_dl_technique("dl_techniques.layers.norms.max_logit_norm")
 class MaxLogitNorm(_FeatureAxisMaskingMixin, keras.layers.Layer):
     """Divide logits by their L2 norm along ``axis``.
@@ -483,9 +506,9 @@ class DecoupledMaxLogit(keras.layers.Layer):
         # Get maximum cosine similarity (remove keepdims for final output)
         max_cosine = keras.ops.max(normalized, axis=self.axis)
 
-        # Get maximum norm. ops.max over the keepdims=True `norm` already drops
-        # the reduced axis, yielding the same shape as `max_cosine` above.
-        max_norm = keras.ops.max(norm, axis=self.axis)
+        # `norm` keeps the reduced axis at size 1, so dropping it is a squeeze,
+        # not a max; the result has the same shape as `max_cosine` above.
+        max_norm = keras.ops.squeeze(norm, axis=self.axis)
 
         # Combine with the fixed decoupling constant (a hyperparameter, not a weight)
         output = self.constant * max_cosine + max_norm
@@ -512,15 +535,7 @@ class DecoupledMaxLogit(keras.layers.Layer):
             always equal to each other.
         :rtype: Tuple[Tuple[Optional[int], ...], Tuple[Optional[int], ...], Tuple[Optional[int], ...]]
         """
-        # Convert to list for manipulation
-        input_shape_list = list(input_shape)
-
-        # Remove the axis dimension
-        if self.axis == -1 or self.axis == len(input_shape_list) - 1:
-            output_shape = tuple(input_shape_list[:-1])
-        else:
-            output_shape_list = input_shape_list[:self.axis] + input_shape_list[self.axis + 1:]
-            output_shape = tuple(output_shape_list)
+        output_shape = _reduced_shape(input_shape, self.axis)
 
         # All three outputs have the same shape
         return (output_shape, output_shape, output_shape)
@@ -744,18 +759,17 @@ class DMLPlus(keras.layers.Layer):
             keras.ops.sum(squared, axis=self.axis, keepdims=True) + self.epsilon
         )
 
-        # Compute normalized features. Only the "focal" branch below reads this;
-        # the "center" branch discards it and reads `norm` instead.
-        normalized = x_stat / norm
-
         if self.model_type == "focal":
-            # Focal model returns MaxCosine
+            # Focal model returns MaxCosine. The normalized features are computed
+            # HERE: the center branch never read them, so computing them above
+            # wasted a division on every call.
+            normalized = x_stat / norm
             return keras.ops.cast(keras.ops.max(normalized, axis=self.axis), out_dtype)
-        else:
-            # Center model returns MaxNorm and norm factor. ops.max over the
-            # keepdims=True `norm` already drops the reduced axis.
-            max_norm = keras.ops.max(norm, axis=self.axis)
-            return keras.ops.cast(max_norm, out_dtype), keras.ops.cast(norm, out_dtype)
+
+        # Center model returns MaxNorm and norm factor. `norm` keeps the reduced
+        # axis at size 1, so dropping it is a squeeze, not a max.
+        max_norm = keras.ops.squeeze(norm, axis=self.axis)
+        return keras.ops.cast(max_norm, out_dtype), keras.ops.cast(norm, out_dtype)
 
     def compute_output_shape(
             self,
@@ -773,15 +787,7 @@ class DMLPlus(keras.layers.Layer):
         :return: The reduced shape, or the pair ``(reduced, norm_factor)``.
         :rtype: Union[Tuple[Optional[int], ...], Tuple[Tuple[Optional[int], ...], Tuple[Optional[int], ...]]]
         """
-        # Convert to list for manipulation
-        input_shape_list = list(input_shape)
-
-        # Remove the axis dimension for reduced shape
-        if self.axis == -1 or self.axis == len(input_shape_list) - 1:
-            reduced_shape = tuple(input_shape_list[:-1])
-        else:
-            reduced_shape_list = input_shape_list[:self.axis] + input_shape_list[self.axis + 1:]
-            reduced_shape = tuple(reduced_shape_list)
+        reduced_shape = _reduced_shape(input_shape, self.axis)
 
         if self.model_type == "focal":
             return reduced_shape

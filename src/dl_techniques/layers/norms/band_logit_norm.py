@@ -47,6 +47,7 @@ from dl_techniques.layers.norms._masking import (
     _FeatureAxisMaskingMixin,
 )
 from dl_techniques.utils.keras_registration import register_dl_technique
+from dl_techniques.layers.norms._common import BAND_SIGMOID_GAIN, BAND_TANH_GAIN
 from dl_techniques.layers.norms._common import canonical_axis, resolve_axes
 from dl_techniques.utils.dtype_policy import statistics_dtype
 
@@ -315,7 +316,7 @@ class BandLogitNorm(_FeatureAxisMaskingMixin, keras.layers.Layer):
         )
 
         # Step 4: bound the result to [-1, +1].
-        x_length_normalized = keras.activations.tanh(4 * x_length_normalized)
+        x_length_normalized = keras.ops.tanh(BAND_TANH_GAIN * x_length_normalized)
 
         # Step 5: map [-1, +1] to [1 - max_band_width, 1]. The first line moves
         # it to [0, 1]; the second scales and offsets it into the band.

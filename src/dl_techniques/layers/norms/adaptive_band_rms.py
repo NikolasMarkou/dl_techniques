@@ -57,6 +57,7 @@ from typing import Any, Dict, Optional, Union, Tuple, List
 from dl_techniques.utils.logger import logger
 from dl_techniques.utils.dtype_policy import statistics_dtype
 from dl_techniques.utils.keras_registration import register_dl_technique
+from dl_techniques.layers.norms._common import BAND_SIGMOID_GAIN, BAND_TANH_GAIN
 from dl_techniques.layers.norms._common import canonical_axis, resolve_axes
 
 # ---------------------------------------------------------------------
@@ -600,7 +601,7 @@ class AdaptiveBandRMS(keras.layers.Layer):
         band_logits = self.dense_layer(log_rms, training=training)
 
         # Step 5: Convert to scaling factors in [1-alpha, 1] range
-        band_activation = keras.ops.sigmoid(5.0 * band_logits)
+        band_activation = keras.ops.sigmoid(BAND_SIGMOID_GAIN * band_logits)
         scale_factors = (1.0 - self.max_band_width) + (
             self.max_band_width * band_activation
         )

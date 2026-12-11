@@ -62,6 +62,7 @@ from dl_techniques.layers.norms._masking import (
     _FeatureAxisMaskingMixin,
 )
 from dl_techniques.utils.keras_registration import register_dl_technique
+from dl_techniques.layers.norms._common import BAND_SIGMOID_GAIN
 from dl_techniques.layers.norms._common import canonical_axis, resolve_axes
 
 
@@ -421,7 +422,7 @@ class ZeroCenteredBandRMSNorm(_FeatureAxisMaskingMixin, keras.layers.Layer):
         # (DECISION plan-2026-08-25T195813-d5a035ab/D-005). The originating plan
         # directory plan_2026-05-14_3764496e is gone, so this comment is the record.
         band_param_fp32 = ops.cast(self.band_param, stat_dtype)
-        band_activation = ops.sigmoid(5.0 * band_param_fp32)
+        band_activation = ops.sigmoid(BAND_SIGMOID_GAIN * band_param_fp32)
 
         # Scale the activation to be within [1-max_band_width, 1]
         # When band_activation = 0: scale = 1 - max_band_width
