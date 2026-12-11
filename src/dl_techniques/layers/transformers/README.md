@@ -156,7 +156,7 @@ et = EnergyTransformer(embed_dim=768, num_heads=12, head_dim=64, hopfield_dim=30
 - `anchor`, `fnet` and `lighthouse` take no attention mask. A mask passed to the block is silently dropped for them.
 - With `moe_config`, `ffn_type` and `ffn_args` are ignored (a non-default value raises a `UserWarning`). `intermediate_size` is still used as the expert hidden width when the expert config omits `hidden_dim` and the expert type is `mlp`, `differential`, `glu`, `geglu`, `residual` or `swin_mlp`; a second warning says so.
 - `residual_output_kernel_initializer` only works with `attention_type` `multi_head` or `multi_head_cross`, `ffn_type='mlp'`, and no `moe_config`. Other combinations raise.
-- `call` takes `layer_idx` (used by `differential` attention and by the `'geo'` step decay). `VisionEncoder`, `TextEncoder` and `TextDecoder` do not pass it, so each block's `TransformerLayer` receives `None`: attention index 0, and each `GeoNorm` warns once.
+- `call` takes `layer_idx` (used by `differential` attention and by the `'geo'` step decay). `VisionEncoder`, `TextEncoder`, `TextDecoder` and `HierarchicalReasoningModule` pass block `i` the index `i` only with `'geo'` (`geo_block_depth`); with `'pre'` or `'post'` each block receives `None`, so attention index 0 and no output change.
 
 `TransformerDecoderLayer` has no MoE, stochastic depth or LayerScale. Its self-attention is causal by default (`use_causal_mask=True`). With `anchor`, `fnet` or `lighthouse` that cannot be honored and the block logs a warning. With `self_attention_type='window'` it is causal only when the sequence length equals `window_size ** 2`.
 

@@ -50,6 +50,28 @@ from dl_techniques.layers.activations.common import resolve_activation, serializ
 NormalizationPositionType = Literal['post', 'pre', 'geo']
 
 
+# DECISION plan-2026-12-11T133644-321957aa/D-029: do NOT pass ``layer_idx=i`` for every
+# position. ``TransformerLayer.call`` also hands the index to ``differential`` attention,
+# which these stacks always gave index 0; an unconditional index would move every non-geo
+# ``differential`` output. See decisions.md.
+def geo_block_depth(normalization_position: str, block_index: int) -> Dict[str, int]:
+    """Return the ``call`` keyword that gives block ``block_index`` its depth, geo only.
+
+    Contract: a stack of :class:`TransformerLayer` blocks splats the result into each
+    block call, ``layer(x, **geo_block_depth(self.normalization_position, i), ...)``.
+    ``'geo'`` yields ``{'layer_idx': block_index}`` so block ``i``'s two ``GeoNorm`` layers
+    step with the decay of depth ``i``. Any other position yields ``{}``. Never fails.
+
+    :param normalization_position: The stack's ``normalization_position``.
+    :type normalization_position: str
+    :param block_index: 0-based index of the block in its stack.
+    :type block_index: int
+    :return: ``{'layer_idx': block_index}`` for ``'geo'``, else ``{}``.
+    :rtype: Dict[str, int]
+    """
+    return {'layer_idx': block_index} if normalization_position == 'geo' else {}
+
+
 # ---------------------------------------------------------------------
 # The transformer family's one FFN parameter-injection policy
 # ---------------------------------------------------------------------
@@ -391,7 +413,8 @@ class TransformerLayer(keras.layers.Layer):
         :class:`~dl_techniques.layers.norms.GeoNorm` geodesic update of ``x`` along the
         sublayer output (arXiv:2601.22095). Both sublayers of a block use the
         ``layer_idx`` passed to :meth:`call` for the layer-wise step decay, so
-        a stack must pass its own depth (``BERT`` and ``DistilBERT`` do) or set
+        a stack must pass its own depth (``BERT``, ``DistilBERT`` and the four stacks that use
+        :func:`geo_block_depth` do) or set
         ``layer_idx`` in both norm args; with neither, each ``GeoNorm`` logs one
         warning and steps at ``k = 0``. With
         ``'geo'`` the ``normalization_type`` is not used: ``attention_norm`` and

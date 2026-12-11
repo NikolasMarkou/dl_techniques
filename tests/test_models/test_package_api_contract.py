@@ -5100,6 +5100,14 @@ class TestCallClosureIsPure:
 
     Because two of the three have no live offender, injection is the ONLY
     evidence that they work, which is what the last two tests are.
+
+    Known blind spot, deliberate (plan-2026-12-11T133644-321957aa/D-024): the
+    closure is rooted at ``call`` alone, so a logger call in a ``__call__``
+    override is outside it. ``GeoNorm`` emits its one-time "no layer_idx"
+    warning from ``GeoNorm.__call__`` (and ``step_stats``) for exactly that
+    reason: the warning is wanted once per layer at the first unindexed use,
+    and ``call`` runs once per trace. This is not a waiver and the predicate
+    is not narrowed; the guard simply does not walk ``__call__``.
     """
 
     def test_no_logger_call_on_a_forward_path(self):

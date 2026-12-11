@@ -43,7 +43,8 @@ meaning); a dense layer's FFN is sized from `4 * hidden_size` and does not read 
 ### `Qwen3Next` — hybrid linear-attention MoE
 
 Each `Qwen3NextBlock` is three `GatedLinearAttentionBlock` layers followed by one
-`GatedAttention` layer, every one of them preceded by a zero-centered RMSNorm and followed by
+`GatedAttention` layer, every one of them preceded by a `Qwen3NextRMSNorm` (no mean subtraction; see
+`QWEN3_next.md`) and followed by
 its own MoE and residual (with `num_experts=1`, a dense FFN in the MoE's place). Every
 expert, and that dense FFN, is `moe_intermediate_size` wide. This trades most of the quadratic attention for linear-time gated
 recurrence while keeping one full-attention layer per block. See **`QWEN3_next.md`**.

@@ -29,7 +29,9 @@ from typing import Optional, Dict, Any, Literal, Tuple, Union, Callable
 from dl_techniques.utils.masking import create_causal_attend_mask
 from ..embedding import create_embedding_layer
 from ..norms import create_normalization_layer, NormalizationType
-from .transformer import TransformerLayer, AttentionType, FFNType, NormalizationPositionType
+from .transformer import (
+    TransformerLayer, AttentionType, FFNType, NormalizationPositionType, geo_block_depth,
+)
 from dl_techniques.utils.activation_serialization import (
     serialize_activation,
     deserialize_activation,
@@ -522,8 +524,11 @@ class TextDecoder(keras.layers.Layer):
         attend_mask = create_causal_attend_mask(x, attention_mask)
 
         # 4. Apply Transformer Layers
-        for layer in self.decoder_layers:
-            x = layer(x, attention_mask=attend_mask, training=training)
+        for i, layer in enumerate(self.decoder_layers):
+            x = layer(
+                x, attention_mask=attend_mask, training=training,
+                **geo_block_depth(self.normalization_position, i),
+            )
 
         # 5. Final Normalization
         x = self.final_norm(x, training=training)

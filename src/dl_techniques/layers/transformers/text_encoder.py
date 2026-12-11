@@ -37,7 +37,9 @@ from dl_techniques.utils.logger import logger
 from ..embedding import create_embedding_layer
 from ..sequence_pooling import SequencePooling, PoolingStrategy
 from ..norms import create_normalization_layer, NormalizationType
-from .transformer import TransformerLayer, AttentionType, NormalizationPositionType, FFNType
+from .transformer import (
+    TransformerLayer, AttentionType, NormalizationPositionType, FFNType, geo_block_depth,
+)
 from dl_techniques.utils.keras_registration import register_dl_technique
 from dl_techniques.layers.activations.common import resolve_activation, serialize_activation
 
@@ -704,8 +706,11 @@ class TextEncoder(keras.layers.Layer):
             x = self.embed_dropout_layer(x, training=training)
 
         # Apply transformer layers
-        for layer in self.transformer_layers:
-            x = layer(x, attention_mask=attention_mask, training=training)
+        for i, layer in enumerate(self.transformer_layers):
+            x = layer(
+                x, attention_mask=attention_mask, training=training,
+                **geo_block_depth(self.normalization_position, i),
+            )
 
         # Apply final normalization if present
         if self.final_norm is not None:

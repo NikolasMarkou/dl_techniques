@@ -71,7 +71,8 @@ from .transformer import (
     NormalizationType,
     NormalizationPositionType,
     AttentionType,
-    FFNType
+    FFNType,
+    geo_block_depth,
 )
 from ..sequence_pooling import SequencePooling, PoolingStrategy
 from dl_techniques.utils.keras_registration import register_dl_technique
@@ -646,8 +647,11 @@ class VisionEncoder(keras.layers.Layer):
 
         x = self.pos_embed(x, training=training)
 
-        for layer in self.transformer_layers:
-            x = layer(x, attention_mask=attention_mask, training=training)
+        for i, layer in enumerate(self.transformer_layers):
+            x = layer(
+                x, attention_mask=attention_mask, training=training,
+                **geo_block_depth(self.normalization_position, i),
+            )
 
         if self.norm is not None:
             x = self.norm(x, training=training)

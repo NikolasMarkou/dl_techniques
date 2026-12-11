@@ -5,7 +5,7 @@ a synthetic polynomial regression task under **mixed_float16 + batch=16** —
 deliberately adversarial: deep residual streams + low-precision + small batch
 maximally stress (a) γ growth (mean shift accumulates over 24 layers),
 (b) DC drift in fp16, and (c) gradient noise. This is where the
-zero-centered and band variants should show maximal lift, if any.
+mean-centered (mean-subtracting) and band variants should show maximal lift, if any.
 
 Supports both OOB and PARAM_MATCHED modes.
 

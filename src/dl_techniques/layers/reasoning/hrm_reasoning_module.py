@@ -53,6 +53,7 @@ from ..transformers import (
     NormalizationPositionType,
     FFNType
 )
+from ..transformers.transformer import geo_block_depth
 from dl_techniques.utils.keras_registration import register_dl_technique
 
 # ---------------------------------------------------------------------
@@ -324,8 +325,11 @@ class HierarchicalReasoningModule(keras.layers.Layer):
 
         x = hidden_states + input_injection
 
-        for block in self.blocks:
-            x = block(x, attention_mask=attention_mask, training=training)
+        for i, block in enumerate(self.blocks):
+            x = block(
+                x, attention_mask=attention_mask, training=training,
+                **geo_block_depth(self.normalization_position, i),
+            )
 
         return x
 
