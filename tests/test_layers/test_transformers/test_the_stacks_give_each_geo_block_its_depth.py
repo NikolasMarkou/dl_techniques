@@ -150,3 +150,61 @@ class TestNonGeoStacksAreUnchanged:
         run()
         assert len(block_call_spy) == DEPTH
         assert [idx for _, idx in block_call_spy] == [None] * DEPTH
+
+
+# ---------------------------------------------------------------------------
+# Completion fix 9.3 (D-030): stacks and blocks that document 'pre' and 'post' only
+# refuse 'geo' at construction instead of running every GeoNorm at k = 0.
+# ---------------------------------------------------------------------------
+
+def _vit(position):
+    from dl_techniques.models.vision.vit.model import ViT
+    return ViT(input_shape=(32, 32, 3), num_classes=3, scale="pico", patch_size=8,
+               normalization_position=position)
+
+
+def _vit_siglip(position):
+    from dl_techniques.models.vision.vit_siglip.model import SigLIPVisionTransformer
+    return SigLIPVisionTransformer(input_shape=(32, 32, 3), num_classes=3, scale="tiny",
+                                   patch_size=8, normalization_position=position)
+
+
+def _vit_hmlp(position):
+    from dl_techniques.models.vision.vit_hmlp.model import ViTHMLP
+    return ViTHMLP(input_shape=(32, 32, 3), num_classes=3, scale="tiny", patch_size=8,
+                   normalization_position=position)
+
+
+def _eomt(position):
+    from dl_techniques.layers.transformers.eomt_transformer import EomtTransformer
+    return EomtTransformer(hidden_size=32, num_heads=4, normalization_position=position)
+
+
+def _fastvlm_block(position):
+    from dl_techniques.models.vision_language.fastvlm.components import AttentionBlockVLM
+    return AttentionBlockVLM(dim=32, num_heads=4, normalization_position=position)
+
+
+PRE_POST_ONLY = {
+    "ViT": _vit,
+    "SigLIPVisionTransformer": _vit_siglip,
+    "ViTHMLP": _vit_hmlp,
+    "EomtTransformer": _eomt,
+    "AttentionBlockVLM": _fastvlm_block,
+}
+
+
+@pytest.mark.parametrize("name", sorted(PRE_POST_ONLY))
+class TestPrePostOnlyStacksRefuseGeo:
+    def test_geo_is_refused_at_construction(self, name):
+        with pytest.raises(ValueError, match=r"normalization_position must be one of "
+                                             r"\('pre', 'post'\), got 'geo'"):
+            PRE_POST_ONLY[name]("geo")
+
+    def test_the_refusal_names_the_class(self, name):
+        with pytest.raises(ValueError, match=name):
+            PRE_POST_ONLY[name]("geo")
+
+    @pytest.mark.parametrize("position", ["pre", "post"])
+    def test_pre_and_post_still_construct(self, name, position):
+        assert PRE_POST_ONLY[name](position).normalization_position == position

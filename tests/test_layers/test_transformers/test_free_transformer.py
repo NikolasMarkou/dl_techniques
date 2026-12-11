@@ -96,6 +96,42 @@ class TestFreeTransformerLayer:
                                    layer_idx=0, training=False)
         assert float(np.max(np.abs(summed.numpy() - expected.numpy()))) > 1e-3, "vacuous oracle"
 
+    GEO_ARGS = {'layer_idx': 2, 'schedule': 'linear', 'total_layers': 6, 'alpha': 0.5,
+                'clamp': 0.4, 'reorthogonalize': True}
+
+    def test_geo_norm_args_reach_the_geo_norms_and_not_the_encoder_norms(self, x):
+        """Completion fix 9.3 (D-030): ``attention_norm_args`` / ``ffn_norm_args`` are GeoNorm
+        arguments under ``'geo'``, but the same dicts also built the encoder's ``rms_norm``
+        pair, which refused ``layer_idx`` (``Invalid parameters for rms_norm``). The geo-only
+        keys now reach the geo norms alone."""
+        layer = self._layer(use_free_transformer=True, normalization_position='geo',
+                            num_latent_bits=3, attention_norm_args=dict(self.GEO_ARGS),
+                            ffn_norm_args=dict(self.GEO_ARGS))
+        for norm in (layer.attention_norm, layer.output_norm):
+            assert (norm.layer_idx, norm.schedule, norm.total_layers) == (2, 'linear', 6)
+        for norm in (layer.encoder_attention_norm, layer.encoder_output_norm):
+            assert type(norm).__name__ == 'RMSNorm'
+        output, bit_logits = layer(x, training=False)
+        assert tuple(output.shape) == (2, self.T, self.HID)
+        assert np.isfinite(output.numpy()).all()
+
+    def test_a_shared_epsilon_still_reaches_the_encoder_norms(self):
+        """``epsilon`` is an argument of both ``GeoNorm`` and ``rms_norm``: it stays shared."""
+        layer = self._layer(use_free_transformer=True, normalization_position='geo',
+                            num_latent_bits=3, attention_norm_args={'epsilon': 3e-4},
+                            ffn_norm_args={'epsilon': 5e-4})
+        assert layer.encoder_attention_norm.epsilon == pytest.approx(3e-4)
+        assert layer.encoder_output_norm.epsilon == pytest.approx(5e-4)
+        assert layer.attention_norm.epsilon == pytest.approx(3e-4)
+
+    def test_non_geo_norm_args_still_reach_the_encoder_norms_unfiltered(self):
+        layer = self._layer(use_free_transformer=True, normalization_position='post',
+                            num_latent_bits=3, attention_norm_args={'epsilon': 3e-4})
+        assert layer.encoder_attention_norm.epsilon == pytest.approx(3e-4)
+        with pytest.raises(ValueError, match="layer_idx"):
+            self._layer(use_free_transformer=True, normalization_position='post',
+                        num_latent_bits=3, attention_norm_args={'layer_idx': 1})
+
     @pytest.mark.parametrize("training", [True, False])
     def test_the_differential_attention_index_still_defaults_to_zero(self, x, training):
         """The free path forwards `layer_idx=None` to nothing but attention, which gets 0:

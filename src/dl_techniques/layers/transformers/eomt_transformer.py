@@ -63,7 +63,7 @@ from typing import Optional, Any, Tuple, Union, Dict, Literal, Callable
 
 from ..ffn import FFNType
 from ..norms import NormalizationType
-from .transformer import TransformerLayer
+from .transformer import TransformerLayer, refuse_geo_position
 from dl_techniques.utils.keras_registration import register_dl_technique
 from dl_techniques.layers.activations.common import resolve_activation, serialize_activation
 
@@ -116,7 +116,8 @@ class EomtTransformer(keras.layers.Layer):
     :type attention_args: Optional[Dict[str, Any]]
     :param normalization_type: Normalization type. Default: ``'layer_norm'``.
     :type normalization_type: NormalizationType
-    :param normalization_position: ``'pre'`` or ``'post'``. Default: ``'pre'``.
+    :param normalization_position: ``'pre'`` or ``'post'``. Default: ``'pre'``. ``'geo'``
+        raises ``ValueError`` (no block index is passed).
     :type normalization_position: Literal['pre', 'post']
     :param attention_norm_args: Custom args for attention normalization.
     :type attention_norm_args: Optional[Dict[str, Any]]
@@ -220,7 +221,7 @@ class EomtTransformer(keras.layers.Layer):
         self.attention_type = attention_type
         self.attention_args = attention_args or {}
         self.normalization_type = normalization_type
-        self.normalization_position = normalization_position
+        self.normalization_position = refuse_geo_position('EomtTransformer', normalization_position)
         self.attention_norm_args = attention_norm_args or {}
         self.ffn_norm_args = ffn_norm_args or {}
         self.ffn_type = ffn_type

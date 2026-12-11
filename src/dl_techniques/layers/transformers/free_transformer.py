@@ -23,6 +23,8 @@ References:
     - Kingma & Welling, 2013. Auto-Encoding Variational Bayes. (https://arxiv.org/abs/1312.6114)
 """
 
+import inspect
+
 import keras
 import numpy as np
 from keras import layers
@@ -34,7 +36,7 @@ from typing import Optional, Union, Any, Dict, Tuple
 
 from .transformer import TransformerLayer
 from ..ffn.factory import create_ffn_layer, FFN_REGISTRY, FFNType
-from ..norms import create_normalization_layer, NormalizationType
+from ..norms import create_normalization_layer, NormalizationType, GeoNorm
 from ..attention.factory import (
     create_attention_layer,
     assemble_attention_config,
@@ -43,6 +45,12 @@ from ..attention.factory import (
 from dl_techniques.utils.keras_registration import register_dl_technique
 
 # ---------------------------------------------------------------------
+
+# Constructor arguments only ``GeoNorm`` takes (``epsilon`` is also an ``rms_norm`` argument,
+# so it stays shared). Derived from the signature, so a new GeoNorm argument needs no edit here.
+_GEO_ONLY_NORM_ARGS = (
+    frozenset(inspect.signature(GeoNorm.__init__).parameters) - {'self', 'kwargs', 'epsilon'}
+)
 
 
 @register_dl_technique("dl_techniques.layers.transformers.free_transformer")
@@ -422,7 +430,7 @@ class FreeTransformerLayer(TransformerLayer):
         self.encoder_attention_norm = create_normalization_layer(
             normalization_type=self.encoder_normalization_type,
             name='encoder_attention_norm',
-            **(self.attention_norm_args or {})
+            **self._encoder_norm_args(self.attention_norm_args)
         )
 
         self.encoder_attention_dropout = layers.Dropout(
@@ -470,7 +478,7 @@ class FreeTransformerLayer(TransformerLayer):
         self.encoder_output_norm = create_normalization_layer(
             normalization_type=self.encoder_normalization_type,
             name='encoder_output_norm',
-            **(self.ffn_norm_args or {})
+            **self._encoder_norm_args(self.ffn_norm_args)
         )
 
         self.encoder_ffn_dropout = layers.Dropout(
@@ -505,6 +513,26 @@ class FreeTransformerLayer(TransformerLayer):
             name='post_sampler_fc',
             dtype=self.dtype
         )
+
+    def _encoder_norm_args(self, norm_args: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+        """The ``attention_norm_args`` / ``ffn_norm_args`` that apply to an encoder norm.
+
+        Contract: ``norm_args`` is one of the two dicts passed to the constructor (or ``None``).
+        Under ``'geo'`` they configure ``GeoNorm``, so the keys only ``GeoNorm`` takes
+        (``layer_idx``, ``schedule``, ``alpha``, ``clamp``, ``total_layers``,
+        ``reorthogonalize``) are dropped before they reach the encoder's norm (of type
+        ``encoder_normalization_type``), which would refuse them. Any other position returns
+        the dict unchanged.
+
+        :param norm_args: The block's norm arguments.
+        :type norm_args: Optional[Dict[str, Any]]
+        :return: The arguments for the encoder norm.
+        :rtype: Dict[str, Any]
+        """
+        args = dict(norm_args or {})
+        if self.normalization_position != 'geo':
+            return args
+        return {k: v for k, v in args.items() if k not in _GEO_ONLY_NORM_ARGS}
 
     def build(self, input_shape: Tuple[Optional[int], ...]) -> None:
         """Build all sub-layers including encoder components if enabled.

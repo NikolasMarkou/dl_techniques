@@ -7,6 +7,7 @@ from typing import Optional, Tuple, Dict, Any
 # ---------------------------------------------------------------------
 
 from dl_techniques.layers.transformers import TransformerLayer
+from dl_techniques.layers.transformers.transformer import refuse_geo_position
 from dl_techniques.utils.keras_registration import register_dl_technique
 
 # ---------------------------------------------------------------------
@@ -63,7 +64,7 @@ class AttentionBlockVLM(keras.layers.Layer):
         existing direct callers keep their weight paths.
     :type attention_type: str
     :param normalization_position: ``'pre'`` or ``'post'``. Defaults to
-        ``'pre'``.
+        ``'pre'``. ``'geo'`` raises ``ValueError`` (no block index is passed).
     :type normalization_position: str
     :param dropout_rate: Elementwise dropout rate applied by the internal
         transformer (FFN output and attention probabilities), in
@@ -152,7 +153,8 @@ class AttentionBlockVLM(keras.layers.Layer):
         self.num_heads = num_heads
         self.mlp_ratio = mlp_ratio
         self.attention_type = attention_type
-        self.normalization_position = normalization_position
+        self.normalization_position = refuse_geo_position(
+            'AttentionBlockVLM', normalization_position)
         self.dropout_rate = dropout_rate
         self.use_stochastic_depth = use_stochastic_depth
         self.stochastic_depth_rate = stochastic_depth_rate

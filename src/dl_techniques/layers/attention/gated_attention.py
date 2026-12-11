@@ -50,6 +50,19 @@ from .common import (
     validate_logit_probability_type,
 )
 
+# DECISION plan-2026-12-11T133644-321957aa/D-031: the q/k norm types a ``GatedAttention`` accepts,
+# MEASURED on a (B, S, heads, head_dim) tensor: the output at ``(b, s, h)`` depends on the input
+# at ``(b, s, h)`` alone, in both modes, and the norm returns one tensor of the input's shape.
+# Do NOT add a type that pools batch, sequence or heads (``batch_norm``, ``global_response_norm``)
+# or that changes the shape (``decoupled_max_logit``, ``dml_plus_*``): it would mix heads and
+# tokens in the score matmul. A test probes every registry key against this set. See decisions.md.
+GATED_QK_NORM_TYPES = frozenset({
+    'adaptive_band_rms', 'band_logit_norm', 'band_rms', 'dynamic_tanh', 'energy_layer_norm',
+    'layer_norm', 'local_response_norm', 'logit_norm', 'max_logit_norm',
+    'mean_centered_adaptive_band_rms_norm', 'mean_centered_band_rms_norm',
+    'mean_centered_rms_norm', 'qwen3_next_rms_norm', 'rms_norm',
+})
+
 # ---------------------------------------------------------------------
 
 @register_dl_technique("dl_techniques.layers.attention.gated_attention")
@@ -190,10 +203,12 @@ class GatedAttention(keras.layers.Layer):
         norm is built for ``head_dim`` and applied to the ``(batch, seq, heads,
         head_dim)`` tensor, so every head is its own statistic and the weight is one
         ``(head_dim,)`` vector shared by all heads. The same rule holds for every
-        other registered name: a type that reduces over its last axis (``rms_norm``,
-        ``layer_norm``, ``mean_centered_rms_norm``) is then per head too; a type that
-        reduces over other axes of the 4D tensor (batch or spatial statistics) is not
-        meaningful here.
+        other accepted name (:data:`GATED_QK_NORM_TYPES`: ``rms_norm``, ``layer_norm``,
+        ``mean_centered_rms_norm`` and the other types that normalize each head vector
+        on its own). A type that pools batch, sequence or heads (``batch_norm``,
+        ``global_response_norm``) or changes the shape (``decoupled_max_logit``,
+        ``dml_plus_*``) raises ``ValueError``, as does a ``qk_norm_kwargs`` ``axis``
+        other than the last.
     :type qk_norm_type: str
     :param qk_norm_kwargs: Optional keyword arguments forwarded to the
         QK-normalization layer's constructor. ``None`` means that layer's
@@ -263,6 +278,7 @@ class GatedAttention(keras.layers.Layer):
         # compatible with attention-score normalization (they alter shape /
         # semantics in ways gated_attention does not support).
         validate_logit_probability_type(probability_type, "GatedAttention")
+        self._validate_qk_norm(qk_norm_type, qk_norm_kwargs)
 
         # DECISION plan-2026-08-14T233721-d4f9beb2/D-071: num_kv_heads defaults
         # to None (plain MHA), never a concrete value -- any non-None default narrows weights and breaks pre-2026-08-15 checkpoints. See decisions.md.
@@ -432,6 +448,39 @@ class GatedAttention(keras.layers.Layer):
         logger.info(f"GatedAttention initialized: dim={dim}, "
                    f"num_heads={num_heads}, head_dim={self.head_dim}, "
                    f"attention_dim={self.attention_dim}")
+
+    @staticmethod
+    def _validate_qk_norm(
+        qk_norm_type: str, qk_norm_kwargs: Optional[Dict[str, Any]]
+    ) -> None:
+        """Refuse a q/k norm that does not normalize each head vector on its own.
+
+        :param qk_norm_type: The norm registry key.
+        :type qk_norm_type: str
+        :param qk_norm_kwargs: The norm's keyword arguments, or ``None``.
+        :type qk_norm_kwargs: Dict[str, Any] or None
+        :raises TypeError: If ``qk_norm_type`` is not a ``str``.
+        :raises ValueError: If the type is outside :data:`GATED_QK_NORM_TYPES`, or
+            ``qk_norm_kwargs`` names an ``axis`` other than the last one.
+        """
+        if not isinstance(qk_norm_type, str):
+            raise TypeError(
+                f"qk_norm_type must be a str, one of {tuple(sorted(GATED_QK_NORM_TYPES))!r}, "
+                f"got {type(qk_norm_type).__name__}: {qk_norm_type!r}"
+            )
+        if qk_norm_type not in GATED_QK_NORM_TYPES:
+            raise ValueError(
+                f"qk_norm_type must be one of {tuple(sorted(GATED_QK_NORM_TYPES))!r}, "
+                f"got {qk_norm_type!r}: the norm is applied to the (batch, seq, heads, "
+                "head_dim) tensor and must normalize each head vector on its own"
+            )
+        axis = qk_norm_kwargs['axis'] if qk_norm_kwargs and 'axis' in qk_norm_kwargs else -1
+        axes = tuple(axis) if isinstance(axis, (tuple, list)) else (axis,)
+        if any(a not in (-1, 3) for a in axes):
+            raise ValueError(
+                f"qk_norm_kwargs axis must be the last axis (-1 or 3) of the "
+                f"(batch, seq, heads, head_dim) tensor, got {axis!r}"
+            )
 
     def _validate_inputs(
         self,

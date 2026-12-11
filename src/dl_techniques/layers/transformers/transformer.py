@@ -72,6 +72,36 @@ def geo_block_depth(normalization_position: str, block_index: int) -> Dict[str, 
     return {'layer_idx': block_index} if normalization_position == 'geo' else {}
 
 
+# DECISION plan-2026-12-11T133644-321957aa/D-031: a stack that documents ``'pre'`` and
+# ``'post'`` only REFUSES ``'geo'`` here instead of forwarding it. Do NOT let it through
+# to its ``TransformerLayer`` blocks: they would all run at k = 0 (no index is passed) and
+# warn once each. See decisions.md.
+def refuse_geo_position(owner: str, normalization_position: str) -> str:
+    """Return ``normalization_position`` unchanged unless it is ``'geo'``, which raises.
+
+    Contract: called once in the ``__init__`` of every class that forwards
+    ``normalization_position`` to a :class:`TransformerLayer` but documents only
+    ``'pre'`` and ``'post'`` (``ViT``, ``SigLIPVisionTransformer``, ``ViTHMLP``,
+    ``EomtTransformer``, ``AttentionBlockVLM``). Any other value passes through, so the
+    block's own validation still decides it and non-geo behaviour is unchanged.
+
+    :param owner: Class name for the message.
+    :type owner: str
+    :param normalization_position: The caller's ``normalization_position``.
+    :type normalization_position: str
+    :return: ``normalization_position`` unchanged.
+    :rtype: str
+    :raises ValueError: If it is ``'geo'``.
+    """
+    if normalization_position == 'geo':
+        raise ValueError(
+            f"{owner}: normalization_position must be one of ('pre', 'post'), got 'geo'. "
+            "A geo block needs its own depth index and this class passes none; "
+            "TextEncoder, VisionEncoder, TextDecoder and HierarchicalReasoningModule do."
+        )
+    return normalization_position
+
+
 # ---------------------------------------------------------------------
 # The transformer family's one FFN parameter-injection policy
 # ---------------------------------------------------------------------

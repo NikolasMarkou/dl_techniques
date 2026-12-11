@@ -1038,11 +1038,12 @@ class TestCreateQkNorms:
 
         ``GatedAttention`` creates its norms unconditionally and does NOT adopt the
         helper: through it ``qk_norm_type=None`` would silently build a layer with no
-        Q/K norms instead of the factory's error.
+        Q/K norms. Completion fix 9.3 (D-031) moved the refusal into the constructor's own
+        ``qk_norm_type`` check, which raises ``TypeError`` for a non-``str``.
         """
         from dl_techniques.layers.attention.gated_attention import GatedAttention
 
-        with pytest.raises(ValueError, match="Unknown normalization type"):
+        with pytest.raises(TypeError, match="qk_norm_type must be a str"):
             GatedAttention(dim=32, num_heads=4, qk_norm_type=None)
 
     def test_the_differential_layer_tracks_q_then_k_for_each_stream(self):

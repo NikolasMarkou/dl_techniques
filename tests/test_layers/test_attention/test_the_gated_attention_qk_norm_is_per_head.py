@@ -197,3 +197,79 @@ class TestMixedPrecision:
         expected = _hf_reference(x_in, keras.ops.convert_to_numpy(layer.q_norm.scale), layer.q_norm.epsilon)
         atol = 5e-3 if expected_dtype == "float16" else 2e-6
         np.testing.assert_allclose(x_out, expected, atol=atol, rtol=0.0)
+
+
+# ---------------------------------------------------------------------------
+# Completion fix 9.3 (D-030): only norms that normalize each (batch, seq, head) vector on
+# its own are legal q/k norms. The probe below is the measurement the allow-list rests on.
+# ---------------------------------------------------------------------------
+
+REFUSED_QK_NORM_TYPES = [
+    "batch_norm",             # batch statistics: one row's output depends on the others
+    "bias_free_batch_norm",   # same
+    "global_response_norm",   # pools over every spatial axis, here sequence and heads
+    "decoupled_max_logit",    # returns three tensors
+    "dml_plus_focal",         # drops the last axis
+    "dml_plus_center",        # returns two tensors
+]
+
+
+def _is_per_vector(key):
+    """Measured: output at ``(b, s, h)`` depends on the input at ``(b, s, h)`` alone, in both
+    modes, and the norm returns one tensor of the input's shape."""
+    from dl_techniques.layers.norms.factory import create_normalization_layer
+
+    x = np.random.RandomState(0).randn(2, 3, 4, 8).astype("float32") + 0.5
+    moved = x.copy()
+    moved[0, 0, 0, :] += 1.0
+    for training in (False, True):
+        norm = create_normalization_layer(key, name="probe")
+        norm.build(x.shape)
+        first = norm(x, training=training)
+        if isinstance(first, (list, tuple)) or tuple(first.shape) != x.shape:
+            return False
+        second = norm(moved, training=training)
+        leak = np.abs(np.asarray(first) - np.asarray(second))
+        leak[0, 0, 0, :] = 0.0
+        if leak.max() != 0.0:
+            return False
+    return True
+
+
+class TestQkNormTypeMustNormalizeEachHeadVectorAlone:
+    def test_the_allow_list_is_exactly_the_per_vector_registry_keys(self):
+        """A registry key added later is classified by measurement, not by hand."""
+        from dl_techniques.layers.attention.gated_attention import GATED_QK_NORM_TYPES
+        from dl_techniques.layers.norms.factory import _REGISTRY
+
+        measured = {key for key in _REGISTRY if _is_per_vector(key)}
+        assert set(GATED_QK_NORM_TYPES) == measured
+        assert set(REFUSED_QK_NORM_TYPES) == set(_REGISTRY) - measured
+
+    @pytest.mark.parametrize("qk_norm_type", REFUSED_QK_NORM_TYPES)
+    def test_a_norm_that_pools_other_axes_is_refused_at_construction(self, qk_norm_type):
+        with pytest.raises(ValueError, match=r"qk_norm_type must be one of .*got '%s'" % qk_norm_type):
+            _layer(qk_norm_type=qk_norm_type)
+
+    def test_the_default_and_every_allowed_type_still_run(self):
+        from dl_techniques.layers.attention.gated_attention import GATED_QK_NORM_TYPES
+
+        assert _layer().qk_norm_type == "qwen3_next_rms_norm"
+        for qk_norm_type in GATED_QK_NORM_TYPES:
+            out = _layer(qk_norm_type=qk_norm_type, num_kv_heads=2)(_x())
+            assert tuple(out.shape) == (BATCH, SEQ, DIM), qk_norm_type
+            assert np.isfinite(keras.ops.convert_to_numpy(out)).all(), qk_norm_type
+
+    def test_a_non_string_type_is_a_type_error(self):
+        with pytest.raises(TypeError, match="qk_norm_type must be a str"):
+            _layer(qk_norm_type=["rms_norm"])
+
+    @pytest.mark.parametrize("axis", [1, 2, (1, 3), (2,), 0])
+    def test_an_axis_other_than_the_last_is_refused(self, axis):
+        with pytest.raises(ValueError, match="qk_norm_kwargs axis"):
+            _layer(qk_norm_type="rms_norm", qk_norm_kwargs={"axis": axis})
+
+    @pytest.mark.parametrize("axis", [-1, 3, (-1,), (3,)])
+    def test_the_last_axis_spelled_either_way_is_accepted(self, axis):
+        out = _layer(qk_norm_type="rms_norm", qk_norm_kwargs={"axis": axis})(_x())
+        assert tuple(out.shape) == (BATCH, SEQ, DIM)

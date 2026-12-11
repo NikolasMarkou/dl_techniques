@@ -54,6 +54,7 @@ from typing import Optional, Tuple, Dict, Any, Union, Literal
 from dl_techniques.utils.logger import logger
 from dl_techniques.initializers import clone_initializer
 from dl_techniques.layers.transformers import TransformerLayer
+from dl_techniques.layers.transformers.transformer import refuse_geo_position
 from dl_techniques.layers.norms import create_normalization_layer
 from dl_techniques.layers.embedding import create_embedding_layer
 from dl_techniques.layers.embedding.class_token import ClassTokenPrepend
@@ -271,7 +272,8 @@ class ViT(keras.Model):
     :param normalization_position: ``'post'`` (default) or ``'pre'``. The
         default is NOT the published ViT configuration; pass ``'pre'`` to
         reproduce the paper or to load a checkpoint ported from its release.
-        See the module docstring for why the default stays unflipped.
+        See the module docstring for why the default stays unflipped. ``'geo'`` raises
+        ``ValueError`` (no block index is passed).
     :type normalization_position: Literal['pre', 'post']
     :param ffn_type: Feed-forward network identifier passed to the factory:
         ``'mlp'`` (default), ``'swiglu'``, ``'geglu'`` and so on.
@@ -545,7 +547,7 @@ class ViT(keras.Model):
         # DECISION plan-2026-08-18T140459-7991552f/D-047: normalization_position stays
         # "post" though Dosovitskiy et al. use pre-LN; every checkpoint here was fitted
         # under "post" and flipping the default would silently change only fresh models. See decisions.md.
-        self.normalization_position = str(normalization_position)
+        self.normalization_position = str(refuse_geo_position('ViT', normalization_position))
         self.ffn_type = str(ffn_type)
         self.activation = activation
         self.use_layer_scale = bool(use_layer_scale)

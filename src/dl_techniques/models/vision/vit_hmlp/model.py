@@ -37,6 +37,7 @@ from dl_techniques.utils.logger import logger
 from dl_techniques.initializers import clone_initializer
 from dl_techniques.utils.drop_path import linear_drop_path_rates
 from dl_techniques.layers.transformers import TransformerLayer
+from dl_techniques.layers.transformers.transformer import refuse_geo_position
 from dl_techniques.layers.hierarchical_mlp_stem import HierarchicalMLPStem
 from dl_techniques.layers.norms import create_normalization_layer
 from dl_techniques.layers.embedding import create_embedding_layer
@@ -204,7 +205,8 @@ class ViTHMLP(keras.Model):
     :param normalization_type: Normalization identifier passed to
         ``create_normalization_layer``. Defaults to ``'layer_norm'``.
     :type normalization_type: NormalizationType
-    :param normalization_position: ``'pre'`` (default) or ``'post'``.
+    :param normalization_position: ``'pre'`` (default) or ``'post'``. ``'geo'`` raises
+        ``ValueError`` (no block index is passed).
     :type normalization_position: Literal['pre', 'post']
     :param ffn_type: Feed-forward network identifier passed to the factory.
         Defaults to ``'mlp'``.
@@ -404,7 +406,7 @@ class ViTHMLP(keras.Model):
         self.bias_initializer = keras.initializers.get(bias_initializer)
         self.bias_regularizer = keras.regularizers.get(bias_regularizer)
         self.normalization_type = str(normalization_type)
-        self.normalization_position = str(normalization_position)
+        self.normalization_position = str(refuse_geo_position('ViTHMLP', normalization_position))
         self.ffn_type = str(ffn_type)
         # DECISION plan-2026-09-15T135450-e083ae85/D-006
         # Resolve eagerly here, in __init__, never deferred to a from_config
