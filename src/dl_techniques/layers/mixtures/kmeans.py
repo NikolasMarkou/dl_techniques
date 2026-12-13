@@ -193,7 +193,7 @@ class KMeansLayer(BaseMixtureLayer):
         │  Output: assignments or mixture     │
         └─────────────────────────────────────┘
 
-    **Two limitations, both measured by reading the shipped code:**
+    **Three limitations, all measured by reading the shipped code:**
 
     * *Masks are ignored.* The layer declares no ``supports_masking`` and no
       ``compute_mask``, and nothing in the package does. A padded timestep is a
@@ -203,6 +203,13 @@ class KMeansLayer(BaseMixtureLayer):
       ``assign``/``assign_add`` inside ``call``, which under ``tf.distribute`` is
       replica-local: each replica sees only its own shard, and the centroids
       diverge across replicas with no all-reduce to reconcile them.
+    * *Exactly coincident centroids never separate.* The repulsive force on centroid
+      ``j`` from centroid ``k`` is ``scale * (c_j - c_k)``, which is exactly zero for
+      a bit-identical pair, so a constant centroid initializer produces a permanently
+      collapsed codebook (measured: spread 0.0 after 200 steps at
+      ``repulsion_strength=1.0``). ``build()`` warns when the resolved initializer is
+      constant. Near-coincident centroids are separated as documented; only the exact
+      coincidence is a fixed point.
 
     :param n_clusters: Number of clusters (K). Must be positive.
     :type n_clusters: int
@@ -421,6 +428,22 @@ class KMeansLayer(BaseMixtureLayer):
             seed=self.random_seed,
         )
 
+        # A constant initializer makes every centroid bit-identical, and an exactly
+        # coincident pair is a FIXED POINT of the repulsion force (`scale * (c_j - c_k)`
+        # is zero), so the codebook can never spread. Warn rather than refuse: a caller
+        # may be restoring a checkpoint on purpose.
+        if isinstance(
+            initializer,
+            (keras.initializers.Zeros, keras.initializers.Ones, keras.initializers.Constant),
+        ):
+            logger.warning(
+                f"centroid_initializer={type(initializer).__name__} makes all "
+                f"{self.n_clusters} centroids coincident, and exactly coincident "
+                "centroids are a fixed point of the repulsion force (the force is "
+                "proportional to c_j - c_k), so this codebook can never spread. Pass a "
+                "random initializer, or reset_centroids() with distinct values."
+            )
+
         # autocast=False / explicit dtype: see BaseMixtureLayer's mixed-precision contract.
         # DECISION plan-2026-07-21T080009-845927c7/D-002: centroids are trainable=False.
         # They are updated ONLY by the internal EMA/momentum/repulsion mechanism in
@@ -465,9 +488,17 @@ class KMeansLayer(BaseMixtureLayer):
     def _compute_repulsion_forces(self) -> keras.KerasTensor:
         """Compute repulsive forces between centroids to prevent collapse.
 
+        Returns zeros without touching the centroids when ``repulsion_strength`` is
+        0.0: the full path materialises two ``(n_clusters, n_clusters, feature_dims)``
+        tensors before multiplying them by the strength, which is pure waste for a
+        result that is identically zero (1.0 GiB each at K=1024, D=256).
+
         :return: Tensor of shape ``(n_clusters, feature_dims)`` containing repulsion vectors.
         :rtype: keras.KerasTensor
         """
+        if self.repulsion_strength == 0:
+            return keras.ops.zeros_like(self.centroids)
+
         # (n_clusters, n_clusters, feature_dims)
         centroid_diffs = (keras.ops.expand_dims(self.centroids, axis=1) -
                          keras.ops.expand_dims(self.centroids, axis=0))
@@ -542,7 +573,11 @@ class KMeansLayer(BaseMixtureLayer):
         # a "semantically nice" value like 1e-3: uniform mass is `N/K`, so 1e-3 freezes an
         # ENTIRE VQ codebook at K>=1024, batch 1 -- a regression against the unmasked code.
         # Do NOT gate `repulsion_forces` too: repulsion is what separates two centroids
-        # that are BOTH alive and coincident. Do NOT fold the mask into `target_centroids`
+        # that are BOTH alive and NEAR-coincident. It does NOT separate an EXACTLY
+        # coincident pair -- the force is `scale * (c_j - c_k)`, which is zero when the
+        # two centroids are bit-identical -- so a constant centroid initializer yields a
+        # permanently collapsed codebook (measured: spread 0.0 after 200 steps at
+        # strength 1.0). Do NOT fold the mask into `target_centroids`
         # (e.g. `alive * target`) either -- that pulls a dead centroid to the origin via
         # the `- self.centroids` term instead of zeroing the pull. A masked centroid is
         # NOT frozen: momentum and repulsion still move it (measured 0.011 -> 0.069/10 steps).

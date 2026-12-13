@@ -1275,3 +1275,93 @@ class TestTheDeadCentroidGateIgnoresTheKerasEpsilon:
 
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])
+
+# ------------------------------------------------------ repulsion (B-07 1 + 2)
+
+class TestRepulsionAtZeroStrengthIsSkipped:
+    """B-07: ``_compute_repulsion_forces`` ran on every training step at strength 0.0.
+
+    It builds two ``(K, K, D)`` float32 tensors before multiplying them by
+    ``repulsion_strength = 0.0``, so the default-off path pays the full memory bill
+    (1.0 GiB each at K=1024, D=256) for a result that is identically zero.
+    """
+
+    def test_repulsion_is_skipped_at_zero_strength(self) -> None:
+        layer = KMeansLayer(4, repulsion_strength=0.0)
+        layer.build((None, 8))
+
+        forces = np.array(layer._compute_repulsion_forces())
+        assert forces.shape == (4, 8)
+        np.testing.assert_array_equal(forces, np.zeros((4, 8), "float32"))
+
+        # The short circuit must not READ the centroids. A NaN codebook is the probe:
+        # the pre-fix path multiplies 0.0 by a NaN difference vector and returns NaN.
+        layer.centroids.assign(np.full((4, 8), np.nan, "float32"))
+        skipped = np.array(layer._compute_repulsion_forces())
+        assert np.isfinite(skipped).all(), (
+            "at strength 0.0 the repulsion still read the centroids; the (K, K, D) "
+            f"work was not skipped (got {skipped.tolist()})"
+        )
+        np.testing.assert_array_equal(skipped, np.zeros((4, 8), "float32"))
+
+    def test_the_probe_is_a_real_control(self) -> None:
+        """At a non-zero strength the same NaN codebook DOES propagate -- the probe works."""
+        layer = KMeansLayer(4, repulsion_strength=0.5)
+        layer.build((None, 8))
+        layer.centroids.assign(np.full((4, 8), np.nan, "float32"))
+        assert not np.isfinite(np.array(layer._compute_repulsion_forces())).all()
+
+
+class TestExactlyCoincidentCentroidsAreAFixedPoint:
+    """B-07: two centroids at the SAME point never separate, whatever the strength.
+
+    The force on centroid ``j`` from centroid ``k`` is ``scale * (c_j - c_k)``, which
+    is exactly zero for an exactly coincident pair. The D-006 anchor said repulsion
+    "separates two centroids that are BOTH alive and coincident"; that is true only for
+    NEAR-coincident centroids. A constant centroid initializer therefore yields a
+    permanently collapsed codebook.
+    """
+
+    def test_exactly_coincident_centroids_are_a_documented_fixed_point(self) -> None:
+        layer = KMeansLayer(2, repulsion_strength=1.0, centroid_initializer="glorot_normal")
+        layer.build((None, 16))
+        layer.reset_centroids(np.full((2, 16), 0.3, "float32"))
+
+        x = ops.convert_to_tensor(
+            np.random.RandomState(2).normal(size=(8, 16)).astype("float32")
+        )
+        for _ in range(200):
+            layer(x, training=True)
+
+        gap = float(np.abs(np.array(layer.centroids)[0] - np.array(layer.centroids)[1]).max())
+        assert gap == 0.0, (
+            f"two exactly coincident centroids separated to {gap!r}; the documented "
+            "fixed point moved, so the docstring and this pin are now stale"
+        )
+
+    def test_a_constant_initializer_warns_at_build(self, caplog) -> None:
+        """A constant codebook is the degenerate case the fixed point makes permanent."""
+        import logging
+
+        with caplog.at_level(logging.WARNING, logger="dl"):
+            KMeansLayer(4, centroid_initializer="zeros").build((None, 8))
+
+        warnings = [
+            record for record in caplog.records
+            if record.levelno == logging.WARNING and "coincident" in record.message
+        ]
+        assert len(warnings) == 1, (
+            f"expected exactly one warning naming the coincident-codebook fixed point, "
+            f"got {len(warnings)}: {[r.message for r in caplog.records]}"
+        )
+
+    def test_a_random_initializer_does_not_warn(self, caplog) -> None:
+        import logging
+
+        with caplog.at_level(logging.WARNING, logger="dl"):
+            KMeansLayer(4, centroid_initializer="glorot_normal").build((None, 8))
+
+        assert not [
+            record for record in caplog.records
+            if record.levelno == logging.WARNING and "coincident" in record.message
+        ]
