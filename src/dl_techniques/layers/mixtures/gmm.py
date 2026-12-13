@@ -116,7 +116,17 @@ CovarianceType = Literal['diagonal', 'low_rank']
 # above any realistic normalized-feature variance yet far below the float32 ceiling
 # (~3.4e38), so it never binds in practice but caps the pathological tail. Not a config
 # param on purpose: adding one would break get_config parity for a defensive guard.
+#
+# The bound is applied to the EXPONENT as well (`_LOG_VARIANCE_CEILING`), because
+# clipping the RESULT alone leaves the gradient NaN: for log_var > 88.7 exp is inf, the
+# clip's gradient is 0 and exp's local gradient is inf, so their product is NaN and one
+# optimizer step poisons `log_variances` (measured: one NaN in d/d log_variances with
+# one entry set to 100.0, against a finite forward pass). Clamping the exponent keeps
+# exp's local gradient finite; exp(log(1e6)) in float32 is 1000000.1875, so the outer
+# clip still returns exactly 1e6 and every forward value is bit-identical.
 _VARIANCE_CEILING = 1e6
+
+_LOG_VARIANCE_CEILING = float(np.log(_VARIANCE_CEILING))
 
 # ---------------------------------------------------------------------
 
@@ -488,13 +498,18 @@ class GMMLayer(BaseMixtureLayer):
 
         The variance is bounded BELOW by ``variance_floor`` and ABOVE by
         ``_VARIANCE_CEILING`` (R1, D-003) so ``exp(log_variances)`` cannot overflow to
-        ``inf`` and produce ``NaN`` responsibilities on a pathological trajectory.
+        ``inf`` and produce ``NaN`` responsibilities on a pathological trajectory. The
+        exponent is clamped at ``_LOG_VARIANCE_CEILING`` BEFORE the ``exp``, so the
+        backward pass stays finite as well: an unclamped ``exp`` of a value above 88.7
+        is ``inf`` and ``inf * 0`` (the clip's saturated gradient) is NaN.
 
         :return: Variance tensor of shape ``(n_components, feature_dims)``.
         :rtype: keras.KerasTensor
         """
         return keras.ops.clip(
-            keras.ops.exp(self.log_variances),
+            keras.ops.exp(
+                keras.ops.minimum(self.log_variances, _LOG_VARIANCE_CEILING)
+            ),
             self.variance_floor,
             _VARIANCE_CEILING
         )

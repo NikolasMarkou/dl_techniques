@@ -1500,3 +1500,73 @@ class TestGMMRankGuard:
             "a rank-1 input must not be reported as a cluster-axis problem; "
             f"got: {message!r}"
         )
+
+
+# ------------------------------------------------- the variance ceiling (B-05)
+
+class TestTheVarianceCeilingKeepsTheGradientFinite:
+    """B-05: ``clip(exp(lv), floor, 1e6)`` is finite in the forward pass and NaN in the backward.
+
+    For ``lv > 88.7`` ``exp`` is ``inf``; the clip's gradient is 0 and ``exp``'s local
+    gradient is ``inf``, so their product is NaN. Measured pre-fix with one entry of
+    ``log_variances`` set to 100.0: the output is finite and ``d/d log_variances`` holds
+    exactly one NaN, which one optimizer step then writes into the variable.
+
+    The fix clamps the EXPONENT (``exp(min(lv, log(_VARIANCE_CEILING)))``) before the
+    exp, so the local gradient of exp is finite and the outer clip still produces the
+    exact bound.
+    """
+
+    def test_variance_ceiling_keeps_gradient_finite(self) -> None:
+        import tensorflow as tf
+
+        layer = GMMLayer(n_components=4)
+        layer.build((None, 16))
+
+        log_variances = np.array(layer.log_variances)
+        log_variances[0, 0] = 100.0
+        layer.log_variances.assign(log_variances)
+
+        x = tf.constant(np.random.RandomState(0).normal(size=(3, 16)).astype("float32"))
+
+        with tf.GradientTape() as tape:
+            total = tf.reduce_sum(layer(x)[:, 0])
+        grad = np.array(tape.gradient(total, layer.log_variances))
+
+        assert np.isfinite(np.array(layer(x))).all(), "the forward pass must stay finite"
+        assert not np.isnan(grad).any(), (
+            f"the variance ceiling produced a NaN gradient: {int(np.isnan(grad).sum())} "
+            f"NaN entries in d/d log_variances"
+        )
+        assert grad[0, 0] == 0.0, (
+            "an above-ceiling log-variance is saturated, so its gradient is exactly 0, "
+            f"not NaN; got {grad[0, 0]!r}"
+        )
+
+    def test_the_forward_values_are_bit_identical_to_the_clipped_exp(self) -> None:
+        """The clamp must not move any forward value, in range or out of it."""
+        layer = GMMLayer(n_components=3, variance_floor=1e-3)
+        layer.build((None, 4))
+
+        log_variances = np.array(
+            [
+                [-30.0, 0.0, 5.0, 100.0],   # below floor, in range, in range, above ceiling
+                [1.0, 2.0, 3.0, 4.0],
+                [-1.0, 0.5, 13.0, 20.0],
+            ],
+            dtype="float32",
+        )
+        layer.log_variances.assign(log_variances)
+
+        got = np.array(layer._effective_variances())
+        # The PRE-FIX expression, evaluated in the same backend so the comparison
+        # isolates the clamp and not a numpy-vs-TF exp implementation difference.
+        reference = np.array(
+            keras.ops.clip(keras.ops.exp(layer.log_variances), 1e-3, 1e6)
+        )
+
+        np.testing.assert_array_equal(
+            got, reference,
+            err_msg="the exponent clamp changed a forward variance",
+        )
+        assert float(got[0, 3]) == 1e6, "the above-ceiling entry must clip to exactly 1e6"
