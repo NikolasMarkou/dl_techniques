@@ -52,13 +52,6 @@ from typing import Optional, List, Any, Tuple, Union, Literal, Sequence
 
 from ...utils.logger import logger
 from ...initializers.orthonormal_initializer import OrthonormalInitializer
-from ...utils.validation import (
-    float_in_range,
-    non_negative_float,
-    one_of,
-    positive_float,
-    positive_int,
-)
 
 # ---------------------------------------------------------------------
 

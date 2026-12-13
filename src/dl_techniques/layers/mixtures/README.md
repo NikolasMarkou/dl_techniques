@@ -39,7 +39,7 @@ flowchart LR
 
 Details per layer:
 
-- K-means: during training, each centroid is pulled toward the assignment-weighted mean of the batch. A centroid with almost no mass in the batch gets no data pull (so it does not drift to the origin). A repulsion term pushes centroids apart when they are closer than `min_distance`. The combined delta goes through a momentum buffer, then `centroids += centroid_lr * momentum`.
+- K-means: during training, each centroid is pulled toward the assignment-weighted mean of the batch. A centroid with almost no mass in the batch gets no data pull (so it does not drift to the origin). A repulsion term pushes centroids apart when they are closer than `min_distance`. The combined delta goes through a momentum buffer, then `centroids += centroid_lr * momentum`. Repulsion is skipped entirely at `repulsion_strength=0.0` (the default-off path used to build two `(K, K, D)` tensors for a zero result). It separates NEAR-coincident centroids only: the force is proportional to `c_j - c_k`, so two bit-identical centroids are a fixed point and a constant `centroid_initializer` yields a permanently collapsed codebook -- `build()` warns when the resolved initializer is constant.
 - GMM: variances are stored as log-variances and clipped between `variance_floor` and `1e6`. With `covariance_type='low_rank'` the covariance is `diag(d) + U U^T` (factor analysis), evaluated with the determinant lemma and Woodbury identity so no `D x D` matrix is built. The isometric loss penalizes how much each component's log-variances differ across dimensions.
 - RBF: `gamma` is stored as a raw value and passed through softplus so it stays positive. `normalized` mode is a softmax over `-gamma * dist^2`.
 
