@@ -148,10 +148,22 @@ def resolve_prototype_initializer(
     """Turn a stored prototype-initializer argument into a concrete initializer.
 
     Shared by ``GMMLayer._initialize_means`` and
-    ``KMeansLayer._initialize_centroids``. Non-orthonormal values pass straight
-    through; an orthonormal request is honoured only when the prototype matrix
-    is not wider than it is tall, since ``OrthonormalInitializer`` cannot produce
-    ``count`` mutually orthonormal rows in ``feature_dims`` dimensions.
+    ``KMeansLayer._initialize_centroids``. An orthonormal request is honoured only
+    when the prototype matrix is not wider than it is tall, since
+    ``OrthonormalInitializer`` cannot produce ``count`` mutually orthonormal rows in
+    ``feature_dims`` dimensions.
+
+    Three cases:
+
+    * the string alias ``'orthonormal'`` becomes ``OrthonormalInitializer(seed=seed)``;
+    * an ``OrthonormalInitializer`` INSTANCE (or a subclass of one) is returned
+      UNCHANGED when it fits -- the caller's ``gain`` and ``seed`` are the caller's,
+      and D-013 exists precisely to admit a subclass;
+    * any other initializer is returned unchanged, except that a seedless one is
+      rebuilt with ``seed`` when the caller passed ``random_seed``.
+
+    The stored constructor value is never modified, so ``get_config()`` still
+    serializes what the caller passed.
 
     :param value: The stored initializer, as produced by
         :func:`resolve_initializer_arg`.
@@ -165,10 +177,11 @@ def resolve_prototype_initializer(
     :type feature_dims: int
     :param seed: Random seed forwarded to the constructed initializer.
     :type seed: Optional[int]
-    :return: ``OrthonormalInitializer(seed=seed)`` when orthonormal is requested
-        and fits; ``keras.initializers.GlorotNormal(seed=seed)`` (with a logged
-        warning) when it is requested but does not fit; otherwise ``value``
-        unchanged.
+    :return: ``OrthonormalInitializer(seed=seed)`` when the string alias is given
+        and fits; the caller's own orthonormal instance when one is given and fits;
+        ``keras.initializers.GlorotNormal(seed=seed)`` (with a logged warning) when
+        orthonormal is requested but does not fit; otherwise ``value``, rebuilt with
+        ``seed`` when it is seedless and ``seed`` is not ``None``.
     :rtype: keras.initializers.Initializer
     """
     # DECISION plan-2026-08-26T061816-c515641a/D-013: detect orthonormal with isinstance,
@@ -178,21 +191,56 @@ def resolve_prototype_initializer(
     # and isinstance accepts. Do NOT restore the sniff: it silently gives a subclass the
     # non-orthonormal path, skipping the count <= feature_dims feasibility check that is the
     # only thing standing between an over-wide request and a failed init.
-    is_orthonormal = (
-        isinstance(value, OrthonormalInitializer)
-        or (isinstance(value, str) and value.lower() == 'orthonormal')
-    )
-    if not is_orthonormal:
+    is_alias = isinstance(value, str) and value.lower() == 'orthonormal'
+    is_orthonormal = is_alias or isinstance(value, OrthonormalInitializer)
+
+    if is_orthonormal:
+        if count <= feature_dims:
+            # An INSTANCE that fits is the caller's: keep its gain, its seed and its
+            # class. Replacing it with a fresh OrthonormalInitializer(seed=seed) threw
+            # away all three (measured: OrthonormalInitializer(gain=3.0, seed=7) came
+            # back as gain 1.0, seed None, base class).
+            return value if not is_alias else OrthonormalInitializer(seed=seed)
+
+        logger.warning(
+            f"{count_name} ({count}) > feature_dims ({feature_dims}), "
+            "falling back to glorot_normal initializer"
+        )
+        return keras.initializers.GlorotNormal(seed=seed)
+
+    return _seeded_initializer(value, seed)
+
+
+def _seeded_initializer(
+    value: keras.initializers.Initializer, seed: Optional[int]
+) -> keras.initializers.Initializer:
+    """Return ``value`` rebuilt with ``seed`` when it is seedless and a seed was asked for.
+
+    ``random_seed`` is documented as the "Random seed for initialization", but it only
+    ever reached the orthonormal path: ``KMeansLayer(4, centroid_initializer='glorot_normal',
+    random_seed=1)`` built twice gave two different codebooks (measured). The rebuild is
+    local to ``build()``; the stored constructor value keeps its own ``seed=None``, so
+    ``get_config()`` is unchanged.
+
+    :param value: A non-orthonormal initializer instance.
+    :type value: keras.initializers.Initializer
+    :param seed: The layer's ``random_seed``; ``None`` returns ``value`` unchanged.
+    :type seed: Optional[int]
+    :return: ``value``, or a copy of it carrying ``seed``.
+    :rtype: keras.initializers.Initializer
+    """
+    if seed is None or not isinstance(value, keras.initializers.Initializer):
         return value
-
-    if count <= feature_dims:
-        return OrthonormalInitializer(seed=seed)
-
-    logger.warning(
-        f"{count_name} ({count}) > feature_dims ({feature_dims}), "
-        "falling back to glorot_normal initializer"
-    )
-    return keras.initializers.GlorotNormal(seed=seed)
+    try:
+        config = value.get_config()
+    except Exception:  # a custom initializer without a usable config
+        return value
+    if not isinstance(config, dict) or config.get("seed", False) is not None:
+        return value
+    try:
+        return type(value).from_config({**config, "seed": seed})
+    except Exception:  # an initializer whose from_config rejects a seed
+        return value
 
 # ---------------------------------------------------------------------
 

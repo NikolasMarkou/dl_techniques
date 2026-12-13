@@ -1512,3 +1512,87 @@ class TestTheIdentityTransposeIsSkipped:
             np.transpose(raw, layer.non_feature_dims + layer.cluster_axis), (-1, 64)
         )
         np.testing.assert_array_equal(np.array(flat), expected)
+
+
+# ----------------------------------------- the prototype initializer (B-03)
+
+class TestThePrototypeInitializerIsNotReplaced:
+    """B-03: ``resolve_prototype_initializer`` replaced the caller's initializer.
+
+    An ``OrthonormalInitializer(gain=3.0, seed=7)`` instance went in and a fresh
+    ``OrthonormalInitializer(seed=random_seed)`` came out -- a different object, the
+    default gain, the caller's seed lost -- and a SUBCLASS instance, the case D-013
+    exists to admit, came out as the base class. Separately, ``random_seed`` was
+    ignored for every non-orthonormal initializer, although the docstring calls it the
+    "Random seed for initialization".
+    """
+
+    def test_orthonormal_instance_is_not_replaced(self) -> None:
+        from dl_techniques.initializers.orthonormal_initializer import OrthonormalInitializer
+        from dl_techniques.layers.mixtures.base import resolve_prototype_initializer
+
+        instance = OrthonormalInitializer(gain=3.0, seed=7)
+        resolved = resolve_prototype_initializer(instance, 4, "n_clusters", 16, None)
+
+        assert resolved is instance, "the caller's instance was replaced"
+        assert resolved.gain == 3.0
+        assert resolved.seed == 7
+
+    def test_orthonormal_subclass_is_preserved(self) -> None:
+        from dl_techniques.initializers.orthonormal_initializer import OrthonormalInitializer
+        from dl_techniques.layers.mixtures.base import resolve_prototype_initializer
+
+        class Scaled(OrthonormalInitializer):
+            pass
+
+        instance = Scaled(gain=2.0, seed=3)
+        resolved = resolve_prototype_initializer(instance, 4, "n_clusters", 16, None)
+
+        assert resolved is instance
+        assert type(resolved) is Scaled
+
+    def test_an_over_wide_orthonormal_instance_still_falls_back(self) -> None:
+        """The feasibility check is the reason D-013 uses isinstance; it must survive."""
+        from dl_techniques.initializers.orthonormal_initializer import OrthonormalInitializer
+        from dl_techniques.layers.mixtures.base import resolve_prototype_initializer
+
+        instance = OrthonormalInitializer(gain=3.0, seed=7)
+        resolved = resolve_prototype_initializer(instance, 32, "n_clusters", 16, None)
+
+        assert isinstance(resolved, keras.initializers.GlorotNormal)
+
+    def test_random_seed_reproduces_build_for_alias_initializers(self) -> None:
+        first = KMeansLayer(4, centroid_initializer="glorot_normal", random_seed=1)
+        first.build((None, 16))
+        second = KMeansLayer(4, centroid_initializer="glorot_normal", random_seed=1)
+        second.build((None, 16))
+
+        np.testing.assert_array_equal(
+            np.array(first.centroids), np.array(second.centroids),
+            err_msg="random_seed did not make an alias initializer reproducible",
+        )
+
+    def test_the_stored_initializer_is_not_mutated(self) -> None:
+        """The seed is applied to the weight's initializer, not to the config value."""
+        layer = KMeansLayer(4, centroid_initializer="glorot_normal", random_seed=1)
+        layer.build((None, 16))
+
+        assert layer.centroid_initializer.get_config()["seed"] is None, (
+            "build() rewrote the stored initializer, so get_config() would now "
+            "serialize a seed the caller never passed"
+        )
+        assert layer.get_config()["random_seed"] == 1
+
+    def test_an_unseeded_layer_is_unchanged(self) -> None:
+        """Without random_seed the initializer is returned exactly as stored."""
+        from dl_techniques.layers.mixtures.base import resolve_prototype_initializer
+
+        instance = keras.initializers.get("glorot_normal")
+        assert resolve_prototype_initializer(instance, 4, "n_clusters", 16, None) is instance
+
+    def test_an_initializer_without_a_seed_key_is_returned_unchanged(self) -> None:
+        from dl_techniques.layers.mixtures.base import resolve_prototype_initializer
+
+        instance = keras.initializers.Constant(0.5)
+        resolved = resolve_prototype_initializer(instance, 4, "n_clusters", 16, 1)
+        assert resolved is instance

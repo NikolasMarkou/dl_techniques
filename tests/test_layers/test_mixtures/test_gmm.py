@@ -1664,3 +1664,25 @@ class TestTheLowRankNoticeIsEmittedOnce:
         assert len(notices) == 1, (
             f"expected exactly one notice for three constructions, got {len(notices)}"
         )
+
+
+# ----------------------------------------- the prototype initializer (B-03)
+
+class TestTheGMMMeanInitializerHonoursTheSeed:
+    """B-03: ``random_seed`` was ignored for every non-orthonormal mean initializer."""
+
+    def test_random_seed_reproduces_build_for_alias_initializers(self) -> None:
+        first = GMMLayer(4, mean_initializer="glorot_normal", random_seed=1)
+        first.build((None, 16))
+        second = GMMLayer(4, mean_initializer="glorot_normal", random_seed=1)
+        second.build((None, 16))
+
+        np.testing.assert_array_equal(
+            np.array(first.means), np.array(second.means),
+            err_msg="random_seed did not make an alias initializer reproducible",
+        )
+
+    def test_the_stored_initializer_is_not_mutated(self) -> None:
+        layer = GMMLayer(4, mean_initializer="glorot_normal", random_seed=1)
+        layer.build((None, 16))
+        assert layer.mean_initializer.get_config()["seed"] is None
