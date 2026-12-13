@@ -226,11 +226,30 @@ def validate_mixture_config(mixture_type: str, **kwargs: Any) -> None:
     """
     Validate mixture layer configuration parameters.
 
-    :param mixture_type: Type of mixture layer to validate.
+    The factory's validation is the LAYER's validation: after the four structural
+    checks below, the keywords are filtered to the ones this type accepts and handed to
+    ``cls.validate_config``, the classmethod each layer exposes and its own
+    ``__init__`` calls. There is therefore one rule per parameter, not two, and the
+    constructor and the factory cannot disagree about what is legal.
+
+    :param mixture_type: Type of mixture layer to validate. Must be a string; it exists
+        to reject an unknown or non-string type, so it is typed as ``str`` rather than
+        as ``MixtureType``.
     :type mixture_type: str
-    :param kwargs: Parameters to validate.
-    :raises ValueError: If mixture_type is invalid or required parameters are missing.
+    :param kwargs: Parameters to validate. Keys this type does not accept are IGNORED
+        here (D-009: the factory warns and drops them in ``create_mixture_layer``), so
+        a keyword belonging to another type is not an error.
+    :raises ValueError: If ``mixture_type`` is not a string or not a known type, a
+        required parameter is missing, ``output_mode`` is not in the type's own
+        ``VALID_OUTPUT_MODES``, or any accepted parameter is invalid.
     """
+    if not isinstance(mixture_type, str):
+        raise ValueError(
+            f"mixture_type must be a string, got "
+            f"{type(mixture_type).__name__} ({mixture_type!r}). "
+            f"Available types: {sorted(MIXTURE_REGISTRY.keys())}"
+        )
+
     if mixture_type not in MIXTURE_REGISTRY:
         available_types = sorted(list(MIXTURE_REGISTRY.keys()))
         raise ValueError(
@@ -248,28 +267,7 @@ def validate_mixture_config(mixture_type: str, **kwargs: Any) -> None:
             f"Required: {required_params}"
         )
 
-    count_params = ['units', 'n_clusters', 'n_components', 'num_steps', 'projection_dim']
-    for count_param in count_params:
-        if count_param in kwargs and kwargs[count_param] is not None:
-            value = kwargs[count_param]
-            # R2: reject bool explicitly — isinstance(True, int) is True in Python, so
-            # a YAML/config `true` would otherwise pass as the integer 1.
-            if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
-                raise ValueError(f"{count_param} must be a positive integer, got {value}")
-
-    positive_floats = [
-        'temperature', 'gamma_init', 'min_distance', 'variance_floor', 'bandwidth', 'step_size',
-    ]
-    for float_param in positive_floats:
-        if float_param in kwargs and kwargs[float_param] is not None:
-            if kwargs[float_param] <= 0:
-                raise ValueError(f"{float_param} must be positive, got {kwargs[float_param]}")
-
-    non_negative = ['repulsion_strength', 'isometric_regularizer_strength', 'safety_margin']
-    for nn_param in non_negative:
-        if nn_param in kwargs and kwargs[nn_param] is not None:
-            if kwargs[nn_param] < 0:
-                raise ValueError(f"{nn_param} must be non-negative, got {kwargs[nn_param]}")
+    mixture_class = mixture_info['class']
 
     # Validate output_mode. DECISION plan-2026-07-20T160907-7de371a1/D-003: the legal
     # value set is per-mixture_type, NOT shared. RBFLayer reuses the kwarg NAME for
@@ -288,12 +286,31 @@ def validate_mixture_config(mixture_type: str, **kwargs: Any) -> None:
     # onto a shared base class or a single Literal: the factory would again reject RBF's own
     # legal 'basis'/'normalized' with an error naming {'assignments','mixture'} -- the exact
     # regression D-003 exists to prevent.
+    #
+    # This check runs BEFORE the keyword filter below on purpose: `output_mode` is not in
+    # MeanShiftLayer's accepted set, so filtering first would turn a deliberate refusal
+    # into a silent drop.
     if 'output_mode' in kwargs and kwargs['output_mode'] is not None:
-        valid_modes = mixture_info['class'].VALID_OUTPUT_MODES
+        valid_modes = mixture_class.VALID_OUTPUT_MODES
         if kwargs['output_mode'] not in valid_modes:
             raise ValueError(
-                f"output_mode must be one of {sorted(valid_modes)}, got '{kwargs['output_mode']}'"
+                f"output_mode must be one of {sorted(valid_modes)}, "
+                f"got '{kwargs['output_mode']}'"
+                + (
+                    f". {mixture_type} accepts no output_mode at all (its legal set is "
+                    f"empty); drop the argument."
+                    if not valid_modes else ""
+                )
             )
+
+    accepted = (
+        set(required_params)
+        | set(mixture_info['optional_params'].keys())
+        | _KERAS_BASE_PARAMS
+    )
+    filtered = {key: value for key, value in kwargs.items() if key in accepted}
+
+    mixture_class.validate_config(**filtered)
 
 
 def create_mixture_layer(
@@ -314,10 +331,15 @@ def create_mixture_layer(
     :param name: Optional name for the layer.
     :type name: Optional[str]
     :param kwargs: Parameters specific to the mixture type. See the individual
-        layer documentation for parameter details.
+        layer documentation for parameter details. A keyword this type does not
+        accept is logged as a warning and dropped (D-009).
     :return: Configured mixture layer instance.
     :rtype: keras.layers.Layer
-    :raises ValueError: If mixture_type is invalid or required parameters are missing.
+    :raises ValueError: If ``mixture_type`` is not a string or not a known type, a
+        required parameter is missing, or any accepted parameter is invalid. Every
+        ``TypeError`` / ``ValueError`` raised underneath is re-raised as a
+        ``ValueError`` carrying the type, the required and provided parameters and the
+        original message.
     """
     try:
         validate_mixture_config(mixture_type, **kwargs)
@@ -370,7 +392,11 @@ def create_mixture_layer(
         return mixture_layer
 
     except (TypeError, ValueError) as e:
-        mixture_info = MIXTURE_REGISTRY.get(mixture_type)
+        # `mixture_type` may be unhashable (a list from a config file); the wrapper must
+        # not re-raise a TypeError of its own while building the message.
+        mixture_info = (
+            MIXTURE_REGISTRY.get(mixture_type) if isinstance(mixture_type, str) else None
+        )
         if mixture_info:
             required_params = mixture_info.get('required_params', [])
             provided_params = list(kwargs.keys())
@@ -389,7 +415,8 @@ def create_mixture_layer(
                 f"'{mixture_type}'. Original error: {e}"
             )
 
-        logger.error(error_msg)
+        # No logger.error before the re-raise: log-and-raise prints every handled
+        # failure twice, once through the logger and once through the traceback.
         raise ValueError(error_msg) from e
 
 

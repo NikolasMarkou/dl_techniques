@@ -721,14 +721,21 @@ class TestFactory:
 
     @pytest.mark.parametrize("kwargs,pattern", [
         ({"num_steps": 0}, "num_steps must be a positive integer, got 0"),
-        ({"num_steps": True}, "num_steps must be a positive integer, got True"),
-        ({"num_steps": 2.5}, "num_steps must be a positive integer, got 2.5"),
+        ({"num_steps": True}, r"num_steps must be a positive integer, got bool \(True\)"),
+        ({"num_steps": 2.5}, r"num_steps must be a positive integer, got float \(2\.5\)"),
         ({"projection_dim": -4}, "projection_dim must be a positive integer, got -4"),
-        ({"bandwidth": 0}, "bandwidth must be positive, got 0"),
-        ({"bandwidth": -1.0}, "bandwidth must be positive, got -1.0"),
-        ({"step_size": 0.0}, "step_size must be positive, got 0.0"),
+        ({"bandwidth": 0}, "bandwidth must be a positive finite number, got 0.0"),
+        ({"bandwidth": -1.0}, "bandwidth must be a positive finite number, got -1.0"),
+        ({"step_size": 0.0}, r"step_size must be a number in \(0, 2\), got 0\.0"),
     ])
     def test_validate_mixture_config_rejects_a_bad_value(self, kwargs, pattern):
+        """The factory no longer owns a second wording: it raises the CONSTRUCTOR's.
+
+        Before B-04 the factory carried its own hand-written validators, so a bad value
+        produced a factory message ("num_steps must be a positive integer, got True",
+        "bandwidth must be positive, got 0") that disagreed with what
+        ``MeanShiftLayer(**kwargs)`` itself says. One rule means one message.
+        """
         with pytest.raises(ValueError, match=pattern):
             validate_mixture_config("mean_shift", **kwargs)
 

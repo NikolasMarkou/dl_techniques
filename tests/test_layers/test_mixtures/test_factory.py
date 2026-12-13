@@ -299,3 +299,144 @@ class TestValidOutputModesIsDeclaredOnce:
         legal = str(sorted(cls.VALID_OUTPUT_MODES)).replace("[", r"\[").replace("]", r"\]")
         with pytest.raises(ValueError, match=f"output_mode must be one of {legal}"):
             create_mixture_layer(mtype, output_mode="nonsense", **base)
+
+
+# --------------------------------------------- one validation rule (B-04)
+
+class TestTheFactoryAndTheConstructorsAgree:
+    """B-04: every parameter had two hand-maintained validators that disagreed.
+
+    Measured, pre-fix:
+
+    =============================================  =============================
+    call                                           result
+    =============================================  =============================
+    ``create_mixture_layer('kmeans', n_clusters=4,
+    units=-1)``                                   ``ValueError`` -- although
+                                                   D-009 says an unknown key is
+                                                   warned and dropped
+    ``RBFLayer(np.int64(4))`` vs the factory       constructor accepts, factory
+                                                   raises
+    ``validate_mixture_config('rbf', units=4,
+    gamma_init='x')``                              ``TypeError``, not the
+                                                   documented ``ValueError``
+    ``create_mixture_from_config({'type': ['kmeans'],
+    'n_clusters': 2})``                           ``TypeError: unhashable type``,
+                                                   escaping the wrapper
+    ``create_mixture_layer('mean_shift',
+    output_mode='x')``                            "output_mode must be one of []"
+    ``validate_mixture_config('mean_shift',
+    step_size=3.0)`` / ``bandwidth=0.005``        accepted by the factory's own
+                                                   validator, refused by the layer
+    =============================================  =============================
+
+    The factory now delegates to ``cls.validate_config``, so there is one rule.
+    """
+
+    # (mixture_type, kwargs, message core the CONSTRUCTOR uses)
+    BAD_ARGUMENTS = [
+        ("kmeans", {"n_clusters": 0}, "n_clusters must be a positive integer"),
+        ("kmeans", {"n_clusters": True}, "n_clusters must be a positive integer"),
+        ("kmeans", {"n_clusters": 4, "temperature": 0.0}, "temperature must be positive"),
+        ("kmeans", {"n_clusters": 4, "temperature": float("nan")}, "temperature must be positive"),
+        ("kmeans", {"n_clusters": 4, "momentum": 1.5}, "momentum must be in [0, 1)"),
+        ("kmeans", {"n_clusters": 4, "centroid_lr": 0.0}, "centroid_lr must be in (0, 1]"),
+        ("kmeans", {"n_clusters": 4, "repulsion_strength": -0.1},
+         "repulsion_strength must be non-negative"),
+        ("kmeans", {"n_clusters": 4, "min_distance": 0.0}, "min_distance must be positive"),
+        ("kmeans", {"n_clusters": 4, "output_mode": "bogus"}, "output_mode must be one of"),
+        ("kmeans", {"n_clusters": 4, "cluster_axis": [1.0]}, "cluster_axis entries must be integers"),
+        ("gmm", {"n_components": 0}, "n_components must be a positive integer"),
+        ("gmm", {"n_components": 4, "temperature": -1.0}, "temperature must be positive"),
+        ("gmm", {"n_components": 4, "variance_floor": 0.0}, "variance_floor must be positive"),
+        ("gmm", {"n_components": 4, "isometric_regularizer_strength": -1.0},
+         "isometric_regularizer_strength must be non-negative"),
+        ("gmm", {"n_components": 4, "covariance_type": "bogus"}, "covariance_type must be one of"),
+        ("gmm", {"n_components": 4, "covariance_rank": 0},
+         "covariance_rank must be a positive integer"),
+        ("rbf", {"units": 0}, "units must be positive"),
+        ("rbf", {"units": 4, "gamma_init": 0.0}, "gamma_init must be positive"),
+        ("rbf", {"units": 4, "repulsion_strength": -1.0},
+         "repulsion_strength must be non-negative"),
+        ("rbf", {"units": 4, "safety_margin": -1.0}, "safety_margin must be non-negative"),
+        ("rbf", {"units": 4, "output_mode": "bogus"}, "output_mode must be one of"),
+        ("mean_shift", {"num_steps": 0}, "num_steps must be a positive integer"),
+        ("mean_shift", {"bandwidth": 0.005}, "bandwidth must lie in"),
+        ("mean_shift", {"step_size": 3.0}, "step_size must be a number in (0, 2)"),
+        ("mean_shift", {"kernel": "laplace"}, "kernel must be one of"),
+    ]
+
+    @pytest.mark.parametrize(
+        "mixture_type,kwargs,core", BAD_ARGUMENTS,
+        ids=[f"{t}:{sorted(k)}" for t, k, _ in BAD_ARGUMENTS],
+    )
+    def test_the_constructor_and_the_factory_say_the_same_thing(self, mixture_type, kwargs, core):
+        cls = MIXTURE_REGISTRY[mixture_type]["class"]
+
+        with pytest.raises(ValueError) as constructor:
+            cls(**kwargs)
+        with pytest.raises(ValueError) as factory:
+            create_mixture_layer(mixture_type, **kwargs)
+
+        assert core in str(constructor.value), (
+            f"the constructor message lost the core {core!r}: {constructor.value}"
+        )
+        assert core in str(factory.value), (
+            f"the factory message lost the constructor's core {core!r}: {factory.value}"
+        )
+
+    @pytest.mark.parametrize(
+        "mixture_type,kwargs,core", BAD_ARGUMENTS,
+        ids=[f"{t}:{sorted(k)}" for t, k, _ in BAD_ARGUMENTS],
+    )
+    def test_the_standalone_validator_raises_the_same_core(self, mixture_type, kwargs, core):
+        with pytest.raises(ValueError) as validator:
+            validate_mixture_config(mixture_type, **kwargs)
+        assert core in str(validator.value)
+
+
+class TestTheFactoryDropsWhatTheTypeDoesNotTake:
+    """D-009: an unknown keyword is WARNED and DROPPED, never raised on."""
+
+    @pytest.mark.parametrize("mixture_type,kwargs", [
+        ("kmeans", {"n_clusters": 4, "units": -1}),
+        ("kmeans", {"n_clusters": 4, "num_steps": 0}),
+        ("gmm", {"n_components": 4, "units": -1}),
+        ("rbf", {"units": 4, "n_clusters": -1}),
+        ("mean_shift", {"n_clusters": 4, "momentum": 5.0}),
+    ])
+    def test_a_kwarg_of_another_type_warns_and_is_dropped(self, mixture_type, kwargs, caplog):
+        import logging
+
+        with caplog.at_level(logging.WARNING, logger="dl"):
+            layer = create_mixture_layer(mixture_type, **kwargs)
+
+        assert layer is not None
+        dropped = [
+            record for record in caplog.records
+            if record.levelno == logging.WARNING and "DROPPING" in record.message
+        ]
+        assert len(dropped) == 1, (
+            f"expected exactly one drop warning, got {len(dropped)}: "
+            f"{[r.message for r in caplog.records]}"
+        )
+
+    def test_the_standalone_validator_also_drops_it(self) -> None:
+        # No raise: `units` is not a kmeans parameter.
+        validate_mixture_config("kmeans", n_clusters=4, units=-1)
+
+
+class TestTheFactoryRaisesValueErrorNotTypeError:
+    """The docstring promises ValueError; two paths used to raise TypeError."""
+
+    def test_a_non_numeric_gamma_init_is_a_value_error(self) -> None:
+        with pytest.raises(ValueError):
+            validate_mixture_config("rbf", units=4, gamma_init="x")
+
+    def test_an_unhashable_type_is_a_value_error(self) -> None:
+        with pytest.raises(ValueError):
+            create_mixture_from_config({"type": ["kmeans"], "n_clusters": 2})
+
+    def test_a_non_string_type_is_a_value_error(self) -> None:
+        with pytest.raises(ValueError):
+            create_mixture_layer(None, n_clusters=2)
