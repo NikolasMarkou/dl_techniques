@@ -1157,6 +1157,12 @@ class TestKMeansCentroidRegularizerIsInert:
         """RED pre-fix: `got 0 warnings: []` -- the no-op was completely silent."""
         import logging
 
+        from dl_techniques.layers.mixtures.base import _reset_announcements
+
+        # The notice is emitted ONCE PER PROCESS (D-015, "warn once"), so a test that
+        # asserts on it must forget the previous one or it depends on collection order.
+        _reset_announcements()
+
         with caplog.at_level(logging.WARNING, logger="dl"):
             KMeansLayer(n_clusters=4, centroid_regularizer=keras.regularizers.L2(1.0))
 
@@ -1365,3 +1371,72 @@ class TestExactlyCoincidentCentroidsAreAFixedPoint:
             record for record in caplog.records
             if record.levelno == logging.WARNING and "coincident" in record.message
         ]
+
+
+# ------------------------------------------------ the one-time notice (B-14, D-015)
+
+class TestTheInertRegularizerNoticeIsEmittedOnce:
+    """B-14: the D-015 anchor says "warn once"; the code warned on EVERY construction.
+
+    Three constructions emitted three warnings, and so did every ``from_config`` and
+    every ``clone_model``, so restoring a saved model printed the same notice once per
+    layer. The notice is process-wide information, not per-instance information.
+    """
+
+    @staticmethod
+    def _reset() -> None:
+        from dl_techniques.layers.mixtures.base import _reset_announcements
+
+        _reset_announcements()
+
+    def test_three_constructions_emit_one_warning(self, caplog) -> None:
+        import logging
+
+        self._reset()
+        with caplog.at_level(logging.WARNING, logger="dl"):
+            for _ in range(3):
+                KMeansLayer(n_clusters=2, centroid_regularizer=keras.regularizers.L2(1.0))
+
+        warnings = [
+            record for record in caplog.records
+            if record.levelno == logging.WARNING and "centroid_regularizer" in record.message
+        ]
+        assert len(warnings) == 1, (
+            f"expected exactly one warning for three constructions, got {len(warnings)}: "
+            f"{[r.message for r in caplog.records]}"
+        )
+
+    def test_a_reloaded_config_does_not_warn_again(self, caplog) -> None:
+        import logging
+
+        self._reset()
+        layer = KMeansLayer(n_clusters=2, centroid_regularizer=keras.regularizers.L2(1.0))
+
+        # caplog captures the WHOLE test item, so drop the first construction's record
+        # before measuring what from_config adds.
+        caplog.clear()
+        with caplog.at_level(logging.WARNING, logger="dl"):
+            KMeansLayer.from_config(layer.get_config())
+
+        assert not [
+            record for record in caplog.records
+            if record.levelno == logging.WARNING and "centroid_regularizer" in record.message
+        ], "from_config re-announced a notice the process already saw"
+
+    def test_the_reset_hook_restores_the_notice(self, caplog) -> None:
+        """The hook exists so the warning tests are order-independent."""
+        import logging
+
+        self._reset()
+        with caplog.at_level(logging.WARNING, logger="dl"):
+            KMeansLayer(n_clusters=2, centroid_regularizer=keras.regularizers.L2(1.0))
+            self._reset()
+            KMeansLayer(n_clusters=2, centroid_regularizer=keras.regularizers.L2(1.0))
+
+        warnings = [
+            record for record in caplog.records
+            if record.levelno == logging.WARNING and "centroid_regularizer" in record.message
+        ]
+        assert len(warnings) == 2, (
+            f"the reset hook did not restore the notice; got {len(warnings)} warnings"
+        )

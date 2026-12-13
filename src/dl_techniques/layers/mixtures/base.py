@@ -62,6 +62,47 @@ OutputMode = Literal['assignments', 'mixture']
 Axis = Union[int, List[int]]
 
 # ---------------------------------------------------------------------
+# One-time process notices
+# ---------------------------------------------------------------------
+
+# Keys of the notices already emitted in this process. A notice that describes a
+# PROPERTY OF THE CODE (an inert argument, a regularizer that reads the wrong tensor)
+# is process-wide information: emitting it again for every construction, every
+# ``from_config`` and every ``clone_model`` is noise, and it makes the anchor's
+# "warn once" wording false.
+_ANNOUNCED: set = set()
+
+
+def announce_once(key: str, message: str, *, level: str = "warning") -> bool:
+    """Log ``message`` through the package logger at most once per process.
+
+    :param key: Stable identifier of the notice; the second call with the same key is
+        a no-op.
+    :type key: str
+    :param message: The full message to log.
+    :type message: str
+    :param level: Logger method name, ``'warning'`` or ``'info'``.
+    :type level: str
+    :return: ``True`` when the message was emitted, ``False`` when it was suppressed.
+    :rtype: bool
+    """
+    if key in _ANNOUNCED:
+        return False
+    _ANNOUNCED.add(key)
+    getattr(logger, level)(message)
+    return True
+
+
+def _reset_announcements() -> None:
+    """Forget every one-time notice emitted so far.
+
+    Test hook. It exists so the tests that assert on a one-time notice do not depend
+    on collection order: without it, whichever test constructs the layer first would
+    silently consume the notice and the others would see none.
+    """
+    _ANNOUNCED.clear()
+
+# ---------------------------------------------------------------------
 
 
 def resolve_initializer_arg(

@@ -93,6 +93,7 @@ from .base import (
     Axis,
     BaseMixtureLayer,
     OutputMode,
+    announce_once,
     resolve_initializer_arg,
     resolve_prototype_initializer,
 )
@@ -302,14 +303,17 @@ class KMeansLayer(BaseMixtureLayer):
         # them alongside the EMA). Re-measured on Keras 3.8.0: `layer.losses == []` while
         # the same regularizer evaluates to 4.02 on those centroids -- the penalty is
         # never collected, so removing this warning restores a silent no-op.
+        # "Once" is now literally true: `announce_once` keys the notice per process, so a
+        # `from_config` / `clone_model` restore of a saved layer does not re-announce it.
         if self.centroid_regularizer is not None:
-            logger.warning(
+            announce_once(
+                "kmeans.centroid_regularizer_is_inert",
                 "centroid_regularizer has no effect: centroids are trainable=False "
                 "(they are updated by the internal EMA, not by an optimizer), and Keras "
                 "collects regularizer losses from trainable weights only, so this "
                 "penalty never reaches layer.losses. It is kept for serialization "
                 "compatibility. GMMLayer's mean_regularizer IS live, because its means "
-                "are trainable."
+                "are trainable.",
             )
         self.random_seed = random_seed
 

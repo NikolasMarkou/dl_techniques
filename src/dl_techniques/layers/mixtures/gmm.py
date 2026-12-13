@@ -99,6 +99,7 @@ from .base import (
     Axis,
     BaseMixtureLayer,
     OutputMode,
+    announce_once,
     resolve_initializer_arg,
     resolve_prototype_initializer,
 )
@@ -320,7 +321,8 @@ class GMMLayer(BaseMixtureLayer):
         # so penalizing the diagonal's anisotropy pushes anisotropy into U, where the
         # model can represent it. Warning here would cry wolf on a default-valued config.
         if self.covariance_type != 'diagonal' and self.isometric_regularizer_strength > 0:
-            logger.info(
+            announce_once(
+                "gmm.low_rank_isometric_regularizer_reads_the_diagonal",
                 f"GMMLayer: covariance_type='{self.covariance_type}' with "
                 f"isometric_regularizer_strength={self.isometric_regularizer_strength} > 0. "
                 "The isometric-kernel regularizer reads log_variances only, so under a "
@@ -329,7 +331,8 @@ class GMMLayer(BaseMixtureLayer):
                 "carry anisotropy. Under the factor-analysis structure "
                 "Sigma = diag(d) + U U^T the diagonal/low-rank split is non-identifiable, "
                 "so this pushes anisotropy into U by construction rather than removing it. "
-                "Pass isometric_regularizer_strength=0.0 to disable it entirely."
+                "Pass isometric_regularizer_strength=0.0 to disable it entirely.",
+                level="info",
             )
 
         # Weight placeholders; the weights themselves are created in build().

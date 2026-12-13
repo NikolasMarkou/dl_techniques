@@ -807,6 +807,12 @@ class TestGMMLayerLowRankTraining:
         """
         import logging
 
+        from dl_techniques.layers.mixtures.base import _reset_announcements
+
+        # The notice is emitted ONCE PER PROCESS (D-015, "warn once"), so this test
+        # must forget the previous one or it depends on collection order.
+        _reset_announcements()
+
         with caplog.at_level(logging.INFO, logger="dl"):
             GMMLayer(
                 n_components=4,
@@ -1630,3 +1636,31 @@ class TestTheVariancesAreComputedOncePerCall:
             np.array(keras.ops.log(layer._effective_variances())),
         )
         assert np.isfinite(float(layer._isometric_regularization_loss()))
+
+
+# --------------------------------------- the one-time low-rank notice (B-14, D-015)
+
+class TestTheLowRankNoticeIsEmittedOnce:
+    """B-14: the low-rank / isometric-strength info notice fired on every construction.
+
+    It describes a property of the CODE (the regularizer reads the residual diagonal),
+    so emitting it again for every construction and every ``from_config`` is noise.
+    """
+
+    def test_three_constructions_emit_one_notice(self, caplog) -> None:
+        import logging
+
+        from dl_techniques.layers.mixtures.base import _reset_announcements
+
+        _reset_announcements()
+        with caplog.at_level(logging.INFO, logger="dl"):
+            for _ in range(3):
+                GMMLayer(n_components=2, covariance_type="low_rank")
+
+        notices = [
+            record for record in caplog.records
+            if record.levelno == logging.INFO and "RESIDUAL DIAGONAL" in record.message
+        ]
+        assert len(notices) == 1, (
+            f"expected exactly one notice for three constructions, got {len(notices)}"
+        )
