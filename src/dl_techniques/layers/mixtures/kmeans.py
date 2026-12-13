@@ -551,12 +551,15 @@ class KMeansLayer(BaseMixtureLayer):
             flag is a true no-op.
         :type factor: Any
         """
-        # (n_clusters, features)
+        # (n_clusters, features): (features, batch) @ (batch, n_clusters), transposed.
+        # NOT rewritten as `matmul(transpose(assignments), inputs)`: the two spellings
+        # are algebraically equal but not bit-identical, and the SC-6 all-alive pin
+        # compares against pre-fix values.
         sum_weighted_points = keras.ops.transpose(
             keras.ops.matmul(keras.ops.transpose(inputs), assignments)
         )
 
-        # (n_clusters,)
+        # (1, n_clusters): keepdims keeps the row axis for the transpose below.
         sum_weights = keras.ops.sum(assignments, axis=0, keepdims=True)
 
         # Per-cluster mass in units of whole data points -> (n_clusters, 1)
