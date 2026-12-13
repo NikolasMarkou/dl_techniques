@@ -52,6 +52,13 @@ from typing import Literal, Optional, Union, Tuple, Dict, Any, ClassVar, FrozenS
 # ---------------------------------------------------------------------
 
 from ...utils.tensors import resolve_training_factor, pairwise_squared_distance
+from ...utils.validation import (
+    non_negative_float,
+    one_of,
+    positive_float,
+    positive_int,
+)
+from .base import _check_with_core
 from dl_techniques.utils.keras_registration import register_dl_technique
 
 # ---------------------------------------------------------------------
@@ -290,34 +297,27 @@ class RBFLayer(keras.layers.Layer):
     ) -> None:
         super().__init__(**kwargs)
 
-        # `isinstance(units, bool)` is load-bearing, not redundant: `isinstance(True, int)`
-        # is True and `True <= 0` is False, so a config `units: true` would otherwise build a
-        # 1-unit layer or die later with `Cannot convert '(True, 8)' to a shape`. Same defect
-        # and same rationale as kmeans.py's D-008 anchor. No int check is added here on
-        # purpose -- `isinstance(np.int64(4), int)` is False, and numpy counts are accepted.
-        if isinstance(units, bool) or units <= 0:
-            raise ValueError(f"units must be positive, got {units}")
-        if gamma_init is not None and gamma_init <= 0:
-            raise ValueError(f"gamma_init must be positive, got {gamma_init}")
-        if repulsion_strength < 0:
-            raise ValueError(f"repulsion_strength must be non-negative, got {repulsion_strength}")
-        if min_distance <= 0:
-            raise ValueError(f"min_distance must be positive, got {min_distance}")
-        if safety_margin < 0:
-            raise ValueError(f"safety_margin must be non-negative, got {safety_margin}")
-        if output_mode not in self.VALID_OUTPUT_MODES:
-            raise ValueError(
-                f"output_mode must be one of {sorted(self.VALID_OUTPUT_MODES)}, "
-                f"got '{output_mode}'"
-            )
+        # One validation rule for the constructor AND the factory; see
+        # `validate_config`. It returns the coerced values, so a numpy count or a
+        # numpy float is stored as a builtin int / float and `get_config()` stays
+        # JSON-safe.
+        validated = self.validate_config(
+            units=units,
+            gamma_init=gamma_init,
+            repulsion_strength=repulsion_strength,
+            min_distance=min_distance,
+            safety_margin=safety_margin,
+            trainable_gamma=trainable_gamma,
+            output_mode=output_mode,
+        )
 
-        self.units = units
-        self.output_mode = output_mode
-        self.gamma_init = gamma_init
-        self.repulsion_strength = repulsion_strength
-        self.min_distance = min_distance
-        self.safety_margin = safety_margin
-        self.trainable_gamma = trainable_gamma
+        self.units = validated['units']
+        self.output_mode = validated['output_mode']
+        self.gamma_init = validated['gamma_init']
+        self.repulsion_strength = validated['repulsion_strength']
+        self.min_distance = validated['min_distance']
+        self.safety_margin = validated['safety_margin']
+        self.trainable_gamma = validated['trainable_gamma']
 
         self.center_initializer = keras.initializers.get(center_initializer)
         self.center_constraint = keras.constraints.get(center_constraint)
@@ -419,6 +419,81 @@ class RBFLayer(keras.layers.Layer):
         )
 
         super().build(input_shape)
+
+    @classmethod
+    def validate_config(cls, **kwargs: Any) -> Dict[str, Any]:
+        """Validate the constructor arguments that are given, and return them coerced.
+
+        The single source of this layer's argument checks. ``__init__`` calls it with
+        every named argument; ``factory.validate_mixture_config`` calls it with the
+        keys a caller passed, so the constructor and the factory cannot disagree. It
+        validates ONLY the keys present in ``kwargs``.
+
+        The VALUE contract is shared with the rest of the library through
+        ``utils.validation``: ``bool`` is refused for every numeric argument, any
+        ``numbers.Integral`` / ``numbers.Real`` is accepted and coerced to a builtin
+        ``int`` / ``float``, and NaN and infinity are refused. The MESSAGE keeps this
+        layer's wording, prefixed with the owner.
+
+        ``units`` is now an INTEGER check (``numbers.Integral``), which still admits
+        numpy counts and still refuses ``bool``; it additionally refuses ``2.5``, which
+        used to be accepted and then fail at ``build()``. See the D-007 amendment in
+        ``plans/plan-2026-08-26T061816-c515641a/decisions.md``.
+
+        :param kwargs: Any subset of the constructor's validated arguments.
+        :type kwargs: Any
+        :return: The coerced values, keyed by argument name.
+        :rtype: Dict[str, Any]
+        :raises ValueError: If any given argument is invalid.
+        """
+        owner = "RBFLayer"
+        validated: Dict[str, Any] = {}
+
+        if "units" in kwargs:
+            validated["units"] = _check_with_core(
+                kwargs["units"], "units", owner, positive_int,
+                "must be positive (an integer)",
+            )
+        if "gamma_init" in kwargs:
+            gamma_init = kwargs["gamma_init"]
+            validated["gamma_init"] = (
+                None if gamma_init is None
+                else _check_with_core(
+                    gamma_init, "gamma_init", owner, positive_float, "must be positive"
+                )
+            )
+        if "repulsion_strength" in kwargs:
+            validated["repulsion_strength"] = _check_with_core(
+                kwargs["repulsion_strength"], "repulsion_strength", owner,
+                non_negative_float, "must be non-negative",
+            )
+        if "min_distance" in kwargs:
+            validated["min_distance"] = _check_with_core(
+                kwargs["min_distance"], "min_distance", owner, positive_float,
+                "must be positive",
+            )
+        if "safety_margin" in kwargs:
+            validated["safety_margin"] = _check_with_core(
+                kwargs["safety_margin"], "safety_margin", owner, non_negative_float,
+                "must be non-negative",
+            )
+        if "trainable_gamma" in kwargs:
+            trainable_gamma = kwargs["trainable_gamma"]
+            if not isinstance(trainable_gamma, bool):
+                raise ValueError(
+                    f"{owner}: trainable_gamma must be a bool, got {trainable_gamma!r}"
+                )
+            validated["trainable_gamma"] = trainable_gamma
+        if "output_mode" in kwargs:
+            # DECISION plan-2026-08-26T061816-c515641a/D-012: the legal set is read off
+            # THIS class, never from a shared literal, so the {'assignments','mixture'}
+            # vocabulary of K-means/GMM can never be accepted here.
+            validated["output_mode"] = one_of(
+                kwargs["output_mode"], "output_mode", owner,
+                legal=cls.VALID_OUTPUT_MODES,
+            )
+
+        return validated
 
     @property
     def gamma(self) -> keras.KerasTensor:

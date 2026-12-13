@@ -89,10 +89,19 @@ from typing import Optional, Union, Any, Tuple, Dict, ClassVar, FrozenSet
 
 from ...utils.logger import logger
 from ...utils.tensors import resolve_training_factor, pairwise_squared_distance
+from ...utils.validation import (
+    float_in_range,
+    non_negative_float,
+    one_of,
+    positive_float,
+    positive_int,
+)
 from .base import (
     Axis,
     BaseMixtureLayer,
     OutputMode,
+    _check_with_core,
+    _coerce_cluster_axis,
     announce_once,
     resolve_initializer_arg,
     resolve_prototype_initializer,
@@ -281,19 +290,30 @@ class KMeansLayer(BaseMixtureLayer):
     ) -> None:
         super().__init__(**kwargs)
 
-        self._validate_init_args(
-            n_clusters, temperature, momentum, centroid_lr,
-            repulsion_strength, min_distance, output_mode
+        # One validation rule for the constructor AND the factory: `validate_config`
+        # checks only the keys it is given and returns them coerced, so a numpy count
+        # or a numpy float is stored as a builtin int / float and `get_config()` stays
+        # JSON-safe. The factory calls the same classmethod with the keys the caller
+        # passed, which is why the two can no longer disagree.
+        validated = self.validate_config(
+            n_clusters=n_clusters,
+            temperature=temperature,
+            momentum=momentum,
+            centroid_lr=centroid_lr,
+            repulsion_strength=repulsion_strength,
+            min_distance=min_distance,
+            output_mode=output_mode,
+            cluster_axis=cluster_axis,
         )
 
-        self.n_clusters = n_clusters
-        self.temperature = temperature
-        self.momentum = momentum
-        self.centroid_lr = centroid_lr
-        self.repulsion_strength = repulsion_strength
-        self.min_distance = min_distance
-        self.output_mode = output_mode
-        self._init_cluster_axis(cluster_axis)
+        self.n_clusters = validated['n_clusters']
+        self.temperature = validated['temperature']
+        self.momentum = validated['momentum']
+        self.centroid_lr = validated['centroid_lr']
+        self.repulsion_strength = validated['repulsion_strength']
+        self.min_distance = validated['min_distance']
+        self.output_mode = validated['output_mode']
+        self._init_cluster_axis(validated['cluster_axis'])
         self.centroid_initializer = resolve_initializer_arg(centroid_initializer)
         self.centroid_regularizer = keras.regularizers.get(centroid_regularizer)
         # DECISION plan-2026-08-26T061816-c515641a/D-015: keep the inert parameter, warn
@@ -323,57 +343,85 @@ class KMeansLayer(BaseMixtureLayer):
         self.centroids: Optional[keras.Variable] = None
         self.centroid_momentum: Optional[keras.Variable] = None
 
-    def _validate_init_args(
-        self,
-        n_clusters: int,
-        temperature: float,
-        momentum: float,
-        centroid_lr: float,
-        repulsion_strength: float,
-        min_distance: float,
-        output_mode: str
-    ) -> None:
-        """Validate initialization arguments.
+    @classmethod
+    def validate_config(cls, **kwargs: Any) -> Dict[str, Any]:
+        """Validate the constructor arguments that are given, and return them coerced.
 
-        :param n_clusters: Number of clusters.
-        :type n_clusters: int
-        :param temperature: Softmax temperature.
-        :type temperature: float
-        :param momentum: Momentum coefficient.
-        :type momentum: float
-        :param centroid_lr: Centroid learning rate.
-        :type centroid_lr: float
-        :param repulsion_strength: Repulsion force strength.
-        :type repulsion_strength: float
-        :param min_distance: Minimum distance between centroids.
-        :type min_distance: float
-        :param output_mode: Output mode string.
-        :type output_mode: str
-        :raises ValueError: If any argument is invalid.
+        The single source of this layer's argument checks. ``__init__`` calls it with
+        every named argument; ``factory.validate_mixture_config`` calls it with the
+        keys a caller passed, so the constructor and the factory cannot disagree about
+        what is legal. It validates ONLY the keys present in ``kwargs``.
+
+        The VALUE contract is shared with the rest of the library through
+        ``utils.validation``: ``bool`` is refused for every numeric argument, any
+        ``numbers.Integral`` / ``numbers.Real`` is accepted and coerced to a builtin
+        ``int`` / ``float``, and NaN and infinity are refused. The MESSAGE keeps this
+        layer's wording (``"temperature must be positive"``, ``"momentum must be in
+        [0, 1)"``, ...), prefixed with the owner.
+
+        :param kwargs: Any subset of the constructor's validated arguments.
+        :type kwargs: Any
+        :return: The coerced values, keyed by argument name.
+        :rtype: Dict[str, Any]
+        :raises ValueError: If any given argument is invalid.
         """
-        # DECISION plan-2026-08-26T061816-c515641a/D-008: the `isinstance(n_clusters, bool)`
-        # clause is NOT redundant with the `isinstance(n_clusters, int)` clause -- in Python
-        # `isinstance(True, int)` is True, so a YAML/JSON config `n_clusters: true` reaches here
-        # as the integer 1. Removing it restores the measured pre-fix failure: construction
-        # succeeds and `build()` dies far away with
-        # `ValueError: Cannot convert '(True, 8)' to a shape`. Mirrors gmm.py's n_components.
-        if not isinstance(n_clusters, int) or isinstance(n_clusters, bool) or n_clusters < 1:
-            raise ValueError(f"n_clusters must be a positive integer, got {n_clusters}")
-        if not isinstance(temperature, (int, float)) or temperature <= 0:
-            raise ValueError(f"temperature must be positive, got {temperature}")
-        if not 0 <= momentum < 1:
-            raise ValueError(f"momentum must be in [0, 1), got {momentum}")
-        if not 0 < centroid_lr <= 1:
-            raise ValueError(f"centroid_lr must be in (0, 1], got {centroid_lr}")
-        if repulsion_strength < 0:
-            raise ValueError(f"repulsion_strength must be non-negative, got {repulsion_strength}")
-        if min_distance <= 0:
-            raise ValueError(f"min_distance must be positive, got {min_distance}")
-        if output_mode not in self.VALID_OUTPUT_MODES:
-            raise ValueError(
-                f"output_mode must be one of {sorted(self.VALID_OUTPUT_MODES)}, "
-                f"got '{output_mode}'"
+        owner = "KMeansLayer"
+        validated: Dict[str, Any] = {}
+
+        # DECISION plan-2026-08-26T061816-c515641a/D-008: a `n_clusters: true` config
+        # must be refused HERE. `isinstance(True, int)` is True, so without an explicit
+        # bool refusal it reaches build() as the integer 1 and dies far away with
+        # `ValueError: Cannot convert '(True, 8)' to a shape`. `positive_int` carries
+        # that refusal and also admits numpy integers, which the previous `isinstance(int)`
+        # check rejected.
+        if "n_clusters" in kwargs:
+            validated["n_clusters"] = _check_with_core(
+                kwargs["n_clusters"], "n_clusters", owner, positive_int,
+                "must be a positive integer",
             )
+        if "temperature" in kwargs:
+            validated["temperature"] = _check_with_core(
+                kwargs["temperature"], "temperature", owner, positive_float,
+                "must be positive",
+            )
+        if "momentum" in kwargs:
+            validated["momentum"] = _check_with_core(
+                kwargs["momentum"], "momentum", owner,
+                lambda value, name, who: float_in_range(
+                    value, name, who, low=0.0, high=1.0, closed="left"
+                ),
+                "must be in [0, 1)",
+            )
+        if "centroid_lr" in kwargs:
+            validated["centroid_lr"] = _check_with_core(
+                kwargs["centroid_lr"], "centroid_lr", owner,
+                lambda value, name, who: float_in_range(
+                    value, name, who, low=0.0, high=1.0, closed="right"
+                ),
+                "must be in (0, 1]",
+            )
+        if "repulsion_strength" in kwargs:
+            validated["repulsion_strength"] = _check_with_core(
+                kwargs["repulsion_strength"], "repulsion_strength", owner,
+                non_negative_float, "must be non-negative",
+            )
+        if "min_distance" in kwargs:
+            validated["min_distance"] = _check_with_core(
+                kwargs["min_distance"], "min_distance", owner, positive_float,
+                "must be positive",
+            )
+        if "output_mode" in kwargs:
+            # DECISION plan-2026-08-26T061816-c515641a/D-012: the legal set is read off
+            # THIS class, never from a shared literal, so RBF's disjoint vocabulary can
+            # never be accepted here and this one can never be accepted there.
+            validated["output_mode"] = one_of(
+                kwargs["output_mode"], "output_mode", owner,
+                legal=cls.VALID_OUTPUT_MODES,
+            )
+        if "cluster_axis" in kwargs:
+            validated["cluster_axis"] = _coerce_cluster_axis(kwargs["cluster_axis"])
+
+        return validated
 
     # DECISION plan-2026-07-20T141712-e03557c8/D-007: this property is a pure NAMING seam
     # (self.n_clusters vs GMMLayer's self.n_components), not a semantic merge. Do NOT

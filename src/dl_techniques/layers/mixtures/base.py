@@ -52,6 +52,13 @@ from typing import Optional, List, Any, Tuple, Union, Literal, Sequence
 
 from ...utils.logger import logger
 from ...initializers.orthonormal_initializer import OrthonormalInitializer
+from ...utils.validation import (
+    float_in_range,
+    non_negative_float,
+    one_of,
+    positive_float,
+    positive_int,
+)
 
 # ---------------------------------------------------------------------
 
@@ -174,6 +181,35 @@ def normalize_cluster_axes(axis_arg: Sequence[int], rank: int) -> List[int]:
         )
 
     return sorted(axes)
+
+def _check_with_core(value: Any, name: str, owner: str, check: Any, core: str) -> Any:
+    """Run a shared validation helper and re-raise with this layer's own message core.
+
+    The VALUE contract comes from ``utils.validation`` -- ``bool`` refused, numpy
+    integers and reals accepted and coerced to builtin ``int`` / ``float``, NaN and
+    infinity refused -- so every layer validates the same way. The MESSAGE keeps the
+    wording that layer's callers and tests already read (``"must be positive"``,
+    ``"must be in [0, 1)"``, ...), prefixed with the owner.
+
+    :param value: The caller's value.
+    :type value: Any
+    :param name: Argument name.
+    :type name: str
+    :param owner: Class name, for the message.
+    :type owner: str
+    :param check: A ``utils.validation`` helper, called as ``check(value, name, owner)``.
+    :type check: Any
+    :param core: The rule wording, e.g. ``"must be positive"``.
+    :type core: str
+    :return: The coerced value.
+    :rtype: Any
+    :raises ValueError: With the message ``"{owner}: {name} {core}, got {value!r}"``.
+    """
+    try:
+        return check(value, name, owner)
+    except ValueError:
+        raise ValueError(f"{owner}: {name} {core}, got {value!r}") from None
+
 
 # ---------------------------------------------------------------------
 # One-time process notices

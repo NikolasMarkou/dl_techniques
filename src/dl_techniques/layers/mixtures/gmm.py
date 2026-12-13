@@ -87,7 +87,7 @@ References:
 
 import keras
 import numpy as np
-from typing import Optional, Union, Literal, Any, Tuple, Dict, ClassVar, FrozenSet
+from typing import Optional, Union, Literal, Any, Tuple, Dict, ClassVar, FrozenSet, get_args
 
 # ---------------------------------------------------------------------
 # local imports
@@ -95,10 +95,18 @@ from typing import Optional, Union, Literal, Any, Tuple, Dict, ClassVar, FrozenS
 
 from ...utils.logger import logger
 from ...utils.tensors import resolve_training_factor
+from ...utils.validation import (
+    non_negative_float,
+    one_of,
+    positive_float,
+    positive_int,
+)
 from .base import (
     Axis,
     BaseMixtureLayer,
     OutputMode,
+    _check_with_core,
+    _coerce_cluster_axis,
     announce_once,
     resolve_initializer_arg,
     resolve_prototype_initializer,
@@ -292,19 +300,29 @@ class GMMLayer(BaseMixtureLayer):
     ) -> None:
         super().__init__(**kwargs)
 
-        self._validate_init_args(
-            n_components, temperature, isometric_regularizer_strength,
-            variance_floor, output_mode, covariance_type, covariance_rank
+        # One validation rule for the constructor AND the factory; see
+        # `validate_config`. It returns the coerced values, so a numpy count or a
+        # numpy float is stored as a builtin int / float and `get_config()` stays
+        # JSON-safe.
+        validated = self.validate_config(
+            n_components=n_components,
+            temperature=temperature,
+            isometric_regularizer_strength=isometric_regularizer_strength,
+            variance_floor=variance_floor,
+            output_mode=output_mode,
+            covariance_type=covariance_type,
+            covariance_rank=covariance_rank,
+            cluster_axis=cluster_axis,
         )
 
-        self.n_components = n_components
-        self.temperature = temperature
-        self.isometric_regularizer_strength = isometric_regularizer_strength
-        self.variance_floor = variance_floor
-        self.output_mode = output_mode
-        self.covariance_type = covariance_type
-        self.covariance_rank = covariance_rank
-        self._init_cluster_axis(cluster_axis)
+        self.n_components = validated['n_components']
+        self.temperature = validated['temperature']
+        self.isometric_regularizer_strength = validated['isometric_regularizer_strength']
+        self.variance_floor = validated['variance_floor']
+        self.output_mode = validated['output_mode']
+        self.covariance_type = validated['covariance_type']
+        self.covariance_rank = validated['covariance_rank']
+        self._init_cluster_axis(validated['cluster_axis'])
         self.mean_initializer = resolve_initializer_arg(mean_initializer)
         self.log_variance_initializer = keras.initializers.get(log_variance_initializer)
         self.factor_initializer = keras.initializers.get(factor_initializer)
@@ -343,61 +361,72 @@ class GMMLayer(BaseMixtureLayer):
         self.mixture_logits: Optional[keras.Variable] = None
         self.covariance_factors: Optional[keras.Variable] = None
 
-    def _validate_init_args(
-        self,
-        n_components: int,
-        temperature: float,
-        isometric_regularizer_strength: float,
-        variance_floor: float,
-        output_mode: str,
-        covariance_type: str,
-        covariance_rank: int
-    ) -> None:
-        """Validate initialization arguments.
+    @classmethod
+    def validate_config(cls, **kwargs: Any) -> Dict[str, Any]:
+        """Validate the constructor arguments that are given, and return them coerced.
 
-        :param n_components: Number of mixture components.
-        :type n_components: int
-        :param temperature: Softmax temperature.
-        :type temperature: float
-        :param isometric_regularizer_strength: Isometric-kernel loss weight.
-        :type isometric_regularizer_strength: float
-        :param variance_floor: Lower bound on component variances.
-        :type variance_floor: float
-        :param output_mode: Output mode string.
-        :type output_mode: str
-        :param covariance_type: Covariance parameterization string.
-        :type covariance_type: str
-        :param covariance_rank: Rank of the low-rank covariance factor.
-        :type covariance_rank: int
-        :raises ValueError: If any argument is invalid.
+        The single source of this layer's argument checks. ``__init__`` calls it with
+        every named argument; ``factory.validate_mixture_config`` calls it with the
+        keys a caller passed, so the constructor and the factory cannot disagree. It
+        validates ONLY the keys present in ``kwargs``.
+
+        The VALUE contract is shared with the rest of the library through
+        ``utils.validation``: ``bool`` is refused for every numeric argument, any
+        ``numbers.Integral`` / ``numbers.Real`` is accepted and coerced to a builtin
+        ``int`` / ``float``, and NaN and infinity are refused. The MESSAGE keeps this
+        layer's wording, prefixed with the owner.
+
+        :param kwargs: Any subset of the constructor's validated arguments.
+        :type kwargs: Any
+        :return: The coerced values, keyed by argument name.
+        :rtype: Dict[str, Any]
+        :raises ValueError: If any given argument is invalid.
         """
-        # R2: reject bool explicitly (isinstance(True, int) is True) — mirrors the
-        # covariance_rank validator below.
-        if not isinstance(n_components, int) or isinstance(n_components, bool) or n_components < 1:
-            raise ValueError(f"n_components must be a positive integer, got {n_components}")
-        if not isinstance(temperature, (int, float)) or temperature <= 0:
-            raise ValueError(f"temperature must be positive, got {temperature}")
-        if isometric_regularizer_strength < 0:
-            raise ValueError(
-                f"isometric_regularizer_strength must be non-negative, "
-                f"got {isometric_regularizer_strength}"
+        owner = "GMMLayer"
+        validated: Dict[str, Any] = {}
+
+        if "n_components" in kwargs:
+            validated["n_components"] = _check_with_core(
+                kwargs["n_components"], "n_components", owner, positive_int,
+                "must be a positive integer",
             )
-        if not isinstance(variance_floor, (int, float)) or variance_floor <= 0:
-            raise ValueError(f"variance_floor must be positive, got {variance_floor}")
-        if output_mode not in self.VALID_OUTPUT_MODES:
-            raise ValueError(
-                f"output_mode must be one of {sorted(self.VALID_OUTPUT_MODES)}, "
-                f"got '{output_mode}'"
+        if "temperature" in kwargs:
+            validated["temperature"] = _check_with_core(
+                kwargs["temperature"], "temperature", owner, positive_float,
+                "must be positive",
             )
-        if covariance_type not in ['diagonal', 'low_rank']:
-            raise ValueError(
-                f"covariance_type must be 'diagonal' or 'low_rank', got {covariance_type}"
+        if "isometric_regularizer_strength" in kwargs:
+            validated["isometric_regularizer_strength"] = _check_with_core(
+                kwargs["isometric_regularizer_strength"],
+                "isometric_regularizer_strength", owner,
+                non_negative_float, "must be non-negative",
             )
-        if not isinstance(covariance_rank, int) or isinstance(covariance_rank, bool) \
-                or covariance_rank < 1:
-            raise ValueError(
-                f"covariance_rank must be a positive integer, got {covariance_rank}"
+        if "variance_floor" in kwargs:
+            validated["variance_floor"] = _check_with_core(
+                kwargs["variance_floor"], "variance_floor", owner, positive_float,
+                "must be positive",
             )
+        if "output_mode" in kwargs:
+            # DECISION plan-2026-08-26T061816-c515641a/D-012: the legal set is read off
+            # THIS class, never from a shared literal.
+            validated["output_mode"] = one_of(
+                kwargs["output_mode"], "output_mode", owner,
+                legal=cls.VALID_OUTPUT_MODES,
+            )
+        if "covariance_type" in kwargs:
+            validated["covariance_type"] = one_of(
+                kwargs["covariance_type"], "covariance_type", owner,
+                legal=get_args(CovarianceType),
+            )
+        if "covariance_rank" in kwargs:
+            validated["covariance_rank"] = _check_with_core(
+                kwargs["covariance_rank"], "covariance_rank", owner, positive_int,
+                "must be a positive integer",
+            )
+        if "cluster_axis" in kwargs:
+            validated["cluster_axis"] = _coerce_cluster_axis(kwargs["cluster_axis"])
+
+        return validated
 
     # DECISION plan-2026-07-20T141712-e03557c8/D-007: this property is a pure NAMING seam
     # (self.n_components vs KMeansLayer's self.n_clusters), not a semantic merge. Do NOT

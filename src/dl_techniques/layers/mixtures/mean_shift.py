@@ -19,7 +19,6 @@ References:
 """
 
 import math
-import numbers
 import keras
 import numpy as np
 from typing import Any, ClassVar, Dict, FrozenSet, Optional, Tuple, Union
@@ -30,7 +29,11 @@ from typing import Any, ClassVar, Dict, FrozenSet, Optional, Tuple, Union
 
 from dl_techniques.utils.dtype_policy import accumulation_dtype
 from dl_techniques.utils.keras_registration import register_dl_technique
-from dl_techniques.utils.validation import positive_float, positive_int
+from dl_techniques.utils.validation import (
+    float_in_range,
+    positive_float,
+    positive_int,
+)
 
 from .mean_shift_ops import _check_kernel, mean_shift_iterate
 
@@ -169,47 +172,31 @@ class MeanShiftLayer(keras.layers.Layer):
         """Initialise the layer and create its optional projection."""
         super().__init__(**kwargs)
 
-        owner = "MeanShiftLayer"
-        self.num_steps = positive_int(num_steps, "num_steps", owner)
-        self.bandwidth = positive_float(bandwidth, "bandwidth", owner)
-        if not _LOWEST_BANDWIDTH <= self.bandwidth <= _HIGHEST_BANDWIDTH:
-            raise ValueError(
-                f"{owner}: bandwidth must lie in "
-                f"[{_LOWEST_BANDWIDTH:.6g}, {_HIGHEST_BANDWIDTH:.6g}] (the clip range "
-                f"[{_MIN_BANDWIDTH}, {_MAX_BANDWIDTH}] less a relative margin of "
-                f"{_BANDWIDTH_MARGIN}), got {bandwidth!r}"
-            )
+        # One validation rule for the constructor AND the factory; see
+        # `validate_config`. It returns the coerced values, so a numpy count or a
+        # numpy float is stored as a builtin int / float and `get_config()` stays
+        # JSON-safe.
+        validated = self.validate_config(
+            num_steps=num_steps,
+            bandwidth=bandwidth,
+            learnable_bandwidth=learnable_bandwidth,
+            blurring=blurring,
+            step_size=step_size,
+            kernel=kernel,
+            use_projection=use_projection,
+            projection_dim=projection_dim,
+            return_affinity=return_affinity,
+        )
 
-        for name, value in (
-                ("learnable_bandwidth", learnable_bandwidth),
-                ("blurring", blurring),
-                ("use_projection", use_projection),
-                ("return_affinity", return_affinity),
-        ):
-            if not isinstance(value, bool):
-                raise ValueError(f"{owner}: {name} must be a bool, got {value!r}")
-        self.learnable_bandwidth = learnable_bandwidth
-        self.blurring = blurring
-        self.use_projection = use_projection
-        self.return_affinity = return_affinity
-
-        if (
-                isinstance(step_size, bool)
-                or not isinstance(step_size, numbers.Real)
-                or not 0.0 < step_size < 2.0
-        ):
-            raise ValueError(
-                f"{owner}: step_size must be a number in (0, 2), got {step_size!r}"
-            )
-        self.step_size = float(step_size)
-
-        _check_kernel(kernel)
-        self.kernel = kernel
-
-        if use_projection:
-            self.projection_dim = positive_int(projection_dim, "projection_dim", owner)
-        else:
-            self.projection_dim = projection_dim
+        self.num_steps = validated["num_steps"]
+        self.bandwidth = validated["bandwidth"]
+        self.learnable_bandwidth = validated["learnable_bandwidth"]
+        self.blurring = validated["blurring"]
+        self.use_projection = validated["use_projection"]
+        self.return_affinity = validated["return_affinity"]
+        self.step_size = validated["step_size"]
+        self.kernel = validated["kernel"]
+        self.projection_dim = validated["projection_dim"]
 
         self.projection = None
         if self.use_projection:
@@ -220,6 +207,82 @@ class MeanShiftLayer(keras.layers.Layer):
                 name="projection",
             )
         self.log_bandwidth = None
+
+    @classmethod
+    def validate_config(cls, **kwargs: Any) -> Dict[str, Any]:
+        """Validate the constructor arguments that are given, and return them coerced.
+
+        The single source of this layer's argument checks. ``__init__`` calls it with
+        every named argument; ``factory.validate_mixture_config`` calls it with the
+        keys a caller passed, so the constructor and the factory cannot disagree. It
+        validates ONLY the keys present in ``kwargs``.
+
+        The VALUE contract comes from ``utils.validation`` (``bool`` refused, numpy
+        integers and reals accepted and coerced, NaN and infinity refused) and the
+        MESSAGES are those helpers' own, which is what this layer's tests pin. The
+        kernel vocabulary is NOT copied here: ``mean_shift_ops._check_kernel`` owns it
+        and this method delegates, so the two cannot drift.
+
+        :param kwargs: Any subset of the constructor's validated arguments.
+        :type kwargs: Any
+        :return: The coerced values, keyed by argument name.
+        :rtype: Dict[str, Any]
+        :raises ValueError: If any given argument is invalid.
+        """
+        owner = "MeanShiftLayer"
+        validated: Dict[str, Any] = {}
+
+        if "num_steps" in kwargs:
+            validated["num_steps"] = positive_int(kwargs["num_steps"], "num_steps", owner)
+
+        if "bandwidth" in kwargs:
+            bandwidth = positive_float(kwargs["bandwidth"], "bandwidth", owner)
+            if not _LOWEST_BANDWIDTH <= bandwidth <= _HIGHEST_BANDWIDTH:
+                raise ValueError(
+                    f"{owner}: bandwidth must lie in "
+                    f"[{_LOWEST_BANDWIDTH:.6g}, {_HIGHEST_BANDWIDTH:.6g}] (the clip range "
+                    f"[{_MIN_BANDWIDTH}, {_MAX_BANDWIDTH}] less a relative margin of "
+                    f"{_BANDWIDTH_MARGIN}), got {kwargs['bandwidth']!r}"
+                )
+            validated["bandwidth"] = bandwidth
+
+        for flag in ("learnable_bandwidth", "blurring", "use_projection", "return_affinity"):
+            if flag in kwargs:
+                value = kwargs[flag]
+                if not isinstance(value, bool):
+                    raise ValueError(f"{owner}: {flag} must be a bool, got {value!r}")
+                validated[flag] = value
+
+        if "step_size" in kwargs:
+            validated["step_size"] = float_in_range(
+                kwargs["step_size"], "step_size", owner,
+                low=0.0, high=2.0, closed="neither",
+            )
+
+        if "kernel" in kwargs:
+            # The vocabulary lives in `mean_shift_ops`; delegate rather than copy it.
+            _check_kernel(kwargs["kernel"])
+            validated["kernel"] = kwargs["kernel"]
+
+        # projection_dim is required when use_projection is True, and is validated
+        # whenever it is given and not None, so a factory caller cannot smuggle in a
+        # negative width that the layer would store and never use.
+        use_projection = kwargs.get("use_projection", False)
+        if "projection_dim" in kwargs:
+            projection_dim = kwargs["projection_dim"]
+            if use_projection or projection_dim is not None:
+                validated["projection_dim"] = positive_int(
+                    projection_dim, "projection_dim", owner
+                )
+            else:
+                validated["projection_dim"] = projection_dim
+        elif use_projection:
+            raise ValueError(
+                f"{owner}: projection_dim is required when use_projection is True, "
+                f"got {None!r}"
+            )
+
+        return validated
 
     def build(self, input_shape: Tuple[Optional[int], ...]) -> None:
         """Create the projection weights and the log-bandwidth weight.

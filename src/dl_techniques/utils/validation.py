@@ -1,19 +1,33 @@
 """Argument checks shared across packages.
 
-Three helpers: :func:`positive_int`, the single rule for a count argument,
+Five helpers: :func:`positive_int`, the single rule for a count argument,
 :func:`positive_float`, its sibling for a scale argument such as a softmax
-temperature, and :func:`non_negative_float`, the same rule for a weight that may
-be exactly 0. ``positive_int`` replaced three private copies with three
+temperature, :func:`non_negative_float`, the same rule for a weight that may
+be exactly 0, :func:`float_in_range`, the same rule for a scale that must sit
+inside an interval, and :func:`one_of`, the rule for a string argument that names
+one of a fixed set. ``positive_int`` replaced three private copies with three
 different refusal sets (``layers/adapters/factory.py``, ``layers/moe/config.py``
 and ``layers/heads/validation.py``; plan-2026-10-14T062616-81938e81 D-061,
 D-088). ``positive_float`` replaced three missing checks in
 ``layers/sequence_pooling`` (D-203). ``non_negative_float`` replaced the private
-``_check_real`` of ``losses/confidence_penalty_loss.py``.
+``_check_real`` of ``losses/confidence_penalty_loss.py``. ``float_in_range`` and
+``one_of`` replaced the hand-written range and vocabulary checks of the four
+``layers/mixtures`` layers, which each validated their own way and disagreed with
+their own factory.
+
+All five share ONE contract, so a caller never has to remember which helper is
+strict about what:
+
+* ``bool`` and ``np.bool_`` are refused (``isinstance(True, int)`` is True).
+* Any ``numbers.Integral`` / ``numbers.Real`` is accepted and returned coerced to
+  a builtin ``int`` / ``float``, so ``get_config`` stays JSON-safe.
+* NaN and infinity are refused.
+* The message names the owner (when given), the argument, the rule and the value.
 """
 
 import math
 import numbers
-from typing import Any, Optional
+from typing import Any, Iterable, Optional, Sequence
 
 import numpy as np
 
@@ -176,3 +190,122 @@ def non_negative_float(
     if not math.isfinite(value) or value < 0.0 or (strict and value == 0.0):
         raise ValueError(f"{who}{name} must be a {word} finite number, got {value}")
     return value
+
+
+_CLOSED_INTERVALS = {
+    "both": "[{low}, {high}]",
+    "left": "[{low}, {high})",
+    "right": "({low}, {high}]",
+    "neither": "({low}, {high})",
+}
+
+
+def float_in_range(
+        value: Any,
+        name: str,
+        owner: Optional[str] = None,
+        *,
+        low: float,
+        high: float,
+        closed: str = "both",
+) -> float:
+    """
+    Check that a scale argument is a finite number inside an interval, and return it as one.
+
+    The interval rule that :func:`positive_float` and :func:`non_negative_float` do
+    not cover: a momentum in ``[0, 1)``, a learning rate in ``(0, 1]``, a damping
+    factor in ``(0, 2)``. The message spells the interval with the same bracket
+    notation the caller declared, so ``closed="left"`` reads ``[0, 1)``.
+
+    Interface contract (callers: the four ``layers/mixtures`` layers, for
+    ``momentum``, ``centroid_lr`` and ``step_size``):
+
+    * An ``int``, ``float`` or numpy real number that is finite and inside the
+      interval is returned as a plain Python ``float``.
+    * Anything else raises ``ValueError`` naming ``owner`` (when given) and
+      ``name``: ``bool`` and ``np.bool_``, a string, ``None``, a list, NaN, an
+      infinity and anything outside the interval.
+    * ``closed`` must be one of ``"both"``, ``"left"``, ``"right"``, ``"neither"``.
+
+    :param value: The caller's value.
+    :type value: Any
+    :param name: Argument name, for the error message.
+    :type name: str
+    :param owner: Class or function name, for the error message.
+    :type owner: Optional[str]
+    :param low: Lower bound.
+    :type low: float
+    :param high: Upper bound.
+    :type high: float
+    :param closed: Which ends are inclusive.
+    :type closed: str
+    :return: ``value`` as a Python ``float``.
+    :rtype: float
+    :raises ValueError: If ``value`` is not a finite number inside the interval, or
+        ``closed`` is not a known spelling.
+    """
+    if closed not in _CLOSED_INTERVALS:
+        raise ValueError(
+            f"closed must be one of {sorted(_CLOSED_INTERVALS)}, got {closed!r}"
+        )
+    who = f"{owner}: " if owner else ""
+    interval = _CLOSED_INTERVALS[closed].format(low=f"{low:g}", high=f"{high:g}")
+    rule = f"{who}{name} must be a number in {interval}"
+
+    if isinstance(value, (bool, np.bool_)):
+        raise ValueError(f"{rule}, got bool ({value!r}).")
+    if not isinstance(value, numbers.Real):
+        raise ValueError(
+            f"{rule}, got {type(value).__name__} ({value!r})"
+        )
+    number = float(value)
+    if not math.isfinite(number):
+        raise ValueError(f"{rule}, got {value!r}")
+
+    low_ok = number >= low if closed in ("both", "left") else number > low
+    high_ok = number <= high if closed in ("both", "right") else number < high
+    if not (low_ok and high_ok):
+        raise ValueError(f"{rule}, got {value!r}")
+    return number
+
+
+def one_of(
+        value: Any,
+        name: str,
+        owner: Optional[str] = None,
+        *,
+        legal: Iterable[Any],
+) -> Any:
+    """
+    Check that a string argument names one of a fixed set, and return it unchanged.
+
+    The vocabulary rule: ``output_mode``, ``covariance_type``, ``kernel``. The legal
+    set is printed SORTED so the message is stable across runs and across the order
+    in which a caller happened to declare the set.
+
+    Interface contract (callers: the four ``layers/mixtures`` layers):
+
+    * A value in ``legal`` is returned unchanged (it is a string, never coerced).
+    * Anything else raises ``ValueError`` naming ``owner`` (when given), ``name``,
+      the sorted legal set and the offending value. A non-string (``5``,
+      ``None``, a list) is refused by the same message; it is not a separate error.
+
+    :param value: The caller's value.
+    :type value: Any
+    :param name: Argument name, for the error message.
+    :type name: str
+    :param owner: Class or function name, for the error message.
+    :type owner: Optional[str]
+    :param legal: The legal values.
+    :type legal: Iterable[Any]
+    :return: ``value`` unchanged.
+    :rtype: Any
+    :raises ValueError: If ``value`` is not in ``legal``.
+    """
+    legal_values: Sequence[Any] = sorted(legal)
+    if value in legal_values:
+        return value
+    who = f"{owner}: " if owner else ""
+    raise ValueError(
+        f"{who}{name} must be one of {legal_values}, got {value!r}"
+    )
