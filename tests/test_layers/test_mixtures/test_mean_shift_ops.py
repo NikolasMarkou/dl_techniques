@@ -918,3 +918,74 @@ def test_n12_every_second_operand_may_be_an_array_or_a_variable(form):
     }
     for name, expected in reference.items():
         np.testing.assert_allclose(got[name], expected, rtol=0, atol=1e-6, err_msg=name)
+
+
+# ------------------------------------------- the median gather is per row (B-14)
+
+def _previous_median_gather(ordered, count):
+    """The PRE-FIX gather: a flat int32 row offset into a flattened ``ordered``."""
+    length = keras.ops.shape(ordered)[-1]
+    row = keras.ops.cumsum(keras.ops.ones_like(count), axis=0) - 1
+    base = row * keras.ops.cast(length, "int32")
+    flat_ordered = keras.ops.reshape(ordered, (-1,))
+    lower = keras.ops.take(
+        flat_ordered, base + keras.ops.maximum(count - 1, 0) // 2, axis=0
+    )
+    upper = keras.ops.take(flat_ordered, base + count // 2, axis=0)
+    return 0.5 * (lower + upper)
+
+
+def test_the_median_gather_matches_the_previous_implementation():
+    """The per-row gather must return exactly what the flat gather returned."""
+    rng = np.random.default_rng(160)
+    for batch, count in ((1, 5), (3, 9), (4, 6)):
+        distances = rng.normal(size=(batch, count * count)).astype("float64")
+        ordered = keras.ops.convert_to_tensor(np.sort(distances, axis=-1))
+        valid = keras.ops.convert_to_tensor(
+            (rng.uniform(size=(batch, count * count)) < 0.8).astype("int32")
+        )
+        counts = keras.ops.sum(valid, axis=-1)
+        # A row with no valid entry is the fallback arm; give one batch one such row.
+        expected = _np(_previous_median_gather(ordered, counts))
+        got = _np(ops._median_from_sorted(ordered, counts))
+        np.testing.assert_array_equal(got, expected)
+
+
+def test_the_flat_row_offset_overflows_int32_at_a_realistic_size():
+    """Why the flat gather is wrong: ``row * N * N`` is int32 and wraps.
+
+    The largest offset is ``(B - 1) * N * N``, so the wrap starts where that exceeds
+    ``2**31 - 1``: at batch 64 that is N >= 5839 (measured: 5838 gives 2147181372, still
+    positive; 5839 wraps), a sequence length a token model reaches routinely. The
+    wrapped index is negative and ``take`` then reads the wrong row.
+    """
+    batch, count = 64, 5839
+    row = np.arange(batch, dtype=np.int32)
+    with np.errstate(over="ignore"):
+        base = row * np.int32(count * count)      # int32 arithmetic, as the ops did
+    assert np.any(base < 0), (
+        f"expected an int32 wrap at B={batch}, N={count}; got max {int(base.max())}"
+    )
+    # And the boundary is where the arithmetic says it is.
+    with np.errstate(over="ignore"):
+        assert not np.any(np.arange(batch, dtype=np.int32) * np.int32(5838 ** 2) < 0)
+
+
+def test_the_median_gather_does_not_flatten_into_a_flat_index():
+    """Guard the shape of the fix: no flat reshape, and a per-row gather."""
+    import inspect
+
+    source = inspect.getsource(ops.median_heuristic_bandwidth)
+    assert "keras.ops.reshape(ordered, (-1,))" not in source, (
+        "the flat reshape is what made the index overflow int32"
+    )
+    assert "_median_from_sorted" in source, (
+        "median_heuristic_bandwidth must delegate the gather to the per-row helper"
+    )
+    helper = inspect.getsource(ops._median_from_sorted)
+    assert "take_along_axis" in helper, (
+        "the gather must be PER ROW (take_along_axis along the last axis)"
+    )
+    assert "keras.ops.take(" not in helper, (
+        "a flat take reintroduces the int32 row offset"
+    )

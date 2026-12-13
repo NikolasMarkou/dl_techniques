@@ -546,14 +546,40 @@ def mean_shift_iterate(
     return z
 
 
+def _median_from_sorted(ordered: Any, count: Any) -> Any:
+    """Median of the first ``count`` entries of every row of a sorted ``(B, L)`` tensor.
+
+    The gather is PER ROW (``take_along_axis`` along the last axis), so no flat index
+    is ever formed. The previous form flattened ``ordered`` and gathered with
+    ``row * L + position`` computed in int32, which wraps once ``(B - 1) * L``
+    exceeds ``2**31 - 1`` -- at batch 64 that is N >= 5839 -- and then reads the wrong
+    row.
+
+    :param ordered: rows sorted ascending, valid entries first.
+    :type ordered: Any
+    :param count: number of valid entries per row.
+    :type count: Any
+    :return: per-row median ``(B,)``; the doubled-midpoint form, so an even count
+        averages the two middle entries.
+    :rtype: Any
+    """
+    lower_index = keras.ops.expand_dims(keras.ops.maximum(count - 1, 0) // 2, axis=-1)
+    upper_index = keras.ops.expand_dims(count // 2, axis=-1)
+    lower = keras.ops.take_along_axis(ordered, lower_index, axis=-1)
+    upper = keras.ops.take_along_axis(ordered, upper_index, axis=-1)
+    return 0.5 * (
+        keras.ops.squeeze(lower, axis=-1) + keras.ops.squeeze(upper, axis=-1)
+    )
+
+
 def median_heuristic_bandwidth(x: Any, mask: Optional[Any] = None) -> Any:
     """Median pairwise distance among the valid points of every sample.
 
     Distances to oneself and any pair with a masked member are excluded. The
     median is taken by sorting a ``(B, N * N)`` vector whose excluded entries are
-    pushed to a large value and gathering the middle element(s) with a flat-row
-    ``take``, so it needs no data-dependent Python control flow and works with an
-    unknown ``N``. A sample with fewer than two valid points gets 1.0. The result
+    pushed to a large value and gathering the middle element(s) per row, so it needs
+    no data-dependent Python control flow and works with an unknown ``N``. A sample
+    with fewer than two valid points gets 1.0. The result
     is floored at a small positive value so it is never 0, and carries no gradient.
     The distances are formed on points centred by the mean of the kept points, so
     a constant offset of ``x`` does not change the median beyond float32 rounding.
@@ -599,14 +625,7 @@ def median_heuristic_bandwidth(x: Any, mask: Optional[Any] = None) -> Any:
     ordered = keras.ops.sort(keras.ops.where(flat_valid, flat_dist, far), axis=-1)
 
     count = keras.ops.sum(keras.ops.cast(flat_valid, "int32"), axis=-1)
-    row = keras.ops.cumsum(keras.ops.ones_like(count), axis=0) - 1
-    base = row * keras.ops.cast(length, "int32")
-    flat_ordered = keras.ops.reshape(ordered, (-1,))
-    lower = keras.ops.take(
-        flat_ordered, base + keras.ops.maximum(count - 1, 0) // 2, axis=0
-    )
-    upper = keras.ops.take(flat_ordered, base + count // 2, axis=0)
-    median = 0.5 * (lower + upper)
+    median = _median_from_sorted(ordered, count)
 
     median = keras.ops.where(count > 0, median, keras.ops.ones_like(median))
     median = keras.ops.maximum(median, stability_floor(out_dtype, _MEDIAN_FLOOR))
