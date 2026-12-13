@@ -952,3 +952,44 @@ class TestTheMaskPropagates:
         points = self._masked_points()
         out = MeanShiftLayer(num_steps=2)(points)
         assert getattr(out, "_keras_mask", None) is None
+
+
+# ------------------------------------------------ the bandwidth dead zone (B-09)
+
+class TestTheBandwidthClipIsAPermanentDeadZone:
+    """B-09: training can carry ``log_bandwidth`` past the clip ends the constructor refuses.
+
+    The constructor refuses a ``bandwidth`` at either end of ``[1e-2, 1e2]`` precisely
+    because the learnable bandwidth then has exactly zero gradient -- but nothing stops
+    the optimizer from pushing ``log_bandwidth`` there, and once it is there the entry is
+    stuck: measured gradient 0.0 at ``h < 1e-2``.
+
+    The permanent fix is a weight constraint on ``log_bandwidth`` (R-02), which is not in
+    this change; what ships here is this pin, so the defect cannot move silently.
+    """
+
+    @pytest.mark.xfail(
+        strict=True,
+        reason="MEASURED DEAD ZONE -- pinned so it cannot move silently. With "
+               "log_bandwidth below log(1e-2) the clip's saturated branch passes exactly "
+               "zero gradient, so the bandwidth can never come back: measured gradient "
+               "0.0. The fix is a weight constraint clamping log_bandwidth to "
+               "[log(_LOWEST_BANDWIDTH), log(_HIGHEST_BANDWIDTH)] (R-02), which is out "
+               "of scope here.",
+    )
+    def test_a_bandwidth_pushed_past_the_clip_end_can_recover(self) -> None:
+        import math
+
+        layer = MeanShiftLayer(num_steps=2, bandwidth=0.02)
+        layer.build((1, 8, 16))
+        layer.log_bandwidth.assign(math.log(5e-3))
+
+        points = tf.constant(np.random.RandomState(0).normal(size=(1, 8, 16)).astype("float32"))
+        with tf.GradientTape() as tape:
+            total = tf.reduce_sum(layer(points))
+        grad = tape.gradient(total, layer.log_bandwidth)
+
+        assert grad is not None and float(np.abs(_np(grad))) > 0.0, (
+            "a bandwidth past the clip end has exactly zero gradient, so it can never "
+            "recover"
+        )

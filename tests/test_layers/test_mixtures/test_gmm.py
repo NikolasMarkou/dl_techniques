@@ -1748,3 +1748,77 @@ class TestAFrozenGMMLayerAddsNoAuxLoss:
         frozen_out = np.array(layer(x, training=True))
 
         np.testing.assert_array_equal(trainable_out, frozen_out)
+
+
+# ------------------------------------------------- the variance dead zone (B-09)
+
+class TestTheVarianceFloorIsAPermanentDeadZone:
+    """B-09: a log-variance at or below ``log(variance_floor)`` can never recover.
+
+    ``clip(exp(lv), floor, ceiling)`` has a structurally zero gradient in its saturated
+    branch, so once an entry falls below ``log(variance_floor)`` the gradient from BOTH
+    the density and the isometric loss is exactly 0.0 and the entry is stuck there
+    forever. Measured pre-fix with every entry set to -10.0: gradmax 0.0.
+
+    The permanent fix is a weight constraint on ``log_variances`` (R-01), which is not in
+    this change; what ships here is the build-time warning and this pin, so the defect
+    cannot move silently and is discovered by a test rather than by a wasted training
+    run.
+    """
+
+    def test_build_warns_when_the_initializer_starts_at_the_floor(self, caplog) -> None:
+        import logging
+
+        with caplog.at_level(logging.WARNING, logger="dl"):
+            GMMLayer(
+                n_components=4,
+                variance_floor=1e-3,
+                log_variance_initializer=keras.initializers.Constant(-10.0),
+            ).build((None, 16))
+
+        warnings = [
+            record for record in caplog.records
+            if record.levelno == logging.WARNING and "zero gradient" in record.message
+        ]
+        assert len(warnings) == 1, (
+            f"expected exactly one dead-zone warning at build, got {len(warnings)}: "
+            f"{[r.message for r in caplog.records]}"
+        )
+
+    def test_build_is_quiet_at_the_default_initializer(self, caplog) -> None:
+        import logging
+
+        with caplog.at_level(logging.WARNING, logger="dl"):
+            GMMLayer(n_components=4).build((None, 16))
+
+        assert not [
+            record for record in caplog.records
+            if record.levelno == logging.WARNING and "zero gradient" in record.message
+        ], "the default 'zeros' initializer starts at unit variance and must stay quiet"
+
+    @pytest.mark.xfail(
+        strict=True,
+        reason="MEASURED DEAD ZONE -- pinned so it cannot move silently. With every "
+               "log_variance at -10.0 (far below log(variance_floor)=log(1e-3)), the "
+               "clip's saturated branch passes exactly zero gradient, so the entry can "
+               "never come back: measured gradmax 0.0 from both the density and the "
+               "isometric loss. The fix is a weight constraint clamping log_variances "
+               "to [log(floor*(1+m)), log(ceiling*(1-m))] (R-01), which is out of scope "
+               "here.",
+    )
+    def test_a_log_variance_below_the_floor_can_recover(self) -> None:
+        import tensorflow as tf
+
+        layer = GMMLayer(4, isometric_regularizer_strength=1.0)
+        layer.build((None, 16))
+        layer.log_variances.assign(np.full((4, 16), -10.0, "float32"))
+
+        x = tf.constant(np.random.RandomState(0).normal(size=(3, 16)).astype("float32"))
+        with tf.GradientTape() as tape:
+            total = tf.reduce_sum(layer(x, training=True))
+        grad = np.array(tape.gradient(total, layer.log_variances))
+
+        assert np.abs(grad).max() > 0.0, (
+            "a log-variance below the floor has exactly zero gradient, so it can never "
+            "recover"
+        )

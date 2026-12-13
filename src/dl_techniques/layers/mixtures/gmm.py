@@ -137,6 +137,31 @@ _VARIANCE_CEILING = 1e6
 
 _LOG_VARIANCE_CEILING = float(np.log(_VARIANCE_CEILING))
 
+
+def _deterministic_initializer_value(initializer: Any) -> Optional[float]:
+    """The single value a deterministic initializer fills a weight with, else ``None``.
+
+    Used only to answer "does this layer START inside the variance clip's dead zone?"
+    when the built weight cannot be read (a ``tf.function`` trace). A random
+    initializer returns ``None``: re-drawing it to compute a warning would be a second
+    draw, and the warning is not worth a side effect.
+
+    :param initializer: A resolved initializer instance.
+    :type initializer: Any
+    :return: The constant it writes, or ``None`` when the initializer is not constant.
+    :rtype: Optional[float]
+    """
+    if isinstance(initializer, keras.initializers.Constant):
+        try:
+            return float(initializer.value)
+        except (TypeError, ValueError):
+            return None
+    if isinstance(initializer, keras.initializers.Zeros):
+        return 0.0
+    if isinstance(initializer, keras.initializers.Ones):
+        return 1.0
+    return None
+
 # ---------------------------------------------------------------------
 
 
@@ -472,6 +497,21 @@ class GMMLayer(BaseMixtureLayer):
             autocast=False  # mixed-precision: keep float32 for the density math
         )
 
+        # B-09: a log-variance at or below log(variance_floor) starts the parameter
+        # INSIDE the clip's saturated branch, where the gradient is exactly zero from
+        # both the density and the isometric loss, so the entry can never recover.
+        # Warn at build rather than silently accept a dead weight.
+        at_floor = self._initial_log_variances_at_floor()
+        if at_floor:
+            logger.warning(
+                f"GMMLayer: {at_floor} of "
+                f"{self.n_components * self.feature_dims} initial log-variances sit at "
+                f"or below log(variance_floor)={float(np.log(self.variance_floor)):.6g}. "
+                f"The variance clip is saturated there and passes exactly zero gradient "
+                f"to log_variances, so those entries can never recover. Start "
+                f"log_variances above the floor or lower variance_floor."
+            )
+
         # Mixing logits; 'zeros' makes the initial mixture uniform.
         self.mixture_logits = self.add_weight(
             name="mixture_logits",
@@ -524,6 +564,31 @@ class GMMLayer(BaseMixtureLayer):
             dtype=self.dtype,
             autocast=False
         )
+
+    def _initial_log_variances_at_floor(self) -> int:
+        """How many initial log-variances sit at or below ``log(variance_floor)``.
+
+        Reads the freshly created weight when it can be materialised (an eager
+        ``build()``). Inside a ``tf.function`` trace a ``Variable`` cannot be converted
+        to numpy, so the check falls back to the initializer's own value for the
+        deterministic initializers that can actually start below the floor
+        (``Constant``, ``Zeros``, ``Ones``); a random initializer is never re-drawn just
+        to compute a warning, because a second draw is a second draw.
+
+        :return: The number of entries at or below the floor; 0 when it cannot be known.
+        :rtype: int
+        """
+        log_floor = float(np.log(self.variance_floor))
+        try:
+            values = np.asarray(keras.ops.convert_to_numpy(self.log_variances))
+        except Exception:  # graph mode: no numpy view of the variable
+            constant = _deterministic_initializer_value(self.log_variance_initializer)
+            if constant is None:
+                return 0
+            values = np.full(
+                (self.n_components, self.feature_dims), constant, dtype="float32"
+            )
+        return int(np.sum(values <= log_floor))
 
     def _effective_variances(self) -> keras.KerasTensor:
         """Compute floored-and-ceiled component variances from log-variance parameters.
