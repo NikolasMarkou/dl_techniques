@@ -156,6 +156,33 @@ class MeanShiftLayer(keras.layers.Layer):
     # Do not invent an output_mode or a prototype count to fit the base class. See decisions.md.
     VALID_OUTPUT_MODES: ClassVar[FrozenSet[str]] = frozenset()
 
+    # The layer CONSUMES a keep mask, so it must also PROPAGATE one. Declaring
+    # `supports_masking` without `compute_mask` made Keras warn that the layer
+    # "does not support masking and will therefore destroy the mask information" and
+    # drop the mask from the output, leaving downstream layers and losses with padded
+    # rows they cannot exclude.
+    supports_masking = True
+
+    def compute_mask(
+            self, inputs: Any, mask: Optional[keras.KerasTensor] = None
+    ) -> Any:
+        """Propagate the caller's keep mask to the output.
+
+        :param inputs: the layer's input.
+        :type inputs: Any
+        :param mask: the mask Keras attached to the input, or ``None``.
+        :type mask: Optional[keras.KerasTensor]
+        :return: ``mask`` unchanged; with ``return_affinity`` the pair
+            ``(mask, None)``, because the affinity is a ``(B, N, N)`` weight matrix and
+            a ``(B, N)`` mask does not describe it.
+        :rtype: Any
+        """
+        if mask is None:
+            return None
+        if self.return_affinity:
+            return mask, None
+        return mask
+
     def __init__(
             self,
             num_steps: int = 5,

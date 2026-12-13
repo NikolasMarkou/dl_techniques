@@ -878,3 +878,77 @@ class TestAssignClusters:
         assert agree, "labels must split the two blobs exactly"
         raw = assign_clusters(x, merge_radius=0.05)
         assert len(set(raw[0])) > 10, "the unshifted points are not already merged"
+
+
+# ------------------------------------------------- mask propagation (B-06)
+
+class TestTheMaskPropagates:
+    """B-06: the layer consumed a Keras mask and then destroyed it.
+
+    With ``keras.layers.Masking`` upstream the layer received the mask and applied it
+    (the output differs from the unmasked call), then Keras warned "was passed an
+    input with a mask attached ... does not support masking and will therefore destroy
+    the mask information", and the output carried no ``_keras_mask``. The docstring told
+    callers to ignore masked rows, but downstream layers and losses cannot: the mask
+    was gone.
+    """
+
+    @staticmethod
+    def _masked_points():
+        points = np.random.RandomState(1).normal(size=(2, 6, 4)).astype("float32")
+        points[0, 4:] = 0.0
+        points[1, 5:] = 0.0
+        return keras.ops.convert_to_tensor(points)
+
+    def test_mask_propagates_to_output(self) -> None:
+        import warnings
+
+        masked = keras.layers.Masking(0.0)(self._masked_points())
+        assert getattr(masked, "_keras_mask", None) is not None, "the fixture is wrong"
+
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            out = MeanShiftLayer(num_steps=2)(masked)
+
+        destroyed = [w for w in caught if "destroy the mask" in str(w.message)]
+        assert not destroyed, (
+            f"the layer declared no masking support: {[str(w.message) for w in destroyed]}"
+        )
+        assert getattr(out, "_keras_mask", None) is not None, (
+            "the output carries no mask, so downstream layers and losses cannot use it"
+        )
+        np.testing.assert_array_equal(
+            _np(out._keras_mask), _np(masked._keras_mask)
+        )
+
+    def test_the_mask_propagates_with_return_affinity(self) -> None:
+        masked = keras.layers.Masking(0.0)(self._masked_points())
+
+        shifted, affinity = MeanShiftLayer(num_steps=2, return_affinity=True)(masked)
+
+        assert getattr(shifted, "_keras_mask", None) is not None, (
+            "the shifted output carries no mask"
+        )
+        np.testing.assert_array_equal(
+            _np(shifted._keras_mask), _np(masked._keras_mask)
+        )
+        assert getattr(affinity, "_keras_mask", None) is None, (
+            "the affinity is a (B, N, N) weight matrix and must not inherit the (B, N) mask"
+        )
+
+    def test_the_mask_is_still_applied_to_the_keys(self) -> None:
+        """Propagation must not change the arithmetic: the mask still removes keys."""
+        points = self._masked_points()
+        masked = keras.layers.Masking(0.0)(points)
+        keep = _np(masked._keras_mask)
+
+        through_mask = _np(MeanShiftLayer(num_steps=2)(masked))
+        explicit = _np(MeanShiftLayer(num_steps=2)(points, mask=keras.ops.convert_to_tensor(keep)))
+
+        np.testing.assert_allclose(through_mask, explicit, rtol=0, atol=1e-6)
+
+    def test_an_unmasked_call_is_unchanged(self) -> None:
+        """No mask in, no mask out -- and the values are the same as before."""
+        points = self._masked_points()
+        out = MeanShiftLayer(num_steps=2)(points)
+        assert getattr(out, "_keras_mask", None) is None
