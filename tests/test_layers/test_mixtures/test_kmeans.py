@@ -1786,3 +1786,46 @@ class TestResetCentroidsAcceptsAnyArrayLike:
         from dl_techniques.layers.mixtures.base import _RESET_PROTOTYPE_SCALE
 
         assert _RESET_PROTOTYPE_SCALE == 0.1
+
+
+# ------------------------------------------------- input_spec (B-13)
+
+class TestAShapeMismatchIsReportedByTheLayer:
+    """B-13: a built layer called with a different shape failed deep inside an op.
+
+    Measured pre-fix: a K-means built with D=16 and called with D=8 raised
+    "Input to reshape is a tensor with 3 values, but the requested shape has 6" from
+    ``reshape``; RBF raised "Incompatible shapes: [2,1,8] vs. [3,16]" from ``sub``. The
+    layer now declares an ``input_spec``, so Keras reports the mismatch against the
+    layer instead.
+    """
+
+    def test_a_wrong_feature_width_is_refused(self) -> None:
+        layer = KMeansLayer(4)
+        layer.build((None, 16))
+        with pytest.raises(ValueError) as excinfo:
+            layer(ops.zeros((2, 8)))
+        message = str(excinfo.value)
+        assert "incompatible" in message.lower() or "not equal to the specified" in message, (
+            f"the mismatch must be reported by the layer; got {message!r}"
+        )
+
+    def test_a_wrong_rank_is_refused(self) -> None:
+        layer = KMeansLayer(4)
+        layer.build((None, 4, 16))
+        with pytest.raises(ValueError):
+            layer(ops.zeros((2, 16)))
+
+    def test_a_different_batch_or_non_cluster_axis_is_still_accepted(self) -> None:
+        layer = KMeansLayer(4)
+        layer.build((None, None, 16))
+        # A concrete call with a different batch size and a different non-cluster axis.
+        out = layer(ops.zeros((3, 7, 16)))
+        assert tuple(out.shape) == (3, 7, 4)
+
+    def test_the_spec_names_the_cluster_axis(self) -> None:
+        layer = KMeansLayer(4, cluster_axis=1)
+        layer.build((None, 8, 16))
+        assert layer.input_spec is not None
+        assert layer.input_spec.ndim == 3
+        assert layer.input_spec.axes == {1: 8}

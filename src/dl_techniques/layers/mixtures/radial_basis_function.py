@@ -346,6 +346,14 @@ class RBFLayer(keras.layers.Layer):
 
         self._feature_dim = feature_dim
 
+        # B-13: declare what this layer accepts, so a call with a different last axis is
+        # reported against the LAYER instead of failing deep inside the subtraction
+        # ("Incompatible shapes: [2,1,8] vs. [3,16]"). min_ndim, not ndim: the layer
+        # supports any rank >= 2 and only the width is fixed. The axis key is -1, NOT
+        # the build-time rank minus one: a layer built on rank 2 and called with rank 3
+        # would otherwise pin the MIDDLE axis.
+        self.input_spec = keras.layers.InputSpec(min_ndim=2, axes={-1: feature_dim})
+
         # DECISION plan-2026-07-20T175634-f3aca1ff/D-001: gamma's default MUST be
         # resolved HERE, against the real feature dimension, and NOT in __init__.
         # E[||x - c||^2] ~ D exactly for standardized input (measured ratio 1.00 at

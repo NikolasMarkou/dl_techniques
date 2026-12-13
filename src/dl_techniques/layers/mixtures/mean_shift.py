@@ -326,6 +326,10 @@ class MeanShiftLayer(keras.layers.Layer):
         if input_shape[-1] is None:
             raise ValueError("The last dimension of the input must be defined.")
 
+        # B-13: declare what this layer accepts, so a call with a different width or rank
+        # is reported against the LAYER instead of failing deep inside the kernel math.
+        self.input_spec = keras.layers.InputSpec(ndim=3, axes={2: input_shape[-1]})
+
         if self.projection is not None:
             self.projection.build((None, None, input_shape[-1]))
         if self.learnable_bandwidth:

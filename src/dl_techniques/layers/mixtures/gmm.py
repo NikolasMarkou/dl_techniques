@@ -486,6 +486,14 @@ class GMMLayer(BaseMixtureLayer):
         self.feature_dims = self._compute_feature_dims(input_shape)
         self.non_feature_dims = self._compute_non_feature_dims()
 
+        # B-13: declare what this layer accepts, so a call with a different cluster-axis
+        # size is reported against the LAYER instead of failing deep inside an op. Only
+        # the cluster axes are pinned; the batch and every non-feature axis stay free.
+        self.input_spec = keras.layers.InputSpec(
+            ndim=self.input_rank,
+            axes={axis: input_shape[axis] for axis in self.cluster_axis},
+        )
+
         self._initialize_means()
 
         # Per-dimension log-variances (diagonal covariance, log-space).

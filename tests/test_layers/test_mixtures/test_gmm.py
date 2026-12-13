@@ -1879,3 +1879,26 @@ class TestResetParametersRestoresTheInitialState:
             "the GMM reset scale was a bare 0.1 while K-means named it; both must be "
             "the one shared constant"
         )
+
+
+# ------------------------------------------------- input_spec (B-13)
+
+class TestAGMMShapeMismatchIsReportedByTheLayer:
+    """B-13: the layer now declares an ``input_spec`` over its cluster axes."""
+
+    def test_a_wrong_feature_width_is_refused(self) -> None:
+        layer = GMMLayer(4)
+        layer.build((None, 16))
+        with pytest.raises(ValueError):
+            layer(ops.zeros((2, 8)))
+
+    def test_the_spec_names_the_cluster_axis(self) -> None:
+        layer = GMMLayer(4, cluster_axis=[1, 2])
+        layer.build((None, 4, 16))
+        assert layer.input_spec.ndim == 3
+        assert layer.input_spec.axes == {1: 4, 2: 16}
+
+    def test_a_different_batch_is_still_accepted(self) -> None:
+        layer = GMMLayer(4)
+        layer.build((None, 16))
+        assert tuple(layer(ops.zeros((5, 16))).shape) == (5, 4)

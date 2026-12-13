@@ -1960,3 +1960,25 @@ class TestAFrozenRBFLayerAddsNoRepulsionLoss:
         frozen_out = np.array(layer(x, training=True))
 
         np.testing.assert_array_equal(trainable_out, frozen_out)
+
+
+# ------------------------------------------------- input_spec (B-13)
+
+class TestAnRBFShapeMismatchIsReportedByTheLayer:
+    """B-13: pre-fix a width mismatch surfaced as "Incompatible shapes: [2,1,8] vs.
+    [3,16]" from ``sub``, deep inside the layer's own arithmetic."""
+
+    def test_a_wrong_last_axis_is_refused(self) -> None:
+        layer = RBFLayer(units=3)
+        layer.build((None, 16))
+        with pytest.raises(ValueError):
+            layer(keras.ops.zeros((2, 1, 8)))
+
+    def test_a_rank_one_input_is_still_refused_by_build(self) -> None:
+        with pytest.raises(ValueError, match="at least 2 dimensions"):
+            RBFLayer(units=3).build((16,))
+
+    def test_a_higher_rank_with_the_same_width_is_accepted(self) -> None:
+        layer = RBFLayer(units=3)
+        layer.build((None, 16))
+        assert tuple(layer(keras.ops.zeros((2, 5, 16))).shape) == (2, 5, 3)

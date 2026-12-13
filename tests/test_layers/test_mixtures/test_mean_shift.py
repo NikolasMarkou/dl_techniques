@@ -993,3 +993,26 @@ class TestTheBandwidthClipIsAPermanentDeadZone:
             "a bandwidth past the clip end has exactly zero gradient, so it can never "
             "recover"
         )
+
+
+# ------------------------------------------------- input_spec (B-13)
+
+class TestAMeanShiftShapeMismatchIsReportedByTheLayer:
+    """B-13: the layer now declares an ``input_spec`` for its rank-3, static-D input."""
+
+    def test_a_wrong_width_is_refused(self) -> None:
+        layer = MeanShiftLayer(num_steps=2)
+        layer.build((None, 8, 16))
+        with pytest.raises(ValueError):
+            layer(keras.ops.zeros((2, 8, 9)))
+
+    def test_a_wrong_rank_is_refused(self) -> None:
+        layer = MeanShiftLayer(num_steps=2)
+        layer.build((None, 8, 16))
+        with pytest.raises(ValueError):
+            layer(keras.ops.zeros((2, 16)))
+
+    def test_a_different_point_count_is_still_accepted(self) -> None:
+        layer = MeanShiftLayer(num_steps=2)
+        layer.build((None, 8, 16))
+        assert tuple(layer(keras.ops.zeros((2, 5, 16))).shape) == (2, 5, 16)

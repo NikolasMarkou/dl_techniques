@@ -454,6 +454,16 @@ class KMeansLayer(BaseMixtureLayer):
         self.feature_dims = self._compute_feature_dims(input_shape)
         self.non_feature_dims = self._compute_non_feature_dims()
 
+        # B-13: declare what this layer accepts, so a call with a different cluster-axis
+        # size is reported against the LAYER instead of failing deep inside reshape
+        # ("Input to reshape is a tensor with 3 values, but the requested shape has 6").
+        # Only the cluster axes are pinned: the batch axis and every non-feature axis
+        # stay free, which is what keeps a variable-length model working.
+        self.input_spec = keras.layers.InputSpec(
+            ndim=self.input_rank,
+            axes={axis: input_shape[axis] for axis in self.cluster_axis},
+        )
+
         self._initialize_centroids()
 
         # EMA momentum buffer. autocast=False / explicit dtype: see BaseMixtureLayer's
