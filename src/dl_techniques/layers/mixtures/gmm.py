@@ -514,16 +514,24 @@ class GMMLayer(BaseMixtureLayer):
             _VARIANCE_CEILING
         )
 
-    def _log_effective_variances(self) -> keras.KerasTensor:
+    def _log_effective_variances(
+        self, variances: Optional[keras.KerasTensor] = None
+    ) -> keras.KerasTensor:
         """Log of the floored-and-ceiled component variances (R7).
 
         Single source for ``log(_effective_variances())``, shared by the diagonal
         density and the isometric-kernel regularization loss.
 
+        :param variances: Already-computed :meth:`_effective_variances` output. ``call``
+            computes it once and passes it down, so the value is not recomputed for the
+            density and again for the isometric loss; ``None`` computes it here.
+        :type variances: Optional[keras.KerasTensor]
         :return: Log-variance tensor of shape ``(n_components, feature_dims)``.
         :rtype: keras.KerasTensor
         """
-        return keras.ops.log(self._effective_variances())
+        if variances is None:
+            variances = self._effective_variances()
+        return keras.ops.log(variances)
 
     def _assemble_log_density(
         self,
@@ -550,7 +558,11 @@ class GMMLayer(BaseMixtureLayer):
         # log N(x | mu, Sigma) = -0.5 * (mahalanobis + log_det + D log(2*pi))
         return -0.5 * (mahalanobis + keras.ops.expand_dims(log_det, axis=0) + norm_const)
 
-    def _log_gaussian_density(self, inputs: keras.KerasTensor) -> keras.KerasTensor:
+    def _log_gaussian_density(
+        self,
+        inputs: keras.KerasTensor,
+        variances: Optional[keras.KerasTensor] = None,
+    ) -> keras.KerasTensor:
         """Compute Gaussian log-densities of inputs under each component.
 
         Dispatches on ``self.covariance_type``, a plain Python string fixed at
@@ -559,24 +571,35 @@ class GMMLayer(BaseMixtureLayer):
 
         :param inputs: Input tensor of shape ``(batch, features)``.
         :type inputs: keras.KerasTensor
+        :param variances: Already-computed :meth:`_effective_variances` output, or
+            ``None`` to compute it here.
+        :type variances: Optional[keras.KerasTensor]
         :return: Log-density tensor of shape ``(batch, n_components)``.
         :rtype: keras.KerasTensor
         """
         if self.covariance_type == 'low_rank':
-            return self._log_gaussian_density_low_rank(inputs)
-        return self._log_gaussian_density_diagonal(inputs)
+            return self._log_gaussian_density_low_rank(inputs, variances)
+        return self._log_gaussian_density_diagonal(inputs, variances)
 
-    def _log_gaussian_density_diagonal(self, inputs: keras.KerasTensor) -> keras.KerasTensor:
+    def _log_gaussian_density_diagonal(
+        self,
+        inputs: keras.KerasTensor,
+        variances: Optional[keras.KerasTensor] = None,
+    ) -> keras.KerasTensor:
         """Compute diagonal-Gaussian log-densities of inputs under each component.
 
         :param inputs: Input tensor of shape ``(batch, features)``.
         :type inputs: keras.KerasTensor
+        :param variances: Already-computed :meth:`_effective_variances` output, or
+            ``None`` to compute it here.
+        :type variances: Optional[keras.KerasTensor]
         :return: Log-density tensor of shape ``(batch, n_components)``.
         :rtype: keras.KerasTensor
         """
         # Floored/ceiled variances and matching log-determinant term (R7: log via helper)
-        variances = self._effective_variances()  # (n_components, features)
-        log_variances = self._log_effective_variances()  # (n_components, features)
+        if variances is None:
+            variances = self._effective_variances()  # (n_components, features)
+        log_variances = self._log_effective_variances(variances)  # (n_components, features)
 
         # Broadcast: (batch, 1, features) against (1, n_components, features)
         expanded_inputs = keras.ops.expand_dims(inputs, axis=1)
@@ -592,7 +615,11 @@ class GMMLayer(BaseMixtureLayer):
 
         return self._assemble_log_density(mahalanobis, log_det)
 
-    def _log_gaussian_density_low_rank(self, inputs: keras.KerasTensor) -> keras.KerasTensor:
+    def _log_gaussian_density_low_rank(
+        self,
+        inputs: keras.KerasTensor,
+        variances: Optional[keras.KerasTensor] = None,
+    ) -> keras.KerasTensor:
         """Compute low-rank-plus-diagonal Gaussian log-densities under each component.
 
         Implements the factor-analysis covariance ``Sigma_k = diag(d_k) + U_k U_k^T``
@@ -625,12 +652,16 @@ class GMMLayer(BaseMixtureLayer):
 
         :param inputs: Input tensor of shape ``(batch, features)``.
         :type inputs: keras.KerasTensor
+        :param variances: Already-computed :meth:`_effective_variances` output, or
+            ``None`` to compute it here.
+        :type variances: Optional[keras.KerasTensor]
         :return: Log-density tensor of shape ``(batch, n_components)``.
         :rtype: keras.KerasTensor
         """
         ops = keras.ops
 
-        variances = self._effective_variances()                  # (K, D), floored > 0
+        if variances is None:
+            variances = self._effective_variances()              # (K, D), floored > 0
         factors = self.covariance_factors                        # (K, D, R)
 
         # Centered inputs: (batch, 1, D) - (1, K, D)  ->  (batch, K, D)
@@ -686,7 +717,9 @@ class GMMLayer(BaseMixtureLayer):
         # Temperature-scaled posterior (exact GMM E-step at temperature == 1)
         return keras.ops.softmax(log_joint / self.temperature, axis=-1)
 
-    def _isometric_regularization_loss(self) -> keras.KerasTensor:
+    def _isometric_regularization_loss(
+        self, variances: Optional[keras.KerasTensor] = None
+    ) -> keras.KerasTensor:
         """Compute the isometric-kernel regularization loss.
 
         Penalizes the per-component dispersion of log-variances across feature
@@ -735,10 +768,13 @@ class GMMLayer(BaseMixtureLayer):
         # standing check is a regression guard against a future Option-B edit, NOT
         # evidence for this reframe.
 
+        :param variances: Already-computed :meth:`_effective_variances` output, or
+            ``None`` to compute it here.
+        :type variances: Optional[keras.KerasTensor]
         :return: Scalar regularization loss.
         :rtype: keras.KerasTensor
         """
-        log_variances = self._log_effective_variances()  # (n_components, features) (R7)
+        log_variances = self._log_effective_variances(variances)  # (n_components, features) (R7)
 
         # Per-component mean log-variance  ->  (n_components, 1)
         mean_log_variance = keras.ops.mean(log_variances, axis=-1, keepdims=True)
@@ -769,7 +805,14 @@ class GMMLayer(BaseMixtureLayer):
         inputs = keras.ops.cast(inputs, self.variable_dtype)
 
         reshaped_inputs, leading_dims = self._reshape_for_clustering(inputs)
-        log_density = self._log_gaussian_density(reshaped_inputs)
+
+        # One evaluation of the floored/ceiled variances for the WHOLE call: the
+        # density and the isometric loss read the same value, so recomputing it
+        # twice more (as the pre-fix helpers did) is pure work. The helpers still
+        # accept no argument and compute it themselves.
+        variances = self._effective_variances()
+
+        log_density = self._log_gaussian_density(reshaped_inputs, variances)
         responsibilities = self._responsibilities(log_density)
 
         # DECISION plan_2026-06-14_5e80bd3e/D-001: gate the isometric-kernel loss on a
@@ -781,7 +824,7 @@ class GMMLayer(BaseMixtureLayer):
         if self.isometric_regularizer_strength > 0:
             training_factor = resolve_training_factor(training, self.variable_dtype)
             if training_factor is not None:
-                loss = self._isometric_regularization_loss()
+                loss = self._isometric_regularization_loss(variances)
                 self.add_loss(
                     loss if isinstance(training_factor, float)
                     else training_factor * loss

@@ -1570,3 +1570,63 @@ class TestTheVarianceCeilingKeepsTheGradientFinite:
             err_msg="the exponent clamp changed a forward variance",
         )
         assert float(got[0, 3]) == 1e6, "the above-ceiling entry must clip to exactly 1e6"
+
+
+# ------------------------------------------- variances computed once (B-14, P-04)
+
+class TestTheVariancesAreComputedOncePerCall:
+    """B-14: ``_effective_variances()`` was evaluated three times per training call.
+
+    Once for the density, once inside ``_log_effective_variances`` for the same
+    density, and once more inside ``_log_effective_variances`` for the isometric
+    loss. Each evaluation is a ``minimum`` + ``exp`` + ``clip`` over
+    ``(n_components, feature_dims)``, and the values are deterministic, so the two
+    extra evaluations are pure recomputation.
+    """
+
+    @staticmethod
+    def _count_evaluations(layer: GMMLayer, training: bool) -> int:
+        calls = []
+        original = layer._effective_variances
+
+        def counting():
+            calls.append(1)
+            return original()
+
+        layer._effective_variances = counting
+        try:
+            layer(
+                ops.convert_to_tensor(
+                    np.random.RandomState(0).normal(size=(3, 8)).astype("float32")
+                ),
+                training=training,
+            )
+        finally:
+            del layer._effective_variances
+        return len(calls)
+
+    def test_one_evaluation_per_training_call(self) -> None:
+        layer = GMMLayer(n_components=4, isometric_regularizer_strength=0.01)
+        layer.build((None, 8))
+        assert self._count_evaluations(layer, training=True) == 1
+
+    def test_one_evaluation_per_inference_call(self) -> None:
+        layer = GMMLayer(n_components=4)
+        layer.build((None, 8))
+        assert self._count_evaluations(layer, training=False) == 1
+
+    def test_the_low_rank_path_also_evaluates_once(self) -> None:
+        layer = GMMLayer(n_components=4, covariance_type="low_rank", covariance_rank=2)
+        layer.build((None, 8))
+        assert self._count_evaluations(layer, training=True) == 1
+
+    def test_the_helpers_still_work_without_an_argument(self) -> None:
+        """The optional argument must not break the no-argument call sites."""
+        layer = GMMLayer(n_components=4, isometric_regularizer_strength=0.01)
+        layer.build((None, 8))
+
+        np.testing.assert_array_equal(
+            np.array(layer._log_effective_variances()),
+            np.array(keras.ops.log(layer._effective_variances())),
+        )
+        assert np.isfinite(float(layer._isometric_regularization_loss()))
