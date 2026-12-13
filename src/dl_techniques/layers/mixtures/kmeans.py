@@ -105,12 +105,28 @@ from dl_techniques.utils.keras_registration import register_dl_technique
 # DECISION plan-2026-08-26T061816-c515641a/D-017: soft assignments never give a cluster
 # EXACTLY zero mass, so "dead" needs a threshold, set by the mechanism and not by a
 # semantic story. The EMA target below is
-# `mean * m/(m + keras.config.epsilon())`; at eps=1e-7 that factor is a smooth sigmoid
+# `mean * m/(m + _MASS_EPSILON)`; at _MASS_EPSILON=1e-7 that factor is a smooth sigmoid
 # in log-mass with no knee (measured 0.469 at m=8.8e-8, 0.500 at 1e-7, 0.909 at 1e-6,
 # 0.999 at 1e-4). NOT 1e-3: uniform mass is `N/K`, and 1e-3 measurably freezes 1024/1024
-# and 65536/65536 of a VQ codebook at batch 1. 1e-6 clears eps by 11.4x and the worst of
-# those (K=65536, N=1 -> 1.526e-5) by 15.3x.
+# and 65536/65536 of a VQ codebook at batch 1. 1e-6 clears _MASS_EPSILON by 11.4x and the
+# worst of those (K=65536, N=1 -> 1.526e-5) by 15.3x.
+# The threshold is COUPLED to `_MASS_EPSILON`: it only clears the epsilon by 11.4x while
+# that epsilon is the 1e-7 below, which is why the epsilon must be a module constant and
+# never the mutable `keras.config.epsilon()` global (D-017's rejected alternative (c)).
 _MIN_CLUSTER_MASS = 1e-6
+
+# Additive epsilon under the EMA target's denominator. A MODULE CONSTANT, not
+# `keras.config.epsilon()`: that global is mutable process-wide (`keras.config.set_epsilon(1e-4)`
+# is routine under `mixed_float16`), and at eps=1e-4 a centroid of mass 1e-5 passes the
+# `_MIN_CLUSTER_MASS` gate while its target is scaled by m/(m+eps) = 0.09, which puts back
+# the origin drag D-006 removed (measured [9.901, 9.901] at 1e-7 against [0.909, 0.909] at
+# 1e-4). Mirrors `radial_basis_function._REPULSION_SQRT_EPSILON` (D-014).
+_MASS_EPSILON = 1e-7
+
+# Additive epsilon under the repulsion sqrt and under the repulsion scale, so d(sqrt)/dx is
+# finite at dist_sq == 0 and the scale never divides by zero. Same reason as
+# `_MASS_EPSILON` above: a module constant, never the mutable Keras global.
+_REPULSION_EPSILON = 1e-7
 
 # Scale of the fresh normal draw used by `reset_centroids()` when no explicit
 # centroids are supplied. Small on purpose: a reset seeds centroids near the origin
@@ -460,7 +476,7 @@ class KMeansLayer(BaseMixtureLayer):
         squared_distances = keras.ops.sum(keras.ops.square(centroid_diffs), axis=-1)
 
         # Add small epsilon to prevent division by zero on diagonal
-        distances = keras.ops.sqrt(squared_distances + keras.config.epsilon())
+        distances = keras.ops.sqrt(squared_distances + _REPULSION_EPSILON)
 
         # Soft threshold at min_distance -> (n_clusters, n_clusters)
         repulsion_weights = keras.ops.maximum(
@@ -470,7 +486,7 @@ class KMeansLayer(BaseMixtureLayer):
 
         # (n_clusters, n_clusters, 1)
         repulsion_scale = keras.ops.expand_dims(
-            self.repulsion_strength * repulsion_weights / (distances + keras.config.epsilon()),
+            self.repulsion_strength * repulsion_weights / (distances + _REPULSION_EPSILON),
             axis=-1
         )
 
@@ -513,7 +529,7 @@ class KMeansLayer(BaseMixtureLayer):
 
         # (n_clusters, features)
         target_centroids = sum_weighted_points / (
-            cluster_mass + keras.config.epsilon()
+            cluster_mass + _MASS_EPSILON
         )
 
         # DECISION plan-2026-08-26T061816-c515641a/D-006 (threshold superseded by D-017):

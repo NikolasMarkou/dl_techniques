@@ -1213,5 +1213,65 @@ class TestKMeansCentroidRegularizerIsInert:
             f"the asymmetry the docstrings record; got {[float(l) for l in gmm.losses]}"
         )
 
+
+# --------------------------------------------------- the epsilon global (B-01)
+
+class TestTheDeadCentroidGateIgnoresTheKerasEpsilon:
+    """B-01: `keras.config.epsilon()` is a MUTABLE PROCESS GLOBAL, not a constant.
+
+    ``_update_centroids`` divided the EMA target by ``cluster_mass + eps`` and
+    ``_compute_repulsion_forces`` added ``eps`` under its sqrt and under its
+    scale. ``keras.config.set_epsilon(1e-4)`` is routine under ``mixed_float16``
+    (the default policy in that regime is a 1e-4 epsilon in several stacks), and
+    at ``eps = 1e-4`` a centroid of mass ``1e-5`` clears the ``_MIN_CLUSTER_MASS``
+    gate while its target is scaled by ``m / (m + eps) = 0.09`` -- the origin drag
+    that D-006 removed is back.
+
+    Measured pre-fix, K=2, one point carrying mass 1e-5 on centroid 1 which sits
+    at ``[10, 20]``: ``eps=1e-7`` gives ``[9.901, 9.901]``, ``eps=1e-4`` gives
+    ``[0.909, 0.909]``.
+    """
+
+    @staticmethod
+    def _one_update(epsilon: float) -> np.ndarray:
+        """Run one centroid update under ``epsilon`` and return centroid 1."""
+        keras.config.set_epsilon(epsilon)
+        layer = KMeansLayer(
+            2, repulsion_strength=0.0, momentum=0.0, centroid_lr=1.0
+        )
+        layer.build((None, 2))
+        layer.reset_centroids(np.array([[10.0, 10.0], [10.0, 20.0]], "float32"))
+        layer._update_centroids(
+            ops.convert_to_tensor(np.array([[10.0, 10.0]], "float32")),
+            ops.convert_to_tensor(np.array([[1.0 - 1e-5, 1e-5]], "float32")),
+            1.0,
+        )
+        return np.array(layer.centroids)[1].copy()
+
+    def test_dead_centroid_gate_is_independent_of_keras_epsilon(self) -> None:
+        original = keras.config.epsilon()
+        try:
+            default = self._one_update(1e-7)
+            inflated = self._one_update(1e-4)
+        finally:
+            keras.config.set_epsilon(original)
+
+        np.testing.assert_allclose(
+            default, [9.90099, 9.90099], rtol=0, atol=1e-5,
+            err_msg="the eps=1e-7 reference moved; the fixture is stale",
+        )
+        assert np.array_equal(default, inflated), (
+            "the centroid update depended on the process-global Keras epsilon: "
+            f"eps=1e-7 gave {default.tolist()} and eps=1e-4 gave {inflated.tolist()}"
+        )
+
+    def test_the_default_epsilon_path_is_unchanged(self) -> None:
+        """The module constants must equal the historical global value (1e-7)."""
+        from dl_techniques.layers.mixtures import kmeans as kmeans_module
+
+        assert kmeans_module._MASS_EPSILON == 1e-7
+        assert kmeans_module._REPULSION_EPSILON == 1e-7
+
+
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])
