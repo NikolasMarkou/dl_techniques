@@ -69,6 +69,14 @@ from ...utils.validation import (
 OutputMode = Literal['assignments', 'mixture']
 Axis = Union[int, Sequence[int]]
 
+# Scale of the fresh normal draw used by the no-argument reset of a prototype weight
+# (``KMeansLayer.reset_centroids``, ``GMMLayer.reset_parameters``). Small on purpose: a
+# reset seeds prototypes near the origin and lets the update carry them out to the data,
+# rather than starting them at unit scale in a direction the data may not occupy. It was
+# `_RESET_CENTROID_SCALE` in ``kmeans.py`` and a bare ``0.1`` in ``gmm.py``; one number,
+# one name, one home.
+_RESET_PROTOTYPE_SCALE = 0.1
+
 
 # ---------------------------------------------------------------------
 # Cluster-axis intake and normalization
@@ -657,6 +665,33 @@ class BaseMixtureLayer(_ClusterAxisMixin, keras.layers.Layer, ABC):
         self.feature_dims: Optional[int] = None
         self.non_feature_dims: Optional[List[int]] = None
         self.original_shape: Optional[List[int]] = None
+
+    def _coerce_reset_value(
+        self, value: Any, expected_shape: Tuple[int, ...], name: str
+    ) -> keras.KerasTensor:
+        """Convert a reset argument to a tensor and check its shape.
+
+        The conversion comes FIRST, so a list, a tuple or a numpy array is accepted
+        (pre-fix, ``reset_centroids([[0.0, 1.0], [1.0, 0.0]])`` raised
+        ``AttributeError: 'list' object has no attribute 'shape'``).
+
+        :param value: The caller's value.
+        :type value: Any
+        :param expected_shape: The shape the weight has.
+        :type expected_shape: Tuple[int, ...]
+        :param name: The public argument name, used in the error message.
+        :type name: str
+        :return: ``value`` as a tensor in ``self.variable_dtype``.
+        :rtype: keras.KerasTensor
+        :raises ValueError: If the converted value does not have ``expected_shape``.
+        """
+        tensor = keras.ops.convert_to_tensor(value, dtype=self.variable_dtype)
+        if tuple(tensor.shape) != tuple(expected_shape):
+            raise ValueError(
+                f"{name} must have shape {tuple(expected_shape)}, "
+                f"got {tuple(tensor.shape)}"
+            )
+        return tensor
 
     def _init_cluster_axis(self, cluster_axis: Any) -> None:
         """Store the constructor's ``cluster_axis`` in both of its required forms.

@@ -1744,3 +1744,45 @@ class TestAFrozenLayerDoesNotMoveItsCodebook:
         frozen_out = np.array(layer(x, training=True))
 
         np.testing.assert_array_equal(trainable_out, frozen_out)
+
+
+# ------------------------------------------------------- reset semantics (B-10)
+
+class TestResetCentroidsAcceptsAnyArrayLike:
+    """B-10: ``reset_centroids`` read ``value.shape`` before converting it.
+
+    ``reset_centroids([[0.0, 1.0], [1.0, 0.0]])`` raised
+    ``AttributeError: 'list' object has no attribute 'shape'``, although the method's
+    only requirement is the shape.
+    """
+
+    def test_a_list_is_accepted(self) -> None:
+        layer = KMeansLayer(2)
+        layer.build((None, 2))
+        layer.reset_centroids([[0.0, 1.0], [1.0, 0.0]])
+        np.testing.assert_allclose(
+            np.array(layer.centroids), [[0.0, 1.0], [1.0, 0.0]], rtol=0, atol=1e-7
+        )
+
+    def test_a_numpy_array_is_still_accepted(self) -> None:
+        layer = KMeansLayer(2)
+        layer.build((None, 2))
+        layer.reset_centroids(np.array([[0.0, 1.0], [1.0, 0.0]], "float32"))
+        np.testing.assert_allclose(
+            np.array(layer.centroids), [[0.0, 1.0], [1.0, 0.0]], rtol=0, atol=1e-7
+        )
+
+    def test_a_wrong_shape_is_still_refused(self) -> None:
+        layer = KMeansLayer(2)
+        layer.build((None, 2))
+        with pytest.raises(ValueError, match="new_centroids must have shape"):
+            layer.reset_centroids([[0.0, 1.0, 2.0], [1.0, 0.0, 2.0]])
+
+    def test_an_unbuilt_layer_is_still_refused(self) -> None:
+        with pytest.raises(ValueError, match="Layer must be built"):
+            KMeansLayer(2).reset_centroids()
+
+    def test_the_reset_scale_is_the_shared_prototype_scale(self) -> None:
+        from dl_techniques.layers.mixtures.base import _RESET_PROTOTYPE_SCALE
+
+        assert _RESET_PROTOTYPE_SCALE == 0.1

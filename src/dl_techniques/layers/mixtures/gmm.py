@@ -105,6 +105,7 @@ from .base import (
     Axis,
     BaseMixtureLayer,
     OutputMode,
+    _RESET_PROTOTYPE_SCALE,
     _check_with_core,
     _coerce_cluster_axis,
     announce_once,
@@ -1023,18 +1024,26 @@ class GMMLayer(BaseMixtureLayer):
 
     def reset_parameters(
         self,
-        new_means: Optional[keras.KerasTensor] = None
+        new_means: Optional[Any] = None
     ) -> None:
-        """Reset mixture parameters to new values or reinitialize.
+        """Reset the mixture parameters to given values, or redraw them.
 
-        Restores every trainable parameter to its initial state:
+        What is restored, exactly:
 
-        - ``means`` — set to ``new_means`` if given, else small random values.
-        - ``log_variances`` — zeroed, i.e. unit variances (isotropic).
-        - ``mixture_logits`` — zeroed, i.e. uniform mixing weights.
-        - ``covariance_factors`` — under ``covariance_type='low_rank'`` ONLY,
-          re-drawn from ``factor_initializer``. Absent under ``'diagonal'``,
-          where the weight does not exist.
+        - ``means`` — set to ``new_means`` when it is given (any array-like of shape
+          ``(n_components, feature_dims)``: a tensor, a numpy array, a list or a
+          tuple), otherwise redrawn from an UNSEEDED ``keras.random.normal`` scaled by
+          ``_RESET_PROTOTYPE_SCALE`` (0.1).
+        - ``log_variances`` — re-drawn from ``log_variance_initializer``. With the
+          default ``'zeros'`` that IS unit variance; with an explicit initializer it is
+          that initializer's output, which is the layer's initial state (D-005 defines
+          reset as "return to the layer's INITIAL state"). Pre-fix this weight was
+          zeroed whatever the initializer said, so a ``Constant(-1.0)`` became 0.0.
+        - ``mixture_logits`` — zeroed, i.e. uniform mixing weights (the build-time
+          initializer is the literal ``'zeros'``).
+        - ``covariance_factors`` — under ``covariance_type='low_rank'`` ONLY, re-drawn
+          from ``factor_initializer``. Absent under ``'diagonal'``, where the weight
+          does not exist.
 
         .. note::
            This method is **not deterministic** across calls: the ``means`` are
@@ -1044,9 +1053,9 @@ class GMMLayer(BaseMixtureLayer):
            ``factor_initializer`` (fresh values unless that initializer carries a
            seed). Only build-time initialization is seed-reproducible.
 
-        :param new_means: Optional tensor of shape ``(n_components, feature_dims)``.
+        :param new_means: Optional array-like of shape ``(n_components, feature_dims)``.
             If None, means are reinitialized with small random values.
-        :type new_means: Optional[keras.KerasTensor]
+        :type new_means: Optional[Any]
         :raises ValueError: If new_means has wrong shape or layer is not built.
         """
         if not self.built:
@@ -1054,12 +1063,9 @@ class GMMLayer(BaseMixtureLayer):
 
         if new_means is not None:
             expected_shape = (self.n_components, self.feature_dims)
-            if tuple(new_means.shape) != expected_shape:
-                raise ValueError(
-                    f"new_means must have shape {expected_shape}, "
-                    f"got {tuple(new_means.shape)}"
-                )
-            self.means.assign(new_means)
+            self.means.assign(
+                self._coerce_reset_value(new_means, expected_shape, "new_means")
+            )
         else:
             # DECISION plan-2026-07-21T080009-845927c7/D-004: do NOT pass seed=self.random_seed
             # here. keras.random.normal(seed=<int>) is stateless, so a fixed seed makes
@@ -1070,11 +1076,21 @@ class GMMLayer(BaseMixtureLayer):
             new_values = keras.random.normal(
                 shape=(self.n_components, self.feature_dims),
                 dtype=self.dtype
-            ) * 0.1  # Small scale for stability
+            ) * _RESET_PROTOTYPE_SCALE
             self.means.assign(new_values)
 
-        # Reset covariances to unit variance and mixing weights to uniform
-        self.log_variances.assign(keras.ops.zeros_like(self.log_variances))
+        # DECISION plan-2026-07-20T141712-e03557c8/D-005: "Reset" means "return to the
+        # layer's INITIAL state", so a weight whose initial state is an INITIALIZER's
+        # output is re-drawn from that initializer, not zeroed. log_variances used to be
+        # zeroed unconditionally, which turned a Constant(-1.0) into 0.0 (measured) -- a
+        # different model from the one the layer was built in.
+        self.log_variances.assign(
+            self.log_variance_initializer(
+                shape=(self.n_components, self.feature_dims),
+                dtype=self.log_variances.dtype,
+            )
+        )
+        # mixture_logits is built with the literal 'zeros', so zero IS its initial state.
         self.mixture_logits.assign(keras.ops.zeros_like(self.mixture_logits))
 
         # DECISION plan-2026-07-20T141712-e03557c8/D-005: re-RUN factor_initializer here.

@@ -1822,3 +1822,60 @@ class TestTheVarianceFloorIsAPermanentDeadZone:
             "a log-variance below the floor has exactly zero gradient, so it can never "
             "recover"
         )
+
+
+# ------------------------------------------------------- reset semantics (B-10)
+
+class TestResetParametersRestoresTheInitialState:
+    """B-10: ``reset_parameters()`` zeroed ``log_variances`` whatever the initializer.
+
+    The docstring says it "Restores every trainable parameter to its initial state" and
+    D-005 defines reset as "return to the layer's INITIAL state", but a
+    ``log_variance_initializer=Constant(-1.0)`` became 0.0 -- a different model state
+    from the one the layer was built in. Measured pre-fix: -1.0 -> 0.0.
+    """
+
+    def test_log_variances_are_redrawn_from_the_initializer(self) -> None:
+        layer = GMMLayer(
+            n_components=2,
+            log_variance_initializer=keras.initializers.Constant(-1.0),
+        )
+        layer.build((None, 4))
+        np.testing.assert_allclose(np.array(layer.log_variances), -1.0, rtol=0, atol=1e-7)
+
+        layer.log_variances.assign(np.full((2, 4), 3.0, "float32"))
+        layer.reset_parameters()
+
+        np.testing.assert_allclose(
+            np.array(layer.log_variances), -1.0, rtol=0, atol=1e-7,
+            err_msg="reset_parameters() did not re-run log_variance_initializer",
+        )
+
+    def test_the_default_initializer_still_gives_zeros(self) -> None:
+        layer = GMMLayer(n_components=2)
+        layer.build((None, 4))
+        layer.log_variances.assign(np.full((2, 4), 3.0, "float32"))
+        layer.reset_parameters()
+        np.testing.assert_allclose(np.array(layer.log_variances), 0.0, rtol=0, atol=1e-7)
+
+    def test_a_list_of_means_is_accepted(self) -> None:
+        layer = GMMLayer(n_components=2)
+        layer.build((None, 2))
+        layer.reset_parameters([[0.0, 1.0], [1.0, 0.0]])
+        np.testing.assert_allclose(
+            np.array(layer.means), [[0.0, 1.0], [1.0, 0.0]], rtol=0, atol=1e-7
+        )
+
+    def test_a_wrong_shape_is_still_refused(self) -> None:
+        layer = GMMLayer(n_components=2)
+        layer.build((None, 2))
+        with pytest.raises(ValueError, match="new_means must have shape"):
+            layer.reset_parameters(np.zeros((3, 2), "float32"))
+
+    def test_the_reset_scale_is_the_shared_prototype_scale(self) -> None:
+        from dl_techniques.layers.mixtures.base import _RESET_PROTOTYPE_SCALE
+
+        assert _RESET_PROTOTYPE_SCALE == 0.1, (
+            "the GMM reset scale was a bare 0.1 while K-means named it; both must be "
+            "the one shared constant"
+        )

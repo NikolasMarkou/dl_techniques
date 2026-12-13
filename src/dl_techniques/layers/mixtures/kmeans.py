@@ -100,6 +100,7 @@ from .base import (
     Axis,
     BaseMixtureLayer,
     OutputMode,
+    _RESET_PROTOTYPE_SCALE,
     _check_with_core,
     _coerce_cluster_axis,
     announce_once,
@@ -138,11 +139,9 @@ _MASS_EPSILON = 1e-7
 # `_MASS_EPSILON` above: a module constant, never the mutable Keras global.
 _REPULSION_EPSILON = 1e-7
 
-# Scale of the fresh normal draw used by `reset_centroids()` when no explicit
-# centroids are supplied. Small on purpose: a reset seeds centroids near the origin
-# and lets the EMA update carry them out to the data, rather than starting them at
-# unit scale in a direction the data may not occupy.
-_RESET_CENTROID_SCALE = 0.1
+# The scale of the fresh normal draw used by `reset_centroids()` when no explicit
+# centroids are supplied is `base._RESET_PROTOTYPE_SCALE`, shared with
+# `GMMLayer.reset_parameters()`, which used to spell the same 0.1 as a bare literal.
 
 # ---------------------------------------------------------------------
 
@@ -768,12 +767,28 @@ class KMeansLayer(BaseMixtureLayer):
         """
         return self.centroids
 
-    def reset_centroids(self, new_centroids: Optional[keras.KerasTensor] = None) -> None:
-        """Reset centroids to new values or reinitialize.
+    def reset_centroids(self, new_centroids: Optional[Any] = None) -> None:
+        """Reset the codebook to given values, or redraw it.
 
-        :param new_centroids: Optional tensor of shape ``(n_clusters, feature_dims)``.
+        What is restored, exactly:
+
+        - ``centroids`` -- set to ``new_centroids`` when it is given (any array-like of
+          shape ``(n_clusters, feature_dims)``: a tensor, a numpy array, a list or a
+          tuple), otherwise redrawn from an UNSEEDED ``keras.random.normal`` scaled by
+          ``_RESET_PROTOTYPE_SCALE`` (0.1).
+        - ``centroid_momentum`` -- zeroed, in both branches.
+
+        What is NOT restored: nothing else. The layer has no other state, and
+        ``centroid_regularizer`` is inert.
+
+        The no-argument branch is deliberately unseeded (D-009): a fixed integer seed
+        makes ``keras.random.normal`` stateless, so repeated resets would return the
+        identical draw and the method could not do its only job, escaping a collapsed
+        codebook mid-training.
+
+        :param new_centroids: Optional array-like of shape ``(n_clusters, feature_dims)``.
             If None, centroids are reinitialized using random values.
-        :type new_centroids: Optional[keras.KerasTensor]
+        :type new_centroids: Optional[Any]
         :raises ValueError: If new_centroids has wrong shape or layer is not built.
         """
         if not self.built:
@@ -781,12 +796,9 @@ class KMeansLayer(BaseMixtureLayer):
 
         if new_centroids is not None:
             expected_shape = (self.n_clusters, self.feature_dims)
-            if tuple(new_centroids.shape) != expected_shape:
-                raise ValueError(
-                    f"new_centroids must have shape {expected_shape}, "
-                    f"got {tuple(new_centroids.shape)}"
-                )
-            self.centroids.assign(new_centroids)
+            self.centroids.assign(
+                self._coerce_reset_value(new_centroids, expected_shape, "new_centroids")
+            )
         else:
             # DECISION plan-2026-07-20T160907-7de371a1/D-009: deliberately UNSEEDED.
             # Do NOT pass `seed=self.random_seed` here for symmetry with
@@ -808,7 +820,7 @@ class KMeansLayer(BaseMixtureLayer):
             new_values = keras.random.normal(
                 shape=(self.n_clusters, self.feature_dims),
                 dtype=self.dtype
-            ) * _RESET_CENTROID_SCALE
+            ) * _RESET_PROTOTYPE_SCALE
             self.centroids.assign(new_values)
 
         self.centroid_momentum.assign(keras.ops.zeros_like(self.centroid_momentum))
