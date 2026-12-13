@@ -337,8 +337,14 @@ class _ClusterAxisMixin:
             post-transpose order, to be handed to ``_reshape_output``.
         :rtype: Tuple[keras.KerasTensor, keras.KerasTensor]
         """
-        # Optimize for common case of single axis at end
-        if len(self.cluster_axis) == 1 and self.cluster_axis[0] == self.input_rank - 1:
+        # Fast path: the forward permutation is the IDENTITY, so the transpose is a
+        # no-op and is skipped. The condition is the permutation itself --
+        # `non_feature_dims + cluster_axis == list(range(rank))` -- not "one trailing
+        # axis": `cluster_axis=[1, 2]` on a rank-3 input (the image-token layout) is
+        # equally an identity permutation and used to pay a full transpose per call.
+        # Both lists are sorted, so the concatenation is the identity exactly when every
+        # cluster axis is at the end.
+        if self.non_feature_dims + self.cluster_axis == list(range(self.input_rank)):
             laid_out = inputs
         else:
             laid_out = keras.ops.transpose(

@@ -1440,3 +1440,75 @@ class TestTheInertRegularizerNoticeIsEmittedOnce:
         assert len(warnings) == 2, (
             f"the reset hook did not restore the notice; got {len(warnings)} warnings"
         )
+
+
+# ------------------------------------- the identity transpose is skipped (B-14)
+
+class TestTheIdentityTransposeIsSkipped:
+    """B-14: ``_reshape_for_clustering`` took the no-transpose path for ONE trailing axis.
+
+    The condition was ``len(cluster_axis) == 1 and cluster_axis[0] == rank - 1``, so
+    ``cluster_axis=[1, 2]`` on a rank-3 input -- the image-token layout, where the
+    transpose permutation is the identity -- still ran a full transpose of the input
+    on every call. The general condition is that the forward permutation is the
+    identity: ``non_feature_dims + cluster_axis == list(range(rank))``.
+    """
+
+    @staticmethod
+    def _transpose_calls(layer, inputs):
+        calls = []
+        original = keras.ops.transpose
+
+        def counting(*args, **kwargs):
+            calls.append(args[1] if len(args) > 1 else kwargs.get("axes"))
+            return original(*args, **kwargs)
+
+        keras.ops.transpose = counting
+        try:
+            flat, leading = layer._reshape_for_clustering(inputs)
+        finally:
+            keras.ops.transpose = original
+        return calls, flat, leading
+
+    def test_a_trailing_multi_axis_cluster_takes_the_fast_path(self) -> None:
+        layer = KMeansLayer(3, cluster_axis=[1, 2])
+        layer.build((None, 4, 16))
+        inputs = ops.convert_to_tensor(
+            np.random.RandomState(0).normal(size=(2, 4, 16)).astype("float32")
+        )
+
+        calls, flat, leading = self._transpose_calls(layer, inputs)
+
+        assert calls == [], f"the identity permutation still transposed: {calls}"
+        # non_feature_dims is [0] here, so the batch axis is the only row axis.
+        assert tuple(flat.shape) == (2, 64)
+        np.testing.assert_array_equal(
+            np.array(leading), [2],
+            err_msg="the fast path must produce the same leading dims",
+        )
+
+    def test_a_leading_cluster_axis_still_transposes(self) -> None:
+        layer = KMeansLayer(3, cluster_axis=1)
+        layer.build((None, 4, 16))
+        inputs = ops.convert_to_tensor(
+            np.random.RandomState(1).normal(size=(2, 4, 16)).astype("float32")
+        )
+
+        calls, flat, _ = self._transpose_calls(layer, inputs)
+
+        assert calls == [[0, 2, 1]], f"expected the forward permutation, got {calls}"
+        assert tuple(flat.shape) == (32, 4)
+
+    def test_the_flat_rows_are_the_same_either_way(self) -> None:
+        """The fast path must return exactly the rows the transpose would have."""
+        layer = KMeansLayer(3, cluster_axis=[1, 2])
+        layer.build((None, 4, 16))
+        raw = np.random.RandomState(2).normal(size=(2, 4, 16)).astype("float32")
+        inputs = ops.convert_to_tensor(raw)
+
+        _, flat, _ = self._transpose_calls(layer, inputs)
+
+        expected = np.reshape(
+            np.transpose(raw, layer.non_feature_dims + layer.cluster_axis), (-1, 64)
+        )
+        np.testing.assert_array_equal(np.array(flat), expected)
