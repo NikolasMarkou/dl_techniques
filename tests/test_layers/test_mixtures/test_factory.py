@@ -440,3 +440,80 @@ class TestTheFactoryRaisesValueErrorNotTypeError:
     def test_a_non_string_type_is_a_value_error(self) -> None:
         with pytest.raises(ValueError):
             create_mixture_layer(None, n_clusters=2)
+
+
+# ------------------------------------------------- the registry is read-only (B-11)
+
+class TestTheRegistryCannotBeMutated:
+    """B-11: ``MIXTURE_REGISTRY`` is exported and mutable process-wide.
+
+    ``MIXTURE_REGISTRY['gmm']['optional_params']['temperature'] = 999.0`` made the next
+    ``create_mixture_layer('gmm', ...)`` return ``temperature == 999.0`` for the rest of
+    the process. D-010 closed that hole for ``get_mixture_info()`` only; the registry
+    object itself is in ``__all__``.
+
+    The freeze must keep the registry a real ``dict`` (the repo-wide drift guard asserts
+    ``isinstance(optional_params, dict)``) and must keep ``get_mixture_info()`` a deep
+    PLAIN copy (``copy.deepcopy`` of a ``MappingProxyType`` raises).
+    """
+
+    def test_a_nested_default_cannot_be_reassigned(self) -> None:
+        with pytest.raises(TypeError):
+            MIXTURE_REGISTRY["gmm"]["optional_params"]["temperature"] = 999.0
+        assert create_mixture_layer("gmm", n_components=2).temperature == 1.0
+
+    def test_a_top_level_key_cannot_be_reassigned(self) -> None:
+        with pytest.raises(TypeError):
+            MIXTURE_REGISTRY["gmm"] = {}
+        with pytest.raises(TypeError):
+            MIXTURE_REGISTRY["new_type"] = {}
+
+    def test_a_top_level_key_cannot_be_deleted(self) -> None:
+        with pytest.raises(TypeError):
+            del MIXTURE_REGISTRY["gmm"]
+        assert "gmm" in MIXTURE_REGISTRY
+
+    def test_the_required_params_list_cannot_be_edited(self) -> None:
+        with pytest.raises(TypeError):
+            MIXTURE_REGISTRY["rbf"]["required_params"].append("units")
+        with pytest.raises(TypeError):
+            MIXTURE_REGISTRY["rbf"]["required_params"][0] = "n_clusters"
+        assert MIXTURE_REGISTRY["rbf"]["required_params"] == ["units"]
+
+    def test_the_bulk_mutators_are_refused(self) -> None:
+        for call in (
+            lambda: MIXTURE_REGISTRY.update({"x": 1}),
+            lambda: MIXTURE_REGISTRY.pop("gmm"),
+            lambda: MIXTURE_REGISTRY.popitem(),
+            lambda: MIXTURE_REGISTRY.clear(),
+            lambda: MIXTURE_REGISTRY.setdefault("x", 1),
+            lambda: MIXTURE_REGISTRY["gmm"].update({"class": None}),
+        ):
+            with pytest.raises(TypeError):
+                call()
+
+    def test_it_still_reads_like_a_dict(self) -> None:
+        """The drift guard and the factory must not have to change."""
+        assert isinstance(MIXTURE_REGISTRY, dict)
+        assert isinstance(MIXTURE_REGISTRY["gmm"], dict)
+        assert isinstance(MIXTURE_REGISTRY["gmm"]["optional_params"], dict)
+        assert isinstance(MIXTURE_REGISTRY["rbf"]["required_params"], list)
+        assert set(MIXTURE_REGISTRY) == {"rbf", "kmeans", "gmm", "mean_shift"}
+        assert MIXTURE_REGISTRY["rbf"]["class"] is RBFLayer
+        assert dict(MIXTURE_REGISTRY["gmm"]["optional_params"])["temperature"] == 1.0
+
+    def test_get_mixture_info_returns_plain_containers(self) -> None:
+        info = get_mixture_info()
+        assert type(info) is dict
+        assert type(info["gmm"]) is dict
+        assert type(info["gmm"]["optional_params"]) is dict
+        assert type(info["rbf"]["required_params"]) is list
+        assert info["rbf"]["class"] is RBFLayer
+
+        # And the copy is still independent of the registry.
+        info["gmm"]["optional_params"]["temperature"] = 999.0
+        assert MIXTURE_REGISTRY["gmm"]["optional_params"]["temperature"] == 1.0
+
+    def test_a_config_round_trip_still_works(self) -> None:
+        layer = create_mixture_from_config({"type": "gmm", "n_components": 3})
+        assert isinstance(layer, GMMLayer) and layer.n_components == 3

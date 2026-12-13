@@ -124,6 +124,7 @@ Output shapes (`compute_output_shape` in the mixin): `assignments` replaces the 
 - The `MixtureType` Literal and `MIXTURE_REGISTRY` keys must name the same set. `_check_registry_literal_consistency` runs at import and raises `RuntimeError` otherwise (a real raise, not `assert`).
 - `optional_params` in the registry must mirror constructor defaults exactly, including `output_mode` for RBF and `gamma_init: None`. Omitting a parameter makes the factory filter silently drop it, and `test_factory_registry_drift.py` goes red.
 - `get_mixture_info()` must stay a deep copy; a shallow copy lets callers mutate defaults process-wide.
+- `MIXTURE_REGISTRY` is frozen with the read-only `_FrozenDict` / `_FrozenList` subclasses, so an assignment to the registry, to an entry, to `optional_params` or to `required_params` raises `TypeError`. They are real `dict` / `list` subclasses on purpose: the repo-wide drift guard asserts `isinstance(optional_params, dict)`, and `copy.deepcopy` of a `MappingProxyType` raises. `__deepcopy__` returns plain containers, so `get_mixture_info()` hands out ordinary dicts and lists.
 
 ## Dependencies
 

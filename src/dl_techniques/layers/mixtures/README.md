@@ -89,6 +89,8 @@ labels = assign_clusters(keras.ops.convert_to_numpy(shifted), merge_radius=0.5) 
 
 Config-driven: `create_mixture_from_config({'type': 'kmeans', 'n_clusters': 16})`. `get_mixture_info()` returns a deep copy of the registry with each type's required and optional parameters and defaults.
 
+`MIXTURE_REGISTRY` itself is read-only: assigning to it, to an entry, to an entry's `optional_params` or to a `required_params` list raises `TypeError`, because the registry is a module global and editing it would change every layer built afterwards in the process. It is still a real `dict` (and `required_params` a real `list`), so it reads exactly as before; `get_mixture_info()` is the copy you may edit.
+
 ## Things to know
 
 - `RBFLayer` with the default `output_mode='basis'` is slow to train and its gradient falls below a useful size past roughly 400 input features. It also needs roughly standardized inputs (scale and mean well below 7). Use `output_mode='normalized'` if the layer must learn. The numbers are in the `RBFLayer` docstring.

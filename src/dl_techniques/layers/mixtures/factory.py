@@ -72,7 +72,82 @@ _KERAS_BASE_PARAMS = frozenset({'name', 'dtype', 'trainable', 'activity_regulari
 # Mixture layer registry mapping types to classes and parameter info
 # ---------------------------------------------------------------------
 
-MIXTURE_REGISTRY: Dict[str, Dict[str, Any]] = {
+
+class _FrozenDict(dict):
+    """A ``dict`` that refuses every mutation.
+
+    The registry is a module global that is exported in ``__all__``. Pre-fix,
+    ``MIXTURE_REGISTRY['gmm']['optional_params']['temperature'] = 999.0`` silently
+    re-defaulted every subsequent ``create_mixture_layer('gmm', ...)`` in the process
+    (measured: 999.0). D-010 closed that hole for ``get_mixture_info()`` only.
+
+    A real ``dict`` subclass rather than ``types.MappingProxyType``, for two reasons:
+    the repo-wide drift guard asserts ``isinstance(optional_params, dict)``, and
+    ``copy.deepcopy`` of a mappingproxy raises ``TypeError``, which would break
+    ``get_mixture_info()``. ``__deepcopy__`` returns PLAIN containers, so the copy a
+    caller receives is an ordinary dict they may edit.
+    """
+
+    __slots__ = ()
+
+    def _refuse(self, *args: Any, **kwargs: Any) -> Any:
+        raise TypeError(
+            f"{type(self).__name__} is read-only: the mixture registry is a module "
+            f"global, and editing it would change every layer built afterwards in the "
+            f"process. Call get_mixture_info() for a copy you may edit."
+        )
+
+    __setitem__ = __delitem__ = clear = pop = popitem = setdefault = update = _refuse
+
+    def __deepcopy__(self, memo: Dict[int, Any]) -> Dict[str, Any]:
+        return copy.deepcopy(dict(self), memo)
+
+    def __copy__(self) -> Dict[str, Any]:
+        return dict(self)
+
+
+class _FrozenList(list):
+    """A ``list`` that refuses every mutation; the registry's ``required_params``."""
+
+    __slots__ = ()
+
+    def _refuse(self, *args: Any, **kwargs: Any) -> Any:
+        raise TypeError(
+            f"{type(self).__name__} is read-only: the mixture registry is a module "
+            f"global, and editing it would change every layer built afterwards in the "
+            f"process. Call get_mixture_info() for a copy you may edit."
+        )
+
+    __setitem__ = __delitem__ = _refuse
+    append = extend = insert = pop = remove = clear = sort = reverse = _refuse
+    __iadd__ = __imul__ = _refuse
+
+    def __deepcopy__(self, memo: Dict[int, Any]) -> list:
+        return copy.deepcopy(list(self), memo)
+
+    def __copy__(self) -> list:
+        return list(self)
+
+
+def _freeze(value: Any) -> Any:
+    """Return ``value`` with every dict and list inside it replaced by a read-only one.
+
+    Classes and scalars are returned unchanged, so ``info['gmm']['class'] is GMMLayer``
+    still holds through a deep copy.
+
+    :param value: The structure to freeze.
+    :type value: Any
+    :return: The frozen structure.
+    :rtype: Any
+    """
+    if isinstance(value, dict):
+        return _FrozenDict({key: _freeze(item) for key, item in value.items()})
+    if isinstance(value, list):
+        return _FrozenList([_freeze(item) for item in value])
+    return value
+
+
+MIXTURE_REGISTRY: Dict[str, Dict[str, Any]] = _freeze({
     'rbf': {
         'class': RBFLayer,
         'description': 'Radial Basis Function layer with learnable centers and inter-center repulsion',
@@ -153,7 +228,7 @@ MIXTURE_REGISTRY: Dict[str, Dict[str, Any]] = {
         },
         'use_case': 'Mode seeking and soft clustering of a point set inside a network; read labels out with assign_clusters',
     },
-}
+})
 
 
 def _check_registry_literal_consistency(
