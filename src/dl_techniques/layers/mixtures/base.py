@@ -617,12 +617,15 @@ class BaseMixtureLayer(_ClusterAxisMixin, keras.layers.Layer, ABC):
 
     Deliberately thin. It exists to be the seat where ``_ClusterAxisMixin`` is
     composed with ``keras.layers.Layer`` and where the mixin's ``self.*`` reads
-    are declared. It contributes exactly three things:
+    are declared. It contributes:
 
     1.  MRO placement -- the mixin precedes ``keras.layers.Layer`` so that
         ``compute_output_shape`` resolves to the mixin's implementation.
     2.  The four shared ``build()``-derived attribute placeholders.
     3.  The abstract contract: ``call`` and the ``_n_prototypes`` property.
+    4.  ``_init_cluster_axis`` (constructor-side axis intake) and
+        ``_coerce_reset_value`` (the shared conversion-then-shape-check both reset
+        methods use).
 
     This class is intentionally **not** decorated with
     ``@register_dl_technique``. Only concrete, instantiable
