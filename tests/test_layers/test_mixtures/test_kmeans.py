@@ -1596,3 +1596,95 @@ class TestThePrototypeInitializerIsNotReplaced:
         instance = keras.initializers.Constant(0.5)
         resolved = resolve_prototype_initializer(instance, 4, "n_clusters", 16, 1)
         assert resolved is instance
+
+
+# ------------------------------------------------ cluster_axis intake (B-08)
+
+class TestClusterAxisIntake:
+    """B-08: the constructor accepted cluster_axis values that only failed later.
+
+    Measured on a rank-3 input ``(None, 4, 16)``:
+
+    ==========================  ===================================================
+    ``cluster_axis``           pre-fix behaviour
+    ==========================  ===================================================
+    ``[1, 1]``, ``[-1, 2]``    ``build()`` succeeds; the first call dies inside
+                              ``transpose`` ("axes must be a valid permutation")
+    ``[]``                     ``build()`` succeeds; ``IndexError`` in ``call``
+    ``True``                   accepted, and treated as axis 1
+    ``np.int64(-1)``           ``TypeError: 'numpy.int64' object is not iterable``
+    ``[1.0]``                  "Invalid input shape (None, 4, 16) for cluster axes
+                              [1.0]" -- a wrong diagnosis
+    ``-5`` (pre-build shape)   ``compute_output_shape`` returns ``(None, 3, 16)``
+    ``0`` (pre-build shape)    ``compute_output_shape`` returns ``(3, 4, 16)`` -- the
+                              batch axis replaced
+    ==========================  ===================================================
+
+    Every one of those must now raise ``ValueError`` at construction or at
+    ``build()``, never inside ``call`` and never silently.
+    """
+
+    @staticmethod
+    def _layer(cluster_axis):
+        return KMeansLayer(3, cluster_axis=cluster_axis)
+
+    def test_a_duplicate_axis_is_refused_at_build(self) -> None:
+        for cluster_axis in ([1, 1], [-1, 2]):
+            layer = self._layer(cluster_axis)
+            with pytest.raises(ValueError, match="duplicate"):
+                layer.build((None, 4, 16))
+
+    def test_an_empty_axis_list_is_refused_at_construction(self) -> None:
+        with pytest.raises(ValueError, match="at least one axis"):
+            self._layer([])
+
+    def test_a_bool_axis_is_refused_at_construction(self) -> None:
+        with pytest.raises(ValueError, match="integers"):
+            self._layer(True)
+
+    def test_a_float_axis_is_refused_at_construction(self) -> None:
+        with pytest.raises(ValueError, match="integers"):
+            self._layer([1.0])
+
+    def test_a_numpy_integer_axis_is_accepted_and_coerced(self) -> None:
+        layer = self._layer(np.int64(-1))
+        assert layer.cluster_axis == [-1]
+        assert type(layer.cluster_axis[0]) is int
+        layer.build((None, 4, 16))
+        assert layer.cluster_axis == [2]
+
+    def test_a_tuple_axis_is_accepted(self) -> None:
+        layer = self._layer((1, 2))
+        assert layer.cluster_axis == [1, 2]
+        layer.build((None, 4, 16))
+        assert layer.cluster_axis == [1, 2]
+
+    def test_an_out_of_range_axis_is_refused_before_build(self) -> None:
+        layer = self._layer(-5)
+        with pytest.raises(ValueError, match="Invalid cluster_axis"):
+            layer.compute_output_shape((None, 4, 16))
+
+    def test_the_batch_axis_is_refused_before_build(self) -> None:
+        layer = self._layer(0)
+        with pytest.raises(ValueError) as excinfo:
+            layer.compute_output_shape((None, 4, 16))
+        message = str(excinfo.value)
+        assert "batch axis" in message and "batch independence" in message
+        assert "[0]" in message, f"the as-passed axis must be echoed; got {message!r}"
+
+    def test_a_legal_axis_still_reports_its_shape_before_build(self) -> None:
+        layer = KMeansLayer(5, cluster_axis=[-2, -1], output_mode="assignments")
+        assert layer.compute_output_shape((8, 3, 16)) == (8, 5)
+
+    def test_the_normalization_is_one_function(self) -> None:
+        """Both call sites must agree: the pure function is the single source."""
+        from dl_techniques.layers.mixtures.base import normalize_cluster_axes
+
+        assert normalize_cluster_axes([-2, -1], 3) == [1, 2]
+        assert normalize_cluster_axes([2, 1], 3) == [1, 2]
+        assert normalize_cluster_axes([-1], 4) == [3]
+
+    def test_a_dynamic_cluster_axis_reports_the_static_size_rule(self) -> None:
+        layer = KMeansLayer(3, cluster_axis=1)
+        with pytest.raises(ValueError, match="static size"):
+            layer.build((None, None, 16))

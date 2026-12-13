@@ -42,8 +42,9 @@ no ``cluster_axis`` concept and is left untouched.
 
 import keras
 import numpy as np
+import numbers
 from abc import ABC, abstractmethod
-from typing import Optional, List, Any, Tuple, Union, Literal
+from typing import Optional, List, Any, Tuple, Union, Literal, Sequence
 
 # ---------------------------------------------------------------------
 # local imports
@@ -59,7 +60,120 @@ from ...initializers.orthonormal_initializer import OrthonormalInitializer
 # its legal set is the disjoint ``{'basis', 'normalized'}``. See the D-003 amendment in
 # ``factory.py`` -- the two vocabularies must stay two.
 OutputMode = Literal['assignments', 'mixture']
-Axis = Union[int, List[int]]
+Axis = Union[int, Sequence[int]]
+
+
+# ---------------------------------------------------------------------
+# Cluster-axis intake and normalization
+# ---------------------------------------------------------------------
+
+
+def _coerce_cluster_axis(value: Any) -> List[int]:
+    """Validate a constructor ``cluster_axis`` and return it as a list of builtin ints.
+
+    Accepts one integer or a non-empty sequence of integers (lists, tuples and numpy
+    arrays), including numpy integers, which a config round trip or an array shape can
+    produce. Refuses ``bool`` (``isinstance(True, numbers.Integral)`` is True, so a
+    YAML ``cluster_axis: true`` would otherwise become axis 1), floats, strings and the
+    empty sequence -- the empty sequence used to build happily and then raise
+    ``IndexError`` inside ``call``.
+
+    :param value: The constructor's ``cluster_axis`` argument.
+    :type value: Any
+    :return: The axes as a fresh list of Python ``int``.
+    :rtype: List[int]
+    :raises ValueError: If the value is not one integer or a non-empty sequence of
+        integers.
+    """
+    if isinstance(value, (bool, np.bool_)):
+        raise ValueError(
+            f"cluster_axis must be an integer or a sequence of integers, got bool "
+            f"({value!r}). YAML's unquoted `true`/`false` load as bools."
+        )
+    if isinstance(value, numbers.Integral):
+        candidates: List[Any] = [value]
+    elif isinstance(value, (str, bytes)):
+        raise ValueError(
+            f"cluster_axis must be an integer or a sequence of integers, got {value!r}"
+        )
+    else:
+        try:
+            candidates = list(value)
+        except TypeError:
+            raise ValueError(
+                "cluster_axis must be an integer or a sequence of integers, got "
+                f"{type(value).__name__} ({value!r})"
+            ) from None
+
+    if not candidates:
+        raise ValueError(
+            "cluster_axis must name at least one axis, got an empty sequence"
+        )
+
+    axes: List[int] = []
+    for item in candidates:
+        if isinstance(item, (bool, np.bool_)) or not isinstance(item, numbers.Integral):
+            raise ValueError(
+                "cluster_axis entries must be integers, got "
+                f"{type(item).__name__} ({item!r}) in {value!r}"
+            )
+        axes.append(int(item))
+    return axes
+
+
+def normalize_cluster_axes(axis_arg: Sequence[int], rank: int) -> List[int]:
+    """Normalize a constructor ``cluster_axis`` against a concrete input rank.
+
+    The single source of the normalization, called by BOTH ``_setup_cluster_axes``
+    (at ``build()``) and ``compute_output_shape`` (which can run before ``build()``).
+    The order of the checks is load-bearing: negatives are resolved first, so
+    ``cluster_axis=-3`` on a rank-3 input reaches the batch-axis guard below rather
+    than a bare range error.
+
+    :param axis_arg: The as-passed axes, negatives preserved.
+    :type axis_arg: Sequence[int]
+    :param rank: Rank of the input the axes are normalized against.
+    :type rank: int
+    :return: The axes as positive, sorted, duplicate-free Python ints.
+    :rtype: List[int]
+    :raises ValueError: If an axis resolves to the batch axis (0), is out of range,
+        or is named twice.
+    """
+    axes = [axis if axis >= 0 else rank + axis for axis in axis_arg]
+
+    # DECISION plan-2026-08-26T061816-c515641a/D-007: axis 0 is the BATCH axis and can
+    # never be a cluster axis. Checked HERE -- after the negative-to-positive
+    # normalization above and BEFORE the generic range check below -- because
+    # cluster_axis=-3 on a rank-3 input normalizes to 0, and a guard written against
+    # the raw constructor value would pass it. Ordered first so axis 0 gets the
+    # batch-axis message rather than the shape/range one. Removing this guard restores
+    # the measured pre-fix behaviour: on a STATIC-batch model it builds and runs while
+    # fitting prototypes ACROSS samples, so perturbing one sample changed another
+    # sample's output by 0.787 max abs -- silent cross-sample leakage, not an error.
+    if 0 in axes:
+        raise ValueError(
+            f"cluster_axis resolves to the batch axis (axis 0): "
+            f"cluster_axis={list(axis_arg)} normalizes to "
+            f"{sorted(axes)} on a rank-{rank} input. "
+            f"Clustering over the batch axis breaks batch independence -- "
+            f"prototypes are fitted across samples, so one sample's values leak "
+            f"into another sample's output. Use a non-batch axis "
+            f"(1..{rank - 1}, or the negative aliases "
+            f"-1..-{rank - 1})."
+        )
+
+    if not all(0 <= axis < rank for axis in axes):
+        raise ValueError(f"Invalid cluster_axis: {axes} for input rank {rank}")
+
+    if len(set(axes)) != len(axes):
+        raise ValueError(
+            f"cluster_axis names a duplicate axis: cluster_axis={list(axis_arg)} "
+            f"normalizes to {sorted(axes)} on a rank-{rank} input. A repeated axis "
+            f"makes the forward permutation invalid (the transpose would fail inside "
+            f"call). Name each axis once."
+        )
+
+    return sorted(axes)
 
 # ---------------------------------------------------------------------
 # One-time process notices
@@ -277,45 +391,16 @@ class _ClusterAxisMixin:
     def _setup_cluster_axes(self) -> None:
         """Setup and validate cluster axes.
 
-        :raises ValueError: If any cluster axis resolves to the batch axis, or
-            if any cluster axis is out of range for ``self.input_rank``.
+        :raises ValueError: If any cluster axis resolves to the batch axis, is out of
+            range for ``self.input_rank``, or is named twice.
         """
         # DECISION plan_2026-06-14_7384c2e3/D-003: re-derive from the ORIGINAL constructor
         # value (_cluster_axis_arg), not in-place on self.cluster_axis. This makes build()
         # idempotent -- a second build() re-normalizes from the stable source instead of
         # double-shifting an already-positive axis (which would corrupt cluster_axis).
-        self.cluster_axis = [
-            axis if axis >= 0 else self.input_rank + axis
-            for axis in self._cluster_axis_arg
-        ]
-
-        # DECISION plan-2026-08-26T061816-c515641a/D-007: axis 0 is the BATCH axis and can
-        # never be a cluster axis. Checked HERE -- after the negative-to-positive
-        # normalization above and BEFORE the generic range check below -- because
-        # cluster_axis=-3 on a rank-3 input normalizes to 0, and a guard written against
-        # the raw constructor value would pass it. Ordered first so axis 0 gets the
-        # batch-axis message rather than the shape/range one. Removing this guard restores
-        # the measured pre-fix behaviour: on a STATIC-batch model it builds and runs while
-        # fitting prototypes ACROSS samples, so perturbing one sample changed another
-        # sample's output by 0.787 max abs -- silent cross-sample leakage, not an error.
-        if 0 in self.cluster_axis:
-            raise ValueError(
-                f"cluster_axis resolves to the batch axis (axis 0): "
-                f"cluster_axis={self._cluster_axis_arg} normalizes to "
-                f"{sorted(self.cluster_axis)} on a rank-{self.input_rank} input. "
-                f"Clustering over the batch axis breaks batch independence -- "
-                f"prototypes are fitted across samples, so one sample's values leak "
-                f"into another sample's output. Use a non-batch axis "
-                f"(1..{self.input_rank - 1}, or the negative aliases "
-                f"-1..-{self.input_rank - 1})."
-            )
-
-        if not all(0 <= axis < self.input_rank for axis in self.cluster_axis):
-            raise ValueError(
-                f"Invalid cluster_axis: {self.cluster_axis} for input rank {self.input_rank}"
-            )
-
-        self.cluster_axis.sort()
+        # The normalization itself lives in `normalize_cluster_axes`, shared with
+        # `compute_output_shape`, so the two can never disagree.
+        self.cluster_axis = normalize_cluster_axes(self._cluster_axis_arg, self.input_rank)
 
     def _compute_feature_dims(self, input_shape: Tuple[Optional[int], ...]) -> int:
         """Compute total feature dimensions.
@@ -330,7 +415,9 @@ class _ClusterAxisMixin:
             return int(np.prod([input_shape[axis] for axis in self.cluster_axis]))
         except (TypeError, ValueError) as e:
             raise ValueError(
-                f"Invalid input shape {input_shape} for cluster axes {self.cluster_axis}"
+                f"Invalid input shape {input_shape} for cluster axes {self.cluster_axis}: "
+                f"every cluster axis needs a static size, got "
+                f"{[input_shape[axis] for axis in self.cluster_axis]}"
             ) from e
 
     def _compute_non_feature_dims(self) -> List[int]:
@@ -350,23 +437,21 @@ class _ClusterAxisMixin:
         :rtype: Tuple[Optional[int], ...]
         """
         if self.output_mode == 'assignments':
-            # Normalize axes LOCALLY from the original constructor value + input rank
-            # rather than reading self.cluster_axis (which build() mutates negative->
-            # positive and which may not be normalized yet during functional-API tracing,
-            # when compute_output_shape is called BEFORE build). Mirrors _setup_cluster_axes.
-            rank = len(input_shape)
-            axes = sorted(
-                ax if ax >= 0 else rank + ax for ax in self._cluster_axis_arg
-            )
+            # Normalize through the SHARED pure function rather than reading
+            # self.cluster_axis (which build() mutates negative->positive and which may
+            # not be normalized yet during functional-API tracing, when
+            # compute_output_shape is called BEFORE build). The function is the same
+            # one _setup_cluster_axes uses, so the pre-build and post-build answers
+            # cannot disagree -- and a batch axis or an out-of-range axis is refused
+            # here too instead of producing a silently wrong shape.
+            axes = normalize_cluster_axes(self._cluster_axis_arg, len(input_shape))
             output_shape = list(input_shape)
 
-            if len(axes) > 1:
-                # Reverse order so popping does not shift the remaining indices.
-                for axis in reversed(axes[1:]):
-                    output_shape.pop(axis)
-                output_shape[axes[0]] = self._n_prototypes
-            else:
-                output_shape[axes[0]] = self._n_prototypes
+            # Reverse order so popping does not shift the remaining indices. With one
+            # cluster axis the loop is empty and the assignment below does everything.
+            for axis in reversed(axes[1:]):
+                output_shape.pop(axis)
+            output_shape[axes[0]] = self._n_prototypes
 
             return tuple(output_shape)
 
@@ -546,15 +631,15 @@ class BaseMixtureLayer(_ClusterAxisMixin, keras.layers.Layer, ABC):
         ``build()``) and ``self._cluster_axis_arg`` (an independent copy of the
         ORIGINAL value, never mutated).
 
-        :param cluster_axis: A single axis index, or an iterable of them.
+        :param cluster_axis: A single axis index, or a non-empty sequence of them.
             Negative values are preserved as passed.
-        :type cluster_axis: Union[int, List[int]]
+        :type cluster_axis: Union[int, Sequence[int]]
         :return: ``None``. The two attributes above are set as a side effect.
         :rtype: None
+        :raises ValueError: If the value is not one integer or a non-empty sequence
+            of integers (see :func:`_coerce_cluster_axis`).
         """
-        self.cluster_axis = (
-            [cluster_axis] if isinstance(cluster_axis, int) else list(cluster_axis)
-        )
+        self.cluster_axis = _coerce_cluster_axis(cluster_axis)
         # DECISION plan_2026-06-14_8c7365d0/D-005: serialize the ORIGINAL (pre-build)
         # cluster_axis, not the build()-mutated positive form. build() rewrites negative
         # axes to positive against input_rank (_setup_cluster_axes), so serializing
