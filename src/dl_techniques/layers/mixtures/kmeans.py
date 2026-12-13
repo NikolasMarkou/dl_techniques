@@ -700,8 +700,13 @@ class KMeansLayer(BaseMixtureLayer):
         # coercing a tensor to a python bool. Reverting to `if training is True:` silently
         # skips the symbolic case. The factor is built in variable_dtype so the masked
         # update stays float32-consistent (see the mixed-precision contract).
+        #
+        # A FROZEN layer runs in inference mode, the Keras convention BatchNormalization
+        # follows: fine-tuning a model around a frozen codebook must not move it. Pre-fix,
+        # `layer.trainable = False` followed by one `layer(x, training=True)` moved the
+        # centroids by up to 0.018 and wrote the momentum buffer.
         training_factor = resolve_training_factor(training, self.variable_dtype)
-        if training_factor is not None:
+        if training_factor is not None and self.trainable:
             self._update_centroids(reshaped_inputs, assignments, training_factor)
 
         return keras.ops.cast(self._reshape_output(output, leading_dims), self.compute_dtype)

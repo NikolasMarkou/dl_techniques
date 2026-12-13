@@ -622,7 +622,10 @@ class RBFLayer(keras.layers.Layer):
         # a bool. python-True keeps the exact unmasked add_loss; the symbolic path
         # multiplies by the 0/1 factor, built in variable_dtype per the mixed-precision
         # contract.
-        if self.units > 1 and self.repulsion_strength > 0:
+        # A FROZEN layer registers no aux loss: with centers and gamma_raw
+        # non-trainable the term is a constant that contributes no gradient and only
+        # rescales the objective of whatever is being trained around the layer.
+        if self.units > 1 and self.repulsion_strength > 0 and self.trainable:
             training_factor = resolve_training_factor(training, self.variable_dtype)
             if training_factor is not None:
                 repulsion_loss = self._compute_repulsion_loss()

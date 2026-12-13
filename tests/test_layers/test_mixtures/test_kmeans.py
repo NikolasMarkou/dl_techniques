@@ -1688,3 +1688,59 @@ class TestClusterAxisIntake:
         layer = KMeansLayer(3, cluster_axis=1)
         with pytest.raises(ValueError, match="static size"):
             layer.build((None, None, 16))
+
+
+# ------------------------------------------------- a frozen layer (B-02)
+
+class TestAFrozenLayerDoesNotMoveItsCodebook:
+    """B-02: ``layer.trainable = False`` still moved the centroids.
+
+    Measured pre-fix: a 4-cluster layer over D=16, frozen, called once with
+    ``training=True`` moved ``centroids`` by up to 0.018 and wrote the momentum
+    buffer. The Keras convention (BatchNormalization) is that a frozen layer runs in
+    inference mode, so fine-tuning a model around a frozen codebook silently changed
+    the codebook.
+    """
+
+    def test_frozen_layer_does_not_update_centroids(self) -> None:
+        layer = KMeansLayer(4)
+        layer.build((None, 16))
+        layer.trainable = False
+
+        x = ops.convert_to_tensor(
+            np.random.RandomState(0).normal(size=(8, 16)).astype("float32")
+        )
+        before = np.array(layer.centroids).copy()
+        momentum_before = np.array(layer.centroid_momentum).copy()
+
+        layer(x, training=True)
+
+        np.testing.assert_array_equal(np.array(layer.centroids), before)
+        np.testing.assert_array_equal(np.array(layer.centroid_momentum), momentum_before)
+
+    def test_a_trainable_layer_still_updates(self) -> None:
+        """The control: the guard must not disable the update for a normal layer."""
+        layer = KMeansLayer(4)
+        layer.build((None, 16))
+
+        x = ops.convert_to_tensor(
+            np.random.RandomState(0).normal(size=(8, 16)).astype("float32")
+        )
+        before = np.array(layer.centroids).copy()
+        layer(x, training=True)
+
+        assert np.abs(np.array(layer.centroids) - before).max() > 0.0
+
+    def test_the_forward_output_of_a_frozen_layer_is_unchanged(self) -> None:
+        """Freezing must not change what the layer computes, only what it writes."""
+        layer = KMeansLayer(4)
+        layer.build((None, 16))
+        x = ops.convert_to_tensor(
+            np.random.RandomState(1).normal(size=(8, 16)).astype("float32")
+        )
+
+        trainable_out = np.array(layer(x, training=False))
+        layer.trainable = False
+        frozen_out = np.array(layer(x, training=True))
+
+        np.testing.assert_array_equal(trainable_out, frozen_out)

@@ -1686,3 +1686,65 @@ class TestTheGMMMeanInitializerHonoursTheSeed:
         layer = GMMLayer(4, mean_initializer="glorot_normal", random_seed=1)
         layer.build((None, 16))
         assert layer.mean_initializer.get_config()["seed"] is None
+
+
+# ------------------------------------------------- a frozen layer (B-02)
+
+class TestAFrozenGMMLayerAddsNoAuxLoss:
+    """B-02: a frozen GMM still registered its isometric loss.
+
+    With every weight non-trainable the term contributes a constant to the total loss
+    and no gradient, so it only rescales the objective of whatever is being trained
+    around the layer.
+
+    The instrument counts ``add_loss`` CALLS: ``layer.losses`` does not accumulate
+    across eager calls, so reading it after a second call would be vacuous.
+    """
+
+    @staticmethod
+    def _add_loss_calls(layer, inputs) -> int:
+        calls = []
+        original = layer.add_loss
+
+        def counting(loss):
+            calls.append(loss)
+            return original(loss)
+
+        layer.add_loss = counting
+        try:
+            layer(inputs, training=True)
+        finally:
+            del layer.add_loss
+        return len(calls)
+
+    def test_frozen_layer_adds_no_aux_loss(self) -> None:
+        layer = GMMLayer(4, isometric_regularizer_strength=1.0)
+        layer.build((None, 16))
+        x = ops.convert_to_tensor(
+            np.random.RandomState(0).normal(size=(3, 16)).astype("float32")
+        )
+
+        assert self._add_loss_calls(layer, x) == 1, (
+            "the control: a trainable layer registers its isometric loss"
+        )
+
+        layer.trainable = False
+        assert self._add_loss_calls(layer, x) == 0, (
+            "a frozen layer still registered an aux loss"
+        )
+        assert layer.losses == [], (
+            f"a frozen layer left a loss behind: {[float(loss) for loss in layer.losses]}"
+        )
+
+    def test_the_forward_output_of_a_frozen_layer_is_unchanged(self) -> None:
+        layer = GMMLayer(4, isometric_regularizer_strength=1.0)
+        layer.build((None, 16))
+        x = ops.convert_to_tensor(
+            np.random.RandomState(1).normal(size=(3, 16)).astype("float32")
+        )
+
+        trainable_out = np.array(layer(x, training=False))
+        layer.trainable = False
+        frozen_out = np.array(layer(x, training=True))
+
+        np.testing.assert_array_equal(trainable_out, frozen_out)
