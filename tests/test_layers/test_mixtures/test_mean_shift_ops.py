@@ -989,3 +989,67 @@ def test_the_median_gather_does_not_flatten_into_a_flat_index():
     assert "keras.ops.take(" not in helper, (
         "a flat take reintroduces the int32 row offset"
     )
+
+
+# ------------------------------- symbolic shapes and float16 accumulation (B-14)
+
+def test_kde_log_density_refuses_an_unknown_key_count():
+    """A functional-API call with an unknown key count must say what is missing.
+
+    Pre-fix the normaliser cast ``keras.ops.shape(log_kernel)[-1]``, which is ``None``
+    for a symbolic input, and the failure surfaced as "Attempt to convert a value (None)
+    with an unsupported type to a Tensor" -- a message about casting, not about the
+    shape the caller has to fix.
+    """
+    q = keras.Input(shape=(None, 4))
+    k = keras.Input(shape=(None, 4))
+    with pytest.raises(ValueError, match="key axis must be statically known"):
+        ops.kde_log_density(q, k, 1.0)
+
+
+def test_kde_log_density_refuses_an_unknown_feature_axis():
+    q = keras.Input(shape=(None, None))
+    k = keras.Input(shape=(None, None))
+    with pytest.raises(ValueError, match="last axis of q must be statically known"):
+        ops.kde_log_density(q, k, 1.0)
+
+
+def test_kde_log_density_still_works_on_concrete_tensors():
+    x = _points(2, 5, 3, seed=170)
+    got = _np(ops.kde_log_density(
+        keras.ops.convert_to_tensor(x), keras.ops.convert_to_tensor(x), 0.9
+    ))
+    np.testing.assert_allclose(got, oracle_kde_log_density(x, x, 0.9), rtol=0, atol=1e-9)
+
+
+def test_the_iteration_does_not_round_a_float16_caller_at_every_step():
+    """A float16 caller must not lose digits once per step.
+
+    Pre-fix ``mean_shift_iterate`` cast ``z`` back to the caller's dtype after every
+    step, so a float16 input rounded at each of the ``num_steps`` steps and the fixed
+    point drifted with the step count. The iteration now stays in the accumulation
+    dtype and casts once on return; the returned dtype is unchanged.
+    """
+    x64 = _points(2, 12, 6, seed=171)
+    x16 = x64.astype("float16")
+    steps, bandwidth = 5, 0.7
+
+    expected = oracle_iterate(x64, bandwidth, steps)
+
+    shipped = ops.mean_shift_iterate(keras.ops.convert_to_tensor(x16), bandwidth, steps)
+    assert _dtype(shipped) == "float16", "the returned dtype must stay the caller's"
+
+    # The PRE-FIX loop, reproduced here so the comparison is against a measured
+    # baseline rather than a remembered one.
+    z = keras.ops.convert_to_tensor(x16)
+    for _ in range(steps):
+        moved, _ = ops.mean_shift_step(z, z, z, bandwidth, None, "gaussian")
+        z = moved
+
+    shipped_error = np.abs(_np(shipped).astype(np.float64) - expected).max()
+    prefixed_error = np.abs(_np(z).astype(np.float64) - expected).max()
+
+    assert shipped_error < prefixed_error, (
+        f"the accumulation-dtype iteration is not more accurate than the per-step cast: "
+        f"{shipped_error!r} against {prefixed_error!r}"
+    )

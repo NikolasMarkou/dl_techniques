@@ -445,18 +445,36 @@ def kde_log_density(
     :type mask: Optional[Any]
     :return: log density ``(..., N)`` in the accumulation dtype.
     :rtype: Any
+    :raises ValueError: if the last axis of ``q`` is not statically known, or if no mask
+        is given and the key axis is not statically known (a functional-API call with a
+        dynamic key count has no count to normalise by).
     """
     q = keras.ops.convert_to_tensor(q)
     _, acc = _dtype_names(q)
     k = _to_acc(k, acc)
     h = _as_dtype(bandwidth, acc)
     dim = q.shape[-1]
+    if dim is None:
+        raise ValueError(
+            "kde_log_density: the last axis of q must be statically known, got "
+            f"q.shape={tuple(q.shape)}"
+        )
 
     keep = _keep_mask(mask, _logit_rank(q, k))
     key_mask = None if keep is None else keras.ops.any(keep, axis=-2)
     log_kernel = -pairwise_sq_dist(q, k, key_mask) / (2.0 * h * h)
     if keep is None:
-        n_valid = keras.ops.cast(keras.ops.shape(log_kernel)[-1], acc)
+        key_count = keras.ops.shape(log_kernel)[-1]
+        if key_count is None:
+            # A symbolic (functional-API) input with an unknown key count: the
+            # normaliser needs the count as a number, and `cast(None, ...)` used to
+            # surface as "Attempt to convert a value (None) with an unsupported type".
+            raise ValueError(
+                "kde_log_density: the key axis must be statically known when no mask "
+                f"is given, got k.shape={tuple(k.shape)}. Pass a mask, or call this "
+                "inside a tf.function where the shape is a tensor."
+            )
+        n_valid = keras.ops.cast(key_count, acc)
         log_sum = keras.ops.logsumexp(log_kernel, axis=-1, keepdims=True)
     else:
         keep = _keep_all_rescue(keep)
@@ -509,7 +527,9 @@ def mean_shift_iterate(
     :type kernel: str
     :param return_weights: also return the weights ``(B, N, N)`` of the last step.
     :type return_weights: bool
-    :return: ``z`` ``(B, N, D)`` in the dtype of ``x``, or ``(z, weights)``.
+    :return: ``z`` ``(B, N, D)`` in the dtype of ``x``, or ``(z, weights)``. The
+        iteration itself runs in the accumulation dtype and is cast once on return, so
+        a float16 caller does not lose digits once per step.
     :rtype: Union[Any, Tuple[Any, Any]]
     :raises ValueError: for a bad ``kernel``, ``num_steps`` or ``step_size``, or
         for ``return_weights`` with ``num_steps == 0``.
@@ -530,17 +550,23 @@ def mean_shift_iterate(
     if num_steps == 0:
         return x
 
-    _, acc = _dtype_names(x)
+    out_dtype, acc = _dtype_names(x)
+    # The iteration runs ENTIRELY in the accumulation dtype. Casting `z` back to the
+    # caller's dtype after every step (as this did) rounds a float16 caller at each
+    # step, so the fixed point drifts with num_steps. The layer casts its inputs to the
+    # accumulation dtype before calling, so only a direct float16 caller is affected.
+    x_acc = keras.ops.cast(x, acc)
     if kernel == "vmf":
-        x = keras.ops.cast(_normalize_rows(keras.ops.cast(x, acc)), x.dtype)
-    z = x
+        x_acc = _normalize_rows(x_acc)
+    z = x_acc
     weights = None
     for _ in range(num_steps):
-        keys = z if blurring else x
+        keys = z if blurring else x_acc
         moved, weights = mean_shift_step(z, keys, keys, bandwidth, mask, kernel)
         z = (1.0 - step_size) * z + step_size * moved
         if kernel == "vmf":
-            z = keras.ops.cast(_normalize_rows(keras.ops.cast(z, acc)), x.dtype)
+            z = _normalize_rows(z)
+    z = keras.ops.cast(z, out_dtype)
     if return_weights:
         return z, weights
     return z
