@@ -31,7 +31,7 @@ class TestHarmonicDenseInit:
         layer = HarmonicDense(4)
         assert layer.units == 4
         assert layer.n is None
-        assert layer.output_mode == "probs"
+        assert layer.output_mode == "logits"
         assert layer.epsilon == 1e-8
         assert layer.kernel is None
         assert layer.effective_n is None
@@ -68,7 +68,9 @@ class TestHarmonicDenseForward:
         layer = HarmonicDense(units, **kwargs)
         layer.build((None, dim))
         w = np.random.default_rng(seed).standard_normal((dim, units))
-        layer.set_weights([w.astype("float32")])
+        # The kernel only: the layer also owns a non-trainable exponent
+        # variable, so ``set_weights`` would need both.
+        layer.kernel.assign(w.astype("float32"))
         return layer, w.astype(np.float64)
 
     def test_kernel_shape_and_heuristic(self):
@@ -80,7 +82,7 @@ class TestHarmonicDenseForward:
         layer, _ = self._layer(dim=9, units=4, n=2.0)
         assert layer.effective_n == 2.0
 
-    @pytest.mark.parametrize("mode", ["probs", "logits", "distances"])
+    @pytest.mark.parametrize("mode", ["probs", "logits", "distances", "log_probs"])
     def test_mode_shapes(self, mode):
         layer, _ = self._layer(output_mode=mode)
         x = np.random.default_rng(1).standard_normal((5, 6)).astype("float32")
@@ -113,7 +115,7 @@ class TestHarmonicDenseForward:
         probs_layer, w = self._layer(output_mode="probs", n=2.0)
         logits_layer, _ = self._layer(output_mode="logits", n=2.0, seed=0)
         # Same seed => identical kernel; compare probs against softmax(logits).
-        logits_layer.set_weights(probs_layer.get_weights())
+        logits_layer.kernel.assign(probs_layer.kernel)
         p = np.asarray(
             keras.ops.convert_to_numpy(probs_layer(x)), dtype=np.float64
         )
@@ -164,7 +166,7 @@ class TestHarmonicDenseSerialization:
         rebuilt = HarmonicDense.from_config(cfg)
         assert rebuilt.n is None
         assert rebuilt.units == 4
-        assert rebuilt.output_mode == "probs"
+        assert rebuilt.output_mode == "logits"
 
     def test_get_config_round_trip(self):
         layer = HarmonicDense(

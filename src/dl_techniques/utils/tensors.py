@@ -905,6 +905,63 @@ def pairwise_squared_distance(
 
 # ---------------------------------------------------------------------
 
+def squared_distances(
+    x: keras.KerasTensor,
+    kernel: keras.KerasTensor,
+    epsilon: float = 1e-8,
+) -> keras.KerasTensor:
+    """Floored squared Euclidean distances, computed in at least float32.
+
+    The expanded form ``||x||^2 - 2 xW + ||w||^2`` reaches every distance-scored
+    head in this repository through one matmul, which is why it is here once
+    rather than in four copies. Two properties are load-bearing:
+
+    * **The float32 island.** Both operands are cast to at least float32 and the
+      result stays there; the caller casts the head's OUTPUT back to the compute
+      dtype. Under ``mixed_float16`` the math otherwise runs in float16, where
+      ``epsilon = 1e-8`` rounds to ``0.0`` and ``||x||^2`` overflows at 65504:
+      measured, an input of 100 in every feature at ``dim=8`` produced all-NaN
+      probabilities, and a sample 0.11 away from a prototype of norm 10 produced
+      a NaN loss because ``d^2`` cancelled to 0 and the floor was 0.
+    * **The reduction axis.** ``||w||^2`` reduces over ``axis=-2``, so a plain
+      ``(dim, P)`` kernel and a batched ``(B, dim, P)`` candidate stack both
+      work; ``x`` may be ``(..., dim)`` or ``(B, 1, dim)`` to match.
+
+    The expanded form cancels two large numbers exactly where the harmonic loss
+    needs precision, close to a prototype: the relative error of ``d^2`` is
+    about ``machine_eps * (||x||^2 + ||w||^2) / d^2``. Measured in float32 at
+    ``dim=64`` for a sample at true distance 0.08: median error 0.2% at feature
+    scale 1, 15.6% at scale 10, and 100% at scale 30 (39.7% of true-class
+    distances floored at ``epsilon``). Put a normalization layer in front of a
+    head that scores unnormalized features.
+
+    :param x: Points shaped ``(..., dim)``, or ``(B, 1, dim)`` against a
+        batched kernel.
+    :type x: keras.KerasTensor
+    :param kernel: Prototypes shaped ``(dim, P)``, or ``(B, dim, P)``.
+    :type kernel: keras.KerasTensor
+    :param epsilon: Floor applied to the squared distance. Must be positive.
+    :type epsilon: float
+    :return: Squared distances shaped ``(..., P)`` (or ``(B, 1, P)``), floored
+        at ``epsilon``, in float32 or float64.
+    :rtype: keras.KerasTensor
+    """
+    compute_dtype = (
+        "float64"
+        if "float64" in (keras.ops.dtype(x), keras.ops.dtype(kernel))
+        else "float32"
+    )
+    x = keras.ops.cast(x, compute_dtype)
+    kernel = keras.ops.cast(kernel, compute_dtype)
+
+    x2 = keras.ops.sum(keras.ops.square(x), axis=-1, keepdims=True)
+    w2 = keras.ops.sum(keras.ops.square(kernel), axis=-2, keepdims=True)
+    return keras.ops.maximum(
+        x2 - 2.0 * keras.ops.matmul(x, kernel) + w2, epsilon
+    )
+
+# ---------------------------------------------------------------------
+
 def resolve_training_factor(training: Any, dtype: Any = "float32") -> Any:
     """Resolve a Keras ``training`` flag into a graph-safe scalar factor.
 

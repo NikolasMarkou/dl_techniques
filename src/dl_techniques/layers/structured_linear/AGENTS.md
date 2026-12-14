@@ -40,8 +40,8 @@ Layers are otherwise independent. Common construction pattern:
 | `orthogonal_butterfly.py` | `OrthogonalButterfly`, `_butterfly_apply` | Weight `angles (num_blocks, log2(d), d/2)`, optional `bias (d,)`. |
 | `random_fourier_features.py` | `RFFKernelLayer` | Frozen `omega (input_dim, n_features)`, `b (n_features,)`; sub-layer `output_projection` Dense. |
 | `kanvolution.py` | `KANvolution` | Weights `control_points`, `w_spline`, `w_silu`, `bias`, frozen `grid`. |
-| `harmonic_dense.py` | `HarmonicDense` | Weight `kernel (dim, units)`. |
-| `hierarchical_harmonic.py` | `HierarchicalHarmonicHead` | Weights `nodes_l{k}`, `members`, frozen `slot_of_class`, `class_of_slot`. Helpers `_balanced_branching`, `_greedy_capacity_assignment`. |
+| `harmonic_dense.py` | `HarmonicDense` | Weight `kernel (dim, units)`; frozen `exponent ()`. |
+| `hierarchical_harmonic.py` | `HierarchicalHarmonicHead` | Weights `nodes_l{k}`, `members`, frozen `exponents (depth,)`, `slot_of_class`, `class_of_slot`. Helpers `_balanced_branching`, `_greedy_capacity_assignment`. |
 | `crystal_frames.py` | geometry | `__all__` = `crystal_frame`, `haar_orthogonal`, `hyperspherical_simplex`, `tiled_simplex_frame`. |
 | `crystal_layer.py` | `CrystalLayer` | Weight `crystal_vertices (input_dim, num_classes)`. |
 | `hierarchical_crystal_layer.py` | `HierarchicalCrystalLayer` | Weights `macro_centroids`, `micro_leaves`. Module helpers `_split_leading_dims`, `_merge_trailing_pair`. |
@@ -87,10 +87,12 @@ KANvolution(filters, kernel_size, grid_size=16, strides=(1, 1), padding="same",
             kernel_regularizer=None, bias_regularizer=None, activity_regularizer=None,
             seed=None)
 
-HarmonicDense(units, n=None, output_mode="probs", epsilon=1e-8,
+HarmonicDense(units, n=None, output_mode="logits", epsilon=1e-8,
               kernel_initializer="glorot_uniform", kernel_regularizer=None, seed=None)
+    .set_n_per_level(values)       # assigns the frozen exponent variable
+    .num_levels                    # property == 1
 
-HierarchicalHarmonicHead(num_classes, branching=None, n=None, output_mode="probs",
+HierarchicalHarmonicHead(num_classes, branching=None, n=None, output_mode="log_probs",
                          epsilon=1e-8, kernel_initializer="glorot_uniform",
                          kernel_regularizer=None, node_initializer="glorot_uniform",
                          node_regularizer=None, seed=None)
@@ -147,7 +149,7 @@ Hierarchical head tree: `total_leaves = prod(branching)`; default `branching` is
 
 `KANvolution` weight shapes: `control_points (filters, C, kh, kw, grid_size + 1)`, `w_spline` and `w_silu` `(filters, C, kh, kw)`, `grid (grid_size + 1,)` non-trainable (`np.linspace(-1, 1, ...)` via an initializer).
 
-Mode strings: `output_mode` in `"probs" | "logits" | "distances"` (both harmonic heads). `quantization_method` in `"round_clip" | "stochastic"`. Scale methods in `"abs_max" | "abs_mean" | "abs_median"`.
+Mode strings: `output_mode` in `"logits" | "probs" | "distances" | "log_probs"` (both harmonic heads). `HierarchicalHarmonicHead` defaults to `"log_probs"` and accepts `"logits"` as its alias, both normalized; `HarmonicDense` defaults to `"logits"`, which is UNnormalized, and normalizes only for `"log_probs"`. `"probs"` is for inference: a `from_logits=False` loss clips it at 1e-7 and the gradient vanishes on a confidently wrong sample. `quantization_method` in `"round_clip" | "stochastic"`. Scale methods in `"abs_max" | "abs_mean" | "abs_median"`.
 
 ## Invariants and constraints
 
@@ -162,7 +164,8 @@ Mode strings: `output_mode` in `"probs" | "logits" | "distances"` (both harmonic
 - `OrthogonalButterfly`: forward with bias is `W x + b`; inverse is `W^T (y - b)` (bias subtracted first). Angles are cast to the input dtype; do not cast to float32 internally. `d == 1` gives zero levels, no `angles` weight, identity map. Inverse reverses block and stage order and flips the sign of the sine terms.
 - `RFFKernelLayer`: `omega`/`b` are drawn with `np.random.default_rng(self.seed)` (not `keras.random`, which ignores `set_random_seed` for `seed=None`), stored as float32 non-trainable weights, and cast to the input dtype in `call`. `input_dim` is fixed at construction.
 - `KANvolution`: `call` must not be simplified to `conv(x, w_spline + w_silu)`; the spline basis is the point. Weight reshapes assume the `(kh, kw, channels)` tap order of `keras.ops.image.extract_patches`, hence the `(0, 2, 3, 1)` transposes. The basis is normalized by its sum (`+ 1e-8`).
-- `HarmonicDense` / `HierarchicalHarmonicHead`: squared distances use the expanded form `||x||^2 - 2xW + ||w||^2` floored at `epsilon`. `n=None` resolves to `sqrt(dim)` at build into `effective_n` (list per level in the hierarchical head). `get_config` writes the constructor `n`, not `effective_n`. `set_n_per_level` on an UNBUILT layer raises: it writes a resolved value that `build` would overwrite, so the silent no-op is refused instead.
+- `HarmonicDense` / `HierarchicalHarmonicHead`: squared distances come from `utils.tensors.squared_distances`, which runs the expanded form `||x||^2 - 2xW + ||w||^2` floored at `epsilon` in a FLOAT32 ISLAND and leaves the result there; the head casts its OUTPUT back to the compute dtype. Under `mixed_float16` the math otherwise ran in float16, where `epsilon = 1e-8` rounds to 0.0 and `||x||^2` overflows at 65504. The expanded form still cancels near a prototype: put a normalization layer in front of a head scoring unnormalized features.
+- The exponents are non-trainable VARIABLES (`exponent ()` on `HarmonicDense`, `exponents (depth,)` on the hierarchical head), filled by their initializers and assigned by `set_n_per_level`. A list of Python floats was captured as a constant by every traced function, so annealing never reached a traced `fit` and was lost on reload. `effective_n` is a read-only property over the variable; `get_config` still writes the constructor `n`. `set_n_per_level` on an UNBUILT layer raises.
 - Hierarchical head padding: empty nodes are known statically from `(num_classes, branching)`. Fully empty sibling groups are evaluated on zeros then overwritten with `-inf` so `log_softmax` gradients stay finite. Keep that pattern in `_level_logprob` and `beam_call`.
 - `reassign` is deterministic (stable sorts, ties by index), keeps per-node capacity exact, and permutes `members` columns with the classes. It must not run inside a traced function. It returns `{"moved": int, "permutation": np.ndarray}`; `permutation[c]` is the slot class `c` now occupies. Optimizer slot variables for `members` are NOT permuted with the kernel, so each class inherits another class's accumulated statistics until a caller that owns the optimizer permutes or resets them; `PeriodicReassignCallback` does neither, it only logs `moved`.
 - Crystal layers: the packing metric is `max <v, w>` on the signed inner product, so antipodal pairs are unpenalized. Switching to `max |.|` moves every frame wider than `dimensions + 1` and invalidates existing seeded frames; it is a recorded, deferred option.
@@ -177,7 +180,7 @@ Mode strings: `output_mode` in `"probs" | "logits" | "distances"` (both harmonic
 
 Internal:
 - `dl_techniques.utils.keras_registration.register_dl_technique` (all layers).
-- `dl_techniques.utils.tensors`: `canonical_binary_input_shape` (all 11 layers), `is_power_of_two` (butterfly), `l2_normalize` (three crystal layers).
+- `dl_techniques.utils.tensors`: `canonical_binary_input_shape` (all 11 layers), `is_power_of_two` (butterfly), `l2_normalize` (three crystal layers, `MPSLayer`), `squared_distances` (both harmonic heads).
 - `dl_techniques.utils.logger.logger` (`OrthogonalButterfly`, `KANvolution`, `OrthoBlock`).
 - `dl_techniques.initializers.seeded_initializers` (`MPSLayer`, `KANvolution`, `HierarchicalHarmonicHead`) and `seeded_initializer` (`HarmonicDense`, `OrthogonalButterfly`, `OrthoBlock`).
 - `dl_techniques.layers.activations.common`: `resolve_activation`, `serialize_activation` (`BitLinear`, `KANvolution`, `OrthoBlock`, `RFFKernelLayer`); `layers.activations.gelu_tanh.gelu_tanh` (`CrystalMultiHeadProjection`).
@@ -196,7 +199,7 @@ Known consumers outside the package: `layers/ffn/orthoglu_ffn.py` (`OrthoBlock`)
 - `RFFKernelLayer.build` raises if the last dim differs from `input_dim`.
 - `KANvolution`: constructor raises for `filters <= 0`, `grid_size <= 1`, invalid `padding`, non-positive kernel/stride/dilation entries, and `strides > 1` with `dilation_rate > 1` (TensorFlow refuses that combination at call time). `build` and `compute_output_shape` raise for non-4D shapes.
 - `HierarchicalHarmonicHead`: constructor raises if `branching` product is below `num_classes`, per-level `n` length differs from depth, or `epsilon <= 0`; `reassign` raises on a `representatives` shape other than `(num_classes, dim)`; `set_n_per_level` raises on wrong length or non-positive values.
-- `HierarchicalHarmonicHead(output_mode="logits")` output is already normalized; passing it to a `from_logits=True` loss normalizes twice (silent, no error).
+- `HierarchicalHarmonicHead`'s default output is normalized log-probabilities and pairs with `from_logits=True`; normalizing log-probabilities that already sum to 1 is the identity, measured equal to the direct negative log-likelihood to six decimals. `"probs"` with `from_logits=False` is the path that loses the gradient on a confidently wrong sample (measured loss 16.118 at the clip ceiling, max |grad| 0.0, against 82.910 and 128.03 on the default path).
 - `HierarchicalHarmonicHead.beam_call` is approximate beyond depth 2; use the exact `call` for training. Its reshape target comes from `ops.shape(inputs)`, so it traces with an unknown batch size and accepts any rank. Exact forward is slower than a flat head at 10,000 classes.
 - `beam_call`, `cluster_probs`, `reassign` and `set_n_per_level` bypass `Layer.__call__`, so they check `self.built` themselves and raise `ValueError` naming the method. `OrthogonalButterfly.inverse` goes through `self(inputs, inverse=True)` instead, so it builds and autocasts like any other call.
 - `OrthoBlock` with `relu`/`relu6` logs a warning; a gate that reaches 0 never reopens.
@@ -211,6 +214,6 @@ Known consumers outside the package: `layers/ffn/orthoglu_ffn.py` (`OrthoBlock`)
 - Docstrings are Sphinx/reST (`:param:`, `:type:`, `:raises:`); match the file you edit. Use `import keras` and `keras.ops.*`; never `from keras import ops`. Log through `dl_techniques.utils.logger`, no `print`.
 - When adding a layer with several kernel-fed weights, give each its own initializer through `seeded_initializers(spec, self.seed, count)`; keep the caller's identifier on a private attribute so `get_config` never serializes a derived seed.
 - Adding a new `seed` option: decide and document what it covers. Today it differs by layer (see Invariants); do not assume it seeds every random site.
-- Tests: `tests/test_layers/test_structured_linear/`, one `test_<module>.py` per layer plus single-claim guards (`test_the_eleven_layers_take_a_list_wrapped_shape.py`, `test_the_eleven_layers_round_trip_every_regularizer_and_constraint.py`, `test_the_seeded_sites_do_not_tie.py`, `test_the_rff_layer_survives_a_second_trace.py`, `test_the_beam_call_traces_with_an_unknown_batch_size.py`, `test_the_public_methods_refuse_an_unbuilt_layer.py`, `test_the_reassign_reports_the_permutation_it_applied.py`, `test_the_mps_layer_is_rank_generic.py`, `test_the_kanvolution_guard_and_activation.py`, `test_the_rff_projection_is_reproducible_and_dtype_honest.py`, `test_the_crystal_frame_antipodal_characterisation.py`, `test_the_mutation_suite_found_no_new_holes.py`). `mutation_audit.py` there is a harness without a `test_` prefix, run directly with `python tests/test_layers/test_structured_linear/mutation_audit.py`.
+- Tests: `tests/test_layers/test_structured_linear/`, one `test_<module>.py` per layer plus single-claim guards (`test_the_eleven_layers_take_a_list_wrapped_shape.py`, `test_the_annealed_exponent_reaches_a_traced_function.py`, `test_the_default_head_output_trains.py`, `test_the_harmonic_heads_stay_finite_in_float16.py`, `test_the_eleven_layers_round_trip_every_regularizer_and_constraint.py`, `test_the_seeded_sites_do_not_tie.py`, `test_the_rff_layer_survives_a_second_trace.py`, `test_the_beam_call_traces_with_an_unknown_batch_size.py`, `test_the_public_methods_refuse_an_unbuilt_layer.py`, `test_the_reassign_reports_the_permutation_it_applied.py`, `test_the_mps_layer_is_rank_generic.py`, `test_the_kanvolution_guard_and_activation.py`, `test_the_rff_projection_is_reproducible_and_dtype_honest.py`, `test_the_crystal_frame_antipodal_characterisation.py`, `test_the_mutation_suite_found_no_new_holes.py`). `mutation_audit.py` there is a harness without a `test_` prefix, run directly with `python tests/test_layers/test_structured_linear/mutation_audit.py`.
 - Run only the module you touched, for example `.venv/bin/python -m pytest tests/test_layers/test_structured_linear/test_hierarchical_harmonic.py`. `OrthoBlock` changes also need `tests/test_layers/test_ffn/` for `OrthoGLUFFN`. Callback-facing changes (`set_n_per_level`, `reassign`) need `tests/test_callbacks/test_harmonic_exponent_annealing.py`. Do not run the full suite. Do not run pytest jobs in parallel.
 - Changing frame construction (`crystal_frame`, simplex, packing metric) changes seeded frames and must be paired with updates to the frame and mutation-audit tests.

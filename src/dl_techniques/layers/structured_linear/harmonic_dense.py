@@ -25,7 +25,8 @@ References:
 """
 
 import keras
-from typing import Any, Dict, Optional, Tuple, Union
+import numpy as np
+from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
 # ---------------------------------------------------------------------
 # local imports
@@ -33,7 +34,10 @@ from typing import Any, Dict, Optional, Tuple, Union
 
 from dl_techniques.utils.keras_registration import register_dl_technique
 from dl_techniques.initializers import seeded_initializer
-from dl_techniques.utils.tensors import canonical_binary_input_shape
+from dl_techniques.utils.tensors import (
+    canonical_binary_input_shape,
+    squared_distances,
+)
 
 # ---------------------------------------------------------------------
 
@@ -90,8 +94,12 @@ class HarmonicDense(keras.layers.Layer):
         :meth:`get_config` writes; the resolved value lives on
         ``effective_n`` after :meth:`build`.
     :type n: Optional[float]
-    :param output_mode: One of ``"probs"``, ``"logits"``, ``"distances"``.
-        Defaults to ``"probs"``.
+    :param output_mode: One of ``"logits"``, ``"probs"``, ``"distances"``,
+        ``"log_probs"``. Defaults to ``"logits"``, which is what
+        ``SparseCategoricalCrossentropy(from_logits=True)`` wants. ``"probs"``
+        is for inference and inspection: feeding it to a
+        ``from_logits=False`` loss clips at ``1e-7`` and the gradient vanishes
+        on a confidently wrong sample.
     :type output_mode: str
     :param epsilon: Floor for the squared distances before ``log``/``sqrt``.
         Must be positive. Defaults to 1e-8.
@@ -110,18 +118,24 @@ class HarmonicDense(keras.layers.Layer):
     :ivar kernel: The prototype matrix, ``None`` until :meth:`build` runs.
     :vartype kernel: Optional[keras.Variable]
     :ivar effective_n: The resolved harmonic exponent, ``None`` until
-        :meth:`build` runs.
+        :meth:`build` runs. Read-only; assign through :meth:`set_n_per_level`.
     :vartype effective_n: Optional[float]
     """
 
     #: Every accepted ``output_mode`` spelling, checked in ``__init__``.
-    _SUPPORTED_MODES: Tuple[str, ...] = ("probs", "logits", "distances")
+    #: ``"logits"`` is unnormalized ``-n log d`` and is what a
+    #: ``from_logits=True`` loss wants; ``"log_probs"`` is the same quantity
+    #: normalized, for a loss that wants log-probabilities; ``"probs"`` is for
+    #: inference and inspection.
+    _SUPPORTED_MODES: Tuple[str, ...] = (
+        "logits", "probs", "distances", "log_probs"
+    )
 
     def __init__(
             self,
             units: int,
             n: Optional[float] = None,
-            output_mode: str = "probs",
+            output_mode: str = "logits",
             epsilon: float = 1e-8,
             kernel_initializer: Union[str, keras.initializers.Initializer] = "glorot_uniform",
             kernel_regularizer: Optional[Union[str, keras.regularizers.Regularizer]] = None,
@@ -186,7 +200,7 @@ class HarmonicDense(keras.layers.Layer):
         self.kernel_initializer = keras.initializers.get(kernel_initializer)
         self.kernel_regularizer = keras.regularizers.get(kernel_regularizer)
         self.kernel = None
-        self.effective_n: Optional[float] = None
+        self._exponent: Optional[keras.Variable] = None
 
     def build(self, input_shape: Tuple[Optional[int], ...]) -> None:
         """Create the ``(dim, units)`` prototype kernel.
@@ -218,28 +232,65 @@ class HarmonicDense(keras.layers.Layer):
             regularizer=self.kernel_regularizer,
             trainable=True,
         )
-        self.effective_n = float(self.n) if self.n is not None else float(dim) ** 0.5
+        # The exponent is a non-trainable VARIABLE, not a Python float: a traced
+        # function captures a float as a constant, so ``set_n_per_level`` never
+        # reached a traced ``fit`` or ``predict``, and an annealed value was lost
+        # on reload. A variable is read on every trace and saved with the model.
+        # Its value comes from the initializer, never from an ``assign`` here: a
+        # parent's symbolic build runs in a ``StatelessScope`` that discards
+        # assignments.
+        resolved = float(self.n) if self.n is not None else float(dim) ** 0.5
+        exponent_value = np.asarray(resolved, dtype="float32")
+        self._exponent = self.add_weight(
+            name="exponent",
+            shape=(),
+            initializer=lambda shape, dtype=None: keras.ops.convert_to_tensor(
+                exponent_value, dtype=dtype or self.variable_dtype
+            ),
+            trainable=False,
+        )
         super().build(input_shape)
 
-    def _squared_distances(
-            self,
-            inputs: keras.KerasTensor
-    ) -> keras.KerasTensor:
-        """Return floored squared distances ``||x - w_i||^2``.
+    @property
+    def effective_n(self) -> Optional[float]:
+        """The resolved harmonic exponent, ``None`` until :meth:`build` runs."""
+        if self._exponent is None:
+            return None
+        return float(np.asarray(keras.ops.convert_to_numpy(self._exponent)))
 
-        Uses the expanded form ``||x||^2 - 2 xW + ||w||^2`` so inputs of any
-        rank ``(..., dim)`` work through a single matmul.
+    @property
+    def num_levels(self) -> int:
+        """Number of harmonic exponents this head owns: always 1."""
+        return 1
 
-        :param inputs: Input tensor shaped ``(..., dim)``.
-        :type inputs: keras.KerasTensor
-        :return: Squared distances shaped ``(..., units)``, floored at
-            ``epsilon``.
-        :rtype: keras.KerasTensor
+    def set_n_per_level(self, values: Union[float, Sequence[float]]) -> None:
+        """Replace the exponent (annealing hook).
+
+        Assigns the non-trainable variable, so the change reaches a traced
+        ``fit`` / ``predict`` without a retrace and survives a save and load.
+        This is the contract ``HarmonicExponentAnnealingCallback`` targets.
+
+        :param values: A positive float, or a one-element sequence of them.
+        :type values: Union[float, Sequence[float]]
+        :raises ValueError: If the layer is not built, or a value is not
+            positive, or a sequence does not hold exactly one value.
         """
-        x2 = keras.ops.sum(keras.ops.square(inputs), axis=-1, keepdims=True)
-        w2 = keras.ops.sum(keras.ops.square(self.kernel), axis=0, keepdims=True)
-        xw = keras.ops.matmul(inputs, self.kernel)
-        return keras.ops.maximum(x2 - 2.0 * xw + w2, self.epsilon)
+        if self._exponent is None:
+            raise ValueError(
+                f"{type(self).__name__}.set_n_per_level() requires a built "
+                f"layer: call the layer once, or call build(input_shape), first."
+            )
+        if isinstance(values, (list, tuple)):
+            if len(values) != 1:
+                raise ValueError(
+                    f"Expected 1 value, got {len(values)}"
+                )
+            resolved = float(values[0])
+        else:
+            resolved = float(values)
+        if not resolved > 0:
+            raise ValueError(f"n must be positive, got {resolved}")
+        self._exponent.assign(np.asarray(resolved, dtype="float32"))
 
     def call(
             self,
@@ -248,22 +299,35 @@ class HarmonicDense(keras.layers.Layer):
     ) -> keras.KerasTensor:
         """Score ``inputs`` against the prototypes per ``output_mode``.
 
+        The distance math, the ``log`` and the normalization all run in the
+        float32 island of :func:`squared_distances`; only the result is cast
+        back to the compute dtype. Under ``mixed_float16`` that is the
+        difference between finite scores and NaN: ``epsilon = 1e-8`` rounds to
+        ``0.0`` in float16 and ``||x||^2`` overflows at 65504.
+
         :param inputs: Input tensor shaped ``(..., dim)``.
         :type inputs: keras.KerasTensor
         :param training: Training or inference mode. Unused; the layer
             behaves the same either way. Kept for API consistency.
         :type training: Optional[bool]
-        :return: Tensor shaped ``(..., units)``: probabilities, logits, or
-            raw distances according to ``output_mode``.
+        :return: Tensor shaped ``(..., units)``: logits, log-probabilities,
+            probabilities or raw distances according to ``output_mode``, in the
+            dtype of ``inputs``.
         :rtype: keras.KerasTensor
         """
-        d2 = self._squared_distances(inputs)
+        d2 = squared_distances(inputs, self.kernel, self.epsilon)
         if self.output_mode == "distances":
-            return keras.ops.sqrt(d2)
-        logits = -0.5 * self.effective_n * keras.ops.log(d2)
+            return keras.ops.cast(keras.ops.sqrt(d2), inputs.dtype)
+
+        exponent = keras.ops.cast(self._exponent, keras.ops.dtype(d2))
+        logits = -0.5 * exponent * keras.ops.log(d2)
         if self.output_mode == "logits":
-            return logits
-        return keras.ops.softmax(logits, axis=-1)
+            out = logits
+        elif self.output_mode == "log_probs":
+            out = keras.ops.log_softmax(logits, axis=-1)
+        else:
+            out = keras.ops.softmax(logits, axis=-1)
+        return keras.ops.cast(out, inputs.dtype)
 
     def compute_output_shape(
             self,

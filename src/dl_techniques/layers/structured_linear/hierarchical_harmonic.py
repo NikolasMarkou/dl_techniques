@@ -88,7 +88,10 @@ import keras
 
 from dl_techniques.utils.keras_registration import register_dl_technique
 from dl_techniques.initializers import seeded_initializers
-from dl_techniques.utils.tensors import canonical_binary_input_shape
+from dl_techniques.utils.tensors import (
+    canonical_binary_input_shape,
+    squared_distances,
+)
 
 # ---------------------------------------------------------------------
 
@@ -225,14 +228,20 @@ class HierarchicalHarmonicHead(keras.layers.Layer):
     """
 
     #: Every accepted ``output_mode`` spelling, checked in ``__init__``.
-    _SUPPORTED_MODES: Tuple[str, ...] = ("probs", "logits", "distances")
+    #: ``"log_probs"`` (the default) and its alias ``"logits"`` return
+    #: NORMALIZED log-probabilities, which is what a ``from_logits=True`` loss
+    #: wants: normalizing log-probabilities that already sum to 1 is the
+    #: identity. ``"probs"`` is for inference and inspection.
+    _SUPPORTED_MODES: Tuple[str, ...] = (
+        "log_probs", "logits", "probs", "distances"
+    )
 
     def __init__(
             self,
             num_classes: int,
             branching: Optional[Tuple[int, ...]] = None,
             n: Optional[Union[float, Tuple[float, ...]]] = None,
-            output_mode: str = "probs",
+            output_mode: str = "log_probs",
             epsilon: float = 1e-8,
             kernel_initializer: Union[str, keras.initializers.Initializer] = "glorot_uniform",
             kernel_regularizer: Optional[Union[str, keras.regularizers.Regularizer]] = None,
@@ -378,7 +387,7 @@ class HierarchicalHarmonicHead(keras.layers.Layer):
         self.node_kernels: List[Any] = []
         self.slot_of_class = None
         self.class_of_slot = None
-        self.effective_n: List[float] = []
+        self._exponents: Optional[keras.Variable] = None
 
     def _require_built(self, method: str) -> None:
         """Refuse a public method that reads weights before ``build`` ran.
@@ -408,14 +417,31 @@ class HierarchicalHarmonicHead(keras.layers.Layer):
         """
         return self.depth
 
+    @property
+    def effective_n(self) -> List[float]:
+        """The resolved per-level exponents; empty until :meth:`build` runs.
+
+        Read-only. Assign through :meth:`set_n_per_level`, which writes the
+        non-trainable variable this property reads.
+        """
+        if self._exponents is None:
+            return []
+        return [
+            float(v)
+            for v in np.asarray(keras.ops.convert_to_numpy(self._exponents))
+        ]
+
     def set_n_per_level(self, values: Union[float, List[float], Tuple[float, ...]]) -> None:
         """Replace the resolved per-level exponents (annealing hook).
 
-        Takes effect on the next call (floats bake into the graph as
-        constants, so changing them retraces -- the same cost class as any
-        per-epoch schedule). Values must be positive. Note a call before
-        :meth:`build` is overwritten there: `build` resolves `effective_n`
-        from the constructor `n` and the input dimension.
+        Assigns the non-trainable ``exponents`` variable, so the change
+        reaches a traced ``fit`` / ``predict`` without a retrace and survives a
+        save and load. It used to assign a list of Python floats, which a
+        traced function had already captured as constants: measured, a
+        functional model's ``predict`` output was unchanged after
+        ``set_n_per_level(12.0)``, a two-epoch ``fit`` with 2.0 then 40.0 lost
+        2.5207 then 2.5202 while the eager loss at 40.0 was 5.87, and a saved
+        model reloaded with the constructor's exponents.
 
         :param values: A single positive float broadcast to all levels, or
             one positive float per level.
@@ -434,7 +460,7 @@ class HierarchicalHarmonicHead(keras.layers.Layer):
             resolved = [float(values)] * self.depth
         if any(v <= 0 for v in resolved):
             raise ValueError(f"Every per-level n must be positive, got {resolved}")
-        self.effective_n = resolved
+        self._exponents.assign(np.asarray(resolved, dtype="float32"))
 
     def build(self, input_shape: Tuple[Optional[int], ...]) -> None:
         """Create prototype kernels and the assignment tables.
@@ -461,11 +487,26 @@ class HierarchicalHarmonicHead(keras.layers.Layer):
             )
         heuristic = float(dim) ** 0.5
         if self.n is None:
-            self.effective_n = [heuristic] * self.depth
+            resolved = [heuristic] * self.depth
         elif isinstance(self.n, tuple):
-            self.effective_n = [float(v) for v in self.n]
+            resolved = [float(v) for v in self.n]
         else:
-            self.effective_n = [float(self.n)] * self.depth
+            resolved = [float(self.n)] * self.depth
+
+        # A non-trainable VARIABLE, not a list of Python floats: a traced
+        # function captures a float as a constant, so an annealed exponent never
+        # reached a traced ``fit``, and it was lost on reload. The value comes
+        # from the initializer, never from an ``assign`` here: a parent's
+        # symbolic build runs in a ``StatelessScope`` that discards assignments.
+        exponent_values = np.asarray(resolved, dtype="float32")
+        self._exponents = self.add_weight(
+            name="exponents",
+            shape=(self.depth,),
+            initializer=lambda shape, dtype=None: keras.ops.convert_to_tensor(
+                exponent_values, dtype=dtype or self.variable_dtype
+            ),
+            trainable=False,
+        )
 
         # One initializer per prototype weight. The node levels and the member
         # kernel are two groups of sites fed by two different initializer
@@ -552,18 +593,17 @@ class HierarchicalHarmonicHead(keras.layers.Layer):
         :type inputs: keras.KerasTensor
         :param kernel: Level prototypes ``(dim, P_l)``.
         :type kernel: keras.KerasTensor
-        :param exponent: Harmonic exponent for this level.
-        :type exponent: float
+        :param exponent: Harmonic exponent for this level, as a tensor: it is
+            read from the non-trainable variable on every trace.
+        :type exponent: keras.KerasTensor
         :param level: 1-based level index (selects the sibling grouping).
         :type level: int
-        :return: Conditional log-probabilities shaped ``(..., P_l)``.
+        :return: Conditional log-probabilities shaped ``(..., P_l)``, in the
+            float32 island the distances are computed in.
         :rtype: keras.KerasTensor
         """
-        x2 = keras.ops.sum(keras.ops.square(inputs), axis=-1, keepdims=True)
-        w2 = keras.ops.sum(keras.ops.square(kernel), axis=0, keepdims=True)
-        d2 = keras.ops.maximum(
-            x2 - 2.0 * keras.ops.matmul(inputs, kernel) + w2, self.epsilon
-        )
+        d2 = squared_distances(inputs, kernel, self.epsilon)
+        exponent = keras.ops.cast(exponent, keras.ops.dtype(d2))
         logits = -0.5 * exponent * keras.ops.log(d2)
         neg_inf = keras.ops.cast(
             keras.ops.convert_to_tensor(float("-inf")), logits.dtype
@@ -622,10 +662,11 @@ class HierarchicalHarmonicHead(keras.layers.Layer):
         :rtype: keras.KerasTensor
         """
         kernels = list(self.node_kernels) + [self.member_kernel]
+        exponents = self._exponents
         total = None
         for l in range(self.depth):
             cond = self._level_logprob(
-                inputs, kernels[l], self.effective_n[l], l + 1
+                inputs, kernels[l], exponents[l], l + 1
             )
             path_idx = keras.ops.convert_to_tensor(
                 self._paths[:, l].astype("int32")
@@ -649,9 +690,9 @@ class HierarchicalHarmonicHead(keras.layers.Layer):
         self._require_built("cluster_probs")
         cond = self._level_logprob(
             inputs, self.node_kernels[0] if self.depth > 1 else self.member_kernel,
-            self.effective_n[0], 1,
+            self._exponents[0], 1,
         )
-        return keras.ops.exp(cond)
+        return keras.ops.cast(keras.ops.exp(cond), inputs.dtype)
 
     def _slot_indices(self) -> keras.KerasTensor:
         """Return ``slot_of_class`` cast to int32 for ``take`` indexing.
@@ -676,26 +717,25 @@ class HierarchicalHarmonicHead(keras.layers.Layer):
         :param training: Training or inference mode. Unused; the layer
             behaves the same either way. Kept for API consistency.
         :type training: Optional[bool]
-        :return: Tensor shaped ``(..., num_classes)``: probabilities,
-            normalized log-probabilities, or finest-level distances
-            according to ``output_mode``.
+        :return: Tensor shaped ``(..., num_classes)``: normalized
+            log-probabilities (the default and its ``"logits"`` alias),
+            probabilities, or finest-level distances according to
+            ``output_mode``, in the dtype of ``inputs``.
         :rtype: keras.KerasTensor
         """
         if self.output_mode == "distances":
-            kernels = self.member_kernel
-            x2 = keras.ops.sum(keras.ops.square(inputs), axis=-1, keepdims=True)
-            w2 = keras.ops.sum(keras.ops.square(kernels), axis=0, keepdims=True)
-            d2 = keras.ops.maximum(
-                x2 - 2.0 * keras.ops.matmul(inputs, kernels) + w2, self.epsilon
-            )
-            return keras.ops.take(
-                keras.ops.sqrt(d2), self._slot_indices(), axis=-1
+            d2 = squared_distances(inputs, self.member_kernel, self.epsilon)
+            return keras.ops.cast(
+                keras.ops.take(keras.ops.sqrt(d2), self._slot_indices(), axis=-1),
+                inputs.dtype,
             )
         leaf = self._leaf_logprobs(inputs)
         gathered = keras.ops.take(leaf, self._slot_indices(), axis=-1)
-        if self.output_mode == "logits":
-            return gathered
-        return keras.ops.exp(gathered)
+        if self.output_mode == "probs":
+            return keras.ops.cast(keras.ops.exp(gathered), inputs.dtype)
+        # "log_probs" and its alias "logits": already normalized, and a
+        # from_logits=True loss normalizes them again to the identity.
+        return keras.ops.cast(gathered, inputs.dtype)
 
     def beam_call(
             self,
@@ -732,7 +772,7 @@ class HierarchicalHarmonicHead(keras.layers.Layer):
         top_k = max(1, min(int(top_k), k1))
         s1 = self._slots_per_node[0]
         neg_inf = keras.ops.cast(
-            keras.ops.convert_to_tensor(float("-inf")), inputs.dtype
+            keras.ops.convert_to_tensor(float("-inf")), "float32"
         )
         cluster_p = self.cluster_probs(inputs)  # (..., K1)
         top_v, top_i = keras.ops.top_k(cluster_p, k=top_k)  # (..., k)
@@ -750,16 +790,18 @@ class HierarchicalHarmonicHead(keras.layers.Layer):
         members_t = keras.ops.transpose(self.member_kernel)  # (L, dim)
         cand = keras.ops.take(members_t, keras.ops.reshape(flat_slots, (-1,)), axis=0)
         cand = keras.ops.reshape(cand, (-1, top_k, s1, keras.ops.shape(inputs)[-1]))
-        flat_x = keras.ops.reshape(inputs, (-1, keras.ops.shape(inputs)[-1]))
-        x2 = keras.ops.sum(keras.ops.square(flat_x), axis=-1)
-        x2 = keras.ops.reshape(x2, (-1, 1, 1))
-        w2 = keras.ops.sum(keras.ops.square(cand), axis=-1)
-        xw = keras.ops.sum(
-            keras.ops.reshape(flat_x, (-1, 1, 1, keras.ops.shape(inputs)[-1])) * cand,
-            axis=-1,
+        dim = keras.ops.shape(inputs)[-1]
+        flat_x = keras.ops.reshape(inputs, (-1, dim))
+        # The candidate stack as a batched ``(B, dim, k*S1)`` kernel, so the
+        # shared helper computes the distances in its float32 island.
+        candidates = keras.ops.reshape(
+            keras.ops.transpose(cand, (0, 3, 1, 2)), (-1, dim, top_k * s1)
         )
-        d2 = keras.ops.maximum(x2 - 2.0 * xw + w2, self.epsilon)
-        n_fine = self.effective_n[-1]
+        d2 = squared_distances(
+            keras.ops.reshape(flat_x, (-1, 1, dim)), candidates, self.epsilon
+        )
+        d2 = keras.ops.reshape(d2, (-1, top_k, s1))
+        n_fine = keras.ops.cast(self._exponents[-1], keras.ops.dtype(d2))
         cand_logits = -0.5 * n_fine * keras.ops.log(d2)
         # Mask padded slots (slot index >= N) inside each selected cluster.
         valid = keras.ops.reshape(flat_slots, (-1, top_k, s1)) < self.num_classes
@@ -797,7 +839,9 @@ class HierarchicalHarmonicHead(keras.layers.Layer):
         # Numerical hygiene: a fully-padded cluster contributes -inf, never NaN.
         joint = keras.ops.where(keras.ops.isfinite(joint), joint, neg_inf)
         joint = keras.ops.where(valid, joint, neg_inf)
-        probs = keras.ops.exp(keras.ops.reshape(joint, (-1, top_k * s1)))
+        probs = keras.ops.cast(
+            keras.ops.exp(keras.ops.reshape(joint, (-1, top_k * s1))), inputs.dtype
+        )
         gathered = keras.ops.reshape(flat_slots, (-1, top_k * s1))
         class_ids = keras.ops.where(
             keras.ops.reshape(valid, (-1, top_k * s1)),

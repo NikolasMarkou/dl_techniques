@@ -136,13 +136,15 @@ class TestDegeneracyOracles:
 
     def test_depth_one_equals_flat_harmonic_dense(self):
         n, dim, units, seed = 2.0, 6, 5, 0
-        tree = HierarchicalHarmonicHead(units, branching=(units,), n=n)
+        tree = HierarchicalHarmonicHead(
+            units, branching=(units,), n=n, output_mode="probs"
+        )
         tree.build((None, dim))
-        flat = HarmonicDense(units, n=n)
+        flat = HarmonicDense(units, n=n, output_mode="probs")
         flat.build((None, dim))
         w = np.random.default_rng(seed).standard_normal((dim, units)).astype("float32")
         tree.member_kernel.assign(w)
-        flat.set_weights([w])
+        flat.kernel.assign(w)
         x = np.random.default_rng(1).standard_normal((4, dim)).astype("float32")
         got = np.asarray(keras.ops.convert_to_numpy(tree(x)), dtype=np.float64)
         want = np.asarray(keras.ops.convert_to_numpy(flat(x)), dtype=np.float64)
@@ -150,7 +152,9 @@ class TestDegeneracyOracles:
 
     def test_single_cluster_equals_flat_harmax(self):
         n, dim, units, seed = 2.0, 6, 5, 2
-        tree = HierarchicalHarmonicHead(units, branching=(1, units), n=n)
+        tree = HierarchicalHarmonicHead(
+            units, branching=(1, units), n=n, output_mode="probs"
+        )
         tree.build((None, dim))
         w = np.random.default_rng(seed).standard_normal((dim, units)).astype("float32")
         tree.member_kernel.assign(w)
@@ -174,7 +178,7 @@ class TestForward:
         return layer
 
     def test_probs_rows_sum_to_one_with_padding(self):
-        layer = self._layer(ncls=10, branching=(4, 4))  # L=16, 6 pads
+        layer = self._layer(ncls=10, branching=(4, 4), output_mode="probs")  # L=16, 6 pads
         x = np.random.default_rng(4).standard_normal((5, 6)).astype("float32")
         got = np.asarray(keras.ops.convert_to_numpy(layer(x)), dtype=np.float64)
         assert got.shape == (5, 10)
@@ -245,7 +249,9 @@ class TestForward:
             assert np.max(np.abs(arr)) > 0
 
     def test_depth_three_padded_sums_and_marginals(self):
-        layer = HierarchicalHarmonicHead(10, branching=(3, 2, 2))  # L=12
+        layer = HierarchicalHarmonicHead(
+            10, branching=(3, 2, 2), output_mode="probs"
+        )  # L=12
         layer.build((None, 5))
         x = np.random.default_rng(21).standard_normal((4, 5)).astype("float32")
         p = np.asarray(keras.ops.convert_to_numpy(layer(x)), dtype=np.float64)
@@ -262,7 +268,7 @@ class TestForward:
         np.testing.assert_allclose(marg, c1, atol=1e-6, rtol=0)
 
     def test_float64_forward_is_finite_and_normalized(self):
-        layer = HierarchicalHarmonicHead(10, branching=(4, 4))
+        layer = HierarchicalHarmonicHead(10, branching=(4, 4), output_mode="probs")
         layer.build((None, 6))
         x = np.random.default_rng(22).standard_normal((3, 6)).astype("float64")
         got = np.asarray(
@@ -280,7 +286,7 @@ class TestForward:
         model = keras.Model(inputs, outputs)
         model.compile(
             optimizer="adam",
-            loss=keras.losses.SparseCategoricalCrossentropy(from_logits=False),
+            loss=keras.losses.SparseCategoricalCrossentropy(from_logits=True),
         )
         x = np.random.default_rng(23).standard_normal((64, 6)).astype("float32")
         y = np.random.default_rng(24).integers(0, 10, 64)
@@ -288,7 +294,7 @@ class TestForward:
         assert np.all(np.isfinite(losses))
 
     def test_single_class_head(self):
-        layer = HierarchicalHarmonicHead(1)
+        layer = HierarchicalHarmonicHead(1, output_mode="probs")
         layer.build((None, 4))
         got = np.asarray(
             keras.ops.convert_to_numpy(layer(np.zeros((2, 4), dtype="float32")))
@@ -417,7 +423,7 @@ class TestTaxonomyRecovery:
 
 class TestBeam:
     def test_full_beam_matches_exact(self):
-        layer = HierarchicalHarmonicHead(12, branching=(4, 4))
+        layer = HierarchicalHarmonicHead(12, branching=(4, 4), output_mode="probs")
         layer.build((None, 6))
         x = np.random.default_rng(14).standard_normal((6, 6)).astype("float32")
         exact = np.asarray(keras.ops.convert_to_numpy(layer(x)), dtype=np.float64)
@@ -508,7 +514,7 @@ class TestScale:
         model = keras.Model(inputs, outputs)
         model.compile(
             optimizer="adam",
-            loss=keras.losses.SparseCategoricalCrossentropy(from_logits=False),
+            loss=keras.losses.SparseCategoricalCrossentropy(from_logits=True),
         )
         rng = np.random.default_rng(18)
         x = rng.standard_normal((32, 64)).astype("float32")
@@ -517,7 +523,7 @@ class TestScale:
         assert out.shape == (32, 10000)
         assert np.all(np.isfinite(out))
         np.testing.assert_allclose(
-            out.sum(axis=-1), np.ones(32), atol=1e-5, rtol=0
+            np.exp(out).sum(axis=-1), np.ones(32), atol=1e-5, rtol=0
         )
         loss_before = model.evaluate(x, y, verbose=0)
         model.fit(x, y, epochs=1, verbose=0)
