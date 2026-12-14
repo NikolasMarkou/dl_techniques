@@ -288,7 +288,7 @@ class TestGaussianPyramid:
         else:
             assert layer.sigma == (sigma, sigma)
 
-    @pytest.mark.parametrize("scale_factor", [1, 2, 3, 4])
+    @pytest.mark.parametrize("scale_factor", [1, 2, 3])
     def test_different_scale_factors(self, scale_factor):
         """Test different scale factors."""
         sample_input = keras.random.normal(shape=(2, 16, 16, 1))
@@ -302,8 +302,13 @@ class TestGaussianPyramid:
         # Check progression
         for i, output in enumerate(outputs):
             expected_size = 16 // (scale_factor ** i)
-            expected_size = max(1, expected_size)  # Minimum size is 1
             assert output.shape == (2, expected_size, expected_size, 1)
+
+    def test_scale_factor_that_exhausts_the_input_is_reported(self):
+        """16 // 4 // 4 // 4 is 0, so four levels at factor 4 do not fit."""
+        layer = GaussianPyramid(levels=4, scale_factor=4)
+        with pytest.raises(ValueError, match="too deep"):
+            layer(keras.random.normal(shape=(2, 16, 16, 1)))
 
     @pytest.mark.parametrize("padding", ["same", "valid", "SAME", "VALID"])
     def test_different_padding(self, padding, sample_input_channels_last):
@@ -496,23 +501,20 @@ class TestGaussianPyramid:
             assert output.shape == expected_shape, f"Level {i} shape mismatch"
 
     def test_very_small_input_edge_case(self):
-        """Test very small input that demonstrates downsampling limitations."""
-        # Use 4x4 input to show what happens at the edge
+        """A 4x4 input cannot carry four levels at factor 2: 4 -> 2 -> 1 -> 0."""
         very_small_input = keras.random.normal(shape=(2, 4, 4, 1))
         layer = GaussianPyramid(levels=4, scale_factor=2)
 
+        with pytest.raises(ValueError, match="too deep"):
+            layer(very_small_input)
+
+        # One level fewer fits, and its declared shapes are the real ones.
+        layer = GaussianPyramid(levels=3, scale_factor=2)
         outputs = layer(very_small_input)
-
-        # Actual progression: 4 -> 2 -> 1 -> 0 (this is what average pooling does)
-        expected_shapes = [
-            (2, 4, 4, 1),  # Level 0: original
-            (2, 2, 2, 1),  # Level 1: downsampled by 2
-            (2, 1, 1, 1),  # Level 2: downsampled by 4
-            (2, 0, 0, 1),  # Level 3: downsampled to 0 (edge case behavior)
+        assert [tuple(o.shape) for o in outputs] == [(2, 4, 4, 1), (2, 2, 2, 1), (2, 1, 1, 1)]
+        assert layer.compute_output_shape((2, 4, 4, 1)) == [
+            tuple(o.shape) for o in outputs
         ]
-
-        for i, (output, expected_shape) in enumerate(zip(outputs, expected_shapes)):
-            assert output.shape == expected_shape, f"Level {i} actual shape: {output.shape}, expected: {expected_shape}"
 
     def test_data_format_none_defaults(self, sample_input_channels_last):
         """Test that data_format=None uses Keras default."""
@@ -535,3 +537,46 @@ class TestGaussianPyramid:
         finally:
             # Restore original setting
             keras.backend.set_image_data_format(original_format)
+
+
+# ---------------------------------------------------------------------
+# B-06 — a pyramid that is too deep must be reported, not silently emptied.
+#
+# ``_compute_downsampled_shape`` clamped every axis to ``max(1, dim //
+# scale_factor)``, so the "too deep" check (which only fires for a declared
+# dimension below 1) could never fire, and ``average_pool`` with "valid"
+# padding then produced a zero-pixel level.
+# ---------------------------------------------------------------------
+
+
+class TestTooDeepPyramidIsReported:
+
+    def test_declared_and_real_shapes_agree(self):
+        """Pre-fix: levels=5 on an 8x8 input declared 8, 4, 2, 1, 1 and
+        returned 8, 4, 2, 1, 0."""
+        layer = GaussianPyramid(levels=5)
+        with pytest.raises(ValueError, match="too deep"):
+            layer.compute_output_shape((None, 8, 8, 3))
+        with pytest.raises(ValueError, match="too deep"):
+            layer(np.ones((1, 8, 8, 3), "float32"))
+
+    def test_the_error_arrives_at_build_not_at_the_first_output(self):
+        """A static shape is checked in ``build``, so a functional model fails
+        where it is assembled rather than on the first batch."""
+        layer = GaussianPyramid(levels=4, scale_factor=2)
+        with pytest.raises(ValueError, match="too deep"):
+            layer.build((None, 4, 4, 3))
+
+    def test_a_deep_enough_pyramid_is_unaffected(self):
+        layer = GaussianPyramid(levels=4, scale_factor=2)
+        outputs = layer(np.ones((1, 8, 8, 3), "float32"))
+        assert [tuple(o.shape) for o in outputs] == [
+            (1, 8, 8, 3), (1, 4, 4, 3), (1, 2, 2, 3), (1, 1, 1, 3)
+        ]
+
+    @pytest.mark.parametrize("bad", [1.5, 2.0, True, "2"])
+    def test_scale_factor_must_be_a_positive_int(self, bad):
+        """Pre-fix: ``scale_factor=1.5`` was accepted and produced two
+        identical 16x16 levels, because ``average_pool`` needs an int."""
+        with pytest.raises(ValueError):
+            GaussianPyramid(scale_factor=bad)

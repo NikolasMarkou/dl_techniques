@@ -107,6 +107,10 @@ class GaussianPyramid(keras.layers.Layer):
             raise ValueError(f"levels must be >= 1, got {levels}")
         if len(kernel_size) != 2:
             raise ValueError("kernel_size must be length 2")
+        if isinstance(scale_factor, bool) or not isinstance(scale_factor, numbers.Integral):
+            raise ValueError(
+                f"scale_factor must be a positive integer, got {scale_factor!r}"
+            )
         if scale_factor < 1:
             raise ValueError(f"scale_factor must be >= 1, got {scale_factor}")
 
@@ -164,14 +168,46 @@ class GaussianPyramid(keras.layers.Layer):
         current_shape = input_shape
 
         for i, gaussian_filter in enumerate(self.gaussian_filters):
+            self._assert_level_is_not_empty(current_shape, i, input_shape)
             gaussian_filter.build(current_shape)
             if i < self.levels - 1:
                 current_shape = self._compute_downsampled_shape(current_shape)
 
         super().build(input_shape)
 
+    def _assert_level_is_not_empty(
+            self,
+            level_shape: Tuple[Optional[int], ...],
+            level: int,
+            input_shape: Tuple[Optional[int], ...],
+    ) -> None:
+        """Raise when a level would have no pixels left.
+
+        ``average_pool`` with ``"valid"`` padding returns a zero-pixel level
+        rather than failing, so the depth has to be checked here. A dynamic axis
+        cannot be checked and is left to the backend.
+
+        :param level_shape: Shape of the level about to be built.
+        :type level_shape: Tuple[Optional[int], ...]
+        :param level: Index of that level.
+        :type level: int
+        :param input_shape: Shape of the layer's input, for the message.
+        :type input_shape: Tuple[Optional[int], ...]
+        :raises ValueError: If a static spatial dimension is below 1.
+        """
+        spatial = level_shape[1:3] if self.data_format == "channels_last" else level_shape[2:4]
+        if any(dim is not None and dim < 1 for dim in spatial):
+            raise ValueError(
+                f"levels={self.levels} is too deep for input shape "
+                f"{input_shape}: level {level} would have shape {level_shape}."
+            )
+
     def _compute_downsampled_shape(self, input_shape: Tuple[Optional[int], ...]) -> Tuple[Optional[int], ...]:
         """Compute the shape after downsampling.
+
+        Floor division with no lower clamp: a level that would have no pixels
+        left is reported by :meth:`_assert_level_is_not_empty` rather than
+        declared as a 1-pixel level that the pooling never produces.
 
         :param input_shape: Shape tuple before downsampling.
         :type input_shape: Tuple[Optional[int], ...]
@@ -183,15 +219,15 @@ class GaussianPyramid(keras.layers.Layer):
         if self.data_format == "channels_last":
             # (batch_size, height, width, channels)
             if input_shape_list[1] is not None:
-                input_shape_list[1] = max(1, input_shape_list[1] // self.scale_factor)
+                input_shape_list[1] = input_shape_list[1] // self.scale_factor
             if input_shape_list[2] is not None:
-                input_shape_list[2] = max(1, input_shape_list[2] // self.scale_factor)
+                input_shape_list[2] = input_shape_list[2] // self.scale_factor
         else:  # channels_first
             # (batch_size, channels, height, width)
             if input_shape_list[2] is not None:
-                input_shape_list[2] = max(1, input_shape_list[2] // self.scale_factor)
+                input_shape_list[2] = input_shape_list[2] // self.scale_factor
             if input_shape_list[3] is not None:
-                input_shape_list[3] = max(1, input_shape_list[3] // self.scale_factor)
+                input_shape_list[3] = input_shape_list[3] // self.scale_factor
 
         return tuple(input_shape_list)
 
@@ -255,15 +291,7 @@ class GaussianPyramid(keras.layers.Layer):
             # Each level's output is the filter's, which shrinks the spatial
             # dims by ``kernel_size - 1`` under ``'valid'`` padding.
             current_shape = gaussian_filter.compute_output_shape(current_shape)
-            if any(
-                dim is not None and dim < 1
-                for dim in (current_shape[1:3] if self.data_format == "channels_last"
-                            else current_shape[2:4])
-            ):
-                raise ValueError(
-                    f"levels={self.levels} is too deep for input shape "
-                    f"{input_shape}: level {i} would have shape {current_shape}."
-                )
+            self._assert_level_is_not_empty(current_shape, i, input_shape)
             output_shapes.append(current_shape)
             if i < self.levels - 1:  # Don't compute for the last level
                 current_shape = self._compute_downsampled_shape(current_shape)
