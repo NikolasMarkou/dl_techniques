@@ -153,6 +153,8 @@ class GaussianPyramid(keras.layers.Layer):
             if i < self.levels - 1:
                 current_shape = self._compute_downsampled_shape(current_shape)
 
+        self.input_spec = keras.layers.InputSpec(ndim=4)
+
         super().build(input_shape)
 
     def _assert_level_is_not_empty(

@@ -13,6 +13,7 @@ import pytest
 from dl_techniques.layers.signal_processing.clahe import CLAHE
 from dl_techniques.layers.signal_processing.gaussian_filter import GaussianFilter
 from dl_techniques.layers.signal_processing.gaussian_pyramid import GaussianPyramid
+from dl_techniques.layers.signal_processing.fft_layers import FFTLayer, IFFTLayer
 from dl_techniques.layers.signal_processing.haar_wavelet_decomposition import (
     HaarWaveletDecomposition,
 )
@@ -142,3 +143,61 @@ class TestNormalizedStorage:
     def test_padding_is_stored_lower_case(self):
         assert GaussianFilter(padding="SAME").padding == "same"
         assert GaussianPyramid(padding="Symmetric").padding == "symmetric"
+
+
+# ---------------------------------------------------------------------
+# N-10 — every ``build`` pins the rank it was built for.
+#
+# Without an ``input_spec`` a rank or channel mismatch after build surfaced as
+# a backend error: "not enough values to unpack", "Incompatible shapes", or a
+# type error inside a convolution.
+# ---------------------------------------------------------------------
+
+
+def _build(layer, shape):
+    layer.build(shape)
+    return layer
+
+
+BUILT_LAYERS = [
+    (GaussianFilter(), (None, 8, 8, 3), 4),
+    (GaussianPyramid(levels=2), (None, 8, 8, 3), 4),
+    (LaplacianFilter(), (None, 8, 8, 3), 4),
+    (AdvancedLaplacianFilter(method="log"), (None, 8, 8, 3), 4),
+    (LaplacianPyramidLevel(), (None, 8, 8, 3), 4),
+    (HaarWaveletDecomposition(num_levels=1), (None, 8, 3), 3),
+    (FFTLayer(), (None, 8, 8, 3), 4),
+    (IFFTLayer(), (None, 8, 8, 6), 4),
+]
+
+
+@pytest.mark.parametrize(
+    "layer, shape, ndim",
+    BUILT_LAYERS,
+    ids=[type(layer).__name__ for layer, _, _ in BUILT_LAYERS],
+)
+def test_build_sets_an_input_spec(layer, shape, ndim):
+    _build(layer, shape)
+    assert layer.input_spec is not None, f"{type(layer).__name__} sets no input_spec"
+    assert layer.input_spec.ndim == ndim
+
+
+def test_a_rank_mismatch_after_build_is_a_value_error():
+    layer = _build(GaussianFilter(), (None, 8, 8, 3))
+    with pytest.raises(ValueError):
+        layer(np.zeros((8, 8, 3), "float32"))
+
+
+def test_a_channel_mismatch_after_build_is_a_value_error():
+    layer = _build(AdvancedLaplacianFilter(method="log"), (None, 8, 8, 3))
+    with pytest.raises(ValueError):
+        layer(np.zeros((1, 8, 8, 5), "float32"))
+
+
+def test_clahe_pins_the_rank_it_was_built_for():
+    from dl_techniques.layers.signal_processing.clahe import CLAHE
+
+    unbatched = _build(CLAHE(), (8, 8, 1))
+    assert unbatched.input_spec.ndim == 3
+    batched = _build(CLAHE(), (None, 8, 8, 1))
+    assert batched.input_spec.ndim == 4

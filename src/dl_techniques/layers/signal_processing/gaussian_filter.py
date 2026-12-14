@@ -239,6 +239,12 @@ class GaussianFilter(keras.layers.Layer):
             trainable=self.trainable,
         )
 
+        # The kernel is replicated per channel, so the channel count is fixed
+        # once it is built.
+        self.input_spec = keras.layers.InputSpec(
+            ndim=4, axes={-1 if self.data_format == "channels_last" else 1: channels}
+        )
+
         super().build(input_shape)
 
     def call(self, inputs):

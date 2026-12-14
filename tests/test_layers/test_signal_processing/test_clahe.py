@@ -173,7 +173,12 @@ class TestVectorizedMatchesTheTileLoop:
 
         out = np.asarray(layer(batch))
         assert out.shape == (2, 96, 80, 1)
-        np.testing.assert_array_equal(out[0], np.asarray(layer(image)))
+
+        # A separate layer for the unbatched call: the rank is pinned by the
+        # input_spec once built. Both gates are the default constant, so the
+        # two outputs are comparable exactly.
+        unbatched = CLAHE(tile_size=16)
+        np.testing.assert_array_equal(out[0], np.asarray(unbatched(image)))
 
     def test_rank_three_still_works(self):
         image = (np.random.default_rng(2).uniform(size=(32, 32, 1)) * 255).astype("float32")

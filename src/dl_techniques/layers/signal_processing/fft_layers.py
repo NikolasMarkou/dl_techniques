@@ -167,6 +167,7 @@ class FFTLayer(keras.layers.Layer):
                 f"FFTLayer expects a 4D input [batch, height, width, channels], "
                 f"got shape {input_shape}"
             )
+        self.input_spec = keras.layers.InputSpec(ndim=4)
         super().build(input_shape)
 
     def call(self, inputs: keras.KerasTensor) -> keras.KerasTensor:
@@ -313,6 +314,9 @@ class IFFTLayer(keras.layers.Layer):
             raise ValueError(
                 f"Input channels for IFFTLayer must be even, got {channels}"
             )
+        self.input_spec = keras.layers.InputSpec(
+            ndim=4, axes={} if channels is None else {3: channels}
+        )
         super().build(input_shape)
 
     def call(self, inputs: keras.KerasTensor) -> keras.KerasTensor:

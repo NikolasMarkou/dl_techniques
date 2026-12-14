@@ -274,6 +274,8 @@ class HaarWaveletDecomposition(keras.layers.Layer):
                 f"got rank {rank} with shape {input_shape}"
             )
 
+        self.input_spec = keras.layers.InputSpec(ndim=rank)
+
         super().build(input_shape)
 
     def call(

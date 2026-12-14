@@ -185,6 +185,8 @@ class LaplacianFilter(keras.layers.Layer):
         if not self.gaussian_filter.built:
             self.gaussian_filter.build(input_shape)
 
+        self.input_spec = keras.layers.InputSpec(ndim=4)
+
         super().build(input_shape)
 
     def call(self, inputs: keras.KerasTensor) -> keras.KerasTensor:
@@ -468,6 +470,10 @@ class AdvancedLaplacianFilter(keras.layers.Layer):
         else:
             self.filter_kernel = self._create_laplacian_kernel(channels)
 
+        # The depthwise kernel is replicated per channel, so the channel count
+        # is fixed once it is built.
+        self.input_spec = keras.layers.InputSpec(ndim=4, axes={3: channels})
+
         super().build(input_shape)
 
     def call(self, inputs: keras.KerasTensor) -> keras.KerasTensor:
@@ -682,6 +688,7 @@ class LaplacianPyramidLevel(keras.layers.Layer):
         self.blur.build(input_shape)
         low_shape = self.blur.compute_output_shape(input_shape)
         self.up.build(low_shape)
+        self.input_spec = keras.layers.InputSpec(ndim=4)
         super().build(input_shape)
 
     def split(self, x):

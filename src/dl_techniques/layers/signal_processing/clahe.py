@@ -161,6 +161,10 @@ class CLAHE(keras.layers.Layer):
             trainable=True,
         )
 
+        self.input_spec = keras.layers.InputSpec(
+            ndim=len(input_shape), axes={len(input_shape) - 1: 1}
+        )
+
         super().build(input_shape)
 
     def _equalize(self, x: keras.KerasTensor) -> keras.KerasTensor:
