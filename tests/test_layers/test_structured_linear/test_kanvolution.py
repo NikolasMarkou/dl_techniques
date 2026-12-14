@@ -758,16 +758,35 @@ class TestInitializerAliasing:
             "exemption and would legitimately be identical."
         )
 
+    @staticmethod
+    def _own_replay(layer, weight_name):
+        """What the weight would be had ``build`` passed the bare attribute.
+
+        ``control_points`` is fed by ``control_points_initializer``; the two
+        kernel weights by ``kernel_initializer``, drawn in Keras'
+        ``(kh, kw, C, F)`` layout and transposed into storage.
+        """
+        weight = TestInitializerAliasing._np(getattr(layer, weight_name))
+        if weight_name == 'control_points':
+            return weight, np.asarray(
+                layer.control_points_initializer(shape=weight.shape)
+            )
+        filters, channels, kh, kw = weight.shape
+        drawn = np.asarray(
+            layer.kernel_initializer(shape=(kh, kw, channels, filters))
+        )
+        return weight, np.transpose(drawn, (3, 2, 0, 1))
+
     @pytest.mark.parametrize(
         'weight_name', ['control_points', 'w_spline', 'w_silu']
     )
     def test_no_kernel_weight_is_the_shared_instance_replay(self, weight_name):
-        """Per-site guard: no kernel weight is what the SHARED attribute draws.
+        """Per-site guard: no kernel weight is what its own attribute draws.
 
-        ``self.kernel_initializer`` stays the caller's object and is never used
-        directly at an ``add_weight`` site. A seedless Keras 3 instance replays
-        its self-assigned seed on every call, so drawing from it here at a
-        weight's own shape reproduces exactly what that site would have got had
+        The attribute stays the caller's object and is never used directly at
+        an ``add_weight`` site. A seedless Keras 3 instance replays its
+        self-assigned seed on every call, so drawing from it here at a weight's
+        own shape reproduces exactly what that site would have got had
         ``build()`` passed the bare attribute. Bit-equality therefore means that
         site is un-cloned -- and this arm sees it one site at a time, which the
         pairwise correlation arm cannot: cloning EITHER member of a pair already
@@ -780,13 +799,11 @@ class TestInitializerAliasing:
         """
         keras.utils.set_random_seed(1234)
         layer = self._built(filters=8, kernel_size=3, grid_size=6)
-        weight = self._np(getattr(layer, weight_name))
-        replay = np.asarray(layer.kernel_initializer(shape=weight.shape))
+        weight, replay = self._own_replay(layer, weight_name)
         assert not np.array_equal(weight, replay), (
-            f"{weight_name} is bit-identical to what the shared "
-            "self.kernel_initializer instance draws at that shape, so it was "
-            "built from the bare attribute rather than its own clone. Wrap it "
-            "in clone_initializer (initializers/clone.py)."
+            f"{weight_name} is bit-identical to what its own initializer "
+            "attribute draws at that shape, so it was built from the bare "
+            "attribute rather than its own per-site initializer."
         )
 
     def test_the_three_kernel_weights_are_independent_draws(self):
@@ -836,6 +853,7 @@ class TestInitializerAliasing:
         keras.utils.set_random_seed(1234)
         layer = self._built(
             filters=8, kernel_size=3, grid_size=6, kernel_initializer=init,
+            control_points_initializer=init,
         )
         cp = self._np(layer.control_points).reshape(-1)
         spline = self._np(layer.w_spline).reshape(-1)
@@ -861,10 +879,10 @@ class TestInitializerAliasing:
             kernel_size=3,
             grid_size=6,
             kernel_initializer=initializers.GlorotUniform(seed=7),
+            control_points_initializer=initializers.GlorotUniform(seed=7),
         )
         for weight_name in ('control_points', 'w_spline', 'w_silu'):
-            weight = self._np(getattr(layer, weight_name))
-            replay = np.asarray(layer.kernel_initializer(shape=weight.shape))
+            weight, replay = self._own_replay(layer, weight_name)
             assert np.array_equal(weight, replay), (
                 f"{weight_name} no longer reproduces the seeded shared "
                 "instance's draw: clone_initializer's seeded contract changed, "

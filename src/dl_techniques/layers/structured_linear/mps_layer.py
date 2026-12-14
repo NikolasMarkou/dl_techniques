@@ -307,10 +307,15 @@ class MPSLayer(keras.layers.Layer):
         """
         def initializer(shape, dtype=None):
             dtype = dtype or self.variable_dtype
-            noise = keras.ops.convert_to_numpy(noise_initializer(shape, dtype))
-            identity = np.eye(shape[-1], dtype=np.float32)
-            base = np.broadcast_to(identity, shape)
-            return (base + noise).astype(dtype)
+            noise = noise_initializer(shape, dtype)
+            # NumPy for the identity, a tensor op for the sum: under a parent's
+            # symbolic build the initializer's draw is itself a symbolic
+            # tensor, and converting it to NumPy raises.
+            identity = np.eye(shape[-1], dtype="float32")
+            base = keras.ops.convert_to_tensor(
+                np.broadcast_to(identity, shape), dtype=dtype
+            )
+            return base + noise
 
         return initializer
 

@@ -83,7 +83,9 @@ class KANvolution(keras.layers.Layer):
     :type filters: int
     :param kernel_size: Spatial size of convolution kernel.
     :type kernel_size: Union[int, Tuple[int, int]]
-    :param grid_size: Number of B-spline control points for learnable functions.
+    :param grid_size: Number of B-spline INTERVALS. The grid holds
+        ``grid_size + 1`` knots and ``control_points`` holds ``grid_size + 1``
+        coefficients per tap, so the weight's last axis is ``grid_size + 1``.
         Higher values allow more complex activation shapes. Must be > 1.
         Defaults to 16.
     :type grid_size: int
@@ -100,10 +102,14 @@ class KANvolution(keras.layers.Layer):
     :type activation: Optional[Union[str, Callable]]
     :param use_bias: Whether to add learnable bias vector to outputs. Defaults to True.
     :type use_bias: bool
-    :param kernel_initializer: Initializer for kernel weight matrices.
-        Defaults to 'glorot_uniform'. ``build()`` draws ``control_points``,
-        ``w_spline`` and ``w_silu`` from their own initializers, so a RANDOM
-        SEEDLESS instance yields independent draws at all three sites.
+    :param kernel_initializer: Initializer for the two kernel weights,
+        ``w_spline`` and ``w_silu``. Defaults to 'glorot_uniform'. ``build()``
+        draws each from its own initializer, so a RANDOM SEEDLESS instance
+        yields independent draws at both sites, and each draw is made in Keras'
+        ``(kh, kw, C, F)`` layout and transposed into the
+        ``(F, C, kh, kw)`` storage layout, because the fan-based initializers
+        read the LAST TWO axes as fan-in and fan-out. ``control_points`` has its
+        own argument.
         Differing shapes are NOT what makes two sites independent: one shared
         seedless instance replays the same underlying sample at every site, so
         a shorter draw comes out as a longer draw's prefix up to the fan-based
@@ -138,6 +144,13 @@ class KANvolution(keras.layers.Layer):
     :type bias_regularizer: Optional[keras.regularizers.Regularizer]
     :param activity_regularizer: Optional regularizer applied to layer output.
     :type activity_regularizer: Optional[keras.regularizers.Regularizer]
+    :param control_points_initializer: Initializer for the B-spline
+        coefficients. Defaults to ``'random_normal'`` (stddev 0.05), a small
+        normal: the coefficients are interpolated by a basis that sums to one,
+        so the spline branch is ``w_spline`` times a weighted average of them
+        and a fan-scaled draw left it about 1e-4 at init. It takes its own
+        stream of ``seed``, separate from the kernel sites.
+    :type control_points_initializer: Union[str, keras.initializers.Initializer]
     :param seed: Seeds every random quantity this layer creates at build:
         with a string or dict ``kernel_initializer``, ``control_points``,
         ``w_spline`` and ``w_silu`` each get their own seed derived from this
@@ -147,6 +160,14 @@ class KANvolution(keras.layers.Layer):
         Defaults to ``None``.
     :type seed: Optional[int]
     :param kwargs: Additional arguments for Layer base class.
+
+    .. note::
+
+        **``padding='same'`` feeds zeros through the spline.** A padded tap is
+        a real zero, and ``B(tanh(0))`` is not zero, so every missing border tap
+        contributes a learned constant rather than nothing. A plain convolution
+        has no such term.
+
     """
 
     def __init__(
@@ -165,6 +186,7 @@ class KANvolution(keras.layers.Layer):
         bias_regularizer: Optional[keras.regularizers.Regularizer] = None,
         activity_regularizer: Optional[keras.regularizers.Regularizer] = None,
         seed: Optional[int] = None,
+        control_points_initializer: Union[str, keras.initializers.Initializer] = "random_normal",
         **kwargs: Any
     ) -> None:
         super().__init__(**kwargs)
@@ -185,11 +207,15 @@ class KANvolution(keras.layers.Layer):
         self.seed = seed
         self._is_identity_activation = self.activation is keras.activations.linear
 
-        # The argument as the caller gave it, kept for ``seeded_initializers``.
-        # The resolved instance below is what ``get_config`` serializes, so a
+        # The arguments as the caller gave them, kept for ``seeded_initializers``.
+        # The resolved instances below are what ``get_config`` serializes, so a
         # derived per-site seed never reaches the config.
         self._kernel_initializer_spec = kernel_initializer
+        self._control_points_initializer_spec = control_points_initializer
         self.kernel_initializer = keras.initializers.get(kernel_initializer)
+        self.control_points_initializer = keras.initializers.get(
+            control_points_initializer
+        )
         self.bias_initializer = keras.initializers.get(bias_initializer)
         self.kernel_regularizer = keras.regularizers.get(kernel_regularizer)
         self.bias_regularizer = keras.regularizers.get(bias_regularizer)
@@ -306,9 +332,15 @@ class KANvolution(keras.layers.Layer):
         # every site; and a CUSTOM initializer whose get_config()/from_config()
         # round trip raises falls back to deepcopy and can stay tied. See
         # decisions.md D-003 and D-009.
-        control_initializer, spline_initializer, silu_initializer = seeded_initializers(
-            self._kernel_initializer_spec, self.seed, 3
+        spline_initializer, silu_initializer = seeded_initializers(
+            self._kernel_initializer_spec, self.seed, 2
         )
+        # ``control_points`` is fed by its own argument, so it takes a second
+        # stream of the same ``seed``: one call would hand it the kernel sites'
+        # numbers.
+        control_initializer = seeded_initializers(
+            self._control_points_initializer_spec, self.seed, 1, stream=1
+        )[0]
 
         self.control_points = self.add_weight(
             name='control_points',
@@ -318,10 +350,13 @@ class KANvolution(keras.layers.Layer):
             trainable=True,
         )
 
+        # Drawn in Keras' ``(kh, kw, C, F)`` layout and transposed into the
+        # storage layout, because the fan-based initializers read the LAST TWO
+        # axes as fan-in and fan-out.
         self.w_spline = self.add_weight(
             name='w_spline',
             shape=(self.filters, input_channels, *self.kernel_size),
-            initializer=spline_initializer,
+            initializer=self._kernel_layout(spline_initializer),
             regularizer=self.kernel_regularizer,
             trainable=True,
         )
@@ -329,7 +364,7 @@ class KANvolution(keras.layers.Layer):
         self.w_silu = self.add_weight(
             name='w_silu',
             shape=(self.filters, input_channels, *self.kernel_size),
-            initializer=silu_initializer,
+            initializer=self._kernel_layout(silu_initializer),
             regularizer=self.kernel_regularizer,
             trainable=True,
         )
@@ -361,6 +396,36 @@ class KANvolution(keras.layers.Layer):
 
         super().build(input_shape)
 
+    def _kernel_layout(self, initializer):
+        """Draw in Keras' ``(kh, kw, C, F)`` layout, store as ``(F, C, kh, kw)``.
+
+        Keras' fan-based initializers read the LAST TWO axes as fan-in and
+        fan-out. Stored as ``(filters, channels, kh, kw)``, ``glorot_uniform``
+        computed its fans from ``kh`` and ``kw``: measured at
+        ``filters = channels = 32``, 3x3, ``|w_silu|`` max was 0.031 where the
+        true-fan limit is 0.102, and the output standard deviation was 0.098
+        against 0.951 for a ``Conv2D`` with the same initializer.
+
+        The value is computed INSIDE the initializer, never assigned after
+        ``add_weight``: a parent's symbolic build runs in a ``StatelessScope``
+        that discards such assignments.
+
+        :param initializer: The initializer to draw from.
+        :type initializer: keras.initializers.Initializer
+        :return: A callable ``(shape, dtype) -> ndarray`` for ``add_weight``.
+        :rtype: Callable
+        """
+        def draw(shape, dtype=None):
+            dtype = dtype or self.variable_dtype
+            filters, channels, kh, kw = shape
+            drawn = initializer((kh, kw, channels, filters), dtype)
+            # A tensor op, never a NumPy round trip: under a parent's symbolic
+            # build the initializer's draw is itself a symbolic tensor, and
+            # converting it to NumPy raises.
+            return keras.ops.transpose(drawn, (3, 2, 0, 1))
+
+        return draw
+
     def _compute_bspline_basis(self, x: keras.KerasTensor) -> keras.KerasTensor:
         """Compute linear B-spline basis functions for input values.
 
@@ -383,10 +448,14 @@ class KANvolution(keras.layers.Layer):
         grid_spacing = 2.0 / self.grid_size  # Spacing in [-1, 1] range
         weights = keras.ops.maximum(0.0, 1.0 - distances / grid_spacing)
 
+        # The normalization is NOT dead code, and an audit that called it
+        # redundant was measuring its own output: the RAW weights sum to
+        # 1.0 at grid sizes 2, 16 and 32 over 200,000 samples but to
+        # 0.99999994 (one ulp short) at grid_size 5, and dividing by the sum is
+        # what puts them back on 1.0. ``1e-8`` is below float32's resolution at
+        # 1.0, so it only guards a sum that is exactly zero.
         weight_sum = keras.ops.sum(weights, axis=-1, keepdims=True)
-        normalized_weights = weights / (weight_sum + 1e-8)
-
-        return normalized_weights
+        return weights / (weight_sum + 1e-8)
 
     def call(
         self,
@@ -487,13 +556,19 @@ class KANvolution(keras.layers.Layer):
             else:
                 out_width = None
         else:
+            # The DILATED kernel is what the window spans: ``(k - 1) * d + 1``.
+            # Ignoring the dilation declared 10x10 for a 12x12 input at
+            # dilation 2 with a 3x3 kernel, and the layer returned 8x8.
+            effective_h = (self.kernel_size[0] - 1) * self.dilation_rate[0] + 1
+            effective_w = (self.kernel_size[1] - 1) * self.dilation_rate[1] + 1
+
             if height is not None:
-                out_height = max(0, (height - self.kernel_size[0]) // self.strides[0] + 1)
+                out_height = max(0, (height - effective_h) // self.strides[0] + 1)
             else:
                 out_height = None
 
             if width is not None:
-                out_width = max(0, (width - self.kernel_size[1]) // self.strides[1] + 1)
+                out_width = max(0, (width - effective_w) // self.strides[1] + 1)
             else:
                 out_width = None
 
@@ -516,6 +591,9 @@ class KANvolution(keras.layers.Layer):
             'activation': serialize_activation(self.activation),
             'use_bias': self.use_bias,
             'kernel_initializer': keras.initializers.serialize(self.kernel_initializer),
+            'control_points_initializer': keras.initializers.serialize(
+                self.control_points_initializer
+            ),
             'bias_initializer': keras.initializers.serialize(self.bias_initializer),
             'kernel_regularizer': keras.regularizers.serialize(self.kernel_regularizer),
             'bias_regularizer': keras.regularizers.serialize(self.bias_regularizer),
