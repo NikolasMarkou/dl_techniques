@@ -34,6 +34,8 @@ from typing import Dict, Any, Optional, Union, Tuple
 
 from dl_techniques.utils.keras_registration import register_dl_technique
 
+from ._args import as_positive_int
+
 # ---------------------------------------------------------------------
 
 @register_dl_technique("dl_techniques.layers.signal_processing.clahe")
@@ -107,18 +109,13 @@ class CLAHE(keras.layers.Layer):
     ) -> None:
         super().__init__(**kwargs)
 
-        # Validate inputs
+        # Validate inputs. ``int()`` used to truncate silently: ``n_bins=2.7``
+        # built a 2-bin layer.
         if clip_limit <= 0:
             raise ValueError(f"clip_limit must be positive, got {clip_limit}")
-        if n_bins <= 1:
-            raise ValueError(f"n_bins must be greater than 1, got {n_bins}")
-        if tile_size <= 0:
-            raise ValueError(f"tile_size must be positive, got {tile_size}")
-
-        # Store configuration
         self.clip_limit = float(clip_limit)
-        self.n_bins = int(n_bins)
-        self.tile_size = int(tile_size)
+        self.n_bins = as_positive_int(n_bins, "n_bins", minimum=2, layer="CLAHE")
+        self.tile_size = as_positive_int(tile_size, "tile_size", layer="CLAHE")
         self.kernel_initializer = keras.initializers.get(kernel_initializer)
         self.kernel_regularizer = keras.regularizers.get(kernel_regularizer)
         self.kernel_constraint = keras.constraints.get(kernel_constraint)

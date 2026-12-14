@@ -24,8 +24,6 @@ References:
       https://doi.org/10.1109/TPAMI.1986.4767851
 """
 
-import numbers
-
 import keras
 from typing import Tuple, Union, List, Optional, Sequence
 
@@ -36,6 +34,8 @@ from typing import Tuple, Union, List, Optional, Sequence
 from ...utils.logger import logger
 from ...utils.tensors import depthwise_gaussian_kernel
 from dl_techniques.utils.keras_registration import register_dl_technique
+
+from ._args import as_data_format, as_int_pair, as_padding, as_sigma_pair
 
 # ---------------------------------------------------------------------
 
@@ -165,40 +165,19 @@ class GaussianFilter(keras.layers.Layer):
             **kwargs):
         super().__init__(trainable=trainable, **kwargs)
 
-        if len(kernel_size) != 2:
-            raise ValueError("kernel_size must be length 2")
-        self.kernel_size = kernel_size
-
-        if not isinstance(strides, (tuple, list)) or len(strides) != 2:
-            raise ValueError("strides must be a tuple/list of length 2")
+        self.kernel_size = as_int_pair(kernel_size, "kernel_size", layer="GaussianFilter")
         # ``tuple``: a deserialized list becomes a Keras ``TrackedList``, which
         # ``tuple + list`` arithmetic in later code cannot mix with a tuple.
-        self.strides = tuple(strides)
+        self.strides = as_int_pair(strides, "strides", layer="GaussianFilter")
+        self.padding = as_padding(padding, layer="GaussianFilter")
+        self.sigma = as_sigma_pair(
+            sigma, "sigma", default=(1.0, 1.0), layer="GaussianFilter"
+        )
 
-        self.padding = padding.lower()
-        if self.padding not in {"valid", "same", "symmetric"}:
-            raise ValueError(
-                f"padding must be 'valid', 'same' or 'symmetric', got {padding}"
-            )
-
-        self.data_format = keras.config.image_data_format() if data_format is None else data_format
-        if self.data_format not in {"channels_first", "channels_last"}:
-            raise ValueError(f"data_format must be 'channels_first' or 'channels_last', got {data_format}")
-
-        if isinstance(sigma, bool):
-            raise ValueError(f"Invalid sigma value: {sigma}")
-        if (sigma is None or
-                (isinstance(sigma, numbers.Real) and sigma <= 0)):
-            # No sigma given: a one-pixel standard deviation.
-            self.sigma = (1.0, 1.0)
-        elif isinstance(sigma, Sequence) and len(sigma) == 2:
-            self.sigma = (float(sigma[0]), float(sigma[1]))
-            if min(self.sigma) <= 0.0:
-                raise ValueError(f"sigma entries must be positive, got {sigma}")
-        elif isinstance(sigma, numbers.Real):
-            self.sigma = (float(sigma), float(sigma))
-        else:
-            raise ValueError(f"Invalid sigma value: {sigma}")
+        self.data_format = (
+            keras.config.image_data_format() if data_format is None
+            else as_data_format(data_format, layer="GaussianFilter")
+        )
 
         # Will be set in build()
         self.kernel = None

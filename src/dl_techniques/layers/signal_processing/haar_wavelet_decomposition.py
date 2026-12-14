@@ -24,6 +24,8 @@ from typing import Any, Dict, List, Optional, Tuple, Union
 
 from dl_techniques.utils.keras_registration import register_dl_technique
 
+from ._args import as_positive_int
+
 # ---------------------------------------------------------------------
 
 @register_dl_technique("dl_techniques.layers.signal_processing.haar_wavelet_decomposition")
@@ -87,12 +89,9 @@ class HaarWaveletDecomposition(keras.layers.Layer):
         """
         super().__init__(**kwargs)
 
-        if num_levels < 1:
-            raise ValueError(
-                f"num_levels must be >= 1, got {num_levels}"
-            )
-
-        self.num_levels = num_levels
+        self.num_levels = as_positive_int(
+            num_levels, "num_levels", layer="HaarWaveletDecomposition"
+        )
         self._ndim: Optional[int] = None
 
     def build(self, input_shape: Tuple[Optional[int], ...]) -> None:

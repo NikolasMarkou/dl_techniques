@@ -13,10 +13,8 @@ References:
       Image Code". https://doi.org/10.1109/T-C.1983.225452
 """
 
-import numbers
-
 import keras
-from typing import Tuple, Union, Optional, Sequence, List, Dict, Any
+from typing import Tuple, Union, Optional, List, Dict, Any
 
 # ---------------------------------------------------------------------
 # local imports
@@ -25,6 +23,8 @@ from typing import Tuple, Union, Optional, Sequence, List, Dict, Any
 from ...utils.logger import logger
 from .gaussian_filter import GaussianFilter
 from dl_techniques.utils.keras_registration import register_dl_technique
+
+from ._args import as_data_format, as_int_pair, as_padding, as_positive_int, as_sigma_pair
 
 
 @register_dl_technique("dl_techniques.layers.signal_processing.gaussian_pyramid")
@@ -103,41 +103,21 @@ class GaussianPyramid(keras.layers.Layer):
     ) -> None:
         super().__init__(trainable=trainable, **kwargs)
 
-        if levels < 1:
-            raise ValueError(f"levels must be >= 1, got {levels}")
-        if len(kernel_size) != 2:
-            raise ValueError("kernel_size must be length 2")
-        if isinstance(scale_factor, bool) or not isinstance(scale_factor, numbers.Integral):
-            raise ValueError(
-                f"scale_factor must be a positive integer, got {scale_factor!r}"
-            )
-        if scale_factor < 1:
-            raise ValueError(f"scale_factor must be >= 1, got {scale_factor}")
-
-        self.levels = levels
-        self.kernel_size = kernel_size
-        self.scale_factor = scale_factor
-
-        if (sigma is None or
-                (isinstance(sigma, numbers.Real) and sigma <= 0)):
-            # No explicit sigma: a one-pixel standard deviation.
-            self.sigma = (1.0, 1.0)
-        elif isinstance(sigma, Sequence) and len(sigma) == 2:
-            self.sigma = (float(sigma[0]), float(sigma[1]))
-        elif isinstance(sigma, numbers.Real):
-            self.sigma = (float(sigma), float(sigma))
-        else:
-            raise ValueError(f"Invalid sigma value: {sigma}")
-
-        self.padding = padding.lower()
-        if self.padding not in {"valid", "same", "symmetric"}:
-            raise ValueError(
-                f"padding must be 'valid', 'same' or 'symmetric', got {padding}"
-            )
-
-        self.data_format = keras.config.image_data_format() if data_format is None else data_format
-        if self.data_format not in {"channels_first", "channels_last"}:
-            raise ValueError(f"data_format must be 'channels_first' or 'channels_last', got {data_format}")
+        self.levels = as_positive_int(levels, "levels", layer="GaussianPyramid")
+        self.kernel_size = as_int_pair(
+            kernel_size, "kernel_size", layer="GaussianPyramid"
+        )
+        self.scale_factor = as_positive_int(
+            scale_factor, "scale_factor", layer="GaussianPyramid"
+        )
+        self.sigma = as_sigma_pair(
+            sigma, "sigma", default=(1.0, 1.0), layer="GaussianPyramid"
+        )
+        self.padding = as_padding(padding, layer="GaussianPyramid")
+        self.data_format = (
+            keras.config.image_data_format() if data_format is None
+            else as_data_format(data_format, layer="GaussianPyramid")
+        )
 
         self.gaussian_filters: List[GaussianFilter] = []
         for i in range(self.levels):

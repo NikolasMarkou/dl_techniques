@@ -33,11 +33,9 @@ filters hold the blur at stride ``(1, 1)`` so the subtraction lines up, so
 methods.
 """
 
-import numbers
-
 import keras
 import numpy as np
-from typing import Tuple, Union, List, Optional, Sequence, Any, Dict, Literal
+from typing import Tuple, Union, List, Optional, Any, Dict, Literal
 
 # ---------------------------------------------------------------------
 # local imports
@@ -45,6 +43,8 @@ from typing import Tuple, Union, List, Optional, Sequence, Any, Dict, Literal
 
 from .gaussian_filter import GaussianFilter, symmetric_same_pad
 from dl_techniques.utils.keras_registration import register_dl_technique
+
+from ._args import as_bool, as_int_pair, as_number, as_sigma_pair
 
 # ---------------------------------------------------------------------
 
@@ -122,30 +122,19 @@ class LaplacianFilter(keras.layers.Layer):
     ) -> None:
         super().__init__(**kwargs)
 
-        if len(kernel_size) != 2:
-            raise ValueError("kernel_size must be length 2")
         # An even kernel is not centred on a pixel, so ``blurred - input``
         # would compare samples half a pixel apart.
-        if any(int(k) != k or k < 1 or k % 2 == 0 for k in kernel_size):
-            raise ValueError(
-                f"kernel_size entries must be positive odd integers, got {kernel_size}"
-            )
-
-        self.kernel_size = kernel_size
-        self.strides = tuple(strides) if isinstance(strides, list) else strides
+        self.kernel_size = as_int_pair(
+            kernel_size, "kernel_size", odd=True, layer="LaplacianFilter"
+        )
+        self.strides = as_int_pair(strides, "strides", layer="LaplacianFilter")
         self.scale_factor = scale_factor
         self.kernel_initializer = keras.initializers.get(kernel_initializer)
         self.kernel_regularizer = keras.regularizers.get(kernel_regularizer)
 
-        if (sigma is None or
-                (isinstance(sigma, numbers.Real) and sigma <= 0.0)):
-            self.sigma = (1.0, 1.0)
-        elif isinstance(sigma, Sequence) and len(sigma) == 2:
-            self.sigma = (float(sigma[0]), float(sigma[1]))
-        elif isinstance(sigma, numbers.Real):
-            self.sigma = (float(sigma), float(sigma))
-        else:
-            raise ValueError(f"Invalid sigma value: {sigma}")
+        self.sigma = as_sigma_pair(
+            sigma, "sigma", default=(1.0, 1.0), layer="LaplacianFilter"
+        )
 
         # Strides fixed to (1, 1) so the blurred output matches the input shape.
         self.gaussian_filter = GaussianFilter(
@@ -326,15 +315,9 @@ class AdvancedLaplacianFilter(keras.layers.Layer):
         self.kernel_initializer = keras.initializers.get(kernel_initializer)
         self.kernel_regularizer = keras.regularizers.get(kernel_regularizer)
 
-        if isinstance(sigma, numbers.Real):
-            self.sigma = (float(sigma), float(sigma))
-        elif isinstance(sigma, Sequence) and len(sigma) == 2:
-            self.sigma = (float(sigma[0]), float(sigma[1]))
-        else:
-            raise ValueError(f"Invalid sigma value: {sigma}")
-        if min(self.sigma) <= 0.0:
-            # The Laplacian of Gaussian kernel divides by sigma squared.
-            raise ValueError(f"sigma must be positive, got {sigma}")
+        # No legacy fallback: the Laplacian of Gaussian kernel divides by sigma
+        # squared, so a non-positive sigma has nothing to fall back to.
+        self.sigma = as_sigma_pair(sigma, "sigma", layer="AdvancedLaplacianFilter")
 
         if self.method == 'dog':
             # Stride (1, 1) keeps the blur the same shape as the input, which
@@ -594,38 +577,21 @@ class LaplacianPyramidLevel(keras.layers.Layer):
     ) -> None:
         super().__init__(**kwargs)
 
-        if (not isinstance(blur_kernel_size, Sequence)
-                or isinstance(blur_kernel_size, str)
-                or len(blur_kernel_size) != 2):
-            raise ValueError(
-                "blur_kernel_size must be a length-2 sequence (height, width), "
-                f"got {blur_kernel_size!r}"
-            )
-        if not all(isinstance(k, int) and not isinstance(k, bool) and k > 0
-                   for k in blur_kernel_size):
-            raise ValueError(
-                "blur_kernel_size entries must be positive ints, "
-                f"got {blur_kernel_size!r}"
-            )
+        self.blur_kernel_size = as_int_pair(
+            blur_kernel_size, "blur_kernel_size", layer="LaplacianPyramidLevel"
+        )
+        # Stored as given (the default is the ``-1`` sentinel) and serialized
+        # unchanged; ``GaussianFilter`` resolves it.
+        as_number(blur_sigma, "blur_sigma", layer="LaplacianPyramidLevel")
+        self.blur_trainable = as_bool(
+            blur_trainable, "blur_trainable", layer="LaplacianPyramidLevel"
+        )
 
-        # bool is a subclass of int, so it is excluded first.
-        if isinstance(blur_sigma, bool) or not isinstance(blur_sigma, (int, float)):
-            raise ValueError(
-                f"blur_sigma must be a number, got {blur_sigma!r}"
-            )
-
-        if not isinstance(blur_trainable, bool):
-            raise ValueError(
-                f"blur_trainable must be a bool, got {blur_trainable!r}"
-            )
-
-        self.blur_kernel_size = blur_kernel_size
         self.blur_sigma = blur_sigma
-        self.blur_trainable = blur_trainable
 
         # Sublayers created here and built explicitly in build().
         self.blur = GaussianFilter(
-            kernel_size=blur_kernel_size,
+            kernel_size=self.blur_kernel_size,
             strides=(2, 2),
             sigma=blur_sigma,
             padding="same",
