@@ -80,12 +80,14 @@ logits = CrystalLayer(num_classes=10, scale=10.0, seed=0)(x)
 model = keras.Model(inputs, logits)
 ```
 
-Distance-scored head with probabilities, then a hierarchical head for many classes:
+Distance-scored head for many classes, training on the default log-probabilities:
 
 ```python
 from dl_techniques.layers.structured_linear.hierarchical_harmonic import HierarchicalHarmonicHead
 
-head = HierarchicalHarmonicHead(num_classes=10000, branching=(100, 100), output_mode="probs")
+head = HierarchicalHarmonicHead(num_classes=10000, branching=(100, 100))
+# output_mode defaults to "log_probs": pair it with
+# SparseCategoricalCrossentropy(from_logits=True).
 # between epochs, outside the graph:
 head.reassign()          # re-estimates class-to-slot assignment, returns {"moved": int, "permutation": np.ndarray}
 ```

@@ -29,14 +29,23 @@ assignment with exact per-node capacities, so dead clusters are
 structurally impossible). Member prototypes are slot-indexed, so
 :meth:`reassign` permutes the member kernel rows to follow their classes.
 
-``output_mode`` mirrors ``HarmonicDense``:
+``output_mode`` selects what the head returns:
 
-- ``"probs"`` -- full ``(..., N)`` distribution (exact). Train with
-  ``SparseCategoricalCrossentropy(from_logits=False)``.
-- ``"logits"`` -- full ``(..., N)`` *normalized* log-probabilities, for
-  NLL-style losses. These are already normalized; do NOT pass them to a
-  ``from_logits=True`` loss (that would normalize twice).
+- ``"log_probs"`` (the default) and its alias ``"logits"`` -- full
+  ``(..., N)`` *normalized* log-probabilities. This is the training output, and
+  it pairs with ``SparseCategoricalCrossentropy(from_logits=True)``:
+  normalizing log-probabilities that already sum to 1 is the identity, so the
+  loss equals the negative log-likelihood exactly.
+- ``"probs"`` -- full ``(..., N)`` distribution, for inference and
+  inspection. Feeding it to a ``from_logits=False`` loss clips at ``1e-7`` and
+  the gradient vanishes on a confidently wrong sample (measured: loss 16.118 at
+  the clip ceiling and max |grad| 0.0, against 82.910 and 128.03 on the
+  default path).
 - ``"distances"`` -- finest-level distances ``(..., N)`` in class order.
+
+``HarmonicDense`` returns UNnormalized ``-n log d`` from ``"logits"`` (its
+default) and normalizes only for ``"log_probs"``; the two heads therefore do
+not use the word "logits" for the same guarantee.
 
 For retrieval-scale inference the exact path can be replaced by
 :meth:`beam_call`, which evaluates only the top-k level-1 subtrees and
