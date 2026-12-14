@@ -565,6 +565,21 @@ class LaplacianPyramidLevel(keras.layers.Layer):
     to float precision whatever the blur looks like. Both bands keep the
     channel count. Calling the layer returns the split.
 
+    Kernel parity matters for the QUALITY of the split, not for its exactness.
+    With an odd kernel at stride 2 and ``"same"`` padding, output sample ``i``
+    is centred on input pixel ``2i + 1``, while bilinear upsampling with
+    half-pixel centres places it at ``2i + 0.5``. The low band is therefore
+    shifted by half a pixel before it is subtracted, and the high band picks up
+    a first-derivative term. Measured on a unit-slope ramp (64x64, interior):
+    the high band is ``-0.5`` for the default ``(5, 5)`` and ``0.0`` for
+    ``(4, 4)`` and ``(6, 6)``. On a smooth sinusoid the high-band RMS is 0.083
+    for ``(5, 5)`` against 0.038 and 0.042 for the even sizes, so the default
+    puts about twice as much low-frequency content into the high band. Pass an
+    EVEN ``blur_kernel_size`` when the band split matters; the default is kept
+    at ``(5, 5)`` because trained checkpoints hold a (5, 5) kernel and
+    ``layers/pooling/downsample_and_skip.py`` forwards its own
+    ``laplacian_kernel_size`` (default ``(5, 5)``) to it.
+
     split:
 
     .. code-block:: text
@@ -606,7 +621,9 @@ class LaplacianPyramidLevel(keras.layers.Layer):
                      x_rec [B, H, W, C]
 
     :param blur_kernel_size: Height and width of the Gaussian blur kernel, as a
-        length-2 sequence of positive ints. Defaults to ``(5, 5)``.
+        length-2 sequence of positive ints. An EVEN size is the phase-aligned
+        choice for this stride and upsampler (see the class note); the default
+        ``(5, 5)`` is what trained checkpoints hold.
     :type blur_kernel_size: Tuple[int, int]
     :param blur_sigma: Standard deviation of the blur in pixels, as in
         :class:`GaussianFilter`; ``-1`` uses ``(1.0, 1.0)``. The blur zero-pads

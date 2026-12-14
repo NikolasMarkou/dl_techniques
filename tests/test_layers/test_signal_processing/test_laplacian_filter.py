@@ -975,3 +975,69 @@ class TestAdvancedLaplacianValidation:
         for bad in ((0, 1), (2,), (1.5, 1)):
             with pytest.raises(ValueError):
                 LaplacianFilter(strides=bad)
+
+
+# ---------------------------------------------------------------------
+# B-05 — the default blur is half a pixel out of phase with the upsampler.
+#
+# With an odd kernel at stride 2 and "same" padding, output sample i is centred
+# on input pixel 2i + 1. Bilinear upsampling with half-pixel centres places it
+# at 2i + 0.5, so the low band is shifted by 0.5 px before it is subtracted and
+# the high band picks up a first-derivative term. Measured on a unit-slope ramp
+# (64x64, interior region): -0.5 for (5, 5), 0.0 for (4, 4) and (6, 6).
+#
+# Reconstruction is exact either way (the high band is a difference), so
+# nothing is wrong numerically; the split is just poor. Changing the default
+# is R-03 and touches trained checkpoints, so the (5, 5) result is pinned.
+# ---------------------------------------------------------------------
+
+
+class TestPyramidLevelPhase:
+
+    @staticmethod
+    def _ramp(size=64):
+        return np.tile(
+            np.arange(size, dtype="float32")[None, :, None], (size, 1, 1)
+        )[None]
+
+    @pytest.mark.parametrize("kernel_size", [(4, 4), (6, 6)])
+    def test_an_even_blur_kernel_is_phase_aligned(self, kernel_size):
+        layer = LaplacianPyramidLevel(blur_kernel_size=kernel_size)
+        _, high = layer(self._ramp())
+        interior = np.asarray(high)[0, 16:48, 16:48, 0]
+        assert abs(float(interior.mean())) < 1e-5
+
+    @pytest.mark.xfail(
+        strict=True,
+        reason="measured: the default (5, 5) blur puts the high band of a "
+               "unit-slope ramp at -0.5, because an odd kernel at stride 2 "
+               "centres output sample i on input pixel 2i + 1 while bilinear "
+               "upsampling places it at 2i + 0.5. Changing the default changes "
+               "a trained weight shape (R-03).",
+    )
+    def test_the_default_blur_kernel_is_phase_aligned(self):
+        _, high = LaplacianPyramidLevel()(self._ramp())
+        interior = np.asarray(high)[0, 16:48, 16:48, 0]
+        assert abs(float(interior.mean())) < 1e-5
+
+    @pytest.mark.parametrize("kernel_size", [(4, 4), (5, 5), (6, 6)])
+    def test_merge_stays_exact_for_every_kernel(self, kernel_size):
+        """The split is poor for (5, 5) but never wrong: the high band is a
+        difference."""
+        x = self._ramp()
+        layer = LaplacianPyramidLevel(blur_kernel_size=kernel_size)
+        low, high = layer(x)
+        np.testing.assert_allclose(np.asarray(layer.merge(low, high)), x, atol=1e-5, rtol=0)
+
+    def test_an_even_kernel_puts_less_low_frequency_in_the_high_band(self):
+        """High-band RMS on a smooth sinusoid: 0.083 for (5, 5) against 0.038
+        for (4, 4) and 0.042 for (6, 6)."""
+        yy, xx = np.mgrid[0:64, 0:64]
+        smooth = np.sin(2 * np.pi * xx / 32.0).astype("float32")[None, :, :, None]
+
+        def rms(kernel_size):
+            _, high = LaplacianPyramidLevel(blur_kernel_size=kernel_size)(smooth)
+            return float(np.sqrt(np.mean(np.asarray(high) ** 2)))
+
+        assert rms((5, 5)) > 1.8 * rms((4, 4))
+        assert rms((5, 5)) > 1.8 * rms((6, 6))

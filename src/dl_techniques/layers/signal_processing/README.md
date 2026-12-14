@@ -90,7 +90,7 @@ y_aug = aug.apply_mix_to_target(depth_maps, mix)
 - `ShearletTransform` needs known (not `None`) height and width at build time. Its `alpha` and `high_freq` arguments are stored but do not change the filter bank.
 - `FFTLayer` and `IFFTLayer` run the transform in float32 even under a float16 policy. Under float16 the output saturates at the float16 maximum instead of becoming infinite. Use a float32 policy for large maps.
 - `HaarWaveletDecomposition` truncates odd lengths and does not stop you from choosing too many levels. Keep `num_levels` below what your input length allows.
-- `LaplacianPyramidLevel` raises at build if height or width is odd.
+- `LaplacianPyramidLevel` raises at build if height or width is odd. `merge(split(x))` is exact for any blur kernel, but the default `(5, 5)` blur is half a pixel out of phase with the bilinear upsampler: on a unit-slope ramp the high band is `-0.5` for `(5, 5)` and `0.0` for `(4, 4)` or `(6, 6)`, and on a smooth sinusoid the high band carries about twice the low-frequency content. Pass an even `blur_kernel_size` when the band split matters; `DownsampleAndSkip` forwards its own `laplacian_kernel_size`, which defaults to `(5, 5)`.
 - `GaussianFilter` `sigma` is in pixels. A kernel that is too small truncates the blur: use `kernel_size` of about `6 * sigma + 1` when the exact scale matters.
 - `padding="symmetric"` falls back to zero padding (and logs a warning once) if the image is smaller than the pad or the stride is above 1 on an unknown-length axis.
 - `StrongAugmentation` returns its input unchanged unless `training` is true. Set `input_value_range=None` for inputs that are standardized or in `[-1, 1]`, otherwise jittered values are clipped into `[0, 1]`.
