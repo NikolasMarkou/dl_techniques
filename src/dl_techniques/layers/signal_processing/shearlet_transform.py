@@ -403,18 +403,12 @@ class ShearletTransform(keras.layers.Layer):
 
         return [(f / normalization) for f in boosted_filters]
 
-    def call(
-            self,
-            inputs: keras.KerasTensor,
-            training: Optional[bool] = None
-    ) -> keras.KerasTensor:
+    def call(self, inputs: keras.KerasTensor) -> keras.KerasTensor:
         """
         Apply shearlet transform to input images using Keras Ops.
 
         :param inputs: Input tensor of shape ``[batch_size, height, width, channels]``.
         :type inputs: keras.KerasTensor
-        :param training: Unused, kept for interface consistency.
-        :type training: bool or None
         :return: Shearlet coefficients of shape ``[batch_size, height, width, num_filters * channels]``.
         :rtype: keras.KerasTensor
         """

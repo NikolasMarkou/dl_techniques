@@ -279,15 +279,12 @@ class HaarWaveletDecomposition(keras.layers.Layer):
     def call(
         self,
         inputs: keras.KerasTensor,
-        training: Optional[bool] = None
     ) -> List[Union[keras.KerasTensor, Tuple[keras.KerasTensor, ...]]]:
         """Apply Haar DWT decomposition.
 
         :param inputs: Input tensor. A non-floating input is cast to the
             compute dtype.
         :type inputs: keras.KerasTensor
-        :param training: Training mode flag (unused).
-        :type training: Optional[bool]
         :return: List of frequency bands, COARSEST FIRST:
             ``[approx, detail_K, ..., detail_1]``. For 1D the detail entries
             are tensors; for 2D/3D they are tuples of detail coefficients.

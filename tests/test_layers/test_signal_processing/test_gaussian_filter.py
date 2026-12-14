@@ -300,3 +300,68 @@ class TestKernelDtype:
             assert layer.kernel.dtype == "float32"
         finally:
             keras.config.set_dtype_policy(previous)
+
+
+# ---------------------------------------------------------------------
+# N-09 — one ``call`` signature across the package.
+#
+# Three shapes were in use: ``call(inputs)``, ``call(inputs, training=None)``
+# and ``call(inputs, training=None, **kwargs)``. Only StrongAugmentation reads
+# ``training``; nothing forwards it to a sub-layer that reads it. Keras drops a
+# ``training`` keyword a layer's ``call`` does not accept, so removing the dead
+# parameter cannot break a caller.
+# ---------------------------------------------------------------------
+
+
+class TestCallSignature:
+
+    @pytest.mark.parametrize(
+        "module_name, class_name",
+        [
+            ("gaussian_filter", "GaussianFilter"),
+            ("gaussian_pyramid", "GaussianPyramid"),
+            ("haar_wavelet_decomposition", "HaarWaveletDecomposition"),
+            ("shearlet_transform", "ShearletTransform"),
+            ("laplacian_filter", "LaplacianFilter"),
+            ("laplacian_filter", "AdvancedLaplacianFilter"),
+            ("laplacian_filter", "LaplacianPyramidLevel"),
+            ("canny", "Canny"),
+            ("clahe", "CLAHE"),
+            ("fft_layers", "FFTLayer"),
+            ("fft_layers", "IFFTLayer"),
+        ],
+    )
+    def test_call_takes_only_inputs(self, module_name, class_name):
+        import importlib
+        import inspect
+
+        module = importlib.import_module(
+            f"dl_techniques.layers.signal_processing.{module_name}"
+        )
+        signature = inspect.signature(getattr(module, class_name).call)
+        assert list(signature.parameters) == ["self", "inputs"], (
+            f"{class_name}.call takes {list(signature.parameters)}"
+        )
+
+    def test_strong_augmentation_still_reads_training(self):
+        import inspect
+
+        from dl_techniques.layers.signal_processing.strong_augmentation import (
+            StrongAugmentation,
+        )
+
+        signature = inspect.signature(StrongAugmentation.call)
+        assert list(signature.parameters) == ["self", "inputs", "training"]
+
+    def test_passing_training_to_a_layer_that_ignores_it_still_works(self):
+        """Keras drops the keyword, so an existing caller is unaffected."""
+        x = np.random.default_rng(0).normal(size=(1, 8, 8, 1)).astype("float32")
+        np.testing.assert_array_equal(
+            np.asarray(GaussianFilter()(x, training=True)),
+            np.asarray(GaussianFilter()(x)),
+        )
+
+    def test_both_spellings_of_depthwise_conv_are_the_same_op(self):
+        import keras
+
+        assert keras.ops.depthwise_conv is keras.ops.nn.depthwise_conv

@@ -241,13 +241,11 @@ class GaussianFilter(keras.layers.Layer):
 
         super().build(input_shape)
 
-    def call(self, inputs, training=None):
+    def call(self, inputs):
         """Apply the Gaussian filter to the input tensor.
 
         :param inputs: Input tensor.
         :type inputs: keras.KerasTensor
-        :param training: Boolean indicating training mode (unused).
-        :type training: Optional[bool]
         :return: Filtered tensor. Same spatial size as the input for
             ``"same"``/``"symmetric"`` at stride 1; ``"valid"`` padding or a
             stride above 1 shrinks it (see :meth:`compute_output_shape`).

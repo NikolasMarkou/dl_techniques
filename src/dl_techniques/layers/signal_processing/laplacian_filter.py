@@ -187,23 +187,15 @@ class LaplacianFilter(keras.layers.Layer):
 
         super().build(input_shape)
 
-    def call(
-        self,
-        inputs: keras.KerasTensor,
-        training: Optional[bool] = None,
-        **kwargs: Any
-    ) -> keras.KerasTensor:
+    def call(self, inputs: keras.KerasTensor) -> keras.KerasTensor:
         """Apply the Laplacian filter to the input tensor.
 
         :param inputs: Input tensor of shape ``[batch_size, height, width, channels]``.
         :type inputs: keras.KerasTensor
-        :param training: Boolean indicating training mode.
-        :type training: Optional[bool]
-        :param kwargs: Additional keyword arguments.
         :return: Tensor with highlighted edges, same shape as input.
         :rtype: keras.KerasTensor
         """
-        blurred = self.gaussian_filter(inputs, training=training)
+        blurred = self.gaussian_filter(inputs)
 
         # The order is blurred minus original, matching the standard Laplacian
         # operator, which gives a bright spot a negative response.
@@ -478,24 +470,16 @@ class AdvancedLaplacianFilter(keras.layers.Layer):
 
         super().build(input_shape)
 
-    def call(
-        self,
-        inputs: keras.KerasTensor,
-        training: Optional[bool] = None,
-        **kwargs: Any
-    ) -> keras.KerasTensor:
+    def call(self, inputs: keras.KerasTensor) -> keras.KerasTensor:
         """Apply the Laplacian filter to the input tensor.
 
         :param inputs: Input tensor of shape ``[batch_size, height, width, channels]``.
         :type inputs: keras.KerasTensor
-        :param training: Boolean indicating training mode.
-        :type training: Optional[bool]
-        :param kwargs: Additional keyword arguments.
         :return: Tensor with highlighted edges.
         :rtype: keras.KerasTensor
         """
         if self.method == 'dog':
-            blurred = self.gaussian_filter(inputs, training=training)
+            blurred = self.gaussian_filter(inputs)
             result = keras.ops.subtract(blurred, inputs)
             return keras.ops.multiply(self.scale_factor, result)
         else:
@@ -503,7 +487,7 @@ class AdvancedLaplacianFilter(keras.layers.Layer):
             # image); fall back to zero padding only when the pad widths are
             # unknown (stride above 1 on a dynamic axis).
             padded = symmetric_same_pad(inputs, self.kernel_size, self.strides)
-            conv_result = keras.ops.depthwise_conv(
+            conv_result = keras.ops.nn.depthwise_conv(
                 inputs=inputs if padded is None else padded,
                 kernel=keras.ops.convert_to_tensor(
                     self.filter_kernel, dtype=self.compute_dtype

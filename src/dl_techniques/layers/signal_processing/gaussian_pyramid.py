@@ -230,17 +230,11 @@ class GaussianPyramid(keras.layers.Layer):
             data_format=self.data_format
         )
 
-    def call(
-            self,
-            inputs: keras.KerasTensor,
-            training: Optional[bool] = None
-    ) -> List[keras.KerasTensor]:
+    def call(self, inputs: keras.KerasTensor) -> List[keras.KerasTensor]:
         """Apply Gaussian pyramid decomposition.
 
         :param inputs: Input tensor.
         :type inputs: keras.KerasTensor
-        :param training: Boolean indicating training mode.
-        :type training: Optional[bool]
         :return: List of tensors representing the Gaussian pyramid levels.
         :rtype: List[keras.KerasTensor]
         """
@@ -248,7 +242,7 @@ class GaussianPyramid(keras.layers.Layer):
         x = inputs
 
         for i, gaussian_filter in enumerate(self.gaussian_filters):
-            x_blurred = gaussian_filter(x, training=training)
+            x_blurred = gaussian_filter(x)
             results.append(x_blurred)
 
             if i < self.levels - 1:
