@@ -107,6 +107,12 @@ class CLAHE(keras.layers.Layer):
     :param kernel_constraint: Constraint for the ``mapping_kernel``.
         Defaults to ``None``.
     :type kernel_constraint: Optional[keras.constraints.Constraint]
+    :param value_range: Declared ``(min, max)`` range of the input images; the
+        histogram bins and the mapped CDF are laid over it. Defaults to
+        ``(0.0, 255.0)``, which is what the layer assumed before the argument
+        existed. ``Canny`` takes the same argument with the same meaning, and
+        ``StrongAugmentation`` calls the same concept ``input_value_range``.
+    :type value_range: Tuple[float, float]
     :param kwargs: Additional arguments for the ``keras.layers.Layer`` base class.
     """
 
@@ -120,6 +126,7 @@ class CLAHE(keras.layers.Layer):
         ),
         kernel_regularizer: Optional[keras.regularizers.Regularizer] = None,
         kernel_constraint: Optional[keras.constraints.Constraint] = None,
+        value_range: Tuple[float, float] = (0.0, 255.0),
         **kwargs: Any
     ) -> None:
         super().__init__(**kwargs)
@@ -131,6 +138,14 @@ class CLAHE(keras.layers.Layer):
         self.clip_limit = float(clip_limit)
         self.n_bins = as_positive_int(n_bins, "n_bins", minimum=2, layer="CLAHE")
         self.tile_size = as_positive_int(tile_size, "tile_size", layer="CLAHE")
+        if (not isinstance(value_range, (tuple, list))
+                or len(value_range) != 2
+                or not value_range[0] < value_range[1]):
+            raise ValueError(
+                "value_range must be (min, max) with min < max, "
+                f"got {value_range!r}"
+            )
+        self.value_range = (float(value_range[0]), float(value_range[1]))
         self.kernel_initializer = keras.initializers.get(kernel_initializer)
         self.kernel_regularizer = keras.regularizers.get(kernel_regularizer)
         self.kernel_constraint = keras.constraints.get(kernel_constraint)
@@ -185,15 +200,21 @@ class CLAHE(keras.layers.Layer):
         ops = keras.ops
         tile = self.tile_size
         n_bins = self.n_bins
+        low, high = self.value_range
+        span = high - low
 
         shape = ops.shape(x)
         batch, height, width = shape[0], shape[1], shape[2]
         tiles_h = -(-height // tile)
         tiles_w = -(-width // tile)
 
-        # One index per pixel, used for BOTH the histogram and the lookup.
+        # One index per pixel, used for BOTH the histogram and the lookup. At
+        # the default range ``low`` is 0.0 and ``span`` is 255.0, so the
+        # subtraction and the division are exact and the default path is
+        # bit-identical to the hard-coded 0-255 form.
         index = ops.clip(
-            ops.cast(ops.floor(n_bins * (x[..., 0] / 255.0)), "int32"), 0, n_bins - 1
+            ops.cast(ops.floor(n_bins * ((x[..., 0] - low) / span)), "int32"),
+            0, n_bins - 1,
         )
         index = ops.pad(
             index,
@@ -225,7 +246,7 @@ class CLAHE(keras.layers.Layer):
 
         cdf = ops.cumsum(hist, axis=-1)
         cdf_min = cdf[:, :1]
-        mapped = (cdf - cdf_min) * 255.0 / ops.maximum(cdf[:, -1:] - cdf_min, 1e-7)
+        mapped = low + (cdf - cdf_min) * span / ops.maximum(cdf[:, -1:] - cdf_min, 1e-7)
 
         gate = ops.cast(ops.sigmoid(self.mapping_kernel), "float32")
         mapped = mapped * gate
@@ -281,6 +302,7 @@ class CLAHE(keras.layers.Layer):
             "kernel_initializer": keras.initializers.serialize(self.kernel_initializer),
             "kernel_regularizer": keras.regularizers.serialize(self.kernel_regularizer),
             "kernel_constraint": keras.constraints.serialize(self.kernel_constraint),
+            "value_range": self.value_range,
         })
         return config
 

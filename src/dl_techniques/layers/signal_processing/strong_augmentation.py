@@ -132,7 +132,9 @@ class StrongAugmentation(keras.layers.Layer):
     :param input_value_range: Declared ``(min, max)`` range of the input images,
         used to clip the color-jitter result back into a valid range. Pass
         ``None`` to disable clipping entirely, which is what standardized or
-        ``[-1, +1]`` inputs require. Defaults to ``(0.0, 1.0)``.
+        ``[-1, +1]`` inputs require. Defaults to ``(0.0, 1.0)``. This is the
+        same concept as ``value_range`` on ``Canny`` and ``CLAHE``; the
+        argument name is kept because it is a serialized config key.
     :type input_value_range: tuple[float, float] or None
     :param seed: Seed for the layer's ``keras.random.SeedGenerator``. Without
         it no run is reproducible: every draw is unseeded. Defaults to ``None``.

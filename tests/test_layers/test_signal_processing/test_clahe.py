@@ -310,3 +310,39 @@ class TestDefaultInitialization:
             tape.watch(image)
             out = layer(image)
         assert tape.gradient(out, image) is None
+
+
+# ---------------------------------------------------------------------
+# N-02 — one value-range contract.
+#
+# CLAHE hard-coded 0 to 255, Canny assumed 0 to 255 and StrongAugmentation
+# defaults to 0 to 1, so chaining StrongAugmentation into Canny returned an
+# empty edge map with no warning. Every range-sensitive layer now takes
+# ``value_range``, each defaulting to what it already assumed.
+# ---------------------------------------------------------------------
+
+
+class TestValueRange:
+
+    def test_the_default_range_leaves_the_output_untouched(self):
+        image = (np.random.default_rng(0).uniform(size=(32, 32, 1)) * 255).astype("float32")
+        default = np.asarray(CLAHE(tile_size=16)(image))
+        explicit = np.asarray(CLAHE(tile_size=16, value_range=(0.0, 255.0))(image))
+        np.testing.assert_array_equal(default, explicit)
+
+    def test_a_declared_unit_range_maps_into_the_unit_range(self):
+        image = np.random.default_rng(1).uniform(size=(32, 32, 1)).astype("float32")
+        out = np.asarray(CLAHE(tile_size=16, value_range=(0.0, 1.0))(image))
+        assert float(out.min()) >= 0.0
+        assert float(out.max()) <= 1.0
+        assert float(out.max()) > 0.5  # the equalization actually happened
+
+    def test_a_declared_range_is_validated(self):
+        for bad in ((1.0, 0.0), (0.0, 0.0), (0.0,), "0-255"):
+            with pytest.raises(ValueError, match="value_range"):
+                CLAHE(value_range=bad)
+
+    def test_the_range_round_trips_through_the_config(self):
+        layer = CLAHE(value_range=(0.0, 1.0))
+        assert layer.get_config()["value_range"] == (0.0, 1.0)
+        assert CLAHE.from_config(layer.get_config()).value_range == (0.0, 1.0)
