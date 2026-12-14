@@ -29,9 +29,14 @@ def test_leading_dims_are_independent_through_the_chain():
     for i in range(2):
         for j in range(3):
             single = np.asarray(layer(x[i : i + 1, j : j + 1, :]))
-            # Batched GPU reductions reassociate with batch size (measured
-            # worst diff 7.4e-06 across draws), so this is tight but not exact.
-            np.testing.assert_allclose(joint[i, j], single[0, 0], rtol=0, atol=1e-4)
+            # Batched GPU reductions reassociate with batch size, so this is
+            # tight but not exact. The bound is re-derived for the chain this
+            # layer runs now: it renormalizes the boundary after every step,
+            # which adds a reduction per step. Measured worst absolute
+            # difference 4.8e-04 over 20 draws at input widths 6, 32 and 64;
+            # the renormalization is what keeps it from compounding with the
+            # chain length.
+            np.testing.assert_allclose(joint[i, j], single[0, 0], rtol=0, atol=1e-3)
 
 
 def test_rank_two_output_is_unchanged_by_the_generalisation():

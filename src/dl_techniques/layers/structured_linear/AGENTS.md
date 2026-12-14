@@ -35,7 +35,7 @@ Layers are otherwise independent. Common construction pattern:
 | File | Role | Notes |
 | --- | --- | --- |
 | `bitlinear_layer.py` | `BitLinear` | Weights `kernel`, optional `bias`; optional `input_norm` LayerNormalization sub-layer. |
-| `mps_layer.py` | `MPSLayer` | Weights `mps_cores (input_dim, bond_dim, bond_dim)`, `projection (bond_dim, output_dim)`, `bias`. |
+| `mps_layer.py` | `MPSLayer` | Weights `mps_cores (input_dim, local_dim, bond_dim, bond_dim)`, `projection (bond_dim, output_dim)`, `bias`. The cores are identity matrices plus the initializer's draw. |
 | `orthoblock.py` | `OrthoBlock` | Sub-layers `ortho_dense` (Dense), `mean_centered_rms_norm`, `constrained_scale` (LayerScale). |
 | `orthogonal_butterfly.py` | `OrthogonalButterfly`, `_butterfly_apply` | Weight `angles (num_blocks, log2(d), d/2)`, optional `bias (d,)`. |
 | `random_fourier_features.py` | `RFFKernelLayer` | Frozen `omega (input_dim, n_features)`, `b (n_features,)`; sub-layer `output_projection` Dense. |
@@ -62,7 +62,7 @@ BitLinear(units, weight_bits=1.58, activation_bits=8, weight_scale_method="abs_m
 
 MPSLayer(output_dim, bond_dim=16, use_bias=True, kernel_initializer="glorot_uniform",
          kernel_regularizer=None, bias_initializer="zeros", bias_regularizer=None,
-         activity_regularizer=None, seed=None)
+         activity_regularizer=None, seed=None, local_dim=2)
 
 OrthoBlock(units, activation=None, use_bias=False, ortho_reg_factor=0.01,
            ortho_l1_factor=0.0, ortho_l2_factor=0.0, kernel_initializer=None,
@@ -152,6 +152,7 @@ Mode strings: `output_mode` in `"probs" | "logits" | "distances"` (both harmonic
 ## Invariants and constraints
 
 - Never create frames, grids or projections by `add_weight(...)` then `.assign(...)` in `build`. A parent's symbolic build runs in a `StatelessScope` that discards such assignments and leaves zeros. Compute the value inside the weight initializer. Crystal layers (`_frame_initializer`, `_prism_initializer`, `_macro_initializer`, `_micro_initializer`), `KANvolution.grid` and `RFFKernelLayer.omega`/`b` follow this. `HierarchicalHarmonicHead.slot_of_class` and `class_of_slot` follow this too (identity and `-1`-padded tables from initializers); `TestAssignmentTablesSurviveAParentBuild` builds the head through a parent. `reassign()` still assigns, which is fine because it runs eagerly outside `build`.
+- `MPSLayer`: each feature is lifted to a local vector of `local_dim` entries (`[cos(pi x / 2), sin(pi x / 2)]` at the default 2, `[x]` at 1) and contracted against the core's physical index; the boundary is L2-normalized after every step, so the chain neither vanishes nor explodes with `input_dim`. An earlier revision multiplied the whole core by the scalar `x_i`, which factored out of every step and left the layer computing `prod(x) * constant`, exactly zero at the default init for any realistic width. Cores are a stack of identity matrices plus the initializer's draw, computed inside the weight initializer (never `add_weight` then `assign`). `local_dim` must be 1 or 2; old checkpoints do not load, the core shape gained an axis.
 - Independent initializer per site: `MPSLayer` (`mps_cores`, `projection`), `KANvolution` (`control_points`, `w_spline`, `w_silu`) and `HierarchicalHarmonicHead` (`nodes_l*`, `members`) build their weight initializers with `seeded_initializers(spec, self.seed, count)`. Do not revert to the bare attribute: one seedless Keras 3 initializer replays the same random sample at every site. With a string or dict identifier and a `seed`, each site gets its own seed derived from `SeedSequence(seed)`, so the sites stay independent AND two constructions agree; with `seed=None` it returns one clone per site, which is the pre-existing behaviour. Exemptions that stay tied by design: a caller-supplied seeded instance, deterministic initializers, and custom initializers whose config round trip fails (deepcopy fallback). Bias sites are not cloned.
 - Single-site layers (`HarmonicDense`, `OrthogonalButterfly`, `OrthoBlock`) use `seeded_initializer(spec, self.seed)`, which derives a seed for a string or dict identifier and returns a caller's instance unchanged: one site has nothing to tie against, so cloning it would move its draw for no reason.
 - `get_config` writes the caller's initializer identifier and `seed`, never a derived per-site seed: a rebuilt layer would otherwise re-derive from an already-seeded instance.

@@ -38,6 +38,18 @@ def _numpy(variable):
     return np.asarray(keras.ops.convert_to_numpy(variable))
 
 
+def _mps_core_noise(layer):
+    """``mps_cores`` minus the identity stack the layer adds to the draw.
+
+    The cores are identity matrices plus the initializer's draw, so the raw
+    weight is not what the initializer produced and correlating it measures the
+    identity, not the seeding.
+    """
+    cores = _numpy(layer.cores).astype(np.float64)
+    identity = np.eye(cores.shape[-1])
+    return cores - np.broadcast_to(identity, cores.shape)
+
+
 def _prefix_correlation(a, b):
     """Pearson correlation of two weights over their common flattened prefix."""
     a, b = _numpy(a).ravel(), _numpy(b).ravel()
@@ -87,7 +99,7 @@ def test_mps_layer_seeded_sites_are_untied_and_reproducible():
     layer = factory()
     layer.build((None, 8))
     _assert_pairwise_untied(
-        [layer.cores, layer.projection], "MPSLayer(seed=7)"
+        [_mps_core_noise(layer), layer.projection], "MPSLayer(seed=7)"
     )
     _assert_reproducible(factory, "MPSLayer(seed=7)")
 
@@ -152,7 +164,7 @@ def test_a_caller_supplied_seeded_instance_still_ties_by_contract():
     seeded = keras.initializers.GlorotUniform(seed=7)
     layer = MPSLayer(8, bond_dim=8, kernel_initializer=seeded)
     layer.build((None, 8))
-    r = _prefix_correlation(layer.cores, layer.projection)
+    r = _prefix_correlation(_mps_core_noise(layer), layer.projection)
     assert abs(r) > 0.99, (
         f"a caller-supplied seeded instance no longer replays across sites "
         f"(r = {r}): clone_initializer's seeded contract changed"
@@ -162,4 +174,6 @@ def test_a_caller_supplied_seeded_instance_still_ties_by_contract():
 def test_a_seedless_layer_keeps_its_sites_untied():
     layer = MPSLayer(8, bond_dim=8)
     layer.build((None, 8))
-    _assert_pairwise_untied([layer.cores, layer.projection], "MPSLayer()")
+    _assert_pairwise_untied(
+        [_mps_core_noise(layer), layer.projection], "MPSLayer()"
+    )

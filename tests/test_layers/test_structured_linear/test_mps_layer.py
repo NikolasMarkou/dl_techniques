@@ -86,7 +86,10 @@ class TestMPSLayer:
         assert layer_instance.projection is not None
         assert layer_instance.bias_weight is not None
 
-        assert layer_instance.cores.shape == (input_dim, layer_instance.bond_dim, layer_instance.bond_dim)
+        assert layer_instance.cores.shape == (
+            input_dim, layer_instance.local_dim,
+            layer_instance.bond_dim, layer_instance.bond_dim,
+        )
         assert layer_instance.projection.shape == (layer_instance.bond_dim, layer_instance.output_dim)
         assert layer_instance.bias_weight.shape == (layer_instance.output_dim,)
 
@@ -280,6 +283,27 @@ def _prefix_pearson_r(bigger, smaller) -> float:
     return float(np.corrcoef(a[:b.size], b)[0, 1])
 
 
+def _core_noise(layer):
+    """The initializer's own draw at the core site, recovered approximately.
+
+    ``mps_cores`` is a stack of identity matrices PLUS that draw, so the raw
+    weight is not what the initializer produced. The correlation oracles below
+    compare this recovered draw, which is what the per-site cloning contract
+    is about; the exact-equality oracles add the identity back instead, since
+    a float32 round trip through the addition does not return the draw bit for
+    bit.
+    """
+    cores = np.asarray(ops.convert_to_numpy(layer.cores), dtype=np.float64)
+    identity = np.eye(cores.shape[-1])
+    return cores - np.broadcast_to(identity, cores.shape)
+
+
+def _with_identity(draw):
+    """What ``mps_cores`` is built from: a stack of identities plus ``draw``."""
+    identity = np.eye(draw.shape[-1], dtype=draw.dtype)
+    return np.broadcast_to(identity, draw.shape) + draw
+
+
 class TestInitializerAliasing:
     """``build()`` must draw ``mps_cores`` and ``projection`` independently.
 
@@ -331,9 +355,9 @@ class TestInitializerAliasing:
         layer.build((None, 8))
         # Anti-vacuity: the oracle only means something while projection is the
         # shorter of the two.
-        assert layer.cores.shape == (8, 8, 8)
+        assert layer.cores.shape == (8, layer.local_dim, 8, 8)
         assert layer.projection.shape == (8, 8)
-        r = _prefix_pearson_r(layer.cores, layer.projection)
+        r = _prefix_pearson_r(_core_noise(layer), layer.projection)
         assert abs(r) < 0.5, (
             f"mps_cores and projection are the same random sample (r = {r}): "
             "one seedless initializer instance was replayed at both add_weight "
@@ -363,6 +387,8 @@ class TestInitializerAliasing:
         layer = MPSLayer(output_dim=8, bond_dim=8)
         layer.build((None, 8))
         weight = ops.convert_to_numpy(getattr(layer, weight_name))
+        if weight_name == "cores":
+            weight = _core_noise(layer)
         replay = np.asarray(layer.kernel_initializer(shape=weight.shape))
         assert not np.array_equal(weight, replay), (
             f"{weight_name} is bit-identical to what the shared "
@@ -390,7 +416,8 @@ class TestInitializerAliasing:
         for weight_name in ("cores", "projection"):
             weight = ops.convert_to_numpy(getattr(layer, weight_name))
             replay = np.asarray(layer.kernel_initializer(shape=weight.shape))
-            assert np.array_equal(weight, replay), (
+            expected = _with_identity(replay) if weight_name == "cores" else replay
+            assert np.array_equal(weight, expected), (
                 f"{weight_name} no longer reproduces the seeded shared "
                 "instance's draw: clone_initializer's seeded contract changed, "
                 "and every comment and docstring written around it is now wrong"
@@ -412,7 +439,7 @@ class TestInitializerAliasing:
             kernel_initializer=keras.initializers.GlorotUniform(seed=7),
         )
         layer.build((None, 8))
-        r = _prefix_pearson_r(layer.cores, layer.projection)
+        r = _prefix_pearson_r(_core_noise(layer), layer.projection)
         assert r > 0.99, (
             f"a seeded initializer no longer replays across add_weight sites "
             f"(r = {r}): clone_initializer's seeded contract changed"
@@ -433,9 +460,13 @@ class TestInitializerAliasing:
         keras.utils.set_random_seed(1234)
         layer = MPSLayer(output_dim=8, bond_dim=8, kernel_initializer=init)
         layer.build((None, 8))
-        cores = ops.convert_to_numpy(layer.cores).reshape(-1)
-        proj = ops.convert_to_numpy(layer.projection).reshape(-1)
-        assert np.array_equal(cores[:proj.size], proj), (
+        cores = ops.convert_to_numpy(layer.cores)
+        proj = ops.convert_to_numpy(layer.projection)
+        assert np.array_equal(cores, np.broadcast_to(cores[0, 0], cores.shape)), (
+            "a deterministic initializer must produce the same values at every "
+            "core site; cloning it is a no-op by construction"
+        )
+        assert np.all(proj == proj.reshape(-1)[0]), (
             "a deterministic initializer must produce the same values at every "
             "site; cloning it is a no-op by construction"
         )

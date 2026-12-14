@@ -10,6 +10,18 @@ dimension instead of quadratically, at the cost of a fixed-capacity "bond
 dimension" limiting how much correlation the chain can carry between
 features.
 
+Each feature is first lifted to a local vector of ``local_dim`` entries (the
+"physical index" of the state) and each core carries a matching physical
+index, so the contraction is
+
+    boundary_{i+1} = normalize(boundary_i @ sum_l phi_l(x_i) * core_i[l])
+
+with ``phi`` the feature map and the boundary renormalized at every step, so a
+long chain neither vanishes nor explodes. An earlier revision multiplied the
+whole core by the scalar ``x_i``, which factored out of every step and left
+the layer computing ``prod(x) * constant`` -- a rank-one function that was
+exactly zero at the default initialization for any realistic width.
+
 References:
     - Stoudenmire & Schwab, 2016. Supervised Learning with Tensor Networks.
     - Novikov et al., 2015. Tensorizing Neural Networks.
@@ -18,6 +30,8 @@ References:
 """
 
 import keras
+import math
+import numpy as np
 from typing import Tuple, Optional, Union, Dict, Any
 
 # ---------------------------------------------------------------------
@@ -26,7 +40,7 @@ from typing import Tuple, Optional, Union, Dict, Any
 
 from dl_techniques.initializers import seeded_initializers
 from dl_techniques.utils.keras_registration import register_dl_technique
-from dl_techniques.utils.tensors import canonical_binary_input_shape
+from dl_techniques.utils.tensors import canonical_binary_input_shape, l2_normalize
 
 # ---------------------------------------------------------------------
 
@@ -42,6 +56,12 @@ class MPSLayer(keras.layers.Layer):
     ``output = B * (A^1[x_1] * A^2[x_2] * ... * A^n[x_n]) * P``, where
     ``B`` is the boundary vector, ``A^i`` are core tensors activated by
     input features ``x_i``, and ``P`` is the projection matrix to output space.
+
+    "Activated by" means contracted against a local vector, not multiplied by
+    a scalar: ``A^i[x_i] = sum_l phi_l(x_i) * A^i[l]``, where ``phi`` is the
+    feature map and ``l`` is the physical index of the state. The boundary is
+    renormalized after every step, so the output magnitude does not depend on
+    the chain length.
 
     Architecture:
 
@@ -60,8 +80,9 @@ class MPSLayer(keras.layers.Layer):
                         ▼
         ┌──────────────────────────────────────┐
         │  For i = 1 to input_dim:             │
-        │    M_i = x_i * core[i]               │
-        │    B = B @ M_i                       │
+        │    phi_i = feature_map(x_i)          │
+        │    M_i = sum_l phi_i[l] * core[i, l] │
+        │    B = normalize(B @ M_i)            │
         │  (sequential tensor contraction)     │
         └───────────────┬──────────────────────┘
                         │
@@ -80,13 +101,23 @@ class MPSLayer(keras.layers.Layer):
     :param bond_dim: Internal bond dimension controlling expressiveness.
         Higher values capture more complex correlations. Defaults to 16.
     :type bond_dim: int
+    :param local_dim: Size of the physical index, i.e. of the local vector each
+        feature is lifted to. ``2`` (the default) uses the feature map of
+        Stoudenmire and Schwab, ``[cos(pi x / 2), sin(pi x / 2)]``; ``1`` uses
+        the linear map ``[x]``, which is the contraction this layer shipped
+        with, minus the physical index. The cores are
+        ``(input_dim, local_dim, bond_dim, bond_dim)``.
+    :type local_dim: int
     :param use_bias: Whether to include bias in the final projection.
         Defaults to True.
     :type use_bias: bool
     :param kernel_initializer: Initializer for core tensors and projection.
         Defaults to ``'glorot_uniform'``. ``build()`` draws ``mps_cores`` and
         ``projection`` from their own initializers, so a RANDOM SEEDLESS
-        instance yields independent draws at both sites. Differing shapes are
+        instance yields independent draws at both sites. The core draw is
+        added to a stack of identity matrices: the chain starts close to a
+        product of feature maps instead of a product of small random matrices,
+        which underflowed to exactly zero at any realistic width. Differing shapes are
         NOT what makes two sites independent: one shared seedless instance
         replays the same underlying sample everywhere. Three exemptions, all
         correct behaviour: a caller-supplied SEEDED instance (e.g.
@@ -125,7 +156,8 @@ class MPSLayer(keras.layers.Layer):
     :type seed: Optional[int]
     :param kwargs: Additional keyword arguments for the Layer base class.
 
-    :raises ValueError: If output_dim or bond_dim are not positive.
+    :raises ValueError: If output_dim or bond_dim are not positive, or if
+        ``local_dim`` is not 1 or 2.
     """
 
     def __init__(
@@ -139,6 +171,7 @@ class MPSLayer(keras.layers.Layer):
         bias_regularizer: Optional[Union[str, keras.regularizers.Regularizer]] = None,
         activity_regularizer: Optional[Union[str, keras.regularizers.Regularizer]] = None,
         seed: Optional[int] = None,
+        local_dim: int = 2,
         **kwargs: Any
     ) -> None:
         """Initialize the MPSLayer."""
@@ -148,11 +181,18 @@ class MPSLayer(keras.layers.Layer):
             raise ValueError(f"output_dim must be positive, got {output_dim}")
         if bond_dim <= 0:
             raise ValueError(f"bond_dim must be positive, got {bond_dim}")
+        if local_dim not in (1, 2):
+            raise ValueError(
+                f"local_dim must be 1 or 2, got {local_dim}. 2 is the "
+                f"[cos(pi x / 2), sin(pi x / 2)] feature map, 1 is the linear "
+                f"map [x]; a wider physical index has no feature map here."
+            )
 
         self.output_dim = output_dim
         self.bond_dim = bond_dim
         self.use_bias = use_bias
         self.seed = seed
+        self.local_dim = local_dim
 
         # The argument as the caller gave it, kept for ``seeded_initializers``.
         # The resolved instance below is what ``get_config`` serializes, so a
@@ -225,11 +265,11 @@ class MPSLayer(keras.layers.Layer):
             self._kernel_initializer_spec, self.seed, 2
         )
 
-        # One core tensor per input feature.
+        # One core tensor per input feature, each carrying the physical index.
         self.cores = self.add_weight(
             name="mps_cores",
-            shape=(input_dim, self.bond_dim, self.bond_dim),
-            initializer=cores_initializer,
+            shape=(input_dim, self.local_dim, self.bond_dim, self.bond_dim),
+            initializer=self._identity_plus_noise(cores_initializer),
             regularizer=self.kernel_regularizer,
             trainable=True
         )
@@ -252,6 +292,42 @@ class MPSLayer(keras.layers.Layer):
             )
 
         super().build(input_shape)
+
+    def _identity_plus_noise(self, noise_initializer):
+        """Return an ``add_weight`` initializer: identity matrices plus a draw.
+
+        The value is computed INSIDE the initializer, never assigned after
+        ``add_weight``: a parent's symbolic build runs in a ``StatelessScope``
+        that discards such assignments and leaves zeros.
+
+        :param noise_initializer: The initializer the noise is drawn from.
+        :type noise_initializer: keras.initializers.Initializer
+        :return: A callable ``(shape, dtype) -> ndarray`` for ``add_weight``.
+        :rtype: Callable
+        """
+        def initializer(shape, dtype=None):
+            dtype = dtype or self.variable_dtype
+            noise = keras.ops.convert_to_numpy(noise_initializer(shape, dtype))
+            identity = np.eye(shape[-1], dtype=np.float32)
+            base = np.broadcast_to(identity, shape)
+            return (base + noise).astype(dtype)
+
+        return initializer
+
+    def _feature_map(self, x: keras.KerasTensor) -> keras.KerasTensor:
+        """Lift one feature to its local vector, the physical index.
+
+        :param x: Feature values shaped ``(batch,)``.
+        :type x: keras.KerasTensor
+        :return: Local vectors shaped ``(batch, local_dim)``.
+        :rtype: keras.KerasTensor
+        """
+        if self.local_dim == 1:
+            return keras.ops.expand_dims(x, axis=-1)
+        half_pi = keras.ops.cast(0.5 * math.pi, x.dtype)
+        return keras.ops.stack(
+            [keras.ops.cos(half_pi * x), keras.ops.sin(half_pi * x)], axis=-1
+        )
 
     def call(
         self,
@@ -287,12 +363,16 @@ class MPSLayer(keras.layers.Layer):
         # under mixed_float16 while every peer layer returns float16.
         boundary = keras.ops.ones((batch, self.bond_dim), dtype=flat.dtype)
 
-        # B x A^1[x_1] x A^2[x_2] x ... x A^n[x_n], one core per step.
+        # B x A^1[x_1] x A^2[x_2] x ... x A^n[x_n], one core per step. The
+        # feature is contracted against the physical index, so it selects a
+        # local vector instead of scaling the whole core; renormalizing after
+        # every step keeps a long chain from vanishing or exploding.
         for i in range(self._input_dim):
-            x_i = keras.ops.expand_dims(flat[:, i], axis=-1)
-            core_i = self.cores[i, :, :]
-            weighted_core = keras.ops.expand_dims(x_i, axis=-1) * keras.ops.expand_dims(core_i, axis=0)
+            phi_i = self._feature_map(flat[:, i])          # (batch, local_dim)
+            core_i = self.cores[i]                          # (local_dim, bond, bond)
+            weighted_core = keras.ops.einsum('bl,lij->bij', phi_i, core_i)
             boundary = keras.ops.einsum('bi,bij->bj', boundary, weighted_core)
+            boundary = l2_normalize(boundary, axis=-1)
 
         output = keras.ops.matmul(boundary, self.projection)
 
@@ -335,6 +415,7 @@ class MPSLayer(keras.layers.Layer):
             'bias_regularizer': keras.regularizers.serialize(self.bias_regularizer),
             'activity_regularizer': keras.regularizers.serialize(self.activity_regularizer),
             'seed': self.seed,
+            'local_dim': self.local_dim,
         })
         return config
 
