@@ -6,31 +6,34 @@ input and subtracts the blur from the original,
 
     laplacian = scale_factor * (blurred - input)
 
-which gives a bright spot a negative response. ``AdvancedLaplacianFilter``
-reaches a Laplacian-like operator three ways: that Difference of Gaussians, a
-convolution with a Laplacian of Gaussian kernel, or a convolution with a small
-fixed stencil. ``sigma`` is a standard deviation in pixels in the first two (before
-truncation to ``kernel_size``), so both describe the same blur scale, but the
-three still differ in overall magnitude: blur minus input is about
-``sigma^2 / 2`` times the Laplacian, the Laplacian of Gaussian kernel here is
-scale-normalized (``sigma^2`` times it), and the stencil is the bare Laplacian.
-So the Laplacian of Gaussian output approaches twice the Difference of Gaussians
-output on smooth input as ``kernel_size`` grows (measured 1.96x at (9, 9), 1.6x
-at the default (5, 5), where truncation cuts the Gaussian short). Both edge
-filters mirror the border instead of zero-padding it, so a constant image gives
-a zero response everywhere, as long as the input is at least half the kernel
-wide (otherwise, or with a stride above 1 on a dynamic axis, they fall back to
-zero padding and log a warning). ``LaplacianPyramidLevel`` does something
-different. It splits an image into a downsampled low band and a
-same-resolution high band, and adding the two back reconstructs the input to
-float precision, because the high band is defined as the difference rather than
-estimated.
+which gives a bright spot a negative response. Strictly, one Gaussian minus the
+identity is a Gaussian-minus-identity residual, not a difference of two
+Gaussians; the ``'dog'`` method name is public API and is kept for that
+reason. ``AdvancedLaplacianFilter`` reaches a Laplacian-like operator three
+ways: that residual, a convolution with a Laplacian of Gaussian kernel, or a
+convolution with a small fixed stencil. ``sigma`` is a standard deviation in
+pixels in the first two (before truncation to ``kernel_size``), so both
+describe the same blur scale, but the three still differ in overall magnitude:
+blur minus input is about ``sigma^2 / 2`` times the Laplacian, the Laplacian of
+Gaussian kernel here is scale-normalized (``sigma^2`` times it), and the
+stencil is the bare Laplacian. So the Laplacian of Gaussian output approaches
+twice the Difference of Gaussians output on smooth input as ``kernel_size``
+grows (measured 1.96x at (9, 9), 1.6x at the default (5, 5), where truncation
+cuts the Gaussian short). Both edge filters mirror the border instead of
+zero-padding it, so a constant image gives a zero response everywhere, as long
+as the input is at least half the kernel wide (otherwise, or with a stride above
+1 on a dynamic axis, they fall back to zero padding and log a warning).
+``LaplacianPyramidLevel`` does something different. It splits an image into a
+downsampled low band and a same-resolution high band, and adding the two back
+reconstructs the input to float precision, because the high band is defined as
+the difference rather than estimated.
 
 No kernel here is learned; each one comes from a formula. The blur inside
 ``LaplacianPyramidLevel`` can be made trainable and is not by default. Both edge
 filters hold the blur at stride ``(1, 1)`` so the subtraction lines up, so
 ``strides`` changes the output shape only for the ``'log'`` and ``'kernel'``
-methods.
+methods. An inert argument with a non-default value logs one warning per
+argument name per process; its docstring line starts with ``Inert:``.
 """
 
 import keras
@@ -43,8 +46,16 @@ from typing import Tuple, Union, List, Optional, Any, Dict, Literal
 
 from .gaussian_filter import GaussianFilter, symmetric_same_pad
 from dl_techniques.utils.keras_registration import register_dl_technique
+from dl_techniques.utils.logger import warn_once
 
-from ._args import as_bool, as_int_pair, as_number, as_sigma_pair
+from ._args import (
+    as_bool,
+    as_int_pair,
+    as_number,
+    as_sigma_pair,
+    is_default_initializer,
+    warn_inert_argument,
+)
 
 # ---------------------------------------------------------------------
 
@@ -81,9 +92,9 @@ class LaplacianFilter(keras.layers.Layer):
     :param kernel_size: Height and width of the 2D kernel. Must be positive odd
         integers. Defaults to ``(5, 5)``.
     :type kernel_size: Tuple[int, int]
-    :param strides: Kept for configuration symmetry and serialization. The blur
-        always runs at ``(1, 1)``, so this does not change the output shape.
-        Defaults to ``(1, 1)``.
+    :param strides: Inert: kept for configuration symmetry and serialization.
+        The blur always runs at ``(1, 1)``, so this does not change the output
+        shape. Defaults to ``(1, 1)``.
     :type strides: Union[Tuple[int, int], List[int]]
     :param sigma: Standard deviation of the Gaussian in pixels. A float applies
         to both axes; a pair is ``(sigma_h, sigma_w)``. ``None`` or a
@@ -92,10 +103,11 @@ class LaplacianFilter(keras.layers.Layer):
     :param scale_factor: Multiplier on the Laplacian response. Defaults to
         ``1.0``.
     :type scale_factor: float
-    :param kernel_initializer: Stored and serialized, but no weight is created
-        from it.
+    :param kernel_initializer: Inert: stored and serialized, but no weight is
+        created from it.
     :type kernel_initializer: Union[str, keras.initializers.Initializer]
-    :param kernel_regularizer: Stored and serialized; no weights to regularize.
+    :param kernel_regularizer: Inert: stored and serialized; no weights to
+        regularize.
     :type kernel_regularizer: Optional[keras.regularizers.Regularizer]
     :param kwargs: Additional ``Layer`` base-class arguments.
 
@@ -135,6 +147,22 @@ class LaplacianFilter(keras.layers.Layer):
         self.sigma = as_sigma_pair(
             sigma, "sigma", default=(1.0, 1.0), layer="LaplacianFilter"
         )
+
+        if self.strides != (1, 1):
+            warn_inert_argument(
+                "LaplacianFilter", "strides",
+                "does not change the output shape (the blur always runs at (1, 1))",
+            )
+        if not is_default_initializer(kernel_initializer, "glorot_uniform"):
+            warn_inert_argument(
+                "LaplacianFilter", "kernel_initializer",
+                "creates no weight (the blur kernel comes from sigma and kernel_size)",
+            )
+        if kernel_regularizer is not None:
+            warn_inert_argument(
+                "LaplacianFilter", "kernel_regularizer",
+                "regularizes nothing (the layer owns no weight)",
+            )
 
         # Strides fixed to (1, 1) so the blurred output matches the input shape.
         self.gaussian_filter = GaussianFilter(
@@ -252,26 +280,29 @@ class AdvancedLaplacianFilter(keras.layers.Layer):
     above 1.
 
     :param method: ``'dog'``, ``'log'``, or ``'kernel'``. Defaults to ``'dog'``.
+        ``'kernel'`` is the 3x3 stencil only at ``kernel_size == (3, 3)``; at
+        any other size it IS ``'log'``, and logs a warning saying so.
     :type method: Literal['dog', 'log', 'kernel']
-    :param kernel_size: Height and width of the 2D kernel. Defaults to
-        ``(5, 5)``.
+    :param kernel_size: Height and width of the 2D kernel. Must be positive odd
+        integers. Defaults to ``(5, 5)``.
     :type kernel_size: Tuple[int, int]
     :param strides: Convolution strides. Read only by ``'log'`` and
-        ``'kernel'``; the ``'dog'`` blur is pinned to ``(1, 1)``. Defaults to
-        ``(1, 1)``.
+        ``'kernel'``; Inert under ``'dog'``, whose blur is pinned to ``(1, 1)``.
+        Defaults to ``(1, 1)``.
     :type strides: Union[Tuple[int, int], List[int]]
     :param sigma: Standard deviation of the Gaussian in pixels; must be
         positive. A float applies to both axes; a pair is ``(sigma_h,
-        sigma_w)``. Defaults to ``1.0``. ``'kernel'`` uses it only in its
-        non-``(3, 3)`` Laplacian of Gaussian fallback.
+        sigma_w)``. Defaults to ``1.0``. Inert under ``'kernel'`` at
+        ``kernel_size == (3, 3)``, which uses the fixed stencil.
     :type sigma: Union[float, Tuple[float, float]]
     :param scale_factor: Multiplier on the Laplacian response. Defaults to
         ``1.0``.
     :type scale_factor: float
-    :param kernel_initializer: Stored and serialized, but no weight is created
-        from it.
+    :param kernel_initializer: Inert: stored and serialized, but no weight is
+        created from it.
     :type kernel_initializer: Union[str, keras.initializers.Initializer]
-    :param kernel_regularizer: Stored and serialized; no weights to regularize.
+    :param kernel_regularizer: Inert: stored and serialized; no weights to
+        regularize.
     :type kernel_regularizer: Optional[keras.regularizers.Regularizer]
     :param kwargs: Additional ``Layer`` base-class arguments.
 
@@ -305,12 +336,11 @@ class AdvancedLaplacianFilter(keras.layers.Layer):
         if method not in ['dog', 'log', 'kernel']:
             raise ValueError(f"Method '{method}' not supported. Use 'dog', 'log', or 'kernel'.")
 
-        if len(kernel_size) != 2:
-            raise ValueError("kernel_size must be length 2")
-
         self.method = method
-        self.kernel_size = kernel_size
-        self.strides = tuple(strides) if isinstance(strides, list) else strides
+        self.kernel_size = as_int_pair(
+            kernel_size, "kernel_size", odd=True, layer="AdvancedLaplacianFilter"
+        )
+        self.strides = as_int_pair(strides, "strides", layer="AdvancedLaplacianFilter")
         self.scale_factor = scale_factor
         self.kernel_initializer = keras.initializers.get(kernel_initializer)
         self.kernel_regularizer = keras.regularizers.get(kernel_regularizer)
@@ -318,6 +348,39 @@ class AdvancedLaplacianFilter(keras.layers.Layer):
         # No legacy fallback: the Laplacian of Gaussian kernel divides by sigma
         # squared, so a non-positive sigma has nothing to fall back to.
         self.sigma = as_sigma_pair(sigma, "sigma", layer="AdvancedLaplacianFilter")
+
+        if not is_default_initializer(kernel_initializer, "glorot_uniform"):
+            warn_inert_argument(
+                "AdvancedLaplacianFilter", "kernel_initializer",
+                "creates no weight (every kernel is fixed)",
+            )
+        if kernel_regularizer is not None:
+            warn_inert_argument(
+                "AdvancedLaplacianFilter", "kernel_regularizer",
+                "regularizes nothing (the layer owns no weight)",
+            )
+
+        if self.method == "kernel" and self.kernel_size == (3, 3):
+            if self.sigma != (1.0, 1.0):
+                warn_inert_argument(
+                    "AdvancedLaplacianFilter", "sigma",
+                    "is not read by the 3x3 stencil",
+                )
+        elif self.method == "kernel":
+            # Not a fallback the caller asked for: at any size other than
+            # (3, 3) the stencil does not exist, so 'kernel' IS 'log'.
+            warn_once(
+                f"AdvancedLaplacianFilter: method='kernel' at kernel_size "
+                f"{self.kernel_size} convolves with the Laplacian of Gaussian "
+                "kernel, exactly as method='log' does; the 3x3 stencil is used "
+                "only at kernel_size (3, 3)."
+            )
+        elif self.method == "dog" and self.strides != (1, 1):
+            warn_inert_argument(
+                "AdvancedLaplacianFilter", "strides",
+                "does not change the output shape under method='dog' (the blur "
+                "always runs at (1, 1))",
+            )
 
         if self.method == 'dog':
             # Stride (1, 1) keeps the blur the same shape as the input, which

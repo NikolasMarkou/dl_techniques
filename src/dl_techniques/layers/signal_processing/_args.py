@@ -20,6 +20,8 @@ import math
 import numbers
 from typing import Any, Optional, Sequence, Tuple
 
+from dl_techniques.utils.logger import warn_once
+
 # ---------------------------------------------------------------------
 # helpers
 # ---------------------------------------------------------------------
@@ -290,6 +292,46 @@ def as_pair(value: Any, name: str, *, layer: Optional[str] = None) -> Tuple[Any,
     return value[0], value[1]
 
 
+def warn_inert_argument(layer: str, name: str, effect: str) -> None:
+    """Log once that ``name`` is inert for ``layer``.
+
+    One warning per argument name per process, through
+    :func:`dl_techniques.utils.logger.warn_once`, so a layer rebuilt by
+    ``from_config`` or ``clone_model`` does not re-warn on every construction
+    while a genuinely different argument still does. Every docstring line for
+    such an argument starts with ``Inert:``.
+
+    :param layer: Class name.
+    :type layer: str
+    :param name: The inert argument's name.
+    :type name: str
+    :param effect: What the argument fails to change, as a verb phrase.
+    :type effect: str
+    """
+    warn_once(f"{layer}: Inert: {name} {effect}; a non-default value changes nothing.")
+
+
+def is_default_initializer(value: Any, default: str) -> bool:
+    """Return whether an initializer argument equals its default.
+
+    Compared through the serialized form, so an instance of the default
+    initializer does not count as a non-default value.
+
+    :param value: The initializer argument as given.
+    :type value: Any
+    :param default: The default initializer's name.
+    :type default: str
+    :return: Whether the two resolve to the same initializer.
+    :rtype: bool
+    """
+    import keras
+
+    return (
+        keras.initializers.serialize(keras.initializers.get(value))
+        == keras.initializers.serialize(keras.initializers.get(default))
+    )
+
+
 # ---------------------------------------------------------------------
 
 __all__: Sequence[str] = (
@@ -301,4 +343,6 @@ __all__: Sequence[str] = (
     "as_pair",
     "as_positive_int",
     "as_sigma_pair",
+    "is_default_initializer",
+    "warn_inert_argument",
 )

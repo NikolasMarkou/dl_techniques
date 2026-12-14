@@ -822,16 +822,6 @@ if __name__ == "__main__":
 # ---------------------------------------------------------------------
 
 
-@pytest.fixture
-def cleared_warn_once_registry():
-    """``utils.logger.warn_once`` is keyed by message for the whole process."""
-    from dl_techniques.utils import logger as logger_module
-
-    logger_module._WARNED.clear()
-    yield
-    logger_module._WARNED.clear()
-
-
 class TestInertArgumentWarnings:
 
     def test_each_inert_argument_warns_on_its_own(

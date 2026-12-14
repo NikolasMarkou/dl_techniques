@@ -846,3 +846,132 @@ class TestLaplacianPyramidLevel:
         assert tuple(rebuilt.blur_kernel_size) == (3, 3)
         assert rebuilt.blur_sigma == 1.0
         assert rebuilt.blur_trainable is True
+
+# ---------------------------------------------------------------------
+# B-08 — a method that silently is another method, and inert arguments that
+# are accepted without a word.
+#
+# ``method='kernel'`` uses the 3x3 stencil only at ``kernel_size == (3, 3)``;
+# at the default (5, 5) it is exactly ``method='log'`` (measured: max abs
+# difference 0.0). ``strides``, ``kernel_initializer`` and
+# ``kernel_regularizer`` change nothing and said so nowhere.
+# ---------------------------------------------------------------------
+
+
+class TestInertArgumentsAreLoud:
+
+    @staticmethod
+    def _warnings(caplog):
+        import logging
+
+        with caplog.at_level(logging.WARNING, logger="dl"):
+            yield
+        return [record.getMessage() for record in caplog.records]
+
+    def test_kernel_method_at_a_non_stencil_size_says_it_uses_the_log_kernel(
+            self, cleared_warn_once_registry, caplog
+    ):
+        """The fallback stays (existing configs rely on it), but it is named."""
+        import logging
+
+        with caplog.at_level(logging.WARNING, logger="dl"):
+            layer = AdvancedLaplacianFilter(method="kernel", kernel_size=(5, 5))
+        messages = [record.getMessage() for record in caplog.records]
+        assert any("Laplacian of Gaussian" in message for message in messages)
+
+        x = np.random.default_rng(0).uniform(size=(2, 16, 16, 3)).astype("float32")
+        reference = AdvancedLaplacianFilter(method="log", kernel_size=(5, 5))
+        np.testing.assert_array_equal(
+            keras.ops.convert_to_numpy(layer(x)),
+            keras.ops.convert_to_numpy(reference(x)),
+        )
+
+    def test_the_stencil_size_does_not_warn(self, cleared_warn_once_registry, caplog):
+        import logging
+
+        with caplog.at_level(logging.WARNING, logger="dl"):
+            AdvancedLaplacianFilter(method="kernel", kernel_size=(3, 3))
+        assert [r for r in caplog.records if "Laplacian of Gaussian" in r.getMessage()] == []
+
+    @pytest.mark.parametrize(
+        "cls, kwargs, argument",
+        [
+            (LaplacianFilter, {"strides": (2, 2)}, "strides"),
+            (LaplacianFilter, {"kernel_initializer": "he_normal"}, "kernel_initializer"),
+            (LaplacianFilter, {"kernel_regularizer": "l2"}, "kernel_regularizer"),
+            (AdvancedLaplacianFilter, {"kernel_initializer": "he_normal"}, "kernel_initializer"),
+            (AdvancedLaplacianFilter, {"kernel_regularizer": "l2"}, "kernel_regularizer"),
+            (AdvancedLaplacianFilter, {"method": "dog", "strides": (2, 2)}, "strides"),
+            (
+                AdvancedLaplacianFilter,
+                {"method": "kernel", "kernel_size": (3, 3), "sigma": 2.0},
+                "sigma",
+            ),
+        ],
+    )
+    def test_an_inert_argument_with_a_non_default_value_warns(
+            self, cleared_warn_once_registry, caplog, cls, kwargs, argument
+    ):
+        import logging
+
+        with caplog.at_level(logging.WARNING, logger="dl"):
+            cls(**kwargs)
+        messages = [record.getMessage() for record in caplog.records]
+        assert any(f"Inert: {argument}" in message for message in messages), messages
+
+    @pytest.mark.parametrize(
+        "cls, kwargs",
+        [
+            (LaplacianFilter, {}),
+            (LaplacianFilter, {"strides": (1, 1), "kernel_initializer": "glorot_uniform"}),
+            (AdvancedLaplacianFilter, {"method": "dog"}),
+            (AdvancedLaplacianFilter, {"method": "log", "strides": (2, 2)}),
+            (AdvancedLaplacianFilter, {"method": "kernel", "kernel_size": (3, 3)}),
+        ],
+    )
+    def test_a_default_or_a_live_argument_does_not_warn(
+            self, cleared_warn_once_registry, caplog, cls, kwargs
+    ):
+        """``strides`` is live for 'log'/'kernel', so only the 'dog' branch and
+        ``LaplacianFilter`` warn about it."""
+        import logging
+
+        with caplog.at_level(logging.WARNING, logger="dl"):
+            cls(**kwargs)
+        assert [record.getMessage() for record in caplog.records] == []
+
+    def test_each_argument_warns_once_per_process(self, cleared_warn_once_registry, caplog):
+        import logging
+
+        with caplog.at_level(logging.WARNING, logger="dl"):
+            LaplacianFilter(strides=(2, 2))
+            LaplacianFilter(strides=(3, 3))
+        assert len([r for r in caplog.records if "Inert: strides" in r.getMessage()]) == 1
+
+
+class TestAdvancedLaplacianValidation:
+
+    @pytest.mark.parametrize("bad", [(4, 4), (0, 5), (5,), (5.5, 5), 5])
+    def test_kernel_size_follows_the_same_rule_as_laplacian_filter(self, bad):
+        """Pre-fix: (4, 4) was accepted here and rejected by LaplacianFilter."""
+        with pytest.raises(ValueError):
+            AdvancedLaplacianFilter(kernel_size=bad)
+
+    @pytest.mark.parametrize("bad", [(0, 1), (2,), (1, 1, 1), (1.5, 1)])
+    def test_strides_are_validated(self, bad):
+        """Pre-fix: ``strides=(2,)`` raised IndexError from
+        ``compute_output_shape``."""
+        with pytest.raises(ValueError):
+            AdvancedLaplacianFilter(method="log", strides=bad)
+
+    def test_the_odd_rule_still_allows_the_stencil(self):
+        layer = AdvancedLaplacianFilter(method="kernel", kernel_size=[3, 3])
+        np.testing.assert_array_equal(
+            layer._create_laplacian_kernel(1)[:, :, 0, 0],
+            [[0, 1, 0], [1, -4, 1], [0, 1, 0]],
+        )
+
+    def test_laplacian_filter_strides_are_validated_too(self):
+        for bad in ((0, 1), (2,), (1.5, 1)):
+            with pytest.raises(ValueError):
+                LaplacianFilter(strides=bad)

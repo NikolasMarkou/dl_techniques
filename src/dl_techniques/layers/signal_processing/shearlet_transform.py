@@ -30,7 +30,7 @@ from typing import List, Tuple, Optional, Dict, Any
 # local imports
 # ---------------------------------------------------------------------
 
-from dl_techniques.utils.logger import warn_once
+from ._args import warn_inert_argument
 from dl_techniques.utils.keras_registration import register_dl_technique
 
 # ---------------------------------------------------------------------
@@ -86,13 +86,12 @@ class ShearletTransform(keras.layers.Layer):
         of its own, and the bank normalization spreads what falls there over
         all filters. Defaults to 8.
     :type directions: int
-    :param alpha: Validated to lie in (0, 1] and serialized, but currently
-        unused: the filter bank does not depend on it, and a non-default value
-        logs a warning saying so. Defaults to 0.5.
+    :param alpha: Inert: validated to lie in (0, 1] and serialized, but the
+        filter bank does not depend on it, and a non-default value logs a
+        warning saying so. Defaults to 0.5.
     :type alpha: float
-    :param high_freq: Serialized, but currently unused: the filter bank always
-        includes every scale, and ``False`` logs a warning saying so. Defaults
-        to True.
+    :param high_freq: Inert: serialized, but the filter bank always includes
+        every scale, and ``False`` logs a warning saying so. Defaults to True.
     :type high_freq: bool
     :param kwargs: Additional keyword arguments for the Layer base class.
     :type kwargs: Any
@@ -122,9 +121,8 @@ class ShearletTransform(keras.layers.Layer):
         # One warning per ARGUMENT, not one per layer: a latch shared by both
         # silenced the second and named only the first.
         for name in inert:
-            warn_once(
-                f"ShearletTransform: {name} does not change the filter bank; a "
-                "non-default value builds the same bank as the default."
+            warn_inert_argument(
+                "ShearletTransform", name, "does not change the filter bank"
             )
 
         self.scales = scales
