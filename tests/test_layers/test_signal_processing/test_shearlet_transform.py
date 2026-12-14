@@ -849,3 +849,128 @@ class TestShearletInputSpec:
         layer.build((None, 64, 64, 1))
         with pytest.raises(ValueError):
             layer(np.zeros((1, 32, 32, 1), "float32"))
+
+
+# ---------------------------------------------------------------------
+# B-01 — the default bank is rank-deficient and mostly non-directional.
+#
+# Measured at the defaults (scales=4, directions=8, 37 filters):
+#
+#   size   numerical rank   exact duplicates of an earlier filter
+#   32          21                      15
+#   64          21                      15
+#   128         23                      13
+#
+# At scales >= 2 the radial window is zero almost everywhere inside the Nyquist
+# square, so the filter collapses onto the 1e-3 floor and carries neither scale
+# nor direction; per-filter energy normalization then scales the flat filter
+# back to unit energy. At 64x64, scale-2 directions 1..7 and ALL of scale 3 are
+# the same filter (scale 2, direction 0).
+# ---------------------------------------------------------------------
+
+
+def _flat_bank(layer):
+    return np.asarray(layer.filter_bank_real).reshape(layer.filter_bank_real.shape[0], -1)
+
+
+def _count_duplicates(flat, tolerance=1e-6):
+    count = 0
+    for i in range(1, flat.shape[0]):
+        if np.any(np.all(np.abs(flat[:i] - flat[i]) < tolerance, axis=1)):
+            count += 1
+    return count
+
+
+class TestDefaultBankIsRankDeficient:
+
+    @pytest.mark.parametrize(
+        "size, rank, duplicates", [(32, 21, 15), (64, 21, 15), (128, 23, 13)]
+    )
+    def test_measured_rank_and_duplicate_count(self, size, rank, duplicates):
+        """A pin, not a target: any change to the bank shows up here."""
+        layer = ShearletTransform()
+        layer.build((None, size, size, 1))
+        flat = _flat_bank(layer)
+        assert np.linalg.matrix_rank(flat, tol=1e-4) == rank
+        assert _count_duplicates(flat) == duplicates
+
+    @pytest.mark.parametrize("size", [32, 64, 128])
+    @pytest.mark.xfail(
+        strict=True,
+        reason="measured: 15 of 37 filters at 64x64 are exact duplicates of an "
+               "earlier filter (13 at 128x128); the radial window is zero inside "
+               "the Nyquist square for scale >= 2, so those filters collapse "
+               "onto the 1e-3 floor. Fixing it changes the bank, which is "
+               "R-01 in the audit and needs approval.",
+    )
+    def test_default_bank_has_no_duplicate_filters(self, size):
+        layer = ShearletTransform()
+        layer.build((None, size, size, 1))
+        assert _count_duplicates(_flat_bank(layer)) == 0
+
+    @pytest.mark.parametrize("scales", [1, 2])
+    def test_a_shallow_bank_is_full_rank(self, scales):
+        layer = ShearletTransform(scales=scales)
+        layer.build((None, 64, 64, 1))
+        flat = _flat_bank(layer)
+        assert _count_duplicates(flat) == 0
+        assert np.linalg.matrix_rank(flat, tol=1e-4) == flat.shape[0]
+
+    def test_build_warns_about_the_duplicates(self, cleared_warn_once_registry, caplog):
+        import logging
+
+        with caplog.at_level(logging.WARNING, logger="dl"):
+            layer = ShearletTransform()
+            layer.build((None, 64, 64, 1))
+        messages = [record.getMessage() for record in caplog.records]
+        assert any("15 of 37" in message for message in messages), messages
+
+    def test_a_full_rank_bank_does_not_warn(self, cleared_warn_once_registry, caplog):
+        import logging
+
+        with caplog.at_level(logging.WARNING, logger="dl"):
+            layer = ShearletTransform(scales=2)
+            layer.build((None, 64, 64, 1))
+        assert [record.getMessage() for record in caplog.records] == []
+
+
+class TestImaginaryBank:
+
+    def test_the_imaginary_bank_is_exactly_zero(self):
+        layer = ShearletTransform()
+        layer.build((None, 64, 64, 1))
+        assert np.abs(np.asarray(layer.filter_bank_imag)).max() == 0.0
+
+    def test_the_call_drops_the_imaginary_terms(self):
+        """The bank is real and symmetric by construction, so the four
+        multiplies and two adds against the imaginary weight are all zeros.
+        Measured: bit-identical output, 18.5 MiB of half-zero bank weights at
+        256x256."""
+        layer = ShearletTransform(scales=2, directions=4)
+        layer.build((None, 32, 32, 1))
+        x = np.random.default_rng(0).normal(size=(2, 32, 32, 2)).astype("float32")
+        out = np.asarray(layer(x))
+
+        bank = np.asarray(layer.filter_bank_real).reshape(1, 1, -1, 32, 32)
+        spectrum = np.fft.fft2(np.transpose(x, (0, 3, 1, 2)), axes=(-2, -1))
+        spectrum = np.expand_dims(spectrum, axis=2)
+        # The layer's inverse is conj(fft2(conj(z))) / N, which is ifft2 for a
+        # real filter bank, so a plain numpy ifft2 is the reference.
+        coefficients = np.fft.ifft2(spectrum * bank, axes=(-2, -1)).real
+        expected = np.transpose(coefficients, (0, 3, 4, 1, 2)).reshape(2, 32, 32, -1)
+        np.testing.assert_allclose(out, expected, atol=1e-4, rtol=0)
+
+    def test_build_refuses_a_non_zero_imaginary_bank(self, monkeypatch):
+        """The shortcut in ``call`` is only correct while the imaginary bank is
+        zero, so the layer refuses to build one."""
+        layer = ShearletTransform(scales=2, directions=4)
+        original = ShearletTransform._generate_filter_bank_numpy
+
+        def fake(self, height, width):
+            filters = original(self, height, width)
+            filters[0] = filters[0] + 1j
+            return filters
+
+        monkeypatch.setattr(ShearletTransform, "_generate_filter_bank_numpy", fake)
+        with pytest.raises(ValueError, match="imaginary"):
+            layer.build((None, 16, 16, 1))

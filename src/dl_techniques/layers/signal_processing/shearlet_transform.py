@@ -9,8 +9,16 @@ layer is a fixed, non-trainable filter bank, not a learned convolution: it
 computes the 2D FFT of the input, multiplies element-wise by a
 pre-computed bank of shearlet filters (one per scale and orientation),
 and inverse-transforms each result back to the spatial domain. The filter
-bank forms a tight frame, so the transform is energy-preserving and
-invertible.
+bank forms a tight frame, so the transform is energy-preserving: the summed
+squared filters stay within [0.9999992, 1.0000011] and coefficient energy over
+input energy measures 0.9999998. The package ships no inverse; because the
+frame is tight, the reconstruction is the sum of the filtered coefficients in
+the Fourier domain.
+
+Two limits of the bank are measured rather than assumed, and both are in the
+docstring of :class:`ShearletTransform`: only the horizontal cone has
+directional filters, and at the default settings the filters of scale 2 and
+above carry neither scale nor direction.
 
 The filter bank is fixed at build time from the input's height and width,
 so this layer requires a statically known spatial shape.
@@ -32,12 +40,34 @@ from typing import List, Tuple, Optional, Dict, Any
 
 from ._args import warn_inert_argument
 from dl_techniques.utils.keras_registration import register_dl_technique
+from dl_techniques.utils.logger import warn_once
+
+# ---------------------------------------------------------------------
+
+
+def _count_duplicate_filters(filters: np.ndarray, tolerance: float = 1e-6) -> int:
+    """Count filters that duplicate an earlier one in the bank.
+
+    :param filters: Real filter bank of shape ``(num_filters, H, W)``.
+    :type filters: numpy.ndarray
+    :param tolerance: Per-element absolute tolerance for two filters to count
+        as the same.
+    :type tolerance: float
+    :return: How many filters are copies of an earlier filter.
+    :rtype: int
+    """
+    flat = filters.reshape(filters.shape[0], -1)
+    duplicates = 0
+    for index in range(1, flat.shape[0]):
+        if np.any(np.all(np.abs(flat[:index] - flat[index]) < tolerance, axis=1)):
+            duplicates += 1
+    return duplicates
 
 # ---------------------------------------------------------------------
 
 @register_dl_technique("dl_techniques.layers.signal_processing.shearlet_transform")
 class ShearletTransform(keras.layers.Layer):
-    """Cone-adapted discrete shearlet transform layer.
+    """Discrete shearlet transform over the horizontal frequency cone.
 
     Computes the 2D FFT of the input, multiplies it with a pre-computed
     bank of shearlet filters (each tuned to a specific scale and
@@ -45,6 +75,21 @@ class ShearletTransform(keras.layers.Layer):
     the inverse FFT to obtain spatial-domain coefficients. The filter
     bank is pre-shifted (``ifftshift``) during build to match standard
     FFT layout, avoiding a runtime shift.
+
+    Two limits of the bank at the default settings, measured at 64x64:
+
+    * Only the HORIZONTAL cone has directional filters. A vertical-frequency
+      grating puts no energy in any directional filter of scale 0.
+    * Only scales 0 and 1 carry distinct filters. The radial window is zero
+      almost everywhere inside the Nyquist square once ``scale = 2 ** j`` with
+      ``j >= 2``, so those filters collapse onto the 1e-3 floor, lose both
+      scale and direction, and are then energy-normalized back to unit energy.
+      15 of the 37 default filters are exact duplicates of an earlier filter
+      and the bank's numerical rank is 21. ``build`` logs a warning naming the
+      duplicate count.
+
+    Redesigning the bank is a behaviour change that needs approval; the
+    current values are what CoSH-Net was trained against.
 
     Architecture:
 
@@ -166,6 +211,29 @@ class ShearletTransform(keras.layers.Layer):
 
         filters_real = np.real(filters_shifted).astype(np.float32)
         filters_imag = np.imag(filters_shifted).astype(np.float32)
+
+        # ``call`` multiplies by the real bank only. That is exact while the
+        # imaginary bank is zero, which it is by construction (the bank is real
+        # and symmetric under w -> -w), so a non-zero one is a bug in the
+        # generator rather than a configuration.
+        if np.abs(filters_imag).max() != 0.0:
+            raise ValueError(
+                "ShearletTransform: the generated filter bank has a non-zero "
+                "imaginary part, but call() multiplies by the real bank only; "
+                "the bank must stay real and symmetric under w -> -w."
+            )
+
+        duplicates = _count_duplicate_filters(filters_real)
+        if duplicates:
+            warn_once(
+                f"ShearletTransform: {duplicates} of {filters_real.shape[0]} "
+                f"filters at scales={self.scales}, directions={self.directions} "
+                f"and {self.height}x{self.width} are duplicates of an earlier "
+                "filter, so those channels carry no new information. The radial "
+                "window is zero inside the Nyquist square once scale >= 2, so "
+                "the filter collapses onto its floor and loses both scale and "
+                "direction."
+            )
 
         # DECISION plan-2026-08-19T163559-499b6f0e/D-054: keep autocast=False here;
         # without it Keras casts these to float16 under mixed_float16 and fft2 has
@@ -352,9 +420,6 @@ class ShearletTransform(keras.layers.Layer):
         """
         inputs = keras.ops.cast(inputs, "float32")
 
-        if len(inputs.shape) == 3:
-            inputs = keras.ops.expand_dims(inputs, axis=-1)
-
         input_shape = keras.ops.shape(inputs)
         batch_size = input_shape[0]
         channels_dim = inputs.shape[-1]
@@ -367,13 +432,16 @@ class ShearletTransform(keras.layers.Layer):
         fft_r, fft_i = keras.ops.fft2((x, x_imag))
 
         f_r = keras.ops.reshape(self.filter_bank_real, (1, 1, -1, self.height, self.width))
-        f_i = keras.ops.reshape(self.filter_bank_imag, (1, 1, -1, self.height, self.width))
 
         fft_r = keras.ops.expand_dims(fft_r, axis=2)
         fft_i = keras.ops.expand_dims(fft_i, axis=2)
 
-        out_r = (fft_r * f_r) - (fft_i * f_i)
-        out_i = (fft_r * f_i) + (fft_i * f_r)
+        # The bank is real (build refuses a non-zero imaginary part), so the
+        # complex product (a + bi)(f + 0i) is (a*f, b*f). The weight
+        # ``filter_bank_imag`` stays in the checkpoint for shape compatibility
+        # and is never read.
+        out_r = fft_r * f_r
+        out_i = fft_i * f_r
 
         # Inverse via IFFT(z) = conj(FFT(conj(z))) / N, so both transforms are
         # forward ``fft2`` calls on the same float32 island.
