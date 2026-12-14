@@ -444,3 +444,143 @@ class TestDirectionalMax:
         layer = Canny()
         assert not hasattr(layer, "angle_ranges")
         assert hasattr(canny_module, "_ANGLE_RANGES")
+
+
+# ---------------------------------------------------------------------
+# B-07 — the input contract, the hysteresis window, and the value range.
+#
+# Measured at the defaults: a 24 px bright square on a 0-255 scale gives 152
+# edge pixels and the same square scaled to 0-1 gives 0, silently; a uint8
+# image (the natural type for a 0-255 scale) raised inside the first
+# convolution; a 3-channel image raised inside ``conv``; and
+# ``tracking_connection=4`` was accepted, giving an asymmetric window.
+# ---------------------------------------------------------------------
+
+
+class TestCannyInputContract:
+
+    def test_uint8_input_is_accepted_and_returned_as_uint8(self):
+        """Pre-fix: ValueError, "Incompatible type conversion requested to
+        type uint8 for tf.Variable of type float32"."""
+        image = np.zeros((1, 48, 48, 1), dtype="uint8")
+        image[:, 12:36, 12:36] = 255
+        out = Canny()(image)
+        assert out.dtype == "uint8"
+        assert float(np.asarray(out).sum()) > 0
+
+    def test_a_multi_channel_input_is_rejected_at_build(self):
+        with pytest.raises(ValueError, match="channel"):
+            Canny()(np.zeros((1, 16, 16, 3), "float32"))
+
+    def test_a_rank_three_input_is_rejected_at_build(self):
+        with pytest.raises(ValueError, match="4D"):
+            Canny()(np.zeros((16, 16, 1), "float32"))
+
+    def test_an_unknown_channel_count_is_allowed(self):
+        Canny().build((None, None, None, None))
+
+
+class TestTrackingWindow:
+
+    @pytest.mark.parametrize("bad", [2, 4, 6])
+    def test_tracking_connection_must_be_odd(self, bad):
+        """A window of side 4 is asymmetric about its centre, so it joins
+        pixels that are not neighbours."""
+        with pytest.raises(ValueError, match="odd"):
+            Canny(tracking_connection=bad)
+
+    @staticmethod
+    def _track(strong, weak, **kwargs):
+        import keras
+
+        layer = Canny(**kwargs)
+        out = layer._track_edges(
+            keras.ops.convert_to_tensor(strong), keras.ops.convert_to_tensor(weak)
+        )
+        return np.asarray(out)
+
+    def test_the_documented_reach_matches_the_default(self):
+        """reach = tracking_iterations * (tracking_connection // 2) = 6 px."""
+        strong = np.zeros((1, 24, 24, 1), dtype="float32")
+        strong[0, 12, 12] = 1.0
+        weak = np.zeros((1, 24, 24, 1), dtype="float32")
+        weak[0, 12, 13:24] = 1.0  # a weak chain running right from the strong pixel
+
+        promoted = self._track(strong, weak)[0, 12, :, 0]
+        assert promoted[13:19].sum() == 6.0  # three iterations of a 5-wide window
+        assert promoted[19:].sum() == 0.0
+
+    def test_a_window_wider_than_three_joins_non_adjacent_pixels(self):
+        """A weak pixel two away from a strong one is promoted by the 5-wide
+        window and not by a 3-wide one, so the default is not the classical
+        8-connected flood."""
+        strong = np.zeros((1, 24, 24, 1), dtype="float32")
+        strong[0, 12, 12] = 1.0
+        weak = np.zeros((1, 24, 24, 1), dtype="float32")
+        weak[0, 12, 14] = 1.0  # one empty pixel between them
+
+        assert self._track(strong, weak)[0, 12, 14, 0] == 1.0
+        assert self._track(strong, weak, tracking_connection=3)[0, 12, 14, 0] == 0.0
+
+
+class TestValueRange:
+
+    @staticmethod
+    def _square(scale):
+        image = np.zeros((1, 48, 48, 1), dtype="float32")
+        image[:, 12:36, 12:36] = scale
+        return image
+
+    def test_a_unit_range_image_is_silent_by_default(self):
+        """Thresholds stay on the 0-255 scale, so a unit-range image returns an
+        empty map with no warning."""
+        assert float(np.asarray(Canny()(self._square(1.0))).sum()) == 0.0
+
+    @staticmethod
+    def _magnitude(image, value_range):
+        """The rescaled Sobel magnitude the layer thresholds on."""
+        import keras
+
+        layer = Canny(value_range=value_range)
+        layer.build(image.shape)
+        x = keras.ops.convert_to_tensor(image)
+        smoothed = layer._conv_symmetric(x, layer.gaussian_kernel)
+        grad_xy = layer._conv_symmetric(smoothed, layer.sobel_kernel)
+        grad_x, grad_y = keras.ops.split(grad_xy, 2, axis=-1)
+        magnitude = keras.ops.sqrt(
+            keras.ops.cast(grad_x, "float32") ** 2 + keras.ops.cast(grad_y, "float32") ** 2
+        )
+        scale = 255.0 / (value_range[1] - value_range[0])
+        return np.asarray(magnitude) * scale
+
+    def test_declaring_the_range_rescales_the_gradient(self):
+        """The thresholds now mean the same thing: the rescaled magnitude of a
+        declared unit-range image matches the 0-255 one to 2e-4 (measured), and
+        the map is no longer empty.
+
+        The edge SETS are not identical. Non-maximum suppression compares
+        ``own >= directional max`` exactly, and the 255x rescale moves the
+        float32 rounding by 2e-4, which flips the ties on a plateau: 152 edges
+        for the 0-255 image against 92 for the declared unit-range one.
+        """
+        on_255 = self._magnitude(self._square(255.0), (0.0, 255.0))
+        on_unit = self._magnitude(self._square(1.0), (0.0, 1.0))
+        np.testing.assert_allclose(on_unit, on_255, atol=1e-2, rtol=0)
+
+        assert float(np.asarray(Canny(value_range=(0.0, 1.0))(self._square(1.0))).sum()) > 0
+
+    def test_the_default_range_leaves_the_output_untouched(self):
+        image = np.random.default_rng(0).uniform(0, 255, (1, 32, 32, 1)).astype("float32")
+        default = np.asarray(Canny()(image))
+        explicit = np.asarray(Canny(value_range=(0.0, 255.0))(image))
+        np.testing.assert_array_equal(default, explicit)
+
+    def test_the_range_is_validated(self):
+        for bad in ((1.0, 0.0), (0.0, 0.0), (0.0,), "0-255"):
+            with pytest.raises(ValueError, match="value_range"):
+                Canny(value_range=bad)
+
+    def test_the_range_round_trips_through_the_config(self):
+        layer = Canny(value_range=(0.0, 1.0))
+        assert layer.get_config()["value_range"] == (0.0, 1.0)
+        assert Canny.from_config(layer.get_config()).value_range == (0.0, 1.0)

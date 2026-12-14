@@ -107,13 +107,32 @@ class Canny(keras.layers.Layer):
         as ``threshold_min``. Defaults to 80.
     :type threshold_max: float
     :param tracking_connection: Side of the square window used to grow strong
-        edges into adjacent weak ones during hysteresis tracking. Must be >= 1;
-        use an odd value for a symmetric window. Defaults to 5.
+        edges into adjacent weak ones during hysteresis tracking. Must be an
+        odd integer >= 1; an even side is asymmetric about its centre and joins
+        pixels that are not neighbours. Defaults to 5.
     :type tracking_connection: int
     :param tracking_iterations: Maximum number of hysteresis iterations. Must
         be >= 1. Defaults to 3.
     :type tracking_iterations: int
+    :param value_range: Declared ``(min, max)`` range of the input images. The
+        thresholds stay on the 0-255 scale and the gradient magnitude is
+        rescaled by ``255 / (max - min)``, so a unit-range image declared as
+        ``(0.0, 1.0)`` produces the same edge map as the same image on a 0-255
+        scale. Without the declaration a unit-range image returns an EMPTY map
+        with no warning. The rescale is not bit-identical to feeding a 0-255
+        image: it moves the float32 rounding by about 2e-4, and non-maximum
+        suppression compares ``own >= directional max`` exactly, so the ties on
+        a plateau can flip (measured: 152 edges against 92 on a 24 px square).
+        Defaults to ``(0.0, 255.0)``.
+    :type value_range: Tuple[float, float]
     :param kwargs: Additional arguments for the ``keras.layers.Layer`` base class.
+
+    Hysteresis is BOUNDED. Each iteration dilates the current edge set over a
+    ``tracking_connection``-wide window, so the reach is
+    ``tracking_iterations * (tracking_connection // 2)`` pixels: 6 px at the
+    defaults. A window wider than 3 also joins pixels that are not adjacent (a
+    5-wide window reaches across a 1 px gap), so the tracking is not the
+    8-connected flood of the classical algorithm.
     """
 
     def __init__(
@@ -123,6 +142,7 @@ class Canny(keras.layers.Layer):
             threshold_max: float = 80,
             tracking_connection: int = 5,
             tracking_iterations: int = 3,
+            value_range: Tuple[float, float] = (0.0, 255.0),
             **kwargs: Any
     ) -> None:
         super().__init__(**kwargs)
@@ -141,9 +161,21 @@ class Canny(keras.layers.Layer):
             raise ValueError(
                 f"tracking_connection must be >= 1, got {tracking_connection}."
             )
+        if tracking_connection % 2 == 0:
+            raise ValueError(
+                "tracking_connection must be odd so the window is symmetric "
+                f"about its centre, got {tracking_connection}."
+            )
         if tracking_iterations < 1:
             raise ValueError(
                 f"tracking_iterations must be >= 1, got {tracking_iterations}."
+            )
+        if (not isinstance(value_range, (tuple, list))
+                or len(value_range) != 2
+                or not value_range[0] < value_range[1]):
+            raise ValueError(
+                "value_range must be (min, max) with min < max, "
+                f"got {value_range!r}"
             )
 
         # Store all configuration parameters
@@ -152,6 +184,7 @@ class Canny(keras.layers.Layer):
         self.threshold_max = float(threshold_max)
         self.tracking_connection = tracking_connection
         self.tracking_iterations = tracking_iterations
+        self.value_range = (float(value_range[0]), float(value_range[1]))
 
         # Initialize weight attributes - created in build()
         self.gaussian_kernel = None
@@ -193,7 +226,22 @@ class Canny(keras.layers.Layer):
 
         :param input_shape: Shape tuple of the input tensor.
         :type input_shape: Tuple[Optional[int], ...]
+        :raises ValueError: If the input is not 4D, or its channel count is
+            static and not 1. Both used to surface as a backend error from
+            inside the first convolution.
         """
+        if len(input_shape) != 4:
+            raise ValueError(
+                f"Canny expects a 4D input [batch, height, width, 1], "
+                f"got shape {input_shape}"
+            )
+        channels = input_shape[-1]
+        if channels is not None and channels != 1:
+            raise ValueError(
+                f"Canny expects a single channel, got {channels} channels; "
+                "convert to grayscale first."
+            )
+
         gaussian_val = self._build_gaussian_kernel()
         self.gaussian_kernel = self.add_weight(
             name="gaussian_kernel", shape=gaussian_val.shape,
@@ -208,6 +256,8 @@ class Canny(keras.layers.Layer):
             trainable=False,
         )
 
+        self.input_spec = keras.layers.InputSpec(ndim=4, axes={3: 1})
+
         super().build(input_shape)
 
     def call(self, inputs: keras.KerasTensor) -> keras.KerasTensor:
@@ -219,6 +269,11 @@ class Canny(keras.layers.Layer):
         :rtype: keras.KerasTensor
         """
         original_dtype = inputs.dtype
+        if not keras.backend.is_float_dtype(original_dtype):
+            # A uint8 image is the natural type for a 0-255 scale; the first
+            # convolution has no integer kernel. The output keeps the input
+            # dtype, so the caller sees the map in its own type.
+            inputs = keras.ops.cast(inputs, self.compute_dtype)
 
         # Stage 1: Noise reduction
         x_smooth = self._conv_symmetric(inputs, self.gaussian_kernel)
@@ -235,6 +290,12 @@ class Canny(keras.layers.Layer):
         grad_y = keras.ops.cast(grad_y, "float32")
         theta = (keras.ops.arctan2(grad_y, grad_x) * (180 / np.pi) + 90) % 180
         grad_mag = keras.ops.sqrt(grad_x ** 2 + grad_y ** 2)
+
+        # The thresholds are expressed on a 0-255 scale whatever the declared
+        # input range, so rescale the magnitude onto that scale. At the default
+        # (0.0, 255.0) the factor is exactly 1.0 and the multiply is a no-op.
+        scale = 255.0 / (self.value_range[1] - self.value_range[0])
+        grad_mag = grad_mag * scale
 
         # Stage 3: Non-maximum suppression
         angle_responses = self._compute_angle_responses(theta, grad_mag)
@@ -464,6 +525,7 @@ class Canny(keras.layers.Layer):
             ),
             "tracking_connection": self.tracking_connection,
             "tracking_iterations": self.tracking_iterations,
+            "value_range": self.value_range,
         })
         return config
 
