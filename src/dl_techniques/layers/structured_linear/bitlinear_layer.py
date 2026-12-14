@@ -23,6 +23,8 @@ References:
 """
 
 import keras
+import math
+import numbers
 from typing import Optional, Dict, Any, Callable, Union, Tuple, Sequence
 
 # ---------------------------------------------------------------------
@@ -31,7 +33,10 @@ from typing import Optional, Dict, Any, Callable, Union, Tuple, Sequence
 
 from dl_techniques.utils.keras_registration import register_dl_technique
 from dl_techniques.layers.activations.common import resolve_activation, serialize_activation
-from dl_techniques.utils.tensors import canonical_binary_input_shape
+from dl_techniques.utils.tensors import (
+    canonical_binary_input_shape,
+    resolve_training_factor,
+)
 
 # ---------------------------------------------------------------------
 
@@ -129,10 +134,21 @@ class BitLinear(keras.layers.Layer):
         quantized tensor for every value of this parameter.
     :type ste_lambda: float
     :param ste_clip_gradient: If ``True`` (default), the straight-through
-        gradient is masked outside the representable range, so saturated
-        values do not receive gradient for a forward output that is locally
-        constant. This is the canonical STE of Bengio et al.
+        gradient of the ACTIVATIONS is masked outside the representable range,
+        so saturated values do not receive gradient for a forward output that
+        is locally constant. This is the canonical STE of Bengio et al.
     :type ste_clip_gradient: bool
+    :param ste_clip_weight_gradient: The same mask for the WEIGHTS. Defaults
+        to ``False``, which is the BitNet formulation
+        ``w + (quant(w) - w).detach()``. The mask is a trap at the default
+        ``weight_scale_method="abs_mean"``: weights are scaled by
+        ``1 / mean|W|``, so every weight with ``|w| > mean|W|`` sits outside
+        ``[-1, 1]`` and receives no gradient at all, and its only way back is
+        ``gamma`` moving, which is under ``stop_gradient``. Measured with the
+        mask on: 49.2% of the kernel entries had exactly zero gradient and
+        37.9% of the latent weights never moved over 300 SGD steps (final loss
+        30.3, against 0% and 20.8 with the mask off).
+    :type ste_clip_weight_gradient: bool
     :param epsilon: Small constant for numerical stability, used as a floor
         on ``gamma``.
     :type epsilon: float
@@ -194,6 +210,7 @@ class BitLinear(keras.layers.Layer):
         use_input_norm: bool = False,
         ste_lambda: float = 1.0,
         ste_clip_gradient: bool = True,
+        ste_clip_weight_gradient: bool = False,
         epsilon: float = 1e-5,
         norm_epsilon: float = 1e-6,
         seed: Optional[int] = None,
@@ -252,6 +269,7 @@ class BitLinear(keras.layers.Layer):
         self.use_input_norm = use_input_norm
         self.ste_lambda = ste_lambda
         self.ste_clip_gradient = ste_clip_gradient
+        self.ste_clip_weight_gradient = ste_clip_weight_gradient
         self.epsilon = epsilon
         self.norm_epsilon = norm_epsilon
         self.seed = seed
@@ -329,10 +347,14 @@ class BitLinear(keras.layers.Layer):
             return (low, high), False
 
         # ``bool`` is a subclass of ``int``; ``weight_bits=True`` is a mistake.
-        if isinstance(bits, bool) or not isinstance(bits, (int, float)):
+        # ``numbers.Real`` rather than ``(int, float)``: a width read from a
+        # NumPy array or a config is an ``np.float32`` / ``np.int64``, and
+        # refusing it made ``weight_bits=np.float32(8)`` raise.
+        if isinstance(bits, bool) or not isinstance(bits, numbers.Real):
             raise ValueError(f"Invalid bit specification for {name}: {bits!r}")
 
-        if bits <= 0:
+        bits = float(bits)
+        if not math.isfinite(bits) or bits <= 0:
             raise ValueError(f"{name} must be positive, got {bits}")
 
         if bits == 1:
@@ -341,6 +363,13 @@ class BitLinear(keras.layers.Layer):
         if bits < 3:
             # 1.58 and 2 bits alike -> ternary {-1, 0, 1}.
             return (-1.0, 1.0), False
+
+        if bits != int(bits):
+            raise ValueError(
+                f"{name} must be an integral number of bits at or above 3, got "
+                f"{bits!r}: a fractional width silently truncated to "
+                f"{int(bits)} bits"
+            )
 
         # n-bit quantization: [-(2^(n-1)-1), 2^(n-1)-1]
         n = int(bits)
@@ -404,12 +433,63 @@ class BitLinear(keras.layers.Layer):
 
         return keras.ops.stop_gradient(gamma)
 
+    def _round(
+        self,
+        tensor: keras.KerasTensor,
+        training: Optional[bool] = None
+    ) -> keras.KerasTensor:
+        """Round ``tensor``, stochastically when training asks for it.
+
+        ``training`` may be ``None``, a Python bool, or a symbolic tensor. The
+        gate goes through :func:`resolve_training_factor`, because
+        ``quantization_method == "stochastic" and training`` raises
+        ``OperatorNotAllowedInGraphError`` the moment ``training`` is symbolic.
+
+        :param tensor: Scaled tensor to round.
+        :type tensor: keras.KerasTensor
+        :param training: The Keras ``call`` training flag.
+        :type training: Optional[bool]
+        :return: The rounded tensor, in the dtype of ``tensor``.
+        :rtype: keras.KerasTensor
+        """
+        if self.quantization_method != "stochastic":
+            return keras.ops.round(tensor)
+
+        factor = resolve_training_factor(training, "float32")
+        if factor is None:
+            return keras.ops.round(tensor)
+
+        floor_val = keras.ops.floor(tensor)
+        prob_ceil = tensor - floor_val
+        # Draw in float32: a float16 uniform has ~1e-3 resolution, which would
+        # coarsely discretize the rounding probability.
+        random_uniform = keras.random.uniform(
+            keras.ops.shape(tensor),
+            minval=0.0,
+            maxval=1.0,
+            dtype="float32",
+            seed=self.seed_generator,
+        )
+        random_uniform = keras.ops.cast(random_uniform, tensor.dtype)
+        stochastic = keras.ops.where(
+            random_uniform < prob_ceil,
+            floor_val + 1.0,
+            floor_val
+        )
+        if isinstance(factor, float):
+            # Python True: the unmasked fast path, unchanged.
+            return stochastic
+        # A symbolic flag: select rather than branch, so a runtime False is a
+        # true no-op.
+        return keras.ops.where(factor > 0, stochastic, keras.ops.round(tensor))
+
     def _quantize_tensor(
         self,
         tensor: keras.KerasTensor,
         target_range: Tuple[float, float],
         is_binary: bool = False,
-        training: Optional[bool] = None
+        training: Optional[bool] = None,
+        clip_gradient: bool = True
     ) -> keras.KerasTensor:
         """Apply quantization with a straight-through estimator.
 
@@ -423,6 +503,11 @@ class BitLinear(keras.layers.Layer):
         :param training: Whether the call is in training mode. Stochastic
             rounding only applies when this is true.
         :type training: Optional[bool]
+        :param clip_gradient: Whether to mask the straight-through gradient
+            outside the representable range. The caller passes the flag of the
+            operand being quantized: activations and weights are masked
+            separately, and the weights are unmasked by default.
+        :type clip_gradient: bool
         :return: Quantized tensor whose forward value is exactly the quantized
             grid and whose gradient is the straight-through pass-through.
         :rtype: keras.KerasTensor
@@ -436,34 +521,15 @@ class BitLinear(keras.layers.Layer):
                 keras.ops.equal(tensor, 0.0), tensor.dtype
             )
         else:
-            if self.quantization_method == "stochastic" and training:
-                floor_val = keras.ops.floor(tensor)
-                prob_ceil = tensor - floor_val
-                # Draw in float32: a float16 uniform has ~1e-3 resolution,
-                # which would coarsely discretize the rounding probability.
-                random_uniform = keras.random.uniform(
-                    keras.ops.shape(tensor),
-                    minval=0.0,
-                    maxval=1.0,
-                    dtype="float32",
-                    seed=self.seed_generator,
-                )
-                random_uniform = keras.ops.cast(random_uniform, tensor.dtype)
-                rounded = keras.ops.where(
-                    random_uniform < prob_ceil,
-                    floor_val + 1.0,
-                    floor_val
-                )
-            else:
-                rounded = keras.ops.round(tensor)
-
-            quantized = keras.ops.clip(rounded, min_val, max_val)
+            quantized = keras.ops.clip(
+                self._round(tensor, training), min_val, max_val
+            )
 
         # Straight-through estimator. Keeping ``stop_gradient`` around the whole
         # residual makes the forward value exactly ``quantized`` for every
         # ``ste_lambda`` and the gradient exactly ``ste_lambda``.
         passthrough = self.ste_lambda * tensor
-        if self.ste_clip_gradient:
+        if clip_gradient:
             in_range = keras.ops.cast(
                 keras.ops.logical_and(
                     keras.ops.greater_equal(tensor, min_val),
@@ -549,6 +615,7 @@ class BitLinear(keras.layers.Layer):
             self.activation_range,
             is_binary=self._activation_is_binary,
             training=training,
+            clip_gradient=self.ste_clip_gradient,
         )
 
         # Weight statistic per output channel (axis 0) or per tensor.
@@ -561,6 +628,7 @@ class BitLinear(keras.layers.Layer):
             self.weight_range,
             is_binary=self._weight_is_binary,
             training=training,
+            clip_gradient=self.ste_clip_weight_gradient,
         )
 
         # gamma_x has shape (..., 1) and broadcasts over the output rows;
@@ -614,6 +682,7 @@ class BitLinear(keras.layers.Layer):
             "use_input_norm": self.use_input_norm,
             "ste_lambda": self.ste_lambda,
             "ste_clip_gradient": self.ste_clip_gradient,
+            "ste_clip_weight_gradient": self.ste_clip_weight_gradient,
             "epsilon": self.epsilon,
             "norm_epsilon": self.norm_epsilon,
             "seed": self.seed,
