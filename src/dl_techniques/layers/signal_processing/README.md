@@ -12,9 +12,9 @@ Models in this repo use these layers: PW-FNet uses `FFTLayer`/`IFFTLayer`, CoSH-
 
 ## How it works
 
-Every layer is a `keras.layers.Layer` registered with `register_dl_technique("dl_techniques.layers.signal_processing.<module>")`, and implements `build`, `call`, `compute_output_shape` and `get_config`. Images are channels-last `[batch, H, W, C]` unless a layer says otherwise.
+Every layer is a `keras.layers.Layer` registered with `register_dl_technique("dl_techniques.layers.signal_processing.<module>")`, and implements `build`, `call`, `compute_output_shape` and `get_config`. Images are channels-last `[batch, H, W, C]` unless a layer says otherwise. Every layer sets an `input_spec` in `build`, and every constructor argument is parsed through `_args.py`, so a bad value is a `ValueError` at construction rather than a backend error at call time.
 
-`gaussian_filter.py` is the base the others lean on. It builds a Gaussian kernel and applies it as a depthwise convolution (each channel blurred on its own). Its helper `symmetric_same_pad` mirrors the border so a constant image stays constant after filtering.
+`gaussian_filter.py` is the base the others lean on. It builds a Gaussian kernel and applies it as a depthwise convolution (each channel blurred on its own). The helper `symmetric_same_pad` (in `_padding.py`, re-exported here) mirrors the border so a constant image stays constant after filtering.
 
 ```mermaid
 flowchart LR
@@ -40,11 +40,13 @@ The rest are independent:
 - `laplacian_filter.py` - `LaplacianFilter` (difference of Gaussians), `AdvancedLaplacianFilter` (`'dog'`, `'log'` or `'kernel'` method) and `LaplacianPyramidLevel` (invertible low/high band split).
 - `canny.py` - `Canny` edge detector with fixed kernels.
 - `clahe.py` - `CLAHE`, trainable contrast-limited adaptive histogram equalization for single-channel images.
-- `haar_wavelet_decomposition.py` - `HaarWaveletDecomposition` for 1D, 2D and 3D signals.
+- `haar_wavelet_decomposition.py` - `HaarWaveletDecomposition` and `HaarWaveletReconstruction` for 1D, 2D and 3D signals.
 - `shearlet_transform.py` - `ShearletTransform`, a fixed shearlet filter bank applied in the Fourier domain.
 - `fft_layers.py` - `FFTLayer` and `IFFTLayer`.
-- `strong_augmentation.py` - `StrongAugmentation` (color jitter plus CutMix), with `augment_with_mix` and `apply_mix_to_target` for supervised use.
-- `__init__.py` - empty. Import from the module files.
+- `strong_augmentation.py` - `StrongAugmentation` (brightness and contrast jitter plus CutMix), with `augment_with_mix` and `apply_mix_to_target` for supervised use.
+- `_args.py` - the argument parsing every layer uses.
+- `_padding.py` - `symmetric_same_pad`.
+- `__init__.py` - curated re-exports (15 names). `from dl_techniques.layers.signal_processing import GaussianFilter, Canny` works; so do the module imports below.
 
 ## How to use it
 
@@ -87,11 +89,14 @@ y_aug = aug.apply_mix_to_target(depth_maps, mix)
 - Only `CLAHE` and `GaussianFilter(trainable=True)` / `GaussianPyramid(trainable=True)` / `LaplacianPyramidLevel(blur_trainable=True)` have weights that train. Everything else is fixed. `Canny` and `ShearletTransform` keep their kernels as non-trainable weights.
 - `CLAHE` takes a single image `(H, W, 1)` or a batch `(B, H, W, 1)` with values on a 0 to 255 scale, runs on `keras.ops` alone, traces inside `@tf.function` and `model.fit`, and accepts an unknown height and width at build time. Its default `kernel_initializer` is `Constant(4.0)`, which puts the gate at 0.982 so a freshly built layer already equalizes; the previous `glorot_uniform` default halved the output range and made the tone curve non-monotonic. A saved model restores its own serialized initializer and is unaffected. The gradient with respect to the input is `None`: pixels only index the lookup table, so only `mapping_kernel` trains.
 - `Canny` thresholds (`threshold_min=50`, `threshold_max=80`) are on the 0 to 255 scale. Declare the input range with `value_range=(0.0, 1.0)` for unit-range images and the layer rescales the gradient onto that scale; without the declaration a unit-range image returns an empty map with no warning. The input must be rank 4 with one channel, a `uint8` image is accepted and returned as `uint8`, and `tracking_connection` must be odd. Hysteresis is bounded: the reach is `tracking_iterations * (tracking_connection // 2)` pixels (6 px at the defaults), and a window wider than 3 joins pixels that are not adjacent. The output is a hard 0/1 edge map and passes no useful gradient back.
-- `ShearletTransform` needs known (not `None`) height and width at build time. Its `alpha` and `high_freq` arguments are stored but do not change the filter bank.
-- `FFTLayer` and `IFFTLayer` run the transform in float32 even under a float16 policy. Under float16 the output saturates at the float16 maximum instead of becoming infinite. Use a float32 policy for large maps.
-- `HaarWaveletDecomposition` truncates odd lengths and does not stop you from choosing too many levels. Keep `num_levels` below what your input length allows.
+- `ShearletTransform` needs known (not `None`) height and width at build time, and pins that size: calling it at another size is a `ValueError`, not a shape error inside the multiply. Its `alpha` and `high_freq` arguments are inert (one warning per argument). At the defaults only scales 0 and 1 carry distinct filters: 15 of the 37 filters at 64x64 are duplicates of an earlier one and the bank's numerical rank is 21, which `build` reports in a warning. Only the horizontal cone has directional filters, and the package ships no inverse.
+- `FFTLayer` and `IFFTLayer` run the transform in float32 even under a float16 policy. Under float16 the output saturates at the float16 maximum instead of becoming infinite. Use a float32 policy for large maps, or `norm='ortho'`, which makes the pair an isometry and brings the DC term of a 256x256 map of ones from 65536 to 256.
+- `HaarWaveletDecomposition` truncates odd lengths and does not stop you from choosing too many levels. Keep `num_levels` below what your input length allows. It returns `[approx, details_K, ..., details_1]`, coarsest first; the first letter of a subband is the filter along the first spatial axis, `L` the sum branch and `H` the difference branch, so in 2D `LH` is low along height and high along width. `HaarWaveletReconstruction` inverts it exactly on even sizes.
 - `LaplacianPyramidLevel` raises at build if height or width is odd. `merge(split(x))` is exact for any blur kernel, but the default `(5, 5)` blur is half a pixel out of phase with the bilinear upsampler: on a unit-slope ramp the high band is `-0.5` for `(5, 5)` and `0.0` for `(4, 4)` or `(6, 6)`, and on a smooth sinusoid the high band carries about twice the low-frequency content. Pass an even `blur_kernel_size` when the band split matters; `DownsampleAndSkip` forwards its own `laplacian_kernel_size`, which defaults to `(5, 5)`.
 - `GaussianFilter` `sigma` is in pixels. A kernel that is too small truncates the blur: use `kernel_size` of about `6 * sigma + 1` when the exact scale matters.
-- `padding="symmetric"` falls back to zero padding (and logs a warning once) if the image is smaller than the pad or the stride is above 1 on an unknown-length axis.
-- `StrongAugmentation` returns its input unchanged unless `training` is true. Set `input_value_range=None` for inputs that are standardized or in `[-1, 1]`, otherwise jittered values are clipped into `[0, 1]`.
+- `padding="symmetric"` falls back to zero padding (and logs a warning once) if the image is smaller than the pad or the stride is above 1 on an unknown-length axis. Both checks read static shapes.
+- `GaussianPyramid` raises when a level would have no pixels left, instead of returning an empty tensor; `scale_factor` must be a positive integer.
+- `GaussianFilter` keeps its kernel in the variable dtype (float32) and autocasts it on read, so a float16 policy no longer stores or updates the taps in half precision.
+- `StrongAugmentation` returns its input unchanged unless `training` is true, and a symbolic `training` flag works inside a `@tf.function`. Set `input_value_range=None` for inputs that are standardized or in `[-1, 1]`, otherwise jittered values are clipped into `[0, 1]`. Brightness is `x * factor`, so on a range that does not start at zero it scales about zero and a mid-gray image never changes. Pass `seed` to make a run reproducible. The CutMix paste selects one source per pixel, so a non-finite depth value never spreads and an integer target keeps its dtype.
+- The Laplacian layers are channels-last only and pin their sub-layers; `LaplacianPyramidLevel` refuses to construct under a global `channels_first`, because its bilinear upsampler reads the global setting through `keras.ops.image.resize`.
 - The tests are in `tests/test_layers/test_signal_processing/`.
