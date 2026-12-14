@@ -157,6 +157,7 @@ Weights: `GaussianFilter.kernel` (depthwise, variable dtype, weight name `gaussi
 
 - Internal: `dl_techniques.utils.keras_registration.register_dl_technique` (all files); `dl_techniques.utils.logger` (`logger`, `warn_once`; gaussian_filter, gaussian_pyramid, shearlet_transform, laplacian_filter, _padding); `dl_techniques.utils.tensors.depthwise_gaussian_kernel` (gaussian_filter) and `resolve_training_factor` (strong_augmentation).
 - External: `keras` (3.x, ops-based; `keras.ops.fft2`, `ifft2`, `nn.depthwise_conv`, `max_pool`, `while_loop`, `pad(mode="symmetric")`, `bincount`, `take_along_axis`); `numpy` (kernel and filter-bank construction). No layer imports TensorFlow.
+- Backends: the package is written against `keras.ops` alone, so it is backend-agnostic by construction, but only TensorFlow is installed here and only TensorFlow has been exercised. Do not claim another backend in a docstring or a README without running `tests/test_layers/test_signal_processing/` under it.
 
 ## Failure modes
 
