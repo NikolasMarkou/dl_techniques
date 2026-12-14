@@ -81,6 +81,9 @@ class CLAHE(keras.layers.Layer):
     inside ``@tf.function`` and ``model.fit``, and accepts an unknown height
     and width at build time.
 
+    The gradient with respect to the INPUT is ``None`` (measured): pixels only
+    index the lookup table, so only ``mapping_kernel`` trains.
+
     :param clip_limit: Contrast limit for histogram clipping. Must be positive.
         Defaults to 4.0.
     :type clip_limit: float
@@ -91,7 +94,12 @@ class CLAHE(keras.layers.Layer):
         positive integer. Defaults to 16.
     :type tile_size: int
     :param kernel_initializer: Initializer for the ``mapping_kernel`` weights.
-        Defaults to ``"glorot_uniform"``.
+        Defaults to ``Constant(4.0)``, which puts the gate at 0.982 so a freshly
+        constructed layer already equalizes: the output of a full-range image
+        stays nearly full-range and the tone curve is monotonic. Glorot-uniform
+        put the gate in ``[0.473, 0.527]`` with independent noise per bin, which
+        halved the output range and made the mapping non-monotonic. A saved
+        model restores its own serialized initializer, so it is unaffected.
     :type kernel_initializer: Union[str, keras.initializers.Initializer]
     :param kernel_regularizer: Regularizer for the ``mapping_kernel``.
         Defaults to ``None``.
@@ -107,7 +115,9 @@ class CLAHE(keras.layers.Layer):
         clip_limit: float = 4.0,
         n_bins: int = 256,
         tile_size: int = 16,
-        kernel_initializer: Union[str, keras.initializers.Initializer] = "glorot_uniform",
+        kernel_initializer: Union[str, keras.initializers.Initializer] = (
+            keras.initializers.Constant(4.0)
+        ),
         kernel_regularizer: Optional[keras.regularizers.Regularizer] = None,
         kernel_constraint: Optional[keras.constraints.Constraint] = None,
         **kwargs: Any

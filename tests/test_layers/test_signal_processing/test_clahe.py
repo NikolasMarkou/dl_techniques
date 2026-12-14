@@ -244,3 +244,64 @@ class TestNoTensorFlowDependency:
 
         source = inspect.getsource(clahe_module)
         assert "import tensorflow" not in source
+
+
+# ---------------------------------------------------------------------
+# B-02 — the default initializer must produce an equalizer, not a dimmer.
+#
+# The output is ``cdf_norm * sigmoid(mapping_kernel)``. Glorot-uniform on a
+# (256,) vector gives values in about [-0.108, 0.108], so the gate sat in
+# [0.473, 0.527] with independent noise per bin: a freshly constructed layer
+# returned a half-brightness image through a randomly perturbed, non-monotonic
+# mapping (measured: input max 255, output max 133.8, 21 decreasing steps on a
+# single-tile ramp).
+# ---------------------------------------------------------------------
+
+
+class TestDefaultInitialization:
+
+    def test_default_init_preserves_the_output_range(self):
+        """A full-range input must come out nearly full-range."""
+        image = np.zeros((64, 64, 1), dtype="float32")
+        image[:32] = 255.0
+        out = np.asarray(CLAHE(tile_size=16)(image))
+        assert out.max() > 0.95 * 255.0
+        assert out.min() < 0.05 * 255.0
+
+    def test_default_init_tone_curve_is_monotonic(self):
+        """One tile over a linear ramp is a pure tone curve; it must not
+        decrease anywhere."""
+        ramp = np.tile(
+            np.linspace(0, 255, 96, dtype="float32")[:, None, None], (1, 80, 1)
+        )
+        curve = np.asarray(CLAHE(tile_size=96)(ramp))[..., 0][:, 0]
+        assert np.all(np.diff(curve) >= 0.0)
+
+    def test_default_init_is_a_constant_gate_near_one(self):
+        layer = CLAHE()
+        layer.build((32, 32, 1))
+        gate = np.asarray(keras.ops.sigmoid(layer.mapping_kernel))
+        assert gate.min() == pytest.approx(gate.max(), abs=1e-6)
+        assert 0.97 < float(gate[0]) < 1.0
+
+    def test_a_saved_model_keeps_its_own_initializer(self):
+        """The default change only affects a freshly constructed layer; a
+        serialized initializer is restored as given."""
+        layer = CLAHE(kernel_initializer="glorot_uniform")
+        rebuilt = CLAHE.from_config(layer.get_config())
+        assert rebuilt.kernel_initializer.__class__ is layer.kernel_initializer.__class__
+
+    def test_no_gradient_reaches_the_input(self):
+        """Pixels only index the lookup table, so only ``mapping_kernel``
+        trains. Documented rather than fixed: a gradient through a histogram is
+        not what this layer is for."""
+        import tensorflow as tf
+
+        image = tf.constant(
+            (np.random.default_rng(0).uniform(size=(32, 32, 1)) * 255).astype("float32")
+        )
+        layer = CLAHE()
+        with tf.GradientTape() as tape:
+            tape.watch(image)
+            out = layer(image)
+        assert tape.gradient(out, image) is None

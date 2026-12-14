@@ -85,7 +85,7 @@ y_aug = aug.apply_mix_to_target(depth_maps, mix)
 ## Things to know
 
 - Only `CLAHE` and `GaussianFilter(trainable=True)` / `GaussianPyramid(trainable=True)` / `LaplacianPyramidLevel(blur_trainable=True)` have weights that train. Everything else is fixed. `Canny` and `ShearletTransform` keep their kernels as non-trainable weights.
-- `CLAHE` takes a single image `(H, W, 1)` with values on a 0 to 255 scale (no batch axis), needs the TensorFlow backend and must run eagerly, not inside `@tf.function`.
+- `CLAHE` takes a single image `(H, W, 1)` or a batch `(B, H, W, 1)` with values on a 0 to 255 scale, runs on `keras.ops` alone, traces inside `@tf.function` and `model.fit`, and accepts an unknown height and width at build time. Its default `kernel_initializer` is `Constant(4.0)`, which puts the gate at 0.982 so a freshly built layer already equalizes; the previous `glorot_uniform` default halved the output range and made the tone curve non-monotonic. A saved model restores its own serialized initializer and is unaffected. The gradient with respect to the input is `None`: pixels only index the lookup table, so only `mapping_kernel` trains.
 - `Canny` thresholds (`threshold_min=50`, `threshold_max=80`) are on the 0 to 255 scale. Scale them down for 0 to 1 images. The output is a hard 0/1 edge map and passes no useful gradient back.
 - `ShearletTransform` needs known (not `None`) height and width at build time. Its `alpha` and `high_freq` arguments are stored but do not change the filter bank.
 - `FFTLayer` and `IFFTLayer` run the transform in float32 even under a float16 policy. Under float16 the output saturates at the float16 maximum instead of becoming infinite. Use a float32 policy for large maps.
