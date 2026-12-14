@@ -74,3 +74,173 @@ class TestCLAHE:
         assert config["clip_limit"] == 2.5
         assert config["n_bins"] == 128
         assert config["tile_size"] == 8
+
+
+# ---------------------------------------------------------------------
+# B-03 — the per-tile Python loop is replaced by a vectorized form.
+#
+# The shipped implementation was unbatched, eager-only, TensorFlow-only and
+# took 5.2 s for one 512x512 image (1024 Python tile iterations). The vectorized
+# core bins each pixel ONCE and uses that index for both the histogram and the
+# lookup; the old code binned twice (tf.histogram_fixed_width for the
+# histogram, floor(n_bins * x / 255) for the lookup), which agree eagerly and
+# drift apart inside a graph.
+# ---------------------------------------------------------------------
+
+
+def _per_tile_reference(image, n_bins, tile, clip_limit, gate):
+    """The shipped per-tile implementation, kept here as an oracle."""
+    import tensorflow as tf
+
+    height, width = image.shape[:2]
+    rows = []
+    for i in range(0, height, tile):
+        cols = []
+        for j in range(0, width, tile):
+            patch = image[i:i + tile, j:j + tile, 0]
+            hist = tf.histogram_fixed_width(
+                patch, value_range=[0.0, 255.0], nbins=n_bins
+            )
+            hist = keras.ops.cast(hist, "float32")
+            clip_val = clip_limit * keras.ops.mean(hist)
+            hist_clipped = keras.ops.minimum(hist, clip_val)
+            excess = keras.ops.sum(hist - hist_clipped)
+            hist_redistributed = hist_clipped + (excess / float(n_bins))
+            cdf = keras.ops.cumsum(hist_redistributed)
+            cdf_min = cdf[0]
+            denominator = keras.ops.maximum(cdf[-1] - cdf_min, 1e-7)
+            cdf_normalized = (cdf - cdf_min) * 255.0 / denominator
+            cdf_mapped = cdf_normalized * gate
+            indices = keras.ops.clip(
+                keras.ops.cast(keras.ops.floor(n_bins * (patch / 255.0)), "int32"),
+                0, n_bins - 1,
+            )
+            cols.append(keras.ops.take(cdf_mapped, indices))
+        rows.append(keras.ops.concatenate(cols, axis=1))
+    result = keras.ops.concatenate(rows, axis=0)
+    return np.asarray(result)[:height, :width, None]
+
+
+def _single_index_reference(image, n_bins, tile, clip_limit, gate):
+    """NumPy CLAHE that reads one bin index for both the histogram and the
+    lookup. This is what the vectorized layer computes in ANY mode."""
+    height, width = image.shape[:2]
+    out = np.zeros((height, width), dtype=np.float64)
+    for i in range(0, height, tile):
+        for j in range(0, width, tile):
+            patch = image[i:i + tile, j:j + tile, 0].astype(np.float64)
+            index = np.clip(np.floor(n_bins * (patch / 255.0)), 0, n_bins - 1).astype(int)
+            hist = np.bincount(index.ravel(), minlength=n_bins).astype(np.float64)
+            clipped = np.minimum(hist, clip_limit * hist.mean())
+            redistributed = clipped + (hist - clipped).sum() / n_bins
+            cdf = np.cumsum(redistributed)
+            normalized = (cdf - cdf[0]) * 255.0 / max(cdf[-1] - cdf[0], 1e-7)
+            out[i:i + tile, j:j + tile] = (normalized * gate)[index]
+    return out[..., None]
+
+
+@pytest.fixture
+def gate_of():
+    """The sigmoid gate a freshly built layer actually holds."""
+    def _gate(layer):
+        return np.asarray(keras.ops.sigmoid(layer.mapping_kernel), dtype="float32")
+    return _gate
+
+
+class TestVectorizedMatchesTheTileLoop:
+
+    @pytest.mark.parametrize("shape", [(32, 32), (96, 80), (20, 24)])
+    def test_eager_output_is_identical_to_the_per_tile_loop(self, shape, gate_of):
+        """Partial edge tiles (96x80, 20x24) are the interesting cases: the
+        padding pixels must not be counted into the edge tiles' histograms."""
+        image = (np.random.default_rng(0).uniform(size=(*shape, 1)) * 255).astype("float32")
+        layer = CLAHE(tile_size=16)
+        layer.build(shape + (1,))
+
+        out = np.asarray(layer(image))
+        expected = _per_tile_reference(
+            image, layer.n_bins, layer.tile_size, layer.clip_limit, gate_of(layer)
+        )
+        np.testing.assert_array_equal(out, expected)
+
+    def test_batched_input_is_accepted(self, gate_of):
+        """Pre-fix: "Expected input shape (height, width, 1), but received
+        (1, 96, 80, 1)"."""
+        image = (np.random.default_rng(1).uniform(size=(96, 80, 1)) * 255).astype("float32")
+        batch = np.stack([image, image[::-1]])
+        layer = CLAHE(tile_size=16)
+        layer.build((2, 96, 80, 1))
+
+        out = np.asarray(layer(batch))
+        assert out.shape == (2, 96, 80, 1)
+        np.testing.assert_array_equal(out[0], np.asarray(layer(image)))
+
+    def test_rank_three_still_works(self):
+        image = (np.random.default_rng(2).uniform(size=(32, 32, 1)) * 255).astype("float32")
+        assert tuple(CLAHE()(image).shape) == (32, 32, 1)
+
+    def test_build_still_rejects_a_multi_channel_input(self):
+        with pytest.raises(ValueError):
+            CLAHE().build((32, 32, 3))
+
+
+class TestGraphMode:
+
+    def test_runs_inside_tf_function(self):
+        import tensorflow as tf
+
+        image = (np.random.default_rng(3).uniform(size=(1, 32, 32, 1)) * 255).astype("float32")
+        layer = CLAHE(tile_size=16)
+        layer.build((None, 32, 32, 1))
+        fn = tf.function(lambda v: layer(v))
+        out = np.asarray(fn(tf.constant(image)))
+        np.testing.assert_allclose(out, np.asarray(layer(image)), atol=1e-3, rtol=0)
+
+    def test_graph_mode_uses_one_bin_index(self, gate_of):
+        """The histogram and the lookup read the SAME index, so the graph-mode
+        output is the single-index reference rather than a drift from it."""
+        import tensorflow as tf
+
+        image = (np.random.default_rng(4).uniform(size=(1, 64, 64, 1)) * 255).astype("float32")
+        layer = CLAHE(tile_size=16)
+        layer.build((None, 64, 64, 1))
+        out = np.asarray(tf.function(lambda v: layer(v))(tf.constant(image)))[0]
+
+        expected = _single_index_reference(
+            image[0], layer.n_bins, layer.tile_size, layer.clip_limit, gate_of(layer)
+        )
+        np.testing.assert_allclose(out, expected, atol=1e-3, rtol=0)
+
+    def test_functional_model_with_dynamic_spatial_dims(self):
+        """Pre-fix: impossible, the tile loop needed a runtime H and W."""
+        inputs = keras.Input((None, None, 1))
+        model = keras.Model(inputs, CLAHE(tile_size=16)(inputs))
+
+        small = (np.random.default_rng(5).uniform(size=(1, 40, 48, 1)) * 255).astype("float32")
+        large = (np.random.default_rng(6).uniform(size=(1, 96, 80, 1)) * 255).astype("float32")
+        assert tuple(model(small).shape) == (1, 40, 48, 1)
+        assert tuple(model(large).shape) == (1, 96, 80, 1)
+
+    def test_runs_under_fit(self):
+        """Pre-fix: the layer could not be traced, so it could not be trained
+        inside a compiled model."""
+        rng = np.random.default_rng(7)
+        x = (rng.uniform(size=(4, 32, 32, 1)) * 255).astype("float32")
+        y = (rng.uniform(size=(4, 32, 32, 1)) * 255).astype("float32")
+
+        inputs = keras.Input((32, 32, 1))
+        model = keras.Model(inputs, CLAHE(tile_size=16)(inputs))
+        model.compile(optimizer="adam", loss="mse")
+        history = model.fit(x, y, epochs=1, batch_size=2, verbose=0)
+        assert np.isfinite(history.history["loss"][0])
+
+
+class TestNoTensorFlowDependency:
+
+    def test_the_module_does_not_import_tensorflow(self):
+        import inspect
+
+        from dl_techniques.layers.signal_processing import clahe as clahe_module
+
+        source = inspect.getsource(clahe_module)
+        assert "import tensorflow" not in source

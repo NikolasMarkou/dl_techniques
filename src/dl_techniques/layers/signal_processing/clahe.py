@@ -13,11 +13,12 @@ learnable sigmoid gate on top of the normalized CDF, `cdf_mapped = cdf_norm *
 sigmoid(mapping_kernel)`, so the enhancement strength per intensity level can
 be tuned end-to-end with the rest of the model.
 
-This layer runs only on the TensorFlow backend and only eagerly: tile
-histograms use `tf.histogram_fixed_width`, which has no `keras.ops`
-equivalent, and the tile count depends on the runtime image size, which a
-graph `while_loop` cannot trace cleanly. Apply it outside a `@tf.function`,
-or per-image with known shapes.
+The whole image is processed as one tensor: each pixel is binned ONCE, every
+tile's histogram is one row of a single `keras.ops.bincount`, and the per-tile
+CDF is looked up with the same index that built the histogram. The layer
+therefore runs inside a `@tf.function`, inside `model.fit`, on a batch, and on
+an input whose height and width are unknown at build time. It uses `keras.ops`
+only, so it is not tied to the TensorFlow backend.
 
 References:
     - Pizer et al., 1987. Adaptive Histogram Equalization and Its Variations.
@@ -25,7 +26,6 @@ References:
 """
 
 import keras
-import tensorflow as tf
 from typing import Dict, Any, Optional, Union, Tuple
 
 # ---------------------------------------------------------------------
@@ -54,7 +54,7 @@ class CLAHE(keras.layers.Layer):
     .. code-block:: text
 
         ┌──────────────────────────────────┐
-        │  Input Image (H, W, 1)           │
+        │  Input (H, W, 1) or (B, H, W, 1) │
         └───────────────┬──────────────────┘
                         ▼
         ┌──────────────────────────────────┐
@@ -74,16 +74,21 @@ class CLAHE(keras.layers.Layer):
         └───────────────┬──────────────────┘
                         ▼
         ┌──────────────────────────────────┐
-        │  Output Enhanced Image (H,W,1)   │
+        │  Output, same shape as the input │
         └──────────────────────────────────┘
+
+    All tiles are processed as one tensor, so the layer is batched, traces
+    inside ``@tf.function`` and ``model.fit``, and accepts an unknown height
+    and width at build time.
 
     :param clip_limit: Contrast limit for histogram clipping. Must be positive.
         Defaults to 4.0.
     :type clip_limit: float
-    :param n_bins: Number of histogram bins. Must be > 1. Defaults to 256.
+    :param n_bins: Number of histogram bins. Must be an integer > 1. Defaults
+        to 256.
     :type n_bins: int
-    :param tile_size: Size of square tiles for local equalization. Must be
-        positive. Defaults to 16.
+    :param tile_size: Size of square tiles for local equalization. Must be a
+        positive integer. Defaults to 16.
     :type tile_size: int
     :param kernel_initializer: Initializer for the ``mapping_kernel`` weights.
         Defaults to ``"glorot_uniform"``.
@@ -126,13 +131,15 @@ class CLAHE(keras.layers.Layer):
     def build(self, input_shape: Tuple[Optional[int], ...]) -> None:
         """Create the layer's trainable weights.
 
-        :param input_shape: Shape tuple ``(height, width, 1)``.
+        :param input_shape: Shape tuple ``(height, width, 1)`` or
+            ``(batch, height, width, 1)``.
         :type input_shape: Tuple[Optional[int], ...]
+        :raises ValueError: If the input is not rank 3 or 4 with one channel.
         """
-        if len(input_shape) != 3 or input_shape[-1] != 1:
+        if len(input_shape) not in (3, 4) or input_shape[-1] != 1:
             raise ValueError(
-                "Expected input shape (height, width, 1), but "
-                f"received {input_shape}"
+                "Expected input shape (height, width, 1) or "
+                f"(batch, height, width, 1), but received {input_shape}"
             )
 
         self.mapping_kernel = self.add_weight(
@@ -146,98 +153,105 @@ class CLAHE(keras.layers.Layer):
 
         super().build(input_shape)
 
-    def _process_tile(self, tile: tf.Tensor) -> tf.Tensor:
-        """Process a single image tile using CLAHE logic.
+    def _equalize(self, x: keras.KerasTensor) -> keras.KerasTensor:
+        """Equalize a batch of images, ``(B, H, W, 1)`` float32 on a 0-255 scale.
 
-        :param tile: 2D tile tensor.
-        :type tile: tf.Tensor
-        :return: Enhanced tile tensor.
-        :rtype: tf.Tensor
+        Every pixel is binned once into ``[0, n_bins - 1]``. The image is
+        padded to a whole number of tiles with an extra OVERFLOW bin, so a
+        partial edge tile counts only its own pixels, and the tiles are laid
+        out as rows of one matrix. A single ``keras.ops.bincount`` over
+        ``tile_id * (n_bins + 1) + bin`` then produces every tile's histogram at
+        once, and the same index looks the mapped CDF back up.
+
+        :param x: Batch of single-channel images on a 0-255 scale.
+        :type x: keras.KerasTensor
+        :return: Equalized batch, same shape as ``x``.
+        :rtype: keras.KerasTensor
         """
-        # Note: tf.histogram_fixed_width is used as there is no Keras Ops equivalent.
-        # ``tile`` and everything below run in float32 whatever the compute
-        # dtype: the op has no float16 kernel, and float16 counts overflow for
-        # tiles above 255 x 255 pixels.
-        hist = tf.histogram_fixed_width(
-            tile, value_range=[0.0, 255.0], nbins=self.n_bins
+        ops = keras.ops
+        tile = self.tile_size
+        n_bins = self.n_bins
+
+        shape = ops.shape(x)
+        batch, height, width = shape[0], shape[1], shape[2]
+        tiles_h = -(-height // tile)
+        tiles_w = -(-width // tile)
+
+        # One index per pixel, used for BOTH the histogram and the lookup.
+        index = ops.clip(
+            ops.cast(ops.floor(n_bins * (x[..., 0] / 255.0)), "int32"), 0, n_bins - 1
         )
-        hist = keras.ops.cast(hist, "float32")
-
-        # Apply contrast limiting
-        clip_val = self.clip_limit * keras.ops.mean(hist)
-        hist_clipped = keras.ops.minimum(hist, clip_val)
-
-        # Redistribute clipped pixels
-        excess = keras.ops.sum(hist - hist_clipped)
-        hist_redistributed = hist_clipped + (excess / float(self.n_bins))
-
-        # Compute CDF and normalize
-        cdf = keras.ops.cumsum(hist_redistributed)
-        cdf_min = cdf[0] # The first value of cumsum is the minimum
-        denominator = keras.ops.maximum(cdf[-1] - cdf_min, 1e-7)
-        cdf_normalized = (cdf - cdf_min) * 255.0 / denominator
-
-        # Apply trainable mapping
-        gate = keras.ops.cast(keras.ops.sigmoid(self.mapping_kernel), "float32")
-        cdf_mapped = cdf_normalized * gate
-
-        # Map each pixel to its histogram bin, computed exactly as
-        # ``tf.histogram_fixed_width`` bins it (``cdf_mapped`` has ``n_bins``
-        # entries, so the raw 0-255 pixel value only indexes it when
-        # ``n_bins == 256``).
-        indices = keras.ops.cast(
-            keras.ops.floor(self.n_bins * (tile / 255.0)), "int32"
+        index = ops.pad(
+            index,
+            [[0, 0], [0, tiles_h * tile - height], [0, tiles_w * tile - width]],
+            constant_values=n_bins,
         )
-        indices = keras.ops.clip(indices, 0, self.n_bins - 1)
-        return keras.ops.take(cdf_mapped, indices)
 
-    def call(self, inputs: tf.Tensor) -> tf.Tensor:
+        tiles = ops.reshape(
+            ops.transpose(
+                ops.reshape(index, (batch, tiles_h, tile, tiles_w, tile)),
+                (0, 1, 3, 2, 4),
+            ),
+            (-1, tile * tile),
+        )
+        num_tiles = ops.shape(tiles)[0]
+        flat = ops.reshape(
+            tiles + ops.arange(num_tiles)[:, None] * (n_bins + 1), (-1,)
+        )
+
+        hist = ops.reshape(
+            ops.bincount(flat, minlength=num_tiles * (n_bins + 1)),
+            (-1, n_bins + 1),
+        )[:, :n_bins]
+        hist = ops.cast(hist, "float32")
+
+        # Contrast limiting, then the clipped mass is spread evenly.
+        clipped = ops.minimum(hist, self.clip_limit * ops.mean(hist, axis=-1, keepdims=True))
+        hist = clipped + ops.sum(hist - clipped, axis=-1, keepdims=True) / float(n_bins)
+
+        cdf = ops.cumsum(hist, axis=-1)
+        cdf_min = cdf[:, :1]
+        mapped = (cdf - cdf_min) * 255.0 / ops.maximum(cdf[:, -1:] - cdf_min, 1e-7)
+
+        gate = ops.cast(ops.sigmoid(self.mapping_kernel), "float32")
+        mapped = mapped * gate
+        # The overflow bin (padding) maps to 0; it is cropped away below.
+        mapped = ops.concatenate(
+            [mapped, ops.zeros(ops.stack([num_tiles, 1]), "float32")], axis=-1
+        )
+
+        out = ops.take_along_axis(mapped, tiles, axis=-1)
+        out = ops.reshape(
+            ops.transpose(
+                ops.reshape(out, (batch, tiles_h, tiles_w, tile, tile)),
+                (0, 1, 3, 2, 4),
+            ),
+            (batch, tiles_h * tile, tiles_w * tile),
+        )
+        return out[:, :height, :width, None]
+
+    def call(self, inputs: keras.KerasTensor) -> keras.KerasTensor:
         """Apply CLAHE to the input tensor.
 
-        Executes eagerly on the TensorFlow backend: the number of tiles is
-        data-dependent (a function of the runtime ``H``/``W``), so the nested
-        Python tile loop is run eagerly rather than traced into a graph
-        ``while_loop`` (graph tracing of the loop + ``tf.histogram_fixed_width``
-        is not supported — see the module docstring).
-
-        :param inputs: Input image tensor of shape ``(H, W, 1)`` with values on
-            a 0-255 scale; values outside that range fall into the first or
-            last histogram bin.
-        :type inputs: tf.Tensor
-        :return: Enhanced image tensor of same shape.
-        :rtype: tf.Tensor
+        :param inputs: Image tensor of shape ``(H, W, 1)`` or
+            ``(B, H, W, 1)`` with values on a 0-255 scale; values outside that
+            range fall into the first or last histogram bin. The spatial size
+            may be unknown at build time.
+        :type inputs: keras.KerasTensor
+        :return: Enhanced image tensor of the same shape.
+        :rtype: keras.KerasTensor
         """
+        unbatched = len(inputs.shape) == 3
+        # The histogram math runs in float32 whatever the compute dtype: a
+        # float16 count overflows for tiles above 255 x 255 pixels.
         x = keras.ops.cast(inputs, "float32")
-        shape = keras.ops.shape(x)
-        height, width = shape[0], shape[1]
+        if unbatched:
+            x = keras.ops.expand_dims(x, axis=0)
 
-        num_tiles_h = keras.ops.cast(keras.ops.ceil(height / self.tile_size), "int32")
-        num_tiles_w = keras.ops.cast(keras.ops.ceil(width / self.tile_size), "int32")
-
-        # Process image tile by tile
-        processed_rows = []
-        for i in range(num_tiles_h):
-            processed_cols = []
-            for j in range(num_tiles_w):
-                start_h = i * self.tile_size
-                start_w = j * self.tile_size
-                end_h = keras.ops.minimum(start_h + self.tile_size, height)
-                end_w = keras.ops.minimum(start_w + self.tile_size, width)
-
-                tile = x[start_h:end_h, start_w:end_w, 0]
-                processed_tile = self._process_tile(tile)
-                processed_cols.append(processed_tile)
-
-            # Stitch tiles in a row
-            processed_rows.append(keras.ops.concatenate(processed_cols, axis=1))
-
-        # Stitch all rows together
-        result = keras.ops.concatenate(processed_rows, axis=0)
-        # Ensure final output has the original dimensions
-        result = result[:height, :width]
-        return keras.ops.cast(
-            keras.ops.reshape(result, (height, width, 1)), self.compute_dtype
-        )
+        out = self._equalize(x)
+        if unbatched:
+            out = out[0]
+        return keras.ops.cast(out, self.compute_dtype)
 
     def get_config(self) -> Dict[str, Any]:
         """Return the configuration of the layer for serialization.
