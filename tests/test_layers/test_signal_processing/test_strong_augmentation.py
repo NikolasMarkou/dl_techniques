@@ -296,3 +296,97 @@ class TestMixSelectsOneSource:
         target = np.zeros((2, H, W, 2, 3), dtype="float32")
         out = layer.apply_mix_to_target(target, mix)
         assert tuple(out.shape) == (2, H, W, 2, 3)
+
+
+# ---------------------------------------------------------------------
+# B-09 — a symbolic ``training`` flag, a seed, and what "brightness" means on
+# a range that does not start at zero.
+#
+# ``if not training`` on a tensor-valued flag raised
+# OperatorNotAllowedInGraphError inside a tf.function; the layer had no seed,
+# so no run was reproducible; and brightness is ``x * factor``, which on
+# [-1, 1] scales about zero (a mid-gray image never changes: measured max
+# change 0.0).
+# ---------------------------------------------------------------------
+
+
+class TestSymbolicTrainingFlag:
+
+    @staticmethod
+    def _layer():
+        return StrongAugmentation(cutmix_prob=1.0, cutmix_ratio_range=(0.5, 0.5))
+
+    def test_a_tensor_flag_does_not_raise(self, sample):
+        """Pre-fix: OperatorNotAllowedInGraphError."""
+        import tensorflow as tf
+
+        layer = self._layer()
+
+        @tf.function
+        def augment(value, flag):
+            return layer.augment_with_mix(value, training=flag)
+
+        out_true, mix_true = augment(sample, tf.constant(True))
+        out_false, mix_false = augment(sample, tf.constant(False))
+
+        assert mix_true is not None and mix_false is not None
+        assert not np.allclose(
+            keras.ops.convert_to_numpy(out_true), sample, atol=1e-6
+        )
+        np.testing.assert_array_equal(keras.ops.convert_to_numpy(out_false), sample)
+
+    def test_a_python_bool_keeps_the_fast_path(self, sample):
+        """``training=False`` still returns the input and no descriptor."""
+        layer = self._layer()
+        out, mix = layer.augment_with_mix(sample, training=False)
+        assert mix is None
+        np.testing.assert_array_equal(keras.ops.convert_to_numpy(out), sample)
+
+    def test_a_symbolic_false_gates_the_mix_mask_to_zero(self, sample):
+        import tensorflow as tf
+
+        layer = self._layer()
+        _, mix = tf.function(
+            lambda value, flag: layer.augment_with_mix(value, training=flag)
+        )(sample, tf.constant(False))
+        assert float(np.asarray(mix[0]).max()) == 0.0
+
+
+class TestSeed:
+
+    def test_a_seeded_layer_is_reproducible(self, sample):
+        """Pre-fix: no seed argument at all."""
+        first = StrongAugmentation(cutmix_prob=1.0, seed=1234)
+        second = StrongAugmentation(cutmix_prob=1.0, seed=1234)
+        other = StrongAugmentation(cutmix_prob=1.0, seed=4321)
+
+        a = keras.ops.convert_to_numpy(first(sample, training=True))
+        b = keras.ops.convert_to_numpy(second(sample, training=True))
+        c = keras.ops.convert_to_numpy(other(sample, training=True))
+        np.testing.assert_array_equal(a, b)
+        assert not np.array_equal(a, c)
+
+    def test_the_seed_round_trips_through_the_config(self):
+        layer = StrongAugmentation(seed=1234)
+        assert layer.get_config()["seed"] == 1234
+        assert StrongAugmentation.from_config(layer.get_config()).seed == 1234
+        assert StrongAugmentation.from_config(StrongAugmentation().get_config()).seed is None
+
+
+class TestBrightnessSemanticsAreDocumented:
+
+    def test_brightness_on_a_symmetric_range_scales_about_zero(self):
+        """Not a defect to fix here (that is R-05): pinned so the docstring
+        cannot drift away from the code."""
+        layer = StrongAugmentation(
+            cutmix_prob=0.0, color_jitter_strength=0.2, input_value_range=(-1.0, 1.0)
+        )
+        mid_gray = np.zeros((8, 4, 4, 3), dtype="float32")
+        out = keras.ops.convert_to_numpy(layer(mid_gray, training=True))
+        assert float(np.abs(out).max()) == 0.0
+
+        black = np.full((8, 4, 4, 3), -1.0, dtype="float32")
+        out = keras.ops.convert_to_numpy(layer(black, training=True))
+        # -1.0 moves to at most -0.80: a second contrast jitter, not a
+        # brightness one.
+        assert float(out.max()) <= -0.79

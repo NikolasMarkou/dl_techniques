@@ -1,7 +1,7 @@
 """
 Strong data augmentation for consistency-based regularization.
 
-Applies color jittering (per-sample brightness and contrast) followed by
+Applies brightness and contrast jitter (per-sample) followed by
 CutMix to produce a heavily distorted view of an input image — the "strong"
 view a consistency method such as FixMatch compares against a weakly
 augmented view. CutMix pastes a random rectangular patch from another image
@@ -42,6 +42,7 @@ from typing import Dict, Tuple, Any, Optional
 # ---------------------------------------------------------------------
 
 from dl_techniques.utils.keras_registration import register_dl_technique
+from dl_techniques.utils.tensors import resolve_training_factor
 
 # ---------------------------------------------------------------------
 
@@ -82,12 +83,13 @@ class StrongAugmentation(keras.layers.Layer):
     """
     Strong augmentation layer for consistency-based regularization.
 
-    Applies sequential color jittering (brightness and contrast adjustment) and
-    CutMix augmentation during training. During inference the input is passed
-    through unchanged. Color jittering modifies pixel values via random scaling
-    factors, while CutMix pastes a random rectangular patch from a shuffled
-    batch image onto the original: inside the box ``x_new = x_perm``, outside it
-    ``x_new = x``.
+    Applies sequential brightness and contrast jitter and CutMix augmentation
+    during training. During inference the input is passed through unchanged.
+    Brightness is ``x * factor``, so on a range that does not start at zero it
+    scales about zero: a mid-gray image on ``[-1, 1]`` never changes, which
+    makes it a second contrast jitter there. CutMix pastes a random rectangular
+    patch from a shuffled batch image onto the original: inside the box
+    ``x_new = x_perm``, outside it ``x_new = x``.
 
     Supervised callers must use :meth:`augment_with_mix` +
     :meth:`apply_mix_to_target` rather than ``call``, so the CutMix box that was
@@ -132,6 +134,9 @@ class StrongAugmentation(keras.layers.Layer):
         ``None`` to disable clipping entirely, which is what standardized or
         ``[-1, +1]`` inputs require. Defaults to ``(0.0, 1.0)``.
     :type input_value_range: tuple[float, float] or None
+    :param seed: Seed for the layer's ``keras.random.SeedGenerator``. Without
+        it no run is reproducible: every draw is unseeded. Defaults to ``None``.
+    :type seed: Optional[int]
     :param kwargs: Additional keyword arguments for the Layer base class.
     :type kwargs: Any
     """
@@ -142,6 +147,7 @@ class StrongAugmentation(keras.layers.Layer):
             cutmix_ratio_range: Tuple[float, float] = (0.1, 0.5),
             color_jitter_strength: float = 0.2,
             input_value_range: Optional[Tuple[float, float]] = (0.0, 1.0),
+            seed: Optional[int] = None,
             **kwargs: Any
     ) -> None:
         super().__init__(**kwargs)
@@ -173,6 +179,10 @@ class StrongAugmentation(keras.layers.Layer):
         self.input_value_range = (
             None if input_value_range is None else tuple(input_value_range)
         )
+        self.seed = seed
+        # One generator for every draw, so a seeded layer is reproducible
+        # across calls in a way six unseeded draws never were.
+        self.seed_generator = keras.random.SeedGenerator(seed)
 
     def call(self, inputs: keras.KerasTensor, training: Optional[bool] = None) -> keras.KerasTensor:
         """
@@ -214,6 +224,13 @@ class StrongAugmentation(keras.layers.Layer):
         * Failure mode: none — the method never raises for a rank-4 input; the
           probability gate is symbolic, so the returned shapes are static and the
           call is graph-traceable inside ``model.fit``.
+        * A SYMBOLIC ``training`` flag (a tensor, as in a custom ``tf.function``
+          train loop) is resolved through
+          :func:`dl_techniques.utils.tensors.resolve_training_factor`: the
+          descriptor is always returned and the jitter and the mix mask are
+          gated by the 0/1 factor, so a runtime ``False`` is an exact no-op. A
+          Python bool keeps the fast path, where ``False`` returns the input
+          and ``None``.
 
         :param inputs: Input images tensor ``(batch_size, height, width, channels)``.
         :type inputs: keras.KerasTensor
@@ -222,11 +239,16 @@ class StrongAugmentation(keras.layers.Layer):
         :return: Tuple of augmented images and the mix descriptor (or ``None``).
         :rtype: tuple
         """
-        if not training:
+        factor = resolve_training_factor(training)
+        if factor is None:
             return inputs, None
 
-        x = self._apply_color_jitter(inputs)
-        x, mix_mask, perm_indices = self._apply_cutmix(x)
+        # ``1.0`` (Python ``True``) keeps the unmasked path; a 0/1 tensor gates
+        # both stages so a runtime ``False`` changes nothing at all.
+        gate = None if isinstance(factor, float) else factor
+
+        x = self._apply_color_jitter(inputs, gate)
+        x, mix_mask, perm_indices = self._apply_cutmix(x, gate)
         return x, (mix_mask, perm_indices)
 
     def apply_mix_to_target(
@@ -254,12 +276,23 @@ class StrongAugmentation(keras.layers.Layer):
         target_perm = keras.ops.take(target, perm_indices, axis=0)
         return _select_by_mask(target, target_perm, mix_mask)
 
-    def _apply_color_jitter(self, x: keras.KerasTensor) -> keras.KerasTensor:
+    def _apply_color_jitter(
+            self, x: keras.KerasTensor, gate: Optional[keras.KerasTensor] = None
+    ) -> keras.KerasTensor:
         """
-        Apply color jittering augmentation.
+        Apply brightness and contrast jitter.
+
+        Brightness is ``x * factor``, so on a range that does not start at zero
+        it scales about zero: a mid-gray image on ``[-1, 1]`` never changes and
+        black ``-1.0`` moves to at most ``-0.80``, which makes it a second
+        contrast jitter there. Contrast is ``(x - mean) * factor + mean``, which
+        is range-independent.
 
         :param x: Input images tensor.
         :type x: keras.KerasTensor
+        :param gate: 0/1 factor from a symbolic ``training`` flag, or ``None``
+            for the unmasked path.
+        :type gate: Optional[keras.KerasTensor]
         :return: Color-jittered images tensor.
         :rtype: keras.KerasTensor
         """
@@ -273,35 +306,50 @@ class StrongAugmentation(keras.layers.Layer):
         brightness_factor = keras.ops.cast(keras.random.uniform(
             shape=per_sample_shape,
             minval=1.0 - self.color_jitter_strength,
-            maxval=1.0 + self.color_jitter_strength
+            maxval=1.0 + self.color_jitter_strength,
+            seed=self.seed_generator,
         ), x.dtype)
-        x = keras.ops.multiply(x, brightness_factor)
+        jittered = keras.ops.multiply(x, brightness_factor)
 
         # Contrast adjustment (per-sample)
         contrast_factor = keras.ops.cast(keras.random.uniform(
             shape=per_sample_shape,
             minval=1.0 - self.color_jitter_strength,
-            maxval=1.0 + self.color_jitter_strength
+            maxval=1.0 + self.color_jitter_strength,
+            seed=self.seed_generator,
         ), x.dtype)
-        mean_val = keras.ops.mean(x, axis=[1, 2, 3], keepdims=True)
-        x = keras.ops.multiply(keras.ops.subtract(x, mean_val), contrast_factor) + mean_val
+        mean_val = keras.ops.mean(jittered, axis=[1, 2, 3], keepdims=True)
+        jittered = (
+            keras.ops.multiply(keras.ops.subtract(jittered, mean_val), contrast_factor)
+            + mean_val
+        )
 
         # DECISION plan-2026-08-14T233721-d4f9beb2/D-014: clip into the declared
         # range only -- an unconditional [0, 1] clip zeroes `depth_anything`'s [-1, +1] inputs during training only.
         if self.input_value_range is not None:
-            x = keras.ops.clip(x, self.input_value_range[0], self.input_value_range[1])
+            jittered = keras.ops.clip(
+                jittered, self.input_value_range[0], self.input_value_range[1]
+            )
 
-        return x
+        if gate is None:
+            return jittered
+        # Blend back by the symbolic factor: a runtime ``False`` is then an
+        # exact no-op, with no clip and no jitter.
+        return x + (jittered - x) * gate
 
     def _apply_cutmix(
             self,
             x: keras.KerasTensor,
+            gate: Optional[keras.KerasTensor] = None,
     ) -> Tuple[keras.KerasTensor, keras.KerasTensor, keras.KerasTensor]:
         """
         Apply CutMix augmentation.
 
         :param x: Input images tensor.
         :type x: keras.KerasTensor
+        :param gate: 0/1 factor from a symbolic ``training`` flag, or ``None``
+            for the unmasked path.
+        :type gate: Optional[keras.KerasTensor]
         :return: Tuple of the CutMix-augmented images, the ``(H, W, 1)`` mix mask
             (already multiplied by the symbolic probability gate) and the
             ``(batch_size,)`` donor permutation. The last two are what lets a
@@ -310,21 +358,28 @@ class StrongAugmentation(keras.layers.Layer):
         """
         # Apply CutMix with probability. Use a symbolic gate (no Python `if`)
         # so the layer is graph-traceable inside `model.fit`.
-        should_apply = keras.random.uniform(shape=()) < self.cutmix_prob
-        gate = keras.ops.cast(should_apply, "float32")  # 0.0 or 1.0
+        should_apply = keras.random.uniform(
+            shape=(), minval=0.0, maxval=1.0, seed=self.seed_generator
+        ) < self.cutmix_prob
+        probability_gate = keras.ops.cast(should_apply, "float32")  # 0.0 or 1.0
+        if gate is not None:
+            probability_gate = probability_gate * gate
 
         batch_size = keras.ops.shape(x)[0]
         height, width = keras.ops.shape(x)[1], keras.ops.shape(x)[2]
 
         # Generate random permutation
-        perm_indices = keras.random.shuffle(keras.ops.arange(batch_size))
+        perm_indices = keras.random.shuffle(
+            keras.ops.arange(batch_size), seed=self.seed_generator
+        )
         x_perm = keras.ops.take(x, perm_indices, axis=0)
 
         # Generate random cut ratio
         cut_ratio = keras.random.uniform(
             shape=(),
             minval=self.cutmix_ratio_range[0],
-            maxval=self.cutmix_ratio_range[1]
+            maxval=self.cutmix_ratio_range[1],
+            seed=self.seed_generator,
         )
 
         # Calculate cut dimensions
@@ -332,9 +387,14 @@ class StrongAugmentation(keras.layers.Layer):
         cut_w = keras.ops.cast(keras.ops.cast(width, "float32") * cut_ratio, "int32")
 
         # Cut position: draw float in [0, 1) and cast to int32, since
-        # keras.random.uniform requires a floating dtype. (D-005 follow-up.)
-        cut_y_f = keras.random.uniform(shape=(), minval=0.0, maxval=1.0)
-        cut_x_f = keras.random.uniform(shape=(), minval=0.0, maxval=1.0)
+        # keras.random.uniform requires a floating dtype.
+        # (DECISION plan-2026-08-14T233721-d4f9beb2/D-005 follow-up.)
+        cut_y_f = keras.random.uniform(
+            shape=(), minval=0.0, maxval=1.0, seed=self.seed_generator
+        )
+        cut_x_f = keras.random.uniform(
+            shape=(), minval=0.0, maxval=1.0, seed=self.seed_generator
+        )
         cut_y = keras.ops.cast(cut_y_f * keras.ops.cast(height - cut_h, "float32"), "int32")
         cut_x = keras.ops.cast(cut_x_f * keras.ops.cast(width - cut_w, "float32"), "int32")
 
@@ -358,7 +418,7 @@ class StrongAugmentation(keras.layers.Layer):
 
         # Gate by the symbolic apply-probability so mask=0 when skipped. The
         # trailing singleton channel axis broadcasts onto any target channel count.
-        mask = mask * gate
+        mask = mask * probability_gate
 
         # Paste the donor's pixels inside the box: a selection, so one source
         # per pixel (see ``_select_by_mask``).
@@ -387,6 +447,7 @@ class StrongAugmentation(keras.layers.Layer):
             "cutmix_ratio_range": self.cutmix_ratio_range,
             "color_jitter_strength": self.color_jitter_strength,
             "input_value_range": self.input_value_range,
+            "seed": self.seed,
         })
         return config
 
