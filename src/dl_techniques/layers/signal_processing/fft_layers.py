@@ -10,13 +10,20 @@ transform). Both are stateless and built on ``keras.ops.fft2`` / ``ifft2``,
 which operate on the last two axes, so inputs are transposed to
 channels-first for the transform and back afterwards.
 
+``norm`` selects the scaling. ``'backward'`` (the default) leaves the forward
+transform unnormalized, which is what PW-FNet was built against.
+``'ortho'`` divides the forward transform by ``sqrt(H * W)`` and multiplies the
+inverse by it, which makes the pair an isometry: Parseval holds, and the DC
+term of a 256 x 256 map of ones is 256 rather than 65536, so it stays inside
+the float16 range.
+
 Both layers run the transform in a float32 island regardless of the compute
 dtype policy: neither `fft2` nor `ifft2` has a float16 kernel.
 """
 
 import keras
 import numpy as np
-from typing import Optional, Tuple, Dict, Any
+from typing import Literal, Optional, Tuple, Dict, Any
 
 # ---------------------------------------------------------------------
 # local imports
@@ -25,6 +32,39 @@ from typing import Optional, Tuple, Dict, Any
 from dl_techniques.utils.keras_registration import register_dl_technique
 
 # ---------------------------------------------------------------------
+
+_NORMS = ("backward", "ortho")
+
+
+def _validate_norm(norm: str, layer_name: str) -> str:
+    """Check a ``norm`` argument against the two supported scalings.
+
+    :param norm: The requested normalization.
+    :type norm: str
+    :param layer_name: Class name, for the error message.
+    :type layer_name: str
+    :return: The validated normalization.
+    :rtype: str
+    :raises ValueError: If ``norm`` is neither ``'backward'`` nor ``'ortho'``.
+    """
+    if norm not in _NORMS:
+        raise ValueError(
+            f"{layer_name}: norm must be 'backward' or 'ortho', got {norm!r}"
+        )
+    return norm
+
+
+def _ortho_scale(spatial: keras.KerasTensor) -> keras.KerasTensor:
+    """Return ``sqrt(H * W)`` as a float32 scalar for the ortho scaling.
+
+    :param spatial: The two spatial dimensions of the transformed map.
+    :type spatial: keras.KerasTensor
+    :return: ``sqrt(H * W)`` in float32.
+    :rtype: keras.KerasTensor
+    """
+    return keras.ops.sqrt(
+        keras.ops.cast(spatial[0] * spatial[1], "float32")
+    )
 
 def _cast_to_compute_dtype(x: keras.KerasTensor, compute_dtype: str) -> keras.KerasTensor:
     """Cast a float32 result to ``compute_dtype``, saturating for float16.
@@ -94,15 +134,40 @@ class FFTLayer(keras.layers.Layer):
         │  Output [batch, H, W, 2*C]            │
         └───────────────────────────────────────┘
 
+    :param norm: ``'backward'`` (default) leaves the forward transform
+        unnormalized; ``'ortho'`` divides it by ``sqrt(H * W)`` so the pair is
+        an isometry.
+    :type norm: Literal['backward', 'ortho']
     :param kwargs: Additional keyword arguments for the Layer base class.
     """
 
-    def __init__(self, **kwargs: Any) -> None:
+    def __init__(
+            self,
+            norm: Literal['backward', 'ortho'] = 'backward',
+            **kwargs: Any
+    ) -> None:
         """Initialize the FFT layer.
 
+        :param norm: Transform normalization, ``'backward'`` or ``'ortho'``.
+        :type norm: Literal['backward', 'ortho']
         :param kwargs: Additional keyword arguments for the Layer base class.
         """
         super().__init__(**kwargs)
+        self.norm = _validate_norm(norm, "FFTLayer")
+
+    def build(self, input_shape: Tuple[Optional[int], ...]) -> None:
+        """Check the input rank. The layer creates no weights.
+
+        :param input_shape: Shape tuple of the input tensor.
+        :type input_shape: Tuple[Optional[int], ...]
+        :raises ValueError: If the input is not 4D.
+        """
+        if len(input_shape) != 4:
+            raise ValueError(
+                f"FFTLayer expects a 4D input [batch, height, width, channels], "
+                f"got shape {input_shape}"
+            )
+        super().build(input_shape)
 
     def call(self, inputs: keras.KerasTensor) -> keras.KerasTensor:
         """Apply 2D FFT to input tensor.
@@ -123,6 +188,11 @@ class FFTLayer(keras.layers.Layer):
         imag_part = keras.ops.zeros_like(real_part)
 
         fft_real, fft_imag = keras.ops.fft2((real_part, imag_part))
+
+        if self.norm == "ortho":
+            scale = _ortho_scale(keras.ops.shape(x_permuted)[-2:])
+            fft_real = fft_real / scale
+            fft_imag = fft_imag / scale
 
         fft_real_permuted = keras.ops.transpose(fft_real, [0, 2, 3, 1])
         fft_imag_permuted = keras.ops.transpose(fft_imag, [0, 2, 3, 1])
@@ -159,6 +229,7 @@ class FFTLayer(keras.layers.Layer):
         :rtype: Dict[str, Any]
         """
         config = super().get_config()
+        config.update({"norm": self.norm})
         return config
 
 # ---------------------------------------------------------------------
@@ -203,15 +274,46 @@ class IFFTLayer(keras.layers.Layer):
         │  Output [batch, H, W, C]                │
         └─────────────────────────────────────────┘
 
+    :param norm: ``'backward'`` (default) leaves the inverse transform as
+        ``ifft2`` returns it; ``'ortho'`` multiplies it by ``sqrt(H * W)``,
+        undoing the matching forward scaling so the pair is an isometry.
+    :type norm: Literal['backward', 'ortho']
     :param kwargs: Additional keyword arguments for the Layer base class.
     """
 
-    def __init__(self, **kwargs: Any) -> None:
+    def __init__(
+            self,
+            norm: Literal['backward', 'ortho'] = 'backward',
+            **kwargs: Any
+    ) -> None:
         """Initialize the IFFT layer.
 
+        :param norm: Transform normalization, ``'backward'`` or ``'ortho'``.
+        :type norm: Literal['backward', 'ortho']
         :param kwargs: Additional keyword arguments for the Layer base class.
         """
         super().__init__(**kwargs)
+        self.norm = _validate_norm(norm, "IFFTLayer")
+
+    def build(self, input_shape: Tuple[Optional[int], ...]) -> None:
+        """Check the input rank and channel parity. The layer creates no weights.
+
+        :param input_shape: Shape tuple of the input tensor.
+        :type input_shape: Tuple[Optional[int], ...]
+        :raises ValueError: If the input is not 4D, or its channel count is
+            static and odd.
+        """
+        if len(input_shape) != 4:
+            raise ValueError(
+                f"IFFTLayer expects a 4D input [batch, height, width, 2*channels], "
+                f"got shape {input_shape}"
+            )
+        channels = input_shape[-1]
+        if channels is not None and channels % 2 != 0:
+            raise ValueError(
+                f"Input channels for IFFTLayer must be even, got {channels}"
+            )
+        super().build(input_shape)
 
     def call(self, inputs: keras.KerasTensor) -> keras.KerasTensor:
         """Apply 2D IFFT to input tensor and extract real part.
@@ -232,6 +334,9 @@ class IFFTLayer(keras.layers.Layer):
         imag_permuted = keras.ops.transpose(imag_part, [0, 3, 1, 2])
 
         ifft_real, _ = keras.ops.ifft2((real_permuted, imag_permuted))
+
+        if self.norm == "ortho":
+            ifft_real = ifft_real * _ortho_scale(keras.ops.shape(real_permuted)[-2:])
 
         ifft_permuted = keras.ops.transpose(ifft_real, [0, 2, 3, 1])
 
@@ -266,6 +371,7 @@ class IFFTLayer(keras.layers.Layer):
         :rtype: Dict[str, Any]
         """
         config = super().get_config()
+        config.update({"norm": self.norm})
         return config
 
 # ---------------------------------------------------------------------
