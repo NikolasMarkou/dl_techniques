@@ -15,6 +15,7 @@ References:
 """
 
 import keras
+import math
 import numpy as np
 from typing import Optional, Union, Tuple, Any, Dict, Callable
 
@@ -39,8 +40,16 @@ class RFFKernelLayer(keras.layers.Layer):
     feature map ``phi(x) = sqrt(2/D) * cos(x @ omega + b)`` is then
     passed through a trainable dense projection. By Bochner's theorem the
     inner product ``phi(x)^T phi(y)`` approximates the kernel
-    ``k(x,y) = exp(-gamma^2 ||x-y||^2)`` with ``O(D)`` memory instead of
+    ``k(x,y) = exp(-gamma^2 ||x-y||^2 / 2)`` with ``O(D)`` memory instead of
     the ``O(N^2)`` required by a full kernel matrix.
+
+    ``gamma`` is the STANDARD DEVIATION OF THE FREQUENCIES, not the precision
+    of ``exp(-gamma * d^2)`` that scikit-learn calls ``gamma``: for
+    ``omega ~ N(0, gamma^2 I)`` the induced kernel is
+    ``E[cos(omega . (x - y))] = exp(-gamma^2 ||x - y||^2 / 2)``. Measured with
+    200,000 features at ``gamma = 0.7`` and ``||x - y|| = 1.3``: the empirical
+    inner product is 0.6611, ``exp(-gamma^2 d^2 / 2)`` is 0.6610, and the
+    ``exp(-gamma^2 d^2)`` this docstring used to claim is 0.4369.
 
     Architecture:
 
@@ -84,7 +93,11 @@ class RFFKernelLayer(keras.layers.Layer):
     :type output_dim: Optional[int]
     :param n_features: Number of random Fourier features (``D``).
     :type n_features: int
-    :param gamma: RBF kernel bandwidth parameter. Must be positive.
+    :param gamma: Standard deviation of the sampled frequencies, and therefore
+        the bandwidth of the kernel the feature map approximates:
+        ``exp(-gamma^2 ||x - y||^2 / 2)``. It is NOT the ``gamma`` of
+        ``exp(-gamma * d^2)`` that scikit-learn calls by that name. Must be
+        positive.
     :type gamma: float
 
     :raises ValueError: If ``gamma`` is not positive.
@@ -178,6 +191,10 @@ class RFFKernelLayer(keras.layers.Layer):
 
         :param input_shape: Shape tuple of the input tensor.
         :type input_shape: Tuple[Optional[int], ...]"""
+        # Canonicalized BEFORE the width check: ``[[None, 8]][-1]`` is the outer
+        # list, and comparing it with ``input_dim`` reports a mismatch that does
+        # not exist.
+        input_shape = canonical_binary_input_shape(input_shape)
         if input_shape[-1] != self.input_dim:
             raise ValueError(
                 f"Last dimension of input ({input_shape[-1]}) must match "
@@ -220,7 +237,12 @@ class RFFKernelLayer(keras.layers.Layer):
             trainable=False,
         )
 
-        self._scale_factor = keras.ops.sqrt(2.0 / self.n_features)
+        # A Python float, not an ops tensor: a tensor created while ``build``
+        # runs inside a ``tf.function`` belongs to that trace, and a second
+        # trace over the same model then reads it and raises
+        # InaccessibleTensorError. ``KANvolution.grid`` avoids this the same
+        # way, by building its constant inside the initializer.
+        self._scale_factor = math.sqrt(2.0 / self.n_features)
 
         # Keras may pass input_shape as a list on deserialization.
         feature_shape = tuple(input_shape[:-1]) + (self.n_features,)

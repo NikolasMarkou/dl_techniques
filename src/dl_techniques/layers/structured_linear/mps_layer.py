@@ -177,6 +177,7 @@ class MPSLayer(keras.layers.Layer):
         :type input_shape: Tuple[Optional[int], ...]
         :raises ValueError: If input_shape is invalid.
         """
+        input_shape = canonical_binary_input_shape(input_shape)
         if len(input_shape) < 2:
             raise ValueError(
                 f"MPSLayer requires input with at least 2 dimensions, "

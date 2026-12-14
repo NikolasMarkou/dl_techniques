@@ -182,6 +182,7 @@ class OrthogonalButterfly(keras.layers.Layer):
             raise ValueError(f"num_blocks must be a positive integer, got {num_blocks}")
 
     def build(self, input_shape: Tuple[Optional[int], ...]) -> None:
+        input_shape = canonical_binary_input_shape(input_shape)
         d = input_shape[-1]
         if d is None:
             raise ValueError("The last dimension of the input must be defined.")
@@ -248,8 +249,15 @@ class OrthogonalButterfly(keras.layers.Layer):
         return x
 
     def inverse(self, inputs: keras.KerasTensor) -> keras.KerasTensor:
-        """Convenience alias for ``call(inputs, inverse=True)``."""
-        return self.call(inputs, inverse=True)
+        """Convenience alias for ``call(inputs, inverse=True)``.
+
+        Routed through ``Layer.__call__``, not ``self.call``: ``__call__``
+        builds an unbuilt layer and applies the dtype policy, and the direct
+        call did neither -- ``OrthogonalButterfly().inverse(x)`` raised
+        ``ValueError: Can't convert Python sequence with mixed types to Tensor``
+        from the un-built reshape.
+        """
+        return self(inputs, inverse=True)
 
     def log_det_jacobian(
         self,

@@ -202,6 +202,7 @@ class HarmonicDense(keras.layers.Layer):
         """
         if self.built:
             return
+        input_shape = canonical_binary_input_shape(input_shape)
         dim = input_shape[-1]
         if dim is None:
             raise ValueError(

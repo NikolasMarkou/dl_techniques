@@ -380,6 +380,25 @@ class HierarchicalHarmonicHead(keras.layers.Layer):
         self.class_of_slot = None
         self.effective_n: List[float] = []
 
+    def _require_built(self, method: str) -> None:
+        """Refuse a public method that reads weights before ``build`` ran.
+
+        ``beam_call``, ``cluster_probs``, ``reassign`` and ``set_n_per_level``
+        call the layer's internals directly, so they get no build check and no
+        autocast from ``Layer.__call__``. Without this they reached for a weight
+        that does not exist yet and surfaced whatever that access happened to
+        raise.
+
+        :param method: Name of the calling method, for the error message.
+        :type method: str
+        :raises ValueError: If the layer has not been built.
+        """
+        if not self.built:
+            raise ValueError(
+                f"{type(self).__name__}.{method}() requires a built layer: "
+                f"call the layer once, or call build(input_shape), first."
+            )
+
     @property
     def num_levels(self) -> int:
         """Return the tree depth (number of harmonic exponents).
@@ -401,9 +420,10 @@ class HierarchicalHarmonicHead(keras.layers.Layer):
         :param values: A single positive float broadcast to all levels, or
             one positive float per level.
         :type values: Union[float, List[float], Tuple[float, ...]]
-        :raises ValueError: If a value is not positive, or a sequence does
-            not match the depth.
+        :raises ValueError: If the layer is not built, if a value is not
+            positive, or if a sequence does not match the depth.
         """
+        self._require_built("set_n_per_level")
         if isinstance(values, (list, tuple)):
             if len(values) != self.depth:
                 raise ValueError(
@@ -432,6 +452,7 @@ class HierarchicalHarmonicHead(keras.layers.Layer):
         """
         if self.built:
             return
+        input_shape = canonical_binary_input_shape(input_shape)
         dim = input_shape[-1]
         if dim is None:
             raise ValueError(
@@ -623,7 +644,9 @@ class HierarchicalHarmonicHead(keras.layers.Layer):
         :type inputs: keras.KerasTensor
         :return: Cluster probabilities shaped ``(..., K1)``.
         :rtype: keras.KerasTensor
+        :raises ValueError: If the layer is not built.
         """
+        self._require_built("cluster_probs")
         cond = self._level_logprob(
             inputs, self.node_kernels[0] if self.depth > 1 else self.member_kernel,
             self.effective_n[0], 1,
@@ -704,6 +727,7 @@ class HierarchicalHarmonicHead(keras.layers.Layer):
             ``probs`` sum to 1 over the valid (non-negative-id) entries.
         :rtype: Tuple[keras.KerasTensor, keras.KerasTensor]
         """
+        self._require_built("beam_call")
         k1 = self._nodes_per_level[0]
         top_k = max(1, min(int(top_k), k1))
         s1 = self._slots_per_node[0]
@@ -717,7 +741,11 @@ class HierarchicalHarmonicHead(keras.layers.Layer):
             keras.ops.expand_dims(top_i, -1) * s1
             + keras.ops.arange(s1, dtype="int32")
         )
-        lead = tuple(inputs.shape[:-1])
+        # ``ops.shape`` returns Python ints eagerly and symbolic scalars under
+        # ``tf.function``; the STATIC ``inputs.shape[:-1]`` holds ``None`` for an
+        # unknown batch and the final reshape then raises "Failed to convert
+        # elements of (None, 8) to Tensor".
+        lead = tuple(keras.ops.shape(inputs)[:-1])
         flat_slots = keras.ops.reshape(slots, (-1, top_k * s1))
         members_t = keras.ops.transpose(self.member_kernel)  # (L, dim)
         cand = keras.ops.take(members_t, keras.ops.reshape(flat_slots, (-1,)), axis=0)
@@ -751,8 +779,16 @@ class HierarchicalHarmonicHead(keras.layers.Layer):
             keras.ops.expand_dims(grp_empty, -1), neg_inf, cond
         )
         cond = keras.ops.where(keras.ops.isfinite(cond), cond, neg_inf)
+        # ``cond`` is ``(B, k, S1)`` over the FLATTENED leading axes, so the
+        # selected cluster probabilities are flattened the same way. Keeping
+        # ``top_v`` at ``(..., k)`` made a rank-3 input fail to broadcast.
         joint = cond + keras.ops.log(
-            keras.ops.maximum(keras.ops.expand_dims(top_v, -1), self.epsilon)
+            keras.ops.maximum(
+                keras.ops.expand_dims(
+                    keras.ops.reshape(top_v, (-1, top_k)), -1
+                ),
+                self.epsilon,
+            )
         )
         joint = keras.ops.where(valid, joint, neg_inf)
         # Renormalize over the evaluated set (no-op at full beam, depth 2).
@@ -803,10 +839,19 @@ class HierarchicalHarmonicHead(keras.layers.Layer):
             current member prototypes in class order, making the step
             self-contained.
         :type representatives: Optional[np.ndarray]
-        :return: ``{"moved": <classes whose slot changed>}``.
+        :return: ``{"moved": <classes whose slot changed>, "permutation":
+            <new slot of every class>}``. The permutation is an ``int64``
+            array of shape ``(num_classes,)`` with ``permutation[c]`` the slot
+            class ``c`` now occupies. Optimizer slot variables for ``members``
+            are NOT permuted with the kernel, so each class inherits another
+            class's accumulated statistics until a caller that owns the
+            optimizer permutes or resets them; this key is what makes that
+            possible.
         :rtype: Dict[str, Any]
-        :raises ValueError: If ``representatives`` has the wrong shape.
+        :raises ValueError: If the layer is not built, or ``representatives``
+            has the wrong shape.
         """
+        self._require_built("reassign")
         reps = self._representatives_or_raise(representatives)
         new_slot = np.full(self.num_classes, -1, dtype=np.int64)
         # Per-level node centers as (P_l, D).
@@ -851,7 +896,7 @@ class HierarchicalHarmonicHead(keras.layers.Layer):
         classes = np.full(self.total_leaves, -1, dtype=np.float32)
         classes[new_slot] = np.arange(self.num_classes, dtype=np.float32)
         self.class_of_slot.assign(classes)
-        return {"moved": moved}
+        return {"moved": moved, "permutation": new_slot.copy()}
 
     def _representatives_or_raise(
             self,

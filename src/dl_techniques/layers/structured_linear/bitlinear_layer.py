@@ -481,6 +481,9 @@ class BitLinear(keras.layers.Layer):
         :param input_shape: Shape tuple of the input.
         :type input_shape: Tuple[Optional[int], ...]
         """
+        # A shape can arrive wrapped in a list (deserialization, a caller that
+        # collected several shapes); every layer resolves it the same way.
+        input_shape = canonical_binary_input_shape(input_shape)
         # Extract input dimension
         input_dim = input_shape[-1]
         if input_dim is None:

@@ -440,6 +440,7 @@ class HierarchicalCrystalLayer(keras.layers.Layer):
         :raises ValueError: If the last dimension of ``input_shape`` is ``None``.
         """
 
+        input_shape = canonical_binary_input_shape(input_shape)
         input_dim = input_shape[-1]
         if input_dim is None:
             raise ValueError(

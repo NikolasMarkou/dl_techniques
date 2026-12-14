@@ -87,7 +87,7 @@ from dl_techniques.layers.structured_linear.hierarchical_harmonic import Hierarc
 
 head = HierarchicalHarmonicHead(num_classes=10000, branching=(100, 100), output_mode="probs")
 # between epochs, outside the graph:
-head.reassign()          # re-estimates class-to-slot assignment, returns {"moved": int}
+head.reassign()          # re-estimates class-to-slot assignment, returns {"moved": int, "permutation": np.ndarray}
 ```
 
 Exactly invertible rotation:
@@ -112,10 +112,10 @@ Tests: `tests/test_layers/test_structured_linear/` (for example `python -m pytes
 - `KANvolution` needs 4D channels-last input. Its basis tensor is `(batch, out_h, out_w, kh*kw*channels, grid_size + 1)`, so memory grows with `grid_size`. Using `strides > 1` together with `dilation_rate > 1` raises `ValueError` at construction.
 - `OrthogonalButterfly` raises `ValueError` if the last dimension is not a power of two. It does not pad.
 - `OrthoBlock` with a `relu` or `relu6` activation can permanently close a gate, because the derivative at zero is zero. The constructor logs a warning in that case. `scale_initial_value` defaults to 0.8, not 0.5.
-- `HierarchicalHarmonicHead` with `output_mode="logits"` returns normalized log-probabilities. Do not feed them to a `from_logits=True` loss. `reassign()` runs eagerly in NumPy and must be called between epochs or from a callback, never inside the graph. Its exact forward is not faster than a flat head at 10,000 classes; the benefit is the learned taxonomy and the `beam_call` retrieval path.
+- `HierarchicalHarmonicHead` with `output_mode="logits"` returns normalized log-probabilities. Do not feed them to a `from_logits=True` loss. `reassign()` runs eagerly in NumPy and must be called between epochs or from a callback, never inside the graph. It permutes the columns of `members` but not the optimizer's slot variables for that weight, so each class inherits another class's momentum until you permute or reset those slots yourself; the returned `permutation` is what you need to do it. Its exact forward is not faster than a flat head at 10,000 classes; the benefit is the learned taxonomy and the `beam_call` retrieval path.
 - Crystal frames: a frame wider than `input_dim + 1` is a packed spherical code. All columns are distinct (except at `input_dim=1`), but minimum angular separation shrinks with width, and antipodal pairs (`cos` near -1) are not penalized by the packing search. Measured: `dimensions=2, width=64, seed=0` holds a pair at `cos = -1.0000`.
 - `HierarchicalCrystalLayer(cluster_spread=0)` is legal but makes every leaf in a group identical to its centroid, so within-group logits are equal. `cluster_spread=1` can produce an all-zero leaf column. Use a strictly positive spread other than 1 if leaves must discriminate.
 - `CrystalLayer` and `CrystalMultiHeadProjection` raise `ValueError` in `call` if the input width differs from the width they were built with.
 - Crystal frames are computed inside weight initializers, not assigned after `add_weight`, because a `StatelessScope` build discards out-of-initializer assignments. `KANvolution`'s `grid` and `RFFKernelLayer`'s `omega`/`b` use the same pattern.
-- All eleven layers read their input shape through `dl_techniques.utils.tensors.canonical_binary_input_shape`, which tolerates a list-wrapped single shape such as `[[None, 8]]`. `KANvolution` still requires the shape to have four elements.
+- All eleven layers read their input shape through `dl_techniques.utils.tensors.canonical_binary_input_shape`, in `build` as well as in `compute_output_shape`, which tolerates a list-wrapped single shape such as `[[None, 8]]`. `KANvolution` still requires the shape to have four elements.
 - References: Wang et al. 2024 (BitNet); Stoudenmire and Schwab 2016, Novikov et al. 2015 (tensor trains); Rahimi and Recht 2007 (random features); Liu et al. 2024 and Bodner et al. 2024 (KAN, convolutional KAN); Baek et al. 2025 (harmonic loss); Papyan, Han and Donoho 2020 (neural collapse); Strohmer and Heath 2003 (Grassmannian frames).

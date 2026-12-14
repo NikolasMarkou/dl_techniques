@@ -294,7 +294,9 @@ class TestForward:
             keras.ops.convert_to_numpy(layer(np.zeros((2, 4), dtype="float32")))
         )
         np.testing.assert_allclose(got, np.ones((2, 1)), atol=0.0, rtol=0)
-        assert layer.reassign() == {"moved": 0}
+        out = layer.reassign()
+        assert out["moved"] == 0
+        np.testing.assert_array_equal(np.asarray(out["permutation"]), np.arange(1))
 
 
 class TestXLA:

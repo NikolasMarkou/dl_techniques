@@ -295,6 +295,7 @@ class OrthoBlock(keras.layers.Layer):
         :param input_shape: Shape tuple of the input tensor.
         :type input_shape: Tuple[Optional[int], ...]
         """
+        input_shape = canonical_binary_input_shape(input_shape)
         if input_shape[-1] is None:
             raise ValueError("Last dimension of input must be defined for OrthoBlock")
 
