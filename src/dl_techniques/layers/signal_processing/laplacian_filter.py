@@ -70,6 +70,10 @@ class LaplacianFilter(keras.layers.Layer):
     same shape and the output matches the input. Nothing here is trainable; the
     Gaussian kernel comes from ``sigma`` and ``kernel_size``.
 
+    This layer is channels-last only: it reads ``input_shape[-1]`` itself and
+    pins its inner :class:`GaussianFilter` to ``channels_last``, whatever the
+    global ``keras.config.image_data_format()`` says.
+
     Architecture:
 
     .. code-block:: text
@@ -173,6 +177,7 @@ class LaplacianFilter(keras.layers.Layer):
             # a constant image has a zero Laplacian. LaplacianPyramidLevel keeps
             # 'same' on purpose (exact merge, trained checkpoints).
             padding="symmetric",
+            data_format="channels_last",
             name="gaussian_filter"
         )
 
@@ -247,6 +252,10 @@ class AdvancedLaplacianFilter(keras.layers.Layer):
     ``kernel_size`` is ``(3, 3)``, and falls back to the same Laplacian of
     Gaussian kernel for any other size. The convolution is depthwise, so
     channels stay separate, and every kernel is fixed.
+
+    This layer is channels-last only: it reads ``input_shape[-1]`` itself and
+    pins its inner :class:`GaussianFilter` to ``channels_last``, whatever the
+    global ``keras.config.image_data_format()`` says.
 
     Architecture:
 
@@ -384,6 +393,7 @@ class AdvancedLaplacianFilter(keras.layers.Layer):
                 strides=(1, 1),
                 sigma=self.sigma,
                 padding="symmetric",
+                data_format="channels_last",
                 name="gaussian_filter"
             )
         else:
@@ -499,7 +509,9 @@ class AdvancedLaplacianFilter(keras.layers.Layer):
                     self.filter_kernel, dtype=self.compute_dtype
                 ),
                 strides=self.strides,
-                padding="same" if padded is None else "valid"
+                padding="same" if padded is None else "valid",
+                # Channels-last only, whatever the global setting says.
+                data_format="channels_last",
             )
             return keras.ops.multiply(self.scale_factor, conv_result)
 
@@ -548,6 +560,11 @@ class AdvancedLaplacianFilter(keras.layers.Layer):
 @register_dl_technique("dl_techniques.layers.signal_processing.laplacian_filter")
 class LaplacianPyramidLevel(keras.layers.Layer):
     """Split one pyramid level into low and high bands, and merge them back.
+
+    This layer is channels-last only: it reads ``input_shape[1]`` and
+    ``input_shape[2]`` itself and pins its inner :class:`GaussianFilter` and
+    ``UpSampling2D`` to ``channels_last``, whatever the global
+    ``keras.config.image_data_format()`` says.
 
     The split blurs, downsamples by 2 to get the low band, upsamples that back
     and subtracts it from the input to get the high band. Because the high band
@@ -659,15 +676,30 @@ class LaplacianPyramidLevel(keras.layers.Layer):
 
         self.blur_sigma = blur_sigma
 
+        # The bilinear upsampler resizes through ``keras.ops.image.resize``,
+        # which has no ``data_format`` argument and reads the GLOBAL setting, so
+        # the layer cannot be made correct under a global ``channels_first``.
+        if keras.config.image_data_format() != "channels_last":
+            raise ValueError(
+                "LaplacianPyramidLevel is channels-last only, but the global "
+                f"keras.config.image_data_format() is "
+                f"{keras.config.image_data_format()!r}; its bilinear upsampler "
+                "goes through keras.ops.image.resize, which reads the global "
+                "setting."
+            )
+
         # Sublayers created here and built explicitly in build().
         self.blur = GaussianFilter(
             kernel_size=self.blur_kernel_size,
             strides=(2, 2),
             sigma=blur_sigma,
             padding="same",
+            data_format="channels_last",
             trainable=blur_trainable,
         )
-        self.up = keras.layers.UpSampling2D(size=(2, 2), interpolation="bilinear")
+        self.up = keras.layers.UpSampling2D(
+            size=(2, 2), interpolation="bilinear", data_format="channels_last"
+        )
 
     def build(self, input_shape) -> None:
         """Build the blur, downsample and upsample sub-layers in order.

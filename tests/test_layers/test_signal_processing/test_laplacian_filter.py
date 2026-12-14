@@ -1041,3 +1041,91 @@ class TestPyramidLevelPhase:
 
         assert rms((5, 5)) > 1.8 * rms((4, 4))
         assert rms((5, 5)) > 1.8 * rms((6, 6))
+
+
+# ---------------------------------------------------------------------
+# N-08 — the Laplacian classes are channels-last only, and their sub-layers
+# must say so.
+#
+# They read ``input_shape[-1]`` themselves and created their inner
+# ``GaussianFilter`` and ``UpSampling2D`` without ``data_format``, so those
+# followed the GLOBAL setting. Under a global ``channels_first`` the outer
+# layer and its sub-layers disagreed.
+# ---------------------------------------------------------------------
+
+
+class TestChannelsLastOnly:
+
+    @staticmethod
+    def _with_global_channels_first():
+        import keras
+
+        previous = keras.backend.image_data_format()
+        keras.backend.set_image_data_format("channels_first")
+        return previous
+
+    def test_sub_layers_are_pinned(self):
+        import keras
+
+        previous = self._with_global_channels_first()
+        try:
+            assert LaplacianFilter().gaussian_filter.data_format == "channels_last"
+            assert (
+                AdvancedLaplacianFilter(method="dog").gaussian_filter.data_format
+                == "channels_last"
+            )
+        finally:
+            keras.backend.set_image_data_format(previous)
+
+    def test_the_pyramid_level_refuses_a_global_channels_first(self):
+        """Its bilinear upsampler goes through ``keras.ops.image.resize``,
+        which has no ``data_format`` argument and reads the GLOBAL setting:
+        under ``channels_first`` it resizes the wrong axes ((1, 8, 8, 3) comes
+        back as (1, 8, 16, 16)). Pinning the sub-layer is not enough, so the
+        layer says so instead of returning a wrong band."""
+        import keras
+
+        previous = self._with_global_channels_first()
+        try:
+            with pytest.raises(ValueError, match="channels-last only"):
+                LaplacianPyramidLevel()
+        finally:
+            keras.backend.set_image_data_format(previous)
+
+    @pytest.mark.parametrize(
+        "layer, expected",
+        [
+            (LaplacianFilter(), (1, 16, 16, 3)),
+            (AdvancedLaplacianFilter(method="dog"), (1, 16, 16, 3)),
+            (AdvancedLaplacianFilter(method="log"), (1, 16, 16, 3)),
+            (AdvancedLaplacianFilter(method="kernel", kernel_size=(3, 3)), (1, 16, 16, 3)),
+        ],
+    )
+    def test_the_layers_still_read_channels_last(self, layer, expected):
+        """Pre-fix: the inner blur followed the global setting and the outer
+        layer disagreed with it."""
+        import keras
+
+        previous = self._with_global_channels_first()
+        try:
+            out = layer(np.ones((1, 16, 16, 3), "float32"))
+            assert tuple(out.shape) == expected
+        finally:
+            keras.backend.set_image_data_format(previous)
+
+    def test_the_pyramid_level_still_splits_and_merges_by_default(self):
+        x = np.random.default_rng(0).normal(size=(1, 16, 16, 3)).astype("float32")
+        level = LaplacianPyramidLevel()
+        low, high = level(x)
+        assert tuple(low.shape) == (1, 8, 8, 3)
+        np.testing.assert_allclose(
+            np.asarray(level.merge(low, high)), x, atol=1e-5, rtol=0
+        )
+
+    @pytest.mark.parametrize(
+        "cls", [LaplacianFilter, AdvancedLaplacianFilter, LaplacianPyramidLevel]
+    )
+    def test_the_docstring_says_channels_last_only(self, cls):
+        import inspect
+
+        assert "channels-last only" in " ".join(inspect.getdoc(cls).split())
