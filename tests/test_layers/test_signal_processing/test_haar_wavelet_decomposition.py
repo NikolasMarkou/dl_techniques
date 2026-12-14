@@ -13,7 +13,10 @@ import pytest
 import keras
 from keras import ops
 
-from dl_techniques.layers.signal_processing.haar_wavelet_decomposition import HaarWaveletDecomposition
+from dl_techniques.layers.signal_processing.haar_wavelet_decomposition import (
+    HaarWaveletDecomposition,
+    HaarWaveletReconstruction,
+)
 
 
 class TestHaarWaveletDecompositionInit:
@@ -581,3 +584,126 @@ class TestHaarWaveletDecompositionTrainingMode:
 
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])
+
+
+# ---------------------------------------------------------------------
+# B-13 — one algorithm instead of three copies, an inverse, and a docstring
+# that contradicts the code.
+#
+# ``_decompose_1d/2d/3d`` and ``_compute_output_shape_1d/2d/3d`` were three
+# copies of one algorithm (about 300 lines). The ``call`` docstring said
+# ``[approx, detail_1, ..., detail_K]`` while the class docstring and the code
+# say coarsest first. An ``int32`` input raised "`x` and `y` must have the same
+# dtype". The module said the transform is invertible and shipped no inverse.
+# ---------------------------------------------------------------------
+
+
+def _haar_matrices(n):
+    """Low- and high-pass matrices for one axis of length ``n`` (even)."""
+    half = n // 2
+    low = np.zeros((half, n))
+    high = np.zeros((half, n))
+    for i in range(half):
+        low[i, 2 * i] = low[i, 2 * i + 1] = 1.0 / np.sqrt(2.0)
+        high[i, 2 * i] = 1.0 / np.sqrt(2.0)
+        high[i, 2 * i + 1] = -1.0 / np.sqrt(2.0)
+    return low, high
+
+
+def _matrix_reference(x, num_levels):
+    """Haar decomposition written as matrix products, independent of the
+    layer's strided slices. Band order: first spatial axis is the most
+    significant bit, all-low skipped."""
+    n_spatial = x.ndim - 2
+    approximation = x.astype(np.float64)
+    details = []
+    for _ in range(num_levels):
+        bands = [approximation]
+        for axis in range(1, n_spatial + 1):
+            expanded = []
+            for band in bands:
+                low, high = _haar_matrices(band.shape[axis])
+                for matrix in (low, high):
+                    moved = np.moveaxis(
+                        np.tensordot(matrix, band, axes=([1], [axis])), 0, axis
+                    )
+                    expanded.append(moved)
+            bands = expanded
+        details.append(bands[1] if n_spatial == 1 else tuple(bands[1:]))
+        approximation = bands[0]
+    return [approximation] + details[::-1]
+
+
+def _flatten(band):
+    return list(band) if isinstance(band, tuple) else [band]
+
+
+class TestAgainstAMatrixReference:
+
+    @pytest.mark.parametrize(
+        "shape, levels",
+        [((2, 16, 3), 2), ((2, 16, 12, 3), 2), ((2, 8, 12, 16, 2), 2)],
+    )
+    def test_bands_match_an_independent_oracle(self, shape, levels):
+        x = np.random.default_rng(0).normal(size=shape).astype("float32")
+        actual = HaarWaveletDecomposition(num_levels=levels)(x)
+        expected = _matrix_reference(x, levels)
+
+        assert len(actual) == len(expected)
+        for got, want in zip(actual, expected):
+            for a, b in zip(_flatten(got), _flatten(want)):
+                np.testing.assert_allclose(np.asarray(a), b, atol=1e-5, rtol=0)
+
+
+class TestHaarInputDtype:
+
+    def test_an_integer_input_is_accepted(self):
+        """Pre-fix: TypeError, "`x` and `y` must have the same dtype"."""
+        x = np.arange(2 * 16 * 3, dtype="int32").reshape(2, 16, 3)
+        out = HaarWaveletDecomposition(num_levels=2)(x)
+        assert np.isfinite(np.asarray(out[0], dtype="float32")).all()
+
+    def test_a_float_input_is_untouched(self):
+        x = np.random.default_rng(0).normal(size=(2, 16, 3)).astype("float32")
+        assert HaarWaveletDecomposition(num_levels=2)(x)[0].dtype == "float32"
+
+
+class TestDocstringOrder:
+
+    def test_the_call_docstring_agrees_with_the_code(self):
+        import inspect
+
+        doc = " ".join(inspect.getdoc(HaarWaveletDecomposition.call).split())
+        assert "[approx, detail_K, ..., detail_1]" in doc
+        assert "[approx, detail_1, ...," not in doc
+
+    def test_the_subband_letters_are_defined(self):
+        import inspect
+
+        doc = " ".join(inspect.getdoc(HaarWaveletDecomposition).split())
+        assert "first letter is the filter along the first spatial axis" in doc
+
+
+class TestHaarWaveletReconstruction:
+
+    @pytest.mark.parametrize(
+        "shape, levels",
+        [((2, 16, 3), 3), ((2, 16, 12, 3), 2), ((2, 8, 12, 16, 2), 2)],
+    )
+    def test_round_trip_on_even_sizes(self, shape, levels):
+        x = np.random.default_rng(0).normal(size=shape).astype("float32")
+        bands = HaarWaveletDecomposition(num_levels=levels)(x)
+        restored = HaarWaveletReconstruction(num_levels=levels)(bands)
+        np.testing.assert_allclose(np.asarray(restored), x, atol=1e-5, rtol=0)
+
+    def test_it_is_a_registered_layer(self):
+        import keras
+
+        assert keras.saving.get_registered_name(HaarWaveletReconstruction) == (
+            "dl_techniques.layers.signal_processing.haar_wavelet_decomposition"
+            ">HaarWaveletReconstruction"
+        )
+
+    def test_it_validates_num_levels(self):
+        with pytest.raises(ValueError):
+            HaarWaveletReconstruction(num_levels=0)

@@ -1,12 +1,18 @@
 """
 This module provides `HaarWaveletDecomposition`, a Keras layer that splits a
-signal into approximation and detail bands using the Haar wavelet.
+signal into approximation and detail bands using the Haar wavelet, and
+`HaarWaveletReconstruction`, the matching inverse.
 
 At each level it averages and differences adjacent samples along every
 spatial axis instead of learning a filter, so the transform is fixed,
 invertible up to the truncation below, and adds no weights. It works on
 1D signals, 2D images (producing LL/LH/HL/HH subbands), and 3D volumes
 (producing 7 detail subbands per level).
+
+The decomposition is ONE algorithm over N spatial axes, not one copy per
+rank: a band list is expanded axis by axis, so the subband order falls out as
+binary counting with the FIRST spatial axis as the most significant bit and
+the all-low code reserved for the approximation.
 
 An odd-length axis is floor-truncated to an even length before each level,
 so `num_levels` levels shrink that axis to `L // 2 ** num_levels` and the
@@ -28,6 +34,151 @@ from ._args import as_positive_int
 
 # ---------------------------------------------------------------------
 
+def _split_axis(
+        tensor: keras.KerasTensor, axis: int
+) -> Tuple[keras.KerasTensor, keras.KerasTensor]:
+    """Average and difference adjacent samples along one spatial axis.
+
+    The axis is truncated to an even length first, exactly as the shape
+    computation says, and read with strided slices so a static shape stays
+    static and a dynamic one still works.
+
+    :param tensor: Tensor whose ``axis`` is a spatial axis.
+    :type tensor: keras.KerasTensor
+    :param axis: Index of the axis to split.
+    :type axis: int
+    :return: ``(low, high)`` along that axis.
+    :rtype: Tuple[keras.KerasTensor, keras.KerasTensor]
+    """
+    even = (keras.ops.shape(tensor)[axis] // 2) * 2
+    rank = len(tensor.shape)
+
+    def index(step: int) -> Tuple[Any, ...]:
+        return tuple(
+            slice(0, even, 2) if position == axis else slice(None)
+            for position in range(rank)
+        ) if step == 0 else tuple(
+            slice(1, even, 2) if position == axis else slice(None)
+            for position in range(rank)
+        )
+
+    first = tensor[index(0)]
+    second = tensor[index(1)]
+    root2 = keras.ops.sqrt(keras.ops.cast(2.0, tensor.dtype))
+    return (first + second) / root2, (first - second) / root2
+
+
+def _decompose(
+        tensor: keras.KerasTensor, num_levels: int
+) -> List[Union[keras.KerasTensor, Tuple[keras.KerasTensor, ...]]]:
+    """Haar decomposition over any number of spatial axes.
+
+    :param tensor: Input of rank ``2 + n_spatial``.
+    :type tensor: keras.KerasTensor
+    :param num_levels: Number of levels.
+    :type num_levels: int
+    :return: ``[approx, details_K, ..., details_1]``, coarsest first.
+    :rtype: List[Union[keras.KerasTensor, Tuple[keras.KerasTensor, ...]]]
+    """
+    n_spatial = len(tensor.shape) - 2
+    details = []
+    approximation = tensor
+
+    for _ in range(num_levels):
+        bands = [approximation]
+        for axis in range(1, n_spatial + 1):
+            bands = [part for band in bands for part in _split_axis(band, axis)]
+        details.append(bands[1] if n_spatial == 1 else tuple(bands[1:]))
+        approximation = bands[0]
+
+    return [approximation] + details[::-1]
+
+
+def _merge_axis(
+        low: keras.KerasTensor, high: keras.KerasTensor, axis: int
+) -> keras.KerasTensor:
+    """Undo :func:`_split_axis` along one spatial axis.
+
+    :param low: Sum branch produced by the split.
+    :type low: keras.KerasTensor
+    :param high: Difference branch produced by the split.
+    :type high: keras.KerasTensor
+    :param axis: Index of the axis the split was taken along.
+    :type axis: int
+    :return: The interleaved samples, twice as long along ``axis``.
+    :rtype: keras.KerasTensor
+    """
+    rank = len(low.shape)
+    root2 = keras.ops.sqrt(keras.ops.cast(2.0, low.dtype))
+    first = (low + high) / root2
+    second = (low - high) / root2
+
+    # Interleave along ``axis``: move it last, rebuild the doubled length from
+    # the two halves, then move it back.
+    forward = list(range(rank))
+    forward.append(forward.pop(axis))
+    inverse = [0] * rank
+    for position, source in enumerate(forward):
+        inverse[source] = position
+
+    first_t = keras.ops.transpose(first, forward)
+    second_t = keras.ops.transpose(second, forward)
+
+    length = keras.ops.shape(first_t)[-1]
+    positions = keras.ops.arange(length * 2)
+    source_index = positions // 2
+    is_odd = keras.ops.cast(positions % 2, "bool")
+
+    interleaved = keras.ops.where(
+        is_odd,
+        keras.ops.take(second_t, source_index, axis=-1),
+        keras.ops.take(first_t, source_index, axis=-1),
+    )
+    return keras.ops.transpose(interleaved, inverse)
+
+
+def _reconstruct(
+        bands: List[Union[keras.KerasTensor, Tuple[keras.KerasTensor, ...]]],
+        num_levels: int,
+) -> keras.KerasTensor:
+    """Inverse of :func:`_decompose` for even-length axes.
+
+    :param bands: ``[approx, details_K, ..., details_1]``, as returned by the
+        decomposition.
+    :type bands: list
+    :param num_levels: Number of levels the bands were produced with.
+    :type num_levels: int
+    :return: The reconstructed signal.
+    :rtype: keras.KerasTensor
+    """
+    if len(bands) != num_levels + 1:
+        raise ValueError(
+            f"expected {num_levels + 1} bands for num_levels={num_levels}, "
+            f"got {len(bands)}"
+        )
+
+    approximation = bands[0]
+    n_spatial = len(approximation.shape) - 2
+
+    # ``bands[1]`` is the coarsest level, so the levels are undone in order.
+    for level_bands in bands[1:]:
+        parts = [approximation] + (
+            list(level_bands) if isinstance(level_bands, tuple) else [level_bands]
+        )
+        # The last axis applied by the forward pass is the least significant
+        # bit, so it is undone first.
+        for axis in range(n_spatial, 0, -1):
+            parts = [
+                _merge_axis(parts[i], parts[i + 1], axis)
+                for i in range(0, len(parts), 2)
+            ]
+        approximation = parts[0]
+
+    return approximation
+
+
+# ---------------------------------------------------------------------
+
 @register_dl_technique("dl_techniques.layers.signal_processing.haar_wavelet_decomposition")
 class HaarWaveletDecomposition(keras.layers.Layer):
     """
@@ -39,6 +190,11 @@ class HaarWaveletDecomposition(keras.layers.Layer):
     Supports 1D signals [batch, seq_len, channels], 2D signals [batch, H, W,
     channels] producing (LL, LH, HL, HH) subbands, and 3D signals [batch, D,
     H, W, channels] producing 7 detail subbands per level.
+
+    Subband letters: the first letter is the filter along the first spatial
+    axis, the second letter the next axis, and so on; ``L`` is the sum branch
+    and ``H`` the difference branch. So in 2D, ``LH`` is low along height and
+    high along width.
 
     Architecture:
 
@@ -127,206 +283,19 @@ class HaarWaveletDecomposition(keras.layers.Layer):
     ) -> List[Union[keras.KerasTensor, Tuple[keras.KerasTensor, ...]]]:
         """Apply Haar DWT decomposition.
 
-        :param inputs: Input tensor.
+        :param inputs: Input tensor. A non-floating input is cast to the
+            compute dtype.
         :type inputs: keras.KerasTensor
         :param training: Training mode flag (unused).
         :type training: Optional[bool]
-        :return: List of frequency bands. For 1D: [approx, detail_1, ...,
-            detail_K]. For 2D/3D: [approx, (details_1), ..., (details_K)]
-            where each details tuple contains the detail coefficients.
+        :return: List of frequency bands, COARSEST FIRST:
+            ``[approx, detail_K, ..., detail_1]``. For 1D the detail entries
+            are tensors; for 2D/3D they are tuples of detail coefficients.
         :rtype: List[Union[keras.KerasTensor, Tuple[keras.KerasTensor, ...]]]
         """
-        if self._ndim == 1:
-            return self._decompose_1d(inputs)
-        elif self._ndim == 2:
-            return self._decompose_2d(inputs)
-        else:
-            return self._decompose_3d(inputs)
-
-    def _decompose_1d(
-        self,
-        inputs: keras.KerasTensor
-    ) -> List[keras.KerasTensor]:
-        """Perform 1D Haar wavelet decomposition.
-
-        :param inputs: Input tensor of shape [batch, seq_len, channels].
-        :type inputs: keras.KerasTensor
-        :return: List [approx, detail_L, detail_L-1, ..., detail_1].
-        :rtype: List[keras.KerasTensor]
-        """
-        details = []
-        approximation = inputs
-        sqrt2 = keras.ops.sqrt(keras.ops.cast(2.0, inputs.dtype))
-
-        for _ in range(self.num_levels):
-            seq_len = keras.ops.shape(approximation)[1]
-            even_len = (seq_len // 2) * 2
-
-            x = approximation[:, :even_len, :]
-            batch_size = keras.ops.shape(x)[0]
-            channels = keras.ops.shape(x)[-1]
-
-            x_reshaped = keras.ops.reshape(
-                x,
-                (batch_size, even_len // 2, 2, channels)
-            )
-
-            low_pass = (x_reshaped[:, :, 0, :] + x_reshaped[:, :, 1, :]) / sqrt2
-            high_pass = (x_reshaped[:, :, 0, :] - x_reshaped[:, :, 1, :]) / sqrt2
-
-            details.append(high_pass)
-            approximation = low_pass
-
-        return [approximation] + details[::-1]
-
-    def _decompose_2d(
-        self,
-        inputs: keras.KerasTensor
-    ) -> List[Union[keras.KerasTensor, Tuple[keras.KerasTensor, ...]]]:
-        """Perform 2D Haar wavelet decomposition.
-
-        :param inputs: Input tensor of shape [batch, height, width, channels].
-        :type inputs: keras.KerasTensor
-        :return: List [approx, (LH_L, HL_L, HH_L), ..., (LH_1, HL_1, HH_1)].
-        :rtype: List[Union[keras.KerasTensor, Tuple[keras.KerasTensor, ...]]]
-        """
-        details = []
-        approximation = inputs
-        sqrt2 = keras.ops.sqrt(keras.ops.cast(2.0, inputs.dtype))
-
-        for _ in range(self.num_levels):
-            shape = keras.ops.shape(approximation)
-            height = shape[1]
-            width = shape[2]
-
-            even_h = (height // 2) * 2
-            even_w = (width // 2) * 2
-
-            x = approximation[:, :even_h, :even_w, :]
-            batch_size = keras.ops.shape(x)[0]
-            channels = keras.ops.shape(x)[-1]
-
-            # Reshape for row-wise transform: [batch, h//2, 2, w, c]
-            x_rows = keras.ops.reshape(
-                x,
-                (batch_size, even_h // 2, 2, even_w, channels)
-            )
-            low_rows = (x_rows[:, :, 0, :, :] + x_rows[:, :, 1, :, :]) / sqrt2
-            high_rows = (x_rows[:, :, 0, :, :] - x_rows[:, :, 1, :, :]) / sqrt2
-
-            # Reshape for column-wise transform on low_rows: [batch, h//2, w//2, 2, c]
-            low_cols = keras.ops.reshape(
-                low_rows,
-                (batch_size, even_h // 2, even_w // 2, 2, channels)
-            )
-            ll = (low_cols[:, :, :, 0, :] + low_cols[:, :, :, 1, :]) / sqrt2
-            lh = (low_cols[:, :, :, 0, :] - low_cols[:, :, :, 1, :]) / sqrt2
-
-            # Reshape for column-wise transform on high_rows: [batch, h//2, w//2, 2, c]
-            high_cols = keras.ops.reshape(
-                high_rows,
-                (batch_size, even_h // 2, even_w // 2, 2, channels)
-            )
-            hl = (high_cols[:, :, :, 0, :] + high_cols[:, :, :, 1, :]) / sqrt2
-            hh = (high_cols[:, :, :, 0, :] - high_cols[:, :, :, 1, :]) / sqrt2
-
-            details.append((lh, hl, hh))
-            approximation = ll
-
-        return [approximation] + details[::-1]
-
-    def _decompose_3d(
-        self,
-        inputs: keras.KerasTensor
-    ) -> List[Union[keras.KerasTensor, Tuple[keras.KerasTensor, ...]]]:
-        """Perform 3D Haar wavelet decomposition.
-
-        :param inputs: Input tensor of shape [batch, depth, height, width, channels].
-        :type inputs: keras.KerasTensor
-        :return: List [approx, (details_L), ..., (details_1)] where each
-            details tuple contains 7 subbands (LLH, LHL, LHH, HLL, HLH, HHL, HHH).
-        :rtype: List[Union[keras.KerasTensor, Tuple[keras.KerasTensor, ...]]]
-        """
-        details = []
-        approximation = inputs
-        sqrt2 = keras.ops.sqrt(keras.ops.cast(2.0, inputs.dtype))
-
-        for _ in range(self.num_levels):
-            shape = keras.ops.shape(approximation)
-            depth = shape[1]
-            height = shape[2]
-            width = shape[3]
-
-            even_d = (depth // 2) * 2
-            even_h = (height // 2) * 2
-            even_w = (width // 2) * 2
-
-            x = approximation[:, :even_d, :even_h, :even_w, :]
-            batch_size = keras.ops.shape(x)[0]
-            channels = keras.ops.shape(x)[-1]
-
-            # Reshape for depth-wise: [batch, d//2, 2, h, w, c]
-            x_depth = keras.ops.reshape(
-                x,
-                (batch_size, even_d // 2, 2, even_h, even_w, channels)
-            )
-            low_d = (x_depth[:, :, 0, :, :, :] + x_depth[:, :, 1, :, :, :]) / sqrt2
-            high_d = (x_depth[:, :, 0, :, :, :] - x_depth[:, :, 1, :, :, :]) / sqrt2
-
-            # Process low_d for height: [batch, d//2, h//2, 2, w, c]
-            low_d_h = keras.ops.reshape(
-                low_d,
-                (batch_size, even_d // 2, even_h // 2, 2, even_w, channels)
-            )
-            ll_d = (low_d_h[:, :, :, 0, :, :] + low_d_h[:, :, :, 1, :, :]) / sqrt2
-            lh_d = (low_d_h[:, :, :, 0, :, :] - low_d_h[:, :, :, 1, :, :]) / sqrt2
-
-            # Process high_d for height
-            high_d_h = keras.ops.reshape(
-                high_d,
-                (batch_size, even_d // 2, even_h // 2, 2, even_w, channels)
-            )
-            hl_d = (high_d_h[:, :, :, 0, :, :] + high_d_h[:, :, :, 1, :, :]) / sqrt2
-            hh_d = (high_d_h[:, :, :, 0, :, :] - high_d_h[:, :, :, 1, :, :]) / sqrt2
-
-            # Process for width dimension
-            # ll_d -> lll, llh
-            ll_d_w = keras.ops.reshape(
-                ll_d,
-                (batch_size, even_d // 2, even_h // 2, even_w // 2, 2, channels)
-            )
-            lll = (ll_d_w[:, :, :, :, 0, :] + ll_d_w[:, :, :, :, 1, :]) / sqrt2
-            llh = (ll_d_w[:, :, :, :, 0, :] - ll_d_w[:, :, :, :, 1, :]) / sqrt2
-
-            # lh_d -> lhl, lhh
-            lh_d_w = keras.ops.reshape(
-                lh_d,
-                (batch_size, even_d // 2, even_h // 2, even_w // 2, 2, channels)
-            )
-            lhl = (lh_d_w[:, :, :, :, 0, :] + lh_d_w[:, :, :, :, 1, :]) / sqrt2
-            lhh = (lh_d_w[:, :, :, :, 0, :] - lh_d_w[:, :, :, :, 1, :]) / sqrt2
-
-            # hl_d -> hll, hlh
-            hl_d_w = keras.ops.reshape(
-                hl_d,
-                (batch_size, even_d // 2, even_h // 2, even_w // 2, 2, channels)
-            )
-            hll = (hl_d_w[:, :, :, :, 0, :] + hl_d_w[:, :, :, :, 1, :]) / sqrt2
-            hlh = (hl_d_w[:, :, :, :, 0, :] - hl_d_w[:, :, :, :, 1, :]) / sqrt2
-
-            # hh_d -> hhl, hhh
-            hh_d_w = keras.ops.reshape(
-                hh_d,
-                (batch_size, even_d // 2, even_h // 2, even_w // 2, 2, channels)
-            )
-            hhl = (hh_d_w[:, :, :, :, 0, :] + hh_d_w[:, :, :, :, 1, :]) / sqrt2
-            hhh = (hh_d_w[:, :, :, :, 0, :] - hh_d_w[:, :, :, :, 1, :]) / sqrt2
-
-            # 7 detail subbands (excluding LLL which is the approximation)
-            details.append((llh, lhl, lhh, hll, hlh, hhl, hhh))
-            approximation = lll
-
-        return [approximation] + details[::-1]
+        if not keras.backend.is_float_dtype(inputs.dtype):
+            inputs = keras.ops.cast(inputs, self.compute_dtype)
+        return _decompose(inputs, self.num_levels)
 
     def compute_output_shape(
         self,
@@ -336,138 +305,36 @@ class HaarWaveletDecomposition(keras.layers.Layer):
 
         :param input_shape: Input shape tuple.
         :type input_shape: Tuple[Optional[int], ...]
-        :return: List of output shapes for each band/level.
+        :return: List of output shapes for each band/level, coarsest first.
         :rtype: List[Union[Tuple[Optional[int], ...], Tuple[Tuple[Optional[int], ...], ...]]]
+        :raises ValueError: If the rank is not 3, 4 or 5.
         """
         rank = len(input_shape)
-
-        if rank == 3:
-            return self._compute_output_shape_1d(input_shape)
-        elif rank == 4:
-            return self._compute_output_shape_2d(input_shape)
-        elif rank == 5:
-            return self._compute_output_shape_3d(input_shape)
-        else:
+        if rank not in (3, 4, 5):
             raise ValueError(
                 f"Input must have rank 3 (1D), 4 (2D), or 5 (3D), "
                 f"got rank {rank}"
             )
 
-    def _compute_output_shape_1d(
-        self,
-        input_shape: Tuple[Optional[int], ...]
-    ) -> List[Tuple[Optional[int], ...]]:
-        """Compute output shapes for 1D decomposition.
+        n_spatial = rank - 2
+        batch, channels = input_shape[0], input_shape[-1]
 
-        :param input_shape: Input shape tuple.
-        :type input_shape: Tuple[Optional[int], ...]
-        :return: List of output shapes.
-        :rtype: List[Tuple[Optional[int], ...]]
-        """
-        batch_size = input_shape[0]
-        seq_len = input_shape[1]
-        channels = input_shape[2]
-
-        # Each level floor-halves the length, so a detail band has the length of
-        # the approximation its level produced, not twice the next coarser
-        # one: an odd intermediate length is truncated before halving.
-        level_lens: List[Optional[int]] = []
-        current_len = seq_len
+        # A detail band has the size of the approximation its level produced,
+        # not twice the next coarser one: an odd intermediate length is
+        # truncated before halving.
+        sizes = list(input_shape[1:-1])
+        level_sizes = []
         for _ in range(self.num_levels):
-            if current_len is not None:
-                current_len = current_len // 2
-            level_lens.append(current_len)
+            sizes = [None if size is None else size // 2 for size in sizes]
+            level_sizes.append(tuple(sizes))
 
-        shapes: List[Tuple[Optional[int], ...]] = [
-            (batch_size, level_lens[-1], channels)
-        ]
-
-        # Detail shapes from coarsest to finest
-        for length in reversed(level_lens):
-            shapes.append((batch_size, length, channels))
-
-        return shapes
-
-    def _compute_output_shape_2d(
-        self,
-        input_shape: Tuple[Optional[int], ...]
-    ) -> List[Union[Tuple[Optional[int], ...], Tuple[Tuple[Optional[int], ...], ...]]]:
-        """Compute output shapes for 2D decomposition.
-
-        :param input_shape: Input shape tuple.
-        :type input_shape: Tuple[Optional[int], ...]
-        :return: List of output shapes.
-        :rtype: List[Union[Tuple[Optional[int], ...], Tuple[Tuple[Optional[int], ...], ...]]]
-        """
-        batch_size = input_shape[0]
-        height = input_shape[1]
-        width = input_shape[2]
-        channels = input_shape[3]
-
-        # A detail band has the size of the approximation its level produced;
-        # see ``_compute_output_shape_1d``.
-        level_sizes: List[Tuple[Optional[int], Optional[int]]] = []
-        current_h = height
-        current_w = width
-        for _ in range(self.num_levels):
-            if current_h is not None:
-                current_h = current_h // 2
-            if current_w is not None:
-                current_w = current_w // 2
-            level_sizes.append((current_h, current_w))
-
-        shapes: List[Union[Tuple[Optional[int], ...], Tuple[Tuple[Optional[int], ...], ...]]] = [
-            (batch_size, level_sizes[-1][0], level_sizes[-1][1], channels)
-        ]
-
-        # Detail shapes from coarsest to finest (each is a tuple of 3)
-        for level_h, level_w in reversed(level_sizes):
-            detail_shape = (batch_size, level_h, level_w, channels)
-            shapes.append((detail_shape, detail_shape, detail_shape))
-
-        return shapes
-
-    def _compute_output_shape_3d(
-        self,
-        input_shape: Tuple[Optional[int], ...]
-    ) -> List[Union[Tuple[Optional[int], ...], Tuple[Tuple[Optional[int], ...], ...]]]:
-        """Compute output shapes for 3D decomposition.
-
-        :param input_shape: Input shape tuple.
-        :type input_shape: Tuple[Optional[int], ...]
-        :return: List of output shapes.
-        :rtype: List[Union[Tuple[Optional[int], ...], Tuple[Tuple[Optional[int], ...], ...]]]
-        """
-        batch_size = input_shape[0]
-        depth = input_shape[1]
-        height = input_shape[2]
-        width = input_shape[3]
-        channels = input_shape[4]
-
-        # A detail band has the size of the approximation its level produced;
-        # see ``_compute_output_shape_1d``.
-        level_sizes: List[Tuple[Optional[int], Optional[int], Optional[int]]] = []
-        current_d = depth
-        current_h = height
-        current_w = width
-        for _ in range(self.num_levels):
-            if current_d is not None:
-                current_d = current_d // 2
-            if current_h is not None:
-                current_h = current_h // 2
-            if current_w is not None:
-                current_w = current_w // 2
-            level_sizes.append((current_d, current_h, current_w))
-
-        shapes: List[Union[Tuple[Optional[int], ...], Tuple[Tuple[Optional[int], ...], ...]]] = [
-            (batch_size, *level_sizes[-1], channels)
-        ]
-
-        # Detail shapes from coarsest to finest (each is a tuple of 7)
-        for level_d, level_h, level_w in reversed(level_sizes):
-            detail_shape = (batch_size, level_d, level_h, level_w, channels)
-            shapes.append(tuple(detail_shape for _ in range(7)))
-
+        shapes: List[Any] = [(batch, *level_sizes[-1], channels)]
+        for level in reversed(level_sizes):
+            detail_shape = (batch, *level, channels)
+            shapes.append(
+                detail_shape if n_spatial == 1
+                else tuple(detail_shape for _ in range(2 ** n_spatial - 1))
+            )
         return shapes
 
     def get_config(self) -> Dict[str, Any]:
@@ -482,15 +349,113 @@ class HaarWaveletDecomposition(keras.layers.Layer):
         })
         return config
 
-    @classmethod
-    def from_config(cls, config: Dict[str, Any]) -> "HaarWaveletDecomposition":
-        """Create layer from configuration dictionary.
+# ---------------------------------------------------------------------
 
-        :param config: Configuration dictionary.
-        :type config: Dict[str, Any]
-        :return: New layer instance.
-        :rtype: HaarWaveletDecomposition
+@register_dl_technique("dl_techniques.layers.signal_processing.haar_wavelet_decomposition")
+class HaarWaveletReconstruction(keras.layers.Layer):
+    """Rebuild a signal from the bands :class:`HaarWaveletDecomposition` returns.
+
+    Takes the list ``[approx, details_K, ..., details_1]`` and undoes one level
+    at a time, coarsest first, interleaving the sum and difference branches back
+    along every spatial axis. The round trip is exact when every axis was even
+    at every level; a truncated (odd) axis is not restored, because the samples
+    the decomposition dropped are gone.
+
+    Architecture:
+
+    .. code-block:: text
+
+        ┌────────────────────────────────────────────┐
+        │  [approx, details_K, ..., details_1]       │
+        └──────────────────┬─────────────────────────┘
+                           ▼
+        ┌────────────────────────────────────────────┐
+        │  For each level, coarsest to finest:       │
+        │  merge the band pairs along each axis,     │
+        │  last axis first (it was applied last)     │
+        └──────────────────┬─────────────────────────┘
+                           ▼
+        ┌────────────────────────────────────────────┐
+        │  Reconstructed signal, input rank          │
+        └────────────────────────────────────────────┘
+
+    :param num_levels: Number of levels the bands were produced with. Must be
+        >= 1.
+    :type num_levels: int
+    :param kwargs: Additional arguments for the Layer base class.
+    """
+
+    def __init__(
+        self,
+        num_levels: int = 3,
+        **kwargs: Any
+    ) -> None:
+        """Initialize the reconstruction layer.
+
+        :param num_levels: Number of decomposition levels to undo.
+        :type num_levels: int
+        :param kwargs: Additional layer arguments.
         """
-        return cls(**config)
+        super().__init__(**kwargs)
+        self.num_levels = as_positive_int(
+            num_levels, "num_levels", layer="HaarWaveletReconstruction"
+        )
+
+    def call(
+        self,
+        bands: List[Union[keras.KerasTensor, Tuple[keras.KerasTensor, ...]]],
+        training: Optional[bool] = None
+    ) -> keras.KerasTensor:
+        """Reconstruct the signal from its bands.
+
+        :param bands: ``[approx, details_K, ..., details_1]``, coarsest first.
+        :type bands: list
+        :param training: Training mode flag (unused).
+        :type training: Optional[bool]
+        :return: The reconstructed signal.
+        :rtype: keras.KerasTensor
+        """
+        return _reconstruct(list(bands), self.num_levels)
+
+    def compute_output_shape(
+        self,
+        input_shape: Any
+    ) -> Tuple[Optional[int], ...]:
+        """Compute the reconstructed shape from the approximation's shape.
+
+        :param input_shape: Shape of the approximation band, or the list of
+            band shapes the decomposition reports.
+        :type input_shape: Any
+        :return: The reconstructed shape, twice the approximation along every
+            spatial axis for each level.
+        :rtype: Tuple[Optional[int], ...]
+        """
+        approximation = (
+            input_shape[0] if isinstance(input_shape, (list, tuple))
+            and isinstance(input_shape[0], (list, tuple))
+            else input_shape
+        )
+        if len(approximation) not in (3, 4, 5):
+            raise ValueError(
+                "Input must have rank 3 (1D), 4 (2D), or 5 (3D), "
+                f"got rank {len(approximation)}"
+            )
+        batch, channels = approximation[0], approximation[-1]
+        sizes = list(approximation[1:-1])
+        for _ in range(self.num_levels):
+            sizes = [None if size is None else size * 2 for size in sizes]
+        return (batch, *sizes, channels)
+
+    def get_config(self) -> Dict[str, Any]:
+        """Return configuration for serialization.
+
+        :return: Configuration dictionary.
+        :rtype: Dict[str, Any]
+        """
+        config = super().get_config()
+        config.update({
+            "num_levels": self.num_levels,
+        })
+        return config
 
 # ---------------------------------------------------------------------
