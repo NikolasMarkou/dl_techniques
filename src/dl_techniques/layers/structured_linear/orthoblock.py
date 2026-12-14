@@ -43,6 +43,7 @@ from dl_techniques.constraints.value_range_constraint import ValueRangeConstrain
 from dl_techniques.regularizers.binary_preference import BinaryPreferenceRegularizer
 from dl_techniques.regularizers.soft_orthogonal import SoftOrthonormalConstraintRegularizer
 from dl_techniques.initializers.hypersphere_orthogonal_initializer import OrthogonalHypersphereInitializer
+from dl_techniques.initializers import seeded_initializer
 from dl_techniques.utils.logger import logger
 from dl_techniques.utils.keras_registration import register_dl_technique
 from dl_techniques.layers.activations.common import resolve_activation, serialize_activation
@@ -146,8 +147,10 @@ class OrthoBlock(keras.layers.Layer):
         toward ``{0, 1}``. Set to 0.0 to disable binarization and keep graded
         gates.
     :type binary_preference_factor: float
-    :param seed: Seed for the random initializer. If provided and
-        ``kernel_initializer`` is a string or ``None``, a seeded instance is created.
+    :param seed: Seeds the kernel initializer when that is given as a string or
+        a dict, so two constructions agree; it also seeds the default
+        ``OrthogonalHypersphereInitializer`` when ``kernel_initializer`` is
+        ``None``. An initializer INSTANCE keeps its own seed by contract.
         Defaults to ``None``.
     :type seed: Optional[int]
     :param kwargs: Additional keyword arguments for the Layer base class.
@@ -202,18 +205,20 @@ class OrthoBlock(keras.layers.Layer):
         # A default-argument initializer instance would be constructed once at
         # import and shared by every OrthoBlock in the process. Build a fresh
         # one per layer instead.
+        self._kernel_initializer_spec = kernel_initializer
         if kernel_initializer is None:
             if seed is not None:
                 self.kernel_initializer = OrthogonalHypersphereInitializer(seed=seed)
             else:
                 self.kernel_initializer = OrthogonalHypersphereInitializer()
+            dense_kernel_initializer = self.kernel_initializer
         else:
-            # If a seed is provided and the initializer is a string, create a seeded instance
-            if seed is not None and isinstance(kernel_initializer, str):
-                kernel_initializer = keras.initializers.get(kernel_initializer)
-                if hasattr(kernel_initializer, 'seed'):
-                    kernel_initializer = type(kernel_initializer)(seed=seed)
+            # ``seeded_initializer`` derives one seed from this layer's ``seed``
+            # when the argument is a string or a dict, and returns the caller's
+            # instance unchanged otherwise: a single site has nothing to tie
+            # against, so cloning it would move its draw for no reason.
             self.kernel_initializer = keras.initializers.get(kernel_initializer)
+            dense_kernel_initializer = seeded_initializer(kernel_initializer, self.seed)
 
         # resolve_activation(None) returns `keras.activations.linear`, not None,
         # so a `self.activation is not None` guard never fires. Compare against
@@ -238,7 +243,7 @@ class OrthoBlock(keras.layers.Layer):
             units=self.units,
             activation=None,
             use_bias=self.use_bias,
-            kernel_initializer=self.kernel_initializer,
+            kernel_initializer=dense_kernel_initializer,
             kernel_regularizer=self.ortho_reg,
             bias_initializer=self.bias_initializer,
             bias_regularizer=self.bias_regularizer,

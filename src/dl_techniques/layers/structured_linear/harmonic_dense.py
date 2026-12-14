@@ -32,6 +32,7 @@ from typing import Any, Dict, Optional, Tuple, Union
 # ---------------------------------------------------------------------
 
 from dl_techniques.utils.keras_registration import register_dl_technique
+from dl_techniques.initializers import seeded_initializer
 from dl_techniques.utils.tensors import canonical_binary_input_shape
 
 # ---------------------------------------------------------------------
@@ -146,9 +147,11 @@ class HarmonicDense(keras.layers.Layer):
         :type kernel_initializer: Union[str, keras.initializers.Initializer]
         :param kernel_regularizer: Regularizer for the kernel.
         :type kernel_regularizer: Optional[Union[str, keras.regularizers.Regularizer]]
-        :param seed: Seed for the random initializer. If provided and
-            ``kernel_initializer`` is a string, a seeded instance is created.
-            Defaults to ``None``.
+        :param seed: Seeds the kernel initializer when that is given as a
+            string or a dict; the derived seed is what the kernel is drawn
+            with, so two constructions agree. An initializer INSTANCE keeps its
+            own seed by contract. ``None`` (the default) leaves the kernel
+            seedless.
         :type seed: Optional[int]
         :param kwargs: Additional keyword arguments for the Layer base class.
         :raises ValueError: If ``units`` is not a positive integer, if
@@ -176,12 +179,10 @@ class HarmonicDense(keras.layers.Layer):
         self.epsilon = float(epsilon)
         self.seed = seed
 
-        # If a seed is provided and the initializer is a string, create a seeded instance
-        if seed is not None and isinstance(kernel_initializer, str):
-            kernel_initializer = keras.initializers.get(kernel_initializer)
-            if hasattr(kernel_initializer, 'seed'):
-                kernel_initializer = type(kernel_initializer)(seed=seed)
-
+        # The argument as the caller gave it, kept for ``seeded_initializers``.
+        # The resolved instance below is what ``get_config`` serializes, so a
+        # derived seed never reaches the config.
+        self._kernel_initializer_spec = kernel_initializer
         self.kernel_initializer = keras.initializers.get(kernel_initializer)
         self.kernel_regularizer = keras.regularizers.get(kernel_regularizer)
         self.kernel = None
@@ -210,7 +211,9 @@ class HarmonicDense(keras.layers.Layer):
         self.kernel = self.add_weight(
             name="kernel",
             shape=(dim, self.units),
-            initializer=self.kernel_initializer,
+            initializer=seeded_initializer(
+                self._kernel_initializer_spec, self.seed
+            ),
             regularizer=self.kernel_regularizer,
             trainable=True,
         )

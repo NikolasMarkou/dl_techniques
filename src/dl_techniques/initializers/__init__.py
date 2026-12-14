@@ -56,6 +56,13 @@ Available initializers:
     instance self-assigns a seed. That is how ``PowerMLPLayer``'s two branches
     came to start bit-identical. Clone per site where the two weights play
     different architectural roles.
+-   ``seeded_initializers``: ``count`` initializers for ``count`` weight sites
+    that a layer ``seed`` pins. Derives one distinct seed per site from
+    ``SeedSequence(seed)``, so the sites draw independently AND the build is
+    reproducible. Without it, a layer that turns ``seed=7`` plus the string
+    ``"glorot_uniform"`` into one seeded instance hands the same numbers to
+    every site -- the symmetry ``clone_initializer`` exists to break, brought
+    back by the layer itself.
 -   ``KANInitializer``: variance-controlled init for Kolmogorov-Arnold Network
     residual (``base_scaler``) and spline (``spline_weight``) roles, using the
     Rigas et al. per-role variance schemes (``power_law``, ``glorot_inspired``,
@@ -82,7 +89,7 @@ from .polar_initializer import PolarInitializer
 from .linear_up_initializer import LinearUpInitializer
 from .identity_plus_noise import IdentityPlusNoise
 from .random_signs import RandomSigns
-from .clone import clone_initializer
+from .clone import clone_initializer, seeded_initializer, seeded_initializers
 from .kan_initializer import (
     KANInitializer,
     create_kan_initializers,
@@ -91,6 +98,8 @@ from .kan_initializer import (
 
 __all__ = [
     "clone_initializer",
+    "seeded_initializers",
+    "seeded_initializer",
     "HaarWaveletInitializer",
     "create_haar_depthwise_conv2d",
     "GaborFiltersInitializer",

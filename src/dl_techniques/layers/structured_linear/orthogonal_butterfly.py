@@ -31,6 +31,7 @@ from typing import Any, Dict, Optional, Tuple, Union
 # ---------------------------------------------------------------------
 
 from dl_techniques.utils.logger import logger
+from dl_techniques.initializers import seeded_initializer
 from dl_techniques.utils.keras_registration import register_dl_technique
 from dl_techniques.utils.tensors import canonical_binary_input_shape, is_power_of_two
 
@@ -124,9 +125,11 @@ class OrthogonalButterfly(keras.layers.Layer):
     :param angle_regularizer: Optional regularizer on the angles.
     :param bias_initializer: Initializer for the bias. Defaults to ``'zeros'``.
     :param bias_regularizer: Optional regularizer on the bias.
-    :param seed: Seed for the angle initializer. If provided and
-        ``angle_initializer`` is a string, a seeded instance is created.
-        Defaults to ``None``.
+    :param seed: Seeds the angle initializer when that is given as a string or
+        a dict, so two constructions agree. With the default ``'zeros'`` there
+        is nothing random to seed and the argument has no effect. An
+        initializer INSTANCE keeps its own seed by contract. Defaults to
+        ``None``.
     :type seed: Optional[int]
     :param kwargs: Passed to ``keras.layers.Layer``.
 
@@ -157,12 +160,10 @@ class OrthogonalButterfly(keras.layers.Layer):
         self.use_bias = use_bias
         self.seed = seed
 
-        # If a seed is provided and the initializer is a string, create a seeded instance
-        if seed is not None and isinstance(angle_initializer, str):
-            angle_initializer = keras.initializers.get(angle_initializer)
-            if hasattr(angle_initializer, 'seed'):
-                angle_initializer = type(angle_initializer)(seed=seed)
-
+        # The argument as the caller gave it, kept for ``seeded_initializers``.
+        # The resolved instance below is what ``get_config`` serializes, so a
+        # derived seed never reaches the config.
+        self._angle_initializer_spec = angle_initializer
         self.angle_initializer = keras.initializers.get(angle_initializer)
         self.angle_regularizer = keras.regularizers.get(angle_regularizer)
         self.bias_initializer = keras.initializers.get(bias_initializer)
@@ -197,7 +198,9 @@ class OrthogonalButterfly(keras.layers.Layer):
             self.angles = self.add_weight(
                 name="angles",
                 shape=(self.num_blocks, levels, d // 2),
-                initializer=self.angle_initializer,
+                initializer=seeded_initializer(
+                    self._angle_initializer_spec, self.seed
+                ),
                 trainable=True,
                 regularizer=self.angle_regularizer,
             )

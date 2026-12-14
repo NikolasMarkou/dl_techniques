@@ -87,6 +87,7 @@ import keras
 # ---------------------------------------------------------------------
 
 from dl_techniques.utils.keras_registration import register_dl_technique
+from dl_techniques.initializers import seeded_initializers
 from dl_techniques.utils.tensors import canonical_binary_input_shape
 
 # ---------------------------------------------------------------------
@@ -267,9 +268,13 @@ class HierarchicalHarmonicHead(keras.layers.Layer):
         :type node_initializer: Union[str, keras.initializers.Initializer]
         :param node_regularizer: Regularizer for internal-node prototypes.
         :type node_regularizer: Optional[Union[str, keras.regularizers.Regularizer]]
-        :param seed: Seed for the random initializers. If provided and
-            ``kernel_initializer`` or ``node_initializer`` is a string, seeded instances are created.
-            Defaults to ``None``.
+        :param seed: Seeds every random quantity this layer creates at build.
+            With a string or dict ``node_initializer`` / ``kernel_initializer``,
+            every node level and the member kernel get their own seed derived
+            from this one (node levels on stream 0, members on stream 1), so
+            the sites stay independent and two constructions agree. An
+            initializer INSTANCE takes the clone path and keeps its own seed,
+            by contract. ``None`` (the default) leaves every site seedless.
         :type seed: Optional[int]
         :param kwargs: Additional keyword arguments for the Layer base class.
         :raises ValueError: If any argument violates its contract above.
@@ -324,17 +329,11 @@ class HierarchicalHarmonicHead(keras.layers.Layer):
         self.epsilon = float(epsilon)
         self.seed = seed
 
-        # If a seed is provided and the initializer is a string, create seeded instances
-        if seed is not None:
-            if isinstance(kernel_initializer, str):
-                kernel_initializer = keras.initializers.get(kernel_initializer)
-                if hasattr(kernel_initializer, 'seed'):
-                    kernel_initializer = type(kernel_initializer)(seed=seed)
-            if isinstance(node_initializer, str):
-                node_initializer = keras.initializers.get(node_initializer)
-                if hasattr(node_initializer, 'seed'):
-                    node_initializer = type(node_initializer)(seed=seed)
-
+        # The arguments as the caller gave them, kept for ``seeded_initializers``.
+        # The resolved instances below are what ``get_config`` serializes, so a
+        # derived per-site seed never reaches the config.
+        self._kernel_initializer_spec = kernel_initializer
+        self._node_initializer_spec = node_initializer
         self.kernel_initializer = keras.initializers.get(kernel_initializer)
         self.kernel_regularizer = keras.regularizers.get(kernel_regularizer)
         self.node_initializer = keras.initializers.get(node_initializer)
@@ -447,19 +446,37 @@ class HierarchicalHarmonicHead(keras.layers.Layer):
         else:
             self.effective_n = [float(self.n)] * self.depth
 
+        # One initializer per prototype weight. The node levels and the member
+        # kernel are two groups of sites fed by two different initializer
+        # arguments, so they take different streams of the same ``seed``: two
+        # calls with one stream would hand the node prototypes and the member
+        # prototypes the same numbers. With ``seed=None`` this is one clone per
+        # site, which also unties the node levels that used to share one
+        # un-cloned instance.
+        node_initializers = (
+            seeded_initializers(
+                self._node_initializer_spec, self.seed, self.depth - 1, stream=0
+            )
+            if self.depth > 1
+            else []
+        )
+        member_initializer = seeded_initializers(
+            self._kernel_initializer_spec, self.seed, 1, stream=1
+        )[0]
+
         self.node_kernels = []
         for l in range(self.depth - 1):
             self.node_kernels.append(self.add_weight(
                 name=f"nodes_l{l + 1}",
                 shape=(dim, self._nodes_per_level[l]),
-                initializer=self.node_initializer,
+                initializer=node_initializers[l],
                 regularizer=self.node_regularizer,
                 trainable=True,
             ))
         self.member_kernel = self.add_weight(
             name="members",
             shape=(dim, self.total_leaves),
-            initializer=self.kernel_initializer,
+            initializer=member_initializer,
             regularizer=self.kernel_regularizer,
             trainable=True,
         )

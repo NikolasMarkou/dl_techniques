@@ -24,7 +24,7 @@ from typing import Tuple, Optional, Union, Dict, Any
 # local imports
 # ---------------------------------------------------------------------
 
-from dl_techniques.initializers import clone_initializer
+from dl_techniques.initializers import seeded_initializers
 from dl_techniques.utils.keras_registration import register_dl_technique
 from dl_techniques.utils.tensors import canonical_binary_input_shape
 
@@ -85,12 +85,12 @@ class MPSLayer(keras.layers.Layer):
     :type use_bias: bool
     :param kernel_initializer: Initializer for core tensors and projection.
         Defaults to ``'glorot_uniform'``. ``build()`` draws ``mps_cores`` and
-        ``projection`` from their own clones of this initializer, so a RANDOM
-        SEEDLESS instance yields independent draws at both sites. Differing
-        shapes are NOT what makes two sites independent: one shared seedless
-        instance replays the same underlying sample everywhere. Three
-        exemptions, all correct behaviour: a caller-supplied SEEDED instance
-        (e.g. ``GlorotUniform(seed=7)``) -- cloning reproduces an explicit seed
+        ``projection`` from their own initializers, so a RANDOM SEEDLESS
+        instance yields independent draws at both sites. Differing shapes are
+        NOT what makes two sites independent: one shared seedless instance
+        replays the same underlying sample everywhere. Three exemptions, all
+        correct behaviour: a caller-supplied SEEDED instance (e.g.
+        ``GlorotUniform(seed=7)``) -- cloning reproduces an explicit seed
         deliberately and by contract
         (``dl_techniques.initializers.clone_initializer``), so the two weights
         stay tied; a DETERMINISTIC initializer (``'zeros'``, ``'ones'``,
@@ -102,8 +102,8 @@ class MPSLayer(keras.layers.Layer):
         copies the already-resolved seed rather than drawing a new one
         (measured: a deepcopy of a seedless glorot_uniform draws
         bit-identically), so such a site can silently stay tied. For
-        reproducibility WITHOUT the tie, call ``keras.utils.set_random_seed()``
-        and leave this argument seedless.
+        reproducibility WITHOUT the tie, pass ``seed`` with a string or dict
+        initializer: each site then gets its own derived seed.
     :type kernel_initializer: Union[str, keras.initializers.Initializer]
     :param kernel_regularizer: Regularizer for core tensors and projection.
         Defaults to None.
@@ -116,9 +116,12 @@ class MPSLayer(keras.layers.Layer):
     :type bias_regularizer: Optional[Union[str, keras.regularizers.Regularizer]]
     :param activity_regularizer: Regularizer for layer output. Defaults to None.
     :type activity_regularizer: Optional[Union[str, keras.regularizers.Regularizer]]
-    :param seed: Seed for the random initializer. If provided and
-        ``kernel_initializer`` is a string, a seeded instance is created.
-        Defaults to ``None``.
+    :param seed: Seeds every random quantity this layer creates at build: with
+        a string or dict ``kernel_initializer``, ``mps_cores`` and
+        ``projection`` each get their own seed derived from this one, so the
+        two sites stay independent and two constructions agree. An initializer
+        INSTANCE takes the clone path and keeps its own seed, by contract.
+        ``None`` (the default) leaves every site seedless.
     :type seed: Optional[int]
     :param kwargs: Additional keyword arguments for the Layer base class.
 
@@ -151,12 +154,10 @@ class MPSLayer(keras.layers.Layer):
         self.use_bias = use_bias
         self.seed = seed
 
-        # If a seed is provided and the initializer is a string, create a seeded instance
-        if seed is not None and isinstance(kernel_initializer, str):
-            kernel_initializer = keras.initializers.get(kernel_initializer)
-            if hasattr(kernel_initializer, 'seed'):
-                kernel_initializer = type(kernel_initializer)(seed=seed)
-
+        # The argument as the caller gave it, kept for ``seeded_initializers``.
+        # The resolved instance below is what ``get_config`` serializes, so a
+        # derived per-site seed never reaches the config.
+        self._kernel_initializer_spec = kernel_initializer
         self.kernel_initializer = keras.initializers.get(kernel_initializer)
         self.kernel_regularizer = keras.regularizers.get(kernel_regularizer)
         self.bias_initializer = keras.initializers.get(bias_initializer)
@@ -193,63 +194,41 @@ class MPSLayer(keras.layers.Layer):
         self._input_dim = input_dim
 
         # DECISION plan-2026-09-07T161712-985e4d31/D-008: mps_cores and
-        # projection each draw from their OWN clone of self.kernel_initializer.
-        # Do NOT "simplify" them back to the bare attribute: one seedless Keras
-        # 3 initializer instance self-assigns a seed at construction and
-        # replays THE SAME UNDERLYING SAMPLE at every later site, so these two
-        # weights -- the chain's per-feature core tensors and the single
-        # bond-to-output map, architecturally unrelated -- were the same random
-        # numbers. Measured before this change at output_dim=8, bond_dim=8:
-        # projection was mps_cores' flattened prefix times 2.828427 (ratio std
-        # 9.5e-07), Pearson r = 0.9999999999999968.
+        # projection each draw from their OWN initializer, never from the bare
+        # attribute. One seedless Keras 3 initializer instance self-assigns a
+        # seed at construction and replays THE SAME UNDERLYING SAMPLE at every
+        # later site, so these two weights -- the chain's per-feature core
+        # tensors and the single bond-to-output map, architecturally unrelated
+        # -- were the same random numbers. Measured before this change at
+        # output_dim=8, bond_dim=8: projection was mps_cores' flattened prefix
+        # times 2.828427 (ratio std 9.5e-07), Pearson r = 0.9999999999999968.
         #
         # What is NOT the criterion: matching SHAPES. mps_cores is (input_dim,
         # bond_dim, bond_dim) and projection is (bond_dim, output_dim) --
         # different ranks and different sizes -- and they aliased anyway,
         # because the shorter draw came out as the longer draw's prefix up to
-        # the fan-based scale -- measured on this backend for every shape pair
-        # tried, the durable mechanism being the replayed seed and the prefix
-        # relation how the stateless RNG realises it. An earlier revision of
-        # this plan CLEARED this layer on the rule that differing shapes cannot
-        # alias; measurement refuted that rule. Every add_weight fed by a
-        # shared initializer instance gets its own clone here.
+        # the fan-based scale. An earlier revision of this plan CLEARED this
+        # layer on the rule that differing shapes cannot alias; measurement
+        # refuted that rule.
         #
-        # Scope of the claim, exactly: independence holds for a RANDOM SEEDLESS
-        # initializer. Three exemptions, all correct behaviour, none a defect:
-        #   (1) a caller-supplied SEEDED instance (e.g. GlorotUniform(seed=7)):
-        #       clone_initializer reproduces an explicit seed deliberately and
-        #       by contract (initializers/clone.py), so the clones stay tied --
-        #       measured r = 0.9999999999999957 across these very shapes;
-        #   (2) a DETERMINISTIC initializer ('zeros', 'ones', Constant, and
-        #       Identity where the weight is 2-D): it holds no random state, so
-        #       every site is bit-identical and that is what it is meant to do;
-        #       cloning it is a no-op;
-        #   (3) a CUSTOM initializer whose get_config()/from_config() round
-        #       trip raises: clone_initializer falls back to copy.deepcopy,
-        #       which copies the already-resolved seed rather than drawing a
-        #       new one (measured: a deepcopy of a seedless glorot_uniform
-        #       draws bit-identically), so such a site can silently stay tied
-        #       with no diagnostic.
-        #
-        # Callers wanting reproducibility WITHOUT the tie should use
-        # keras.utils.set_random_seed() and leave the initializer seedless. The
-        # default and exemptions (1) and (2) are pinned by
-        # TestInitializerAliasing in
-        # tests/test_layers/test_structured_linear/test_mps_layer.py. Exemption
-        # (3) has NO test here: it is a property of clone_initializer, not of
-        # this layer. See decisions.md D-008.
-        #
-        # Behaviour change: initial weights move, so a training run seeded only
-        # by a fixed process seed will not reproduce pre-change results
-        # bit-for-bit, and any checkpoint of this layer taken before the change
-        # holds weights drawn under the old, tied scheme.
-        #
-        # The single bias site has nothing to alias against and is not cloned.
+        # ``seeded_initializers`` derives one seed per site from this layer's
+        # ``seed``, so the two sites are independent AND the build is
+        # reproducible; with ``seed=None`` it returns two clones, which is the
+        # pre-existing behaviour. Three exemptions survive, all correct
+        # behaviour and none a defect: a caller-supplied SEEDED instance replays
+        # by contract; a DETERMINISTIC initializer is identical at every site;
+        # and a CUSTOM initializer whose get_config()/from_config() round trip
+        # raises falls back to deepcopy and can stay tied. See decisions.md
+        # D-008.
+        cores_initializer, projection_initializer = seeded_initializers(
+            self._kernel_initializer_spec, self.seed, 2
+        )
+
         # One core tensor per input feature.
         self.cores = self.add_weight(
             name="mps_cores",
             shape=(input_dim, self.bond_dim, self.bond_dim),
-            initializer=clone_initializer(self.kernel_initializer),
+            initializer=cores_initializer,
             regularizer=self.kernel_regularizer,
             trainable=True
         )
@@ -257,7 +236,7 @@ class MPSLayer(keras.layers.Layer):
         self.projection = self.add_weight(
             name="projection",
             shape=(self.bond_dim, self.output_dim),
-            initializer=clone_initializer(self.kernel_initializer),
+            initializer=projection_initializer,
             regularizer=self.kernel_regularizer,
             trainable=True
         )

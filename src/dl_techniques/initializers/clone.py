@@ -92,11 +92,17 @@ Every statement in this docstring is pinned by
 
 import keras
 import copy
-from typing import Any, Optional, Union
+import numpy as np
+from typing import Any, List, Optional, Union
 
 # ---------------------------------------------------------------------
 
-__all__ = ["clone_initializer", "initializer_spec"]
+__all__ = [
+    "clone_initializer",
+    "initializer_spec",
+    "seeded_initializers",
+    "seeded_initializer",
+]
 
 # ---------------------------------------------------------------------
 
@@ -234,5 +240,138 @@ def initializer_spec(
         "initializer must be a str, a dict or a keras Initializer instance; "
         f"got {type(initializer).__name__}."
     )
+
+# ---------------------------------------------------------------------
+
+#: Seeds are masked into this range before they reach a Keras initializer.
+#: ``generate_state`` returns ``uint32``; a seed above the int32 range is not
+#: portable across backends, and masking keeps the value positive and small.
+_MAX_INITIALIZER_SEED = 2 ** 31 - 1
+
+
+def seeded_initializers(
+        initializer: Optional[Union[str, dict, keras.initializers.Initializer]],
+        seed: Optional[int],
+        count: int,
+        *,
+        stream: int = 0,
+) -> List[Any]:
+    """Return ``count`` initializers, one per weight site, that a ``seed`` pins.
+
+    A layer that feeds several weights from one configured initializer has to
+    answer two questions at once: are the sites independent, and is the result
+    reproducible? :func:`clone_initializer` answers only the first, and only
+    for a SEEDLESS initializer: a caller-supplied seeded instance replays by
+    contract, so every clone draws the same sample. A layer that turns
+    ``seed=7`` plus the string ``"glorot_uniform"`` into ONE seeded instance
+    therefore hands the same numbers to every site -- the symmetry
+    ``clone_initializer`` exists to break, reintroduced by the layer itself.
+
+    This helper derives ``count`` distinct seeds from ``seed`` and returns one
+    seeded instance per site, so the two properties hold together: independent
+    draws AND a reproducible build.
+
+    **Dispatch:**
+
+    .. code-block:: text
+
+        initializer
+             │
+             ├── str or dict, seed is not None
+             │        └── SeedSequence(seed).spawn(stream + 1)[stream]
+             │              .generate_state(count) -> one seeded instance per site
+             │
+             └── anything else (instance, or seed is None)
+                      └── clone_initializer(initializer), count times
+
+    An INSTANCE identifier takes the clone branch whatever ``seed`` says: that
+    is the documented exemption of :func:`clone_initializer` (a caller who
+    hands over ``GlorotUniform(seed=7)`` asked for the replay), and this helper
+    does not override it. A deterministic initializer (``'zeros'``, ``'ones'``,
+    ``Constant``) has no seed to set and falls through to the clone branch,
+    which is a no-op for it.
+
+    :param initializer: An initializer name, a serialized config dict, an
+        ``Initializer`` instance, or ``None``.
+    :type initializer: str or dict or keras.initializers.Initializer or None
+    :param seed: The layer's ``seed`` argument. ``None`` takes the clone
+        branch, so a seedless layer behaves exactly as before.
+    :type seed: Optional[int]
+    :param count: Number of weight sites to produce an initializer for. Must
+        be a positive integer.
+    :type count: int
+    :param stream: Index of the independent group of sites this call serves.
+        Two calls with the same ``seed`` and the same ``stream`` return the
+        SAME seeds, so a layer that seeds two different initializer arguments
+        (a head's node prototypes and its member prototypes, say) must give
+        them different streams or the two groups would draw the same numbers.
+        Defaults to 0.
+    :type stream: int
+    :return: One initializer per site, in site order.
+    :rtype: List[keras.initializers.Initializer]
+    :raises ValueError: If ``count`` is not a positive integer, or ``stream``
+        is not a non-negative integer.
+
+    Example::
+
+        # three sites, one seed, independent and reproducible
+        control, spline, silu = seeded_initializers(
+            self._kernel_initializer_spec, self.seed, 3
+        )
+    """
+    if isinstance(count, bool) or not isinstance(count, int) or count < 1:
+        raise ValueError(f"count must be a positive integer, got {count!r}")
+    if isinstance(stream, bool) or not isinstance(stream, int) or stream < 0:
+        raise ValueError(f"stream must be a non-negative integer, got {stream!r}")
+
+    if seed is None or not isinstance(initializer, (str, dict)):
+        return [clone_initializer(initializer) for _ in range(count)]
+
+    template = keras.initializers.get(initializer)
+    if not hasattr(template, "seed"):
+        # A deterministic initializer: there is no seed to set, and cloning it
+        # is a no-op by contract.
+        return [clone_initializer(template) for _ in range(count)]
+
+    child = np.random.SeedSequence(seed).spawn(stream + 1)[stream]
+    seeds = [int(state) % _MAX_INITIALIZER_SEED for state in child.generate_state(count)]
+
+    initializers = []
+    for site_seed in seeds:
+        config = dict(template.get_config())
+        config["seed"] = site_seed
+        try:
+            initializers.append(type(template).from_config(config))
+        except Exception:  # noqa: BLE001 -- a custom initializer may not round trip
+            initializers.append(type(template)(seed=site_seed))
+    return initializers
+
+# ---------------------------------------------------------------------
+
+
+def seeded_initializer(
+        initializer: Optional[Union[str, dict, keras.initializers.Initializer]],
+        seed: Optional[int],
+) -> Any:
+    """Return the one initializer a single-site layer draws its weight from.
+
+    The one-site form of :func:`seeded_initializers`, and deliberately NOT a
+    clone: a layer with one weight has nothing to tie against, so cloning a
+    caller's instance would move its draw for no reason. A ``seed`` combined
+    with a string or dict identifier still derives one seed, so two
+    constructions agree; everything else returns the resolved initializer
+    unchanged, which is the behaviour such a layer had before.
+
+    :param initializer: An initializer name, a serialized config dict, an
+        ``Initializer`` instance, or ``None``.
+    :type initializer: str or dict or keras.initializers.Initializer or None
+    :param seed: The layer's ``seed`` argument.
+    :type seed: Optional[int]
+    :return: The initializer to hand to ``add_weight``.
+    :rtype: keras.initializers.Initializer
+    """
+    if seed is None or not isinstance(initializer, (str, dict)):
+        return keras.initializers.get(initializer)
+    return seeded_initializers(initializer, seed, 1)[0]
 
 # ---------------------------------------------------------------------

@@ -29,7 +29,7 @@ from typing import Tuple, Optional, Union, Any, Dict, Callable
 # local imports
 # ---------------------------------------------------------------------
 
-from dl_techniques.initializers import clone_initializer
+from dl_techniques.initializers import seeded_initializers
 from dl_techniques.utils.logger import logger
 from dl_techniques.utils.tensors import canonical_binary_input_shape
 from dl_techniques.layers.activations.common import resolve_activation, serialize_activation
@@ -102,17 +102,16 @@ class KANvolution(keras.layers.Layer):
     :type use_bias: bool
     :param kernel_initializer: Initializer for kernel weight matrices.
         Defaults to 'glorot_uniform'. ``build()`` draws ``control_points``,
-        ``w_spline`` and ``w_silu`` from their own clones of this initializer,
-        so a RANDOM SEEDLESS instance yields independent draws at all three
-        sites. Differing shapes are NOT what makes two sites independent: one
-        shared seedless instance replays the same underlying sample at every
-        site, so a shorter draw comes out as a longer draw's prefix up to the
-        fan-based scale (measured on this backend for every shape pair tried;
-        the durable mechanism is the replayed seed, and the prefix relation is
-        how the stateless RNG realises it). Three exemptions, all correct
-        behaviour: a caller-supplied SEEDED instance (e.g.
-        ``GlorotUniform(seed=7)``) -- cloning reproduces an explicit seed
-        deliberately and by contract
+        ``w_spline`` and ``w_silu`` from their own initializers, so a RANDOM
+        SEEDLESS instance yields independent draws at all three sites.
+        Differing shapes are NOT what makes two sites independent: one shared
+        seedless instance replays the same underlying sample at every site, so
+        a shorter draw comes out as a longer draw's prefix up to the fan-based
+        scale (measured on this backend for every shape pair tried; the durable
+        mechanism is the replayed seed, and the prefix relation is how the
+        stateless RNG realises it). Three exemptions, all correct behaviour: a
+        caller-supplied SEEDED instance (e.g. ``GlorotUniform(seed=7)``) --
+        cloning reproduces an explicit seed deliberately and by contract
         (``dl_techniques.initializers.clone_initializer``), so every site draws
         what the shared instance would have drawn; a DETERMINISTIC initializer
         (``'zeros'``, ``'ones'``, ``Constant``, and ``Identity`` where the
@@ -123,8 +122,11 @@ class KANvolution(keras.layers.Layer):
         copies the already-resolved seed rather than drawing a new one
         (measured: a deepcopy of a seedless glorot_uniform draws
         bit-identically), so such a site can silently stay tied. For
-        reproducibility WITHOUT the tie, call ``keras.utils.set_random_seed()``
-        and leave this argument seedless.
+        reproducibility WITHOUT the tie, pass ``seed`` with a string or dict
+        initializer: each site then gets its own derived seed. Leaving this
+        argument seedless and calling ``keras.utils.set_random_seed()`` also
+        keeps the sites independent, but pins the process rather than the
+        layer.
     :type kernel_initializer: Union[str, keras.initializers.Initializer]
     :param bias_initializer: Initializer for bias vector. Defaults to 'zeros'.
         There is a single bias site, so nothing can alias against it and it is
@@ -136,8 +138,12 @@ class KANvolution(keras.layers.Layer):
     :type bias_regularizer: Optional[keras.regularizers.Regularizer]
     :param activity_regularizer: Optional regularizer applied to layer output.
     :type activity_regularizer: Optional[keras.regularizers.Regularizer]
-    :param seed: Seed for the random initializer. If provided and
-        ``kernel_initializer`` is a string, a seeded instance is created.
+    :param seed: Seeds every random quantity this layer creates at build:
+        with a string or dict ``kernel_initializer``, ``control_points``,
+        ``w_spline`` and ``w_silu`` each get their own seed derived from this
+        one, so the three sites stay independent and two constructions agree.
+        An initializer INSTANCE takes the clone path and keeps its own seed, by
+        contract. ``None`` (the default) leaves every site seedless.
         Defaults to ``None``.
     :type seed: Optional[int]
     :param kwargs: Additional arguments for Layer base class.
@@ -179,12 +185,10 @@ class KANvolution(keras.layers.Layer):
         self.seed = seed
         self._is_identity_activation = self.activation is keras.activations.linear
 
-        # If a seed is provided and the initializer is a string, create a seeded instance
-        if seed is not None and isinstance(kernel_initializer, str):
-            kernel_initializer = keras.initializers.get(kernel_initializer)
-            if hasattr(kernel_initializer, 'seed'):
-                kernel_initializer = type(kernel_initializer)(seed=seed)
-
+        # The argument as the caller gave it, kept for ``seeded_initializers``.
+        # The resolved instance below is what ``get_config`` serializes, so a
+        # derived per-site seed never reaches the config.
+        self._kernel_initializer_spec = kernel_initializer
         self.kernel_initializer = keras.initializers.get(kernel_initializer)
         self.bias_initializer = keras.initializers.get(bias_initializer)
         self.kernel_regularizer = keras.regularizers.get(kernel_regularizer)
@@ -276,68 +280,40 @@ class KANvolution(keras.layers.Layer):
         self._input_channels = input_channels
 
         # DECISION plan-2026-09-07T161712-985e4d31/D-003 (corrected by D-009):
-        # control_points, w_spline and w_silu each draw from their OWN clone of
-        # self.kernel_initializer. Do NOT "simplify" any of them back to the
-        # bare attribute: one seedless Keras 3 initializer instance
-        # self-assigns a seed at construction and replays THE SAME UNDERLYING
-        # SAMPLE at every later site. w_spline/w_silu are BOTH (filters,
-        # input_channels, *kernel_size) and came out bit-identical (measured
-        # max|diff| == 0.0 at the library default) even though they weight two
-        # different basis functions of K(x) = w_spline * B(x) + w_silu *
-        # SiLU(x).
+        # control_points, w_spline and w_silu each draw from their OWN
+        # initializer, never from the bare attribute. One seedless Keras 3
+        # initializer instance self-assigns a seed at construction and replays
+        # THE SAME UNDERLYING SAMPLE at every later site; w_spline and w_silu
+        # are both (filters, input_channels, *kernel_size) and came out
+        # bit-identical (measured max|diff| == 0.0 at the library default) even
+        # though they weight two different basis functions of
+        # K(x) = w_spline * B(x) + w_silu * SiLU(x).
         #
-        # What is NOT the criterion: matching SHAPES. An earlier revision of
-        # this note left control_points on the shared instance on the grounds
-        # that its rank-5 shape "can never coincide" with the rank-4 pair.
-        # MEASUREMENT REFUTES THAT: one shared seedless glorot_uniform drawing
-        # (8, 4, 3, 3, 7) and then (8, 4, 3, 3) -- the exact pre-fix order here
-        # -- gives Pearson r = 0.999999999999998 between the second draw and
-        # the first's flattened prefix, the two differing only by the fan-based
-        # scale sqrt(5) (ratio std 1.6e-06); with a non-scaling RandomUniform
-        # the smaller draw is BIT-IDENTICAL to the larger one's prefix
-        # (max|diff| == 0.0). Two weights can be the same random numbers
-        # without matching shapes, so every add_weight fed by a shared
-        # initializer instance gets its own clone here -- control_points
-        # included.
+        # What is NOT the criterion: matching SHAPES. An earlier revision left
+        # control_points on the shared instance because its rank-5 shape "can
+        # never coincide" with the rank-4 pair. MEASUREMENT REFUTES THAT: one
+        # shared seedless glorot_uniform drawing (8, 4, 3, 3, 7) and then
+        # (8, 4, 3, 3) -- the exact pre-fix order here -- gives Pearson
+        # r = 0.999999999999998 between the second draw and the first's
+        # flattened prefix, differing only by the fan-based scale sqrt(5).
         #
-        # Scope of the claim, exactly: independence holds for a RANDOM SEEDLESS
-        # initializer. Three exemptions, all correct behaviour, none a defect:
-        #   (1) a caller-supplied SEEDED instance (e.g. GlorotUniform(seed=7)):
-        #       clone_initializer reproduces an explicit seed deliberately and
-        #       by contract (initializers/clone.py), so every cloned site draws
-        #       exactly what the shared attribute would have drawn, across
-        #       differing shapes too;
-        #   (2) a DETERMINISTIC initializer ('zeros', 'ones', Constant, and
-        #       Identity where the weight is 2-D): it holds no random state, so
-        #       every site is bit-identical and that is what it is meant to do;
-        #       cloning it is a no-op;
-        #   (3) a CUSTOM initializer whose get_config()/from_config() round
-        #       trip raises: clone_initializer falls back to copy.deepcopy,
-        #       which copies the already-resolved seed rather than drawing a
-        #       new one (measured: a deepcopy of a seedless glorot_uniform
-        #       draws bit-identically), so such a site can silently stay tied
-        #       with no diagnostic.
-        #
-        # Callers wanting reproducibility WITHOUT the tie should use
-        # keras.utils.set_random_seed() and leave the initializer seedless. The
-        # default and exemptions (1) and (2) are pinned by
-        # TestInitializerAliasing in
-        # tests/test_layers/test_structured_linear/test_kanvolution.py, whose
-        # per-site arm draws from the shared attribute itself, so reverting any
-        # ONE of these three clones reddens exactly that site. Exemption (3) has
-        # NO test here: it is a property of clone_initializer, not of this
-        # layer. See decisions.md D-003 and D-009.
-        #
-        # The single bias site has nothing to alias against and is not cloned.
-        #
-        # Behaviour change: initial weights move, so a training run seeded only
-        # by a fixed process seed will not reproduce pre-change results
-        # bit-for-bit, and any checkpoint of this layer taken before the change
-        # holds weights drawn under the old, tied scheme.
+        # ``seeded_initializers`` derives one seed per site from this layer's
+        # ``seed``, so the three sites are independent AND the build is
+        # reproducible; with ``seed=None`` it returns three clones, which is
+        # the pre-existing behaviour. Three exemptions survive, all correct
+        # behaviour and none a defect: a caller-supplied SEEDED instance
+        # replays by contract; a DETERMINISTIC initializer is identical at
+        # every site; and a CUSTOM initializer whose get_config()/from_config()
+        # round trip raises falls back to deepcopy and can stay tied. See
+        # decisions.md D-003 and D-009.
+        control_initializer, spline_initializer, silu_initializer = seeded_initializers(
+            self._kernel_initializer_spec, self.seed, 3
+        )
+
         self.control_points = self.add_weight(
             name='control_points',
             shape=(self.filters, input_channels, *self.kernel_size, self.grid_size + 1),
-            initializer=clone_initializer(self.kernel_initializer),
+            initializer=control_initializer,
             regularizer=self.kernel_regularizer,
             trainable=True,
         )
@@ -345,7 +321,7 @@ class KANvolution(keras.layers.Layer):
         self.w_spline = self.add_weight(
             name='w_spline',
             shape=(self.filters, input_channels, *self.kernel_size),
-            initializer=clone_initializer(self.kernel_initializer),
+            initializer=spline_initializer,
             regularizer=self.kernel_regularizer,
             trainable=True,
         )
@@ -353,7 +329,7 @@ class KANvolution(keras.layers.Layer):
         self.w_silu = self.add_weight(
             name='w_silu',
             shape=(self.filters, input_channels, *self.kernel_size),
-            initializer=clone_initializer(self.kernel_initializer),
+            initializer=silu_initializer,
             regularizer=self.kernel_regularizer,
             trainable=True,
         )
