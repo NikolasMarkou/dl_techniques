@@ -222,15 +222,19 @@ class GaussianFilter(keras.layers.Layer):
                 (self.kernel_size[0] - 1) / (2.0 * self.sigma[0]),
                 (self.kernel_size[1] - 1) / (2.0 * self.sigma[1]),
             ),
-            dtype=self.compute_dtype,
+            # Built in float32 whatever the policy: the weight below is created
+            # in the VARIABLE dtype and autocast on read, so a float16 policy
+            # rounds the taps only where they are used, not where they are
+            # stored and updated.
+            dtype="float32",
         )
 
         # Use add_weight to create a properly managed state variable.
         # This ensures the kernel can be used across different tf.function scopes.
+        # No ``dtype`` argument, as ShearletTransform (D-054) and Canny do.
         self.kernel = self.add_weight(
             name="gaussian_kernel",
             shape=kernel_np.shape,
-            dtype=self.compute_dtype,
             initializer=keras.initializers.Constant(kernel_np),
             trainable=self.trainable,
         )

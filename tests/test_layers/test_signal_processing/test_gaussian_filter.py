@@ -227,3 +227,76 @@ class TestConstructorLogging:
             record for record in caplog.records if record.levelno == logging.INFO
         ]
         assert info_records == []
+
+
+# ---------------------------------------------------------------------
+# B-10 — the kernel weight was created in the compute dtype.
+#
+# Under mixed_float16 the variable itself was float16, so the taps were rounded
+# to half precision and, with ``trainable=True``, optimizer updates accumulated
+# in float16. Keras' convention is a variable in the variable dtype with
+# autocast on read, which is what ShearletTransform (D-054) and Canny do.
+# ---------------------------------------------------------------------
+
+
+class TestKernelDtype:
+
+    def test_the_kernel_variable_stays_float32_under_mixed_float16(self):
+        """Pre-fix: ``layer.kernel.dtype`` was float16."""
+        import keras
+
+        previous = keras.config.dtype_policy()
+        keras.config.set_dtype_policy("mixed_float16")
+        try:
+            layer = GaussianFilter(kernel_size=(9, 9), sigma=2.0)
+            layer.build((None, 16, 16, 3))
+            assert layer.kernel.dtype == "float32"
+
+            x = np.random.default_rng(0).normal(size=(1, 16, 16, 3)).astype("float32")
+            out = layer(x)
+            assert out.dtype == "float16"
+            assert np.isfinite(np.asarray(out, dtype="float32")).all()
+        finally:
+            keras.config.set_dtype_policy(previous)
+
+    def test_the_float32_path_is_bit_identical(self):
+        """The util returns the same float32 taps it returned before, and the
+        weight is created exactly as it was under a float32 policy."""
+        import keras
+
+        from dl_techniques.layers.signal_processing.gaussian_filter import (
+            depthwise_gaussian_kernel,
+        )
+
+        layer = GaussianFilter(kernel_size=(9, 9), sigma=2.0)
+        layer.build((None, 16, 16, 3))
+        expected = depthwise_gaussian_kernel(
+            channels=3, kernel_size=(9, 9), nsig=(2.0, 2.0), dtype="float32"
+        )
+        np.testing.assert_array_equal(np.asarray(layer.kernel), expected)
+
+        x = np.random.default_rng(1).normal(size=(1, 16, 16, 3)).astype("float32")
+        reference = keras.ops.nn.depthwise_conv(
+            inputs=keras.ops.convert_to_tensor(x),
+            kernel=keras.ops.convert_to_tensor(expected),
+            strides=(1, 1),
+            padding="same",
+            data_format="channels_last",
+        )
+        np.testing.assert_array_equal(np.asarray(layer(x)), np.asarray(reference))
+
+    def test_the_trainable_kernel_updates_in_float32(self):
+        """A float16 variable would accumulate optimizer updates in float16."""
+        import keras
+
+        previous = keras.config.dtype_policy()
+        keras.config.set_dtype_policy("mixed_float16")
+        try:
+            layer = GaussianFilter(kernel_size=(5, 5), sigma=1.0, trainable=True)
+            x = np.random.default_rng(2).normal(size=(2, 8, 8, 3)).astype("float32")
+            model = keras.Sequential([layer])
+            model.compile(optimizer="adam", loss="mse")
+            model.fit(x, np.zeros_like(x), epochs=1, verbose=0)
+            assert layer.kernel.dtype == "float32"
+        finally:
+            keras.config.set_dtype_policy(previous)
