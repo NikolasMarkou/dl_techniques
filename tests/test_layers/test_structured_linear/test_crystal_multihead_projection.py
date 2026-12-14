@@ -119,7 +119,7 @@ class TestCrystalMultiHeadProjectionInstantiation:
         layer = CrystalMultiHeadProjection(num_heads=4, seed=0)
         layer(_sample_input(input_dim=32))
 
-        with pytest.raises(ValueError, match='was built for input_dim=32'):
+        with pytest.raises(ValueError, match='incompatible'):
             layer(_sample_input(input_dim=16))
 
 

@@ -554,6 +554,8 @@ class BitLinear(keras.layers.Layer):
                 f"Received input_shape={input_shape}"
             )
 
+        self.input_spec = keras.layers.InputSpec(min_ndim=2, axes={-1: input_dim})
+
         # Create kernel weights
         self.kernel = self.add_weight(
             name="kernel",

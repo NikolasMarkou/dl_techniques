@@ -233,6 +233,7 @@ class MPSLayer(keras.layers.Layer):
 
         input_dim = int(input_dim)
         self._input_dim = input_dim
+        self.input_spec = keras.layers.InputSpec(min_ndim=2, axes={-1: input_dim})
 
         # DECISION plan-2026-09-07T161712-985e4d31/D-008: mps_cores and
         # projection each draw from their OWN initializer, never from the bare
@@ -350,12 +351,6 @@ class MPSLayer(keras.layers.Layer):
         :raises ValueError: If the last dimension of ``inputs`` disagrees with
             the width this layer was built for.
         """
-        if inputs.shape[-1] != self._input_dim:
-            raise ValueError(
-                f"MPSLayer was built for input_dim={self._input_dim} "
-                f"but received input_dim={inputs.shape[-1]}"
-            )
-
         # Rank-N generalisation: the chain contracts the last axis only, so
         # leading dims flatten through it and are restored afterwards. The
         # loop bound is the static `self._input_dim`, not a traced shape

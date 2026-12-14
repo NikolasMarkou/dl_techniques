@@ -128,8 +128,8 @@ Import shape, re-derived from each `__init__.py`:
 
 | Shape | Packages |
 | --- | --- |
-| Curated re-export with `__all__` (18) | `activations` (43 names), `adapters` (13), `attention` (46), `conv_blocks` (1), `dynamic_chunking` (3), `embedding` (11), `ffn` (27), `heads` (49), `logic` (10), `memory` (25), `mixtures` (11), `moe` (5), `norms` (26), `sequence_pooling` (14), `ssm` (15), `time_series` (29), `tokenizers` (8), `transformers` (34) |
-| Exports nothing (17) | `acc_unet`, `blt`, `complex`, `fusion`, `generative`, `geometric`, `graphs`, `matching`, `physics`, `pooling`, `reasoning`, `regularization`, `signal_processing`, `statistics`, `structured_linear`, `tabular`, `yolo12`, and the top-level modules |
+| Curated re-export with `__all__` (19) | `activations` (43 names), `adapters` (13), `attention` (46), `conv_blocks` (1), `dynamic_chunking` (3), `embedding` (11), `ffn` (27), `heads` (49), `logic` (10), `memory` (25), `mixtures` (11), `moe` (5), `norms` (26), `sequence_pooling` (14), `ssm` (15), `structured_linear` (14), `time_series` (29), `tokenizers` (8), `transformers` (34) |
+| Exports nothing (16) | `acc_unet`, `blt`, `complex`, `fusion`, `generative`, `geometric`, `graphs`, `matching`, `physics`, `pooling`, `reasoning`, `regularization`, `signal_processing`, `statistics`, `tabular`, `yolo12`, and the top-level modules |
 
 Exported without a registry key: `AxialRoPE2D` (embedding), `MambaResidualBlock` and `Mamba2ResidualBlock` (ssm), `GatedAdapter` (adapters), `PolarWeightNorm` and `GeoNorm` (norms), `AttentionRoutingCapsule`, `CapsuleBlockV2`, `Ideogram4Attention`, `MMDiTJointAttention` (attention). Not exported by their curated package, so import from the module or `factory`: 21 of the 24 embedding classes (14 reachable through the factory, 7 without a key), `embedding.factory.get_embedding_info`, `attention.factory.assemble_attention_config`, and the transformers and moe items in the Key files table.
 

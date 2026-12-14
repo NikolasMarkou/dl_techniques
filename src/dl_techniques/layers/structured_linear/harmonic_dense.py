@@ -218,6 +218,7 @@ class HarmonicDense(keras.layers.Layer):
                 "The last dimension of the input shape must be defined. "
                 f"Received input_shape={input_shape}"
             )
+        self.input_spec = keras.layers.InputSpec(min_ndim=2, axes={-1: dim})
         self.kernel = self.add_weight(
             name="kernel",
             shape=(dim, self.units),

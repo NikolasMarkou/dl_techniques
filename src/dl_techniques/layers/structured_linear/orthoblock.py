@@ -323,6 +323,7 @@ class OrthoBlock(keras.layers.Layer):
             raise ValueError("Last dimension of input must be defined for OrthoBlock")
 
         input_dim = int(input_shape[-1])
+        self.input_spec = keras.layers.InputSpec(min_ndim=2, axes={-1: input_dim})
 
         # The regularizer builds the Gram over whichever kernel axis is
         # smaller, so an expansion layer gets a reachable target rather than a

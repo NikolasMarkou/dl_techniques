@@ -455,6 +455,7 @@ class HierarchicalCrystalLayer(keras.layers.Layer):
             )
 
         self._input_dim = input_dim
+        self.input_spec = keras.layers.InputSpec(min_ndim=2, axes={-1: input_dim})
 
         self.macro_weights = self.add_weight(
             name='macro_centroids',
@@ -512,12 +513,6 @@ class HierarchicalCrystalLayer(keras.layers.Layer):
         :raises ValueError: If the last dimension of ``inputs`` disagrees with
             the width this layer was built for.
         """
-
-        if inputs.shape[-1] != self._input_dim:
-            raise ValueError(
-                f"HierarchicalCrystalLayer was built for input_dim={self._input_dim} "
-                f"but received input_dim={inputs.shape[-1]}"
-            )
 
         normalized_inputs = self._normalize(inputs, axis=-1)
 

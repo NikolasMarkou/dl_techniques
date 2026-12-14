@@ -198,6 +198,8 @@ class RFFKernelLayer(keras.layers.Layer):
                 f"input_dim ({self.input_dim})"
             )
 
+        self.input_spec = keras.layers.InputSpec(min_ndim=2, axes={-1: self.input_dim})
+
         # Drawn with NumPy, not keras.random: a `seed=None` keras draw resolves
         # to the stateful global SeedGenerator, which `keras.utils.set_random_seed`
         # does not pin, so two identically-seeded processes drew different

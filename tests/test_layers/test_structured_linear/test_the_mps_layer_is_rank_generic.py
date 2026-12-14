@@ -50,7 +50,7 @@ def test_rank_two_output_is_unchanged_by_the_generalisation():
 def test_a_wrong_last_dimension_raises():
     layer = MPSLayer(output_dim=4)
     layer.build((None, 6))
-    with pytest.raises(ValueError, match="built for input_dim=6"):
+    with pytest.raises(ValueError, match="incompatible"):
         layer(np.ones((2, 7), dtype=np.float32))
 
 

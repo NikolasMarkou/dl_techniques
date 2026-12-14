@@ -221,6 +221,7 @@ class CrystalMultiHeadProjection(keras.layers.Layer):
             )
 
         self._input_dim = input_dim
+        self.input_spec = keras.layers.InputSpec(min_ndim=2, axes={-1: input_dim})
         self._head_dim = input_dim // self.num_heads
         self._vertices_per_head = self._head_dim + 1
         self._resolved_output_dim = self.output_dim if self.output_dim is not None \
@@ -263,20 +264,6 @@ class CrystalMultiHeadProjection(keras.layers.Layer):
         :raises ValueError: If the last dimension of ``inputs`` disagrees with
             the width this layer was built for.
         """
-
-        # The width contract is re-asserted here, not only in build(): build()
-        # only ever sees the shape that arrived first, so a contract checked
-        # there alone is checked exactly once.
-        #
-        # Divisibility by num_heads is deliberately NOT re-checked. It is a
-        # property of `self._input_dim`, which build() has already validated and
-        # which never changes afterwards -- so a second check on it can never
-        # fire, and a guard that cannot fail is worse than no guard.
-        if inputs.shape[-1] != self._input_dim:
-            raise ValueError(
-                f"CrystalMultiHeadProjection was built for input_dim={self._input_dim} "
-                f"but received input_dim={inputs.shape[-1]}"
-            )
 
         # ops.shape returns a tuple whose elements are Python ints eagerly but
         # symbolic scalars when traced, so the target shape is built by tuple

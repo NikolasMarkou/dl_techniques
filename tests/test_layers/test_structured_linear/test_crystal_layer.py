@@ -347,7 +347,7 @@ class TestCrystalLayerForwardPass:
         layer = CrystalLayer(num_classes=5, seed=0)
         layer(_sample_input(input_dim=8))
 
-        with pytest.raises(ValueError, match='was built for input_dim=8'):
+        with pytest.raises(ValueError, match='incompatible'):
             layer(_sample_input(input_dim=16))
 
     @pytest.mark.parametrize('rank', [1, 2, 3])

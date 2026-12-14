@@ -6,7 +6,7 @@ Keras 3 layers that replace a plain dense weight matrix with another parameteriz
 
 A dense layer computes `y = x @ W + b` with a full `W`. That is the default, but it is not always the right shape of computation. Sometimes you want fewer parameters (tensor train), a weight that is exactly orthogonal (butterfly), weights stored in about 1.6 bits (BitLinear), a kernel machine with a fixed random feature map (RFF), a convolution whose taps are learnable curves (KANvolution), or a classifier head that scores by distance to prototypes or by cosine to a fixed geometric frame (harmonic and crystal heads).
 
-This package holds eleven such layers and one helper module of geometry code. They are independent of each other, apart from the crystal family sharing `crystal_frames.py`. There is no factory and `__init__.py` is empty, so each layer is imported from its own module.
+This package holds eleven such layers and one helper module of geometry code. They are independent of each other, apart from the crystal family sharing `crystal_frames.py`. There is no factory; `__init__.py` re-exports the eleven classes and the three frame builders, and every layer can still be imported from its own module.
 
 ## How it works
 
@@ -62,11 +62,11 @@ Short description of each layer:
 - `crystal_layer.py` - `CrystalLayer`, cosine logits against a packed frame.
 - `hierarchical_crystal_layer.py` - `HierarchicalCrystalLayer`, macro/micro two-tier crystal classifier.
 - `crystal_multihead_projection.py` - `CrystalMultiHeadProjection`, per-head simplex prisms plus output projection.
-- `__init__.py` - empty on purpose.
+- `__init__.py` - re-exports the eleven classes and the three `crystal_frames` builders.
 
 ## How to use it
 
-Import each layer from its defining module.
+Import from the package, or from the defining module.
 
 ```python
 import keras
@@ -119,7 +119,7 @@ Tests: `tests/test_layers/test_structured_linear/` (for example `python -m pytes
 - `HierarchicalHarmonicHead` returns normalized log-probabilities by default (`output_mode="log_probs"`, with `"logits"` as an alias), and they are meant for a `from_logits=True` loss: normalizing log-probabilities that already sum to 1 is the identity. `output_mode="probs"` is for inference and inspection; feeding it to a `from_logits=False` loss clips at `1e-7` and the gradient vanishes on a confidently wrong sample. `reassign()` runs eagerly in NumPy and must be called between epochs or from a callback, never inside the graph. It permutes the columns of `members` but not the optimizer's slot variables for that weight, so each class inherits another class's momentum until you permute or reset those slots yourself; the returned `permutation` is what you need to do it. Its exact forward is not faster than a flat head at 10,000 classes; the benefit is the learned taxonomy and the `beam_call` retrieval path.
 - Crystal frames: a frame wider than `input_dim + 1` is a packed spherical code. All columns are distinct (except at `input_dim=1`), but minimum angular separation shrinks with width, and antipodal pairs (`cos` near -1) are not penalized by the packing search. Measured: `dimensions=2, width=64, seed=0` holds a pair at `cos = -1.0000`.
 - `HierarchicalCrystalLayer(cluster_spread=0)` is legal but makes every leaf in a group identical to its centroid, so within-group logits are equal. `cluster_spread=1` can produce an all-zero leaf column. Use a strictly positive spread other than 1 if leaves must discriminate.
-- `CrystalLayer` and `CrystalMultiHeadProjection` raise `ValueError` in `call` if the input width differs from the width they were built with.
+- Every layer declares an `input_spec` in `build`, so a call with another input width raises the same `ValueError` from Keras for all eleven.
 - Crystal frames are computed inside weight initializers, not assigned after `add_weight`, because a `StatelessScope` build discards out-of-initializer assignments. `KANvolution`'s `grid` and `RFFKernelLayer`'s `omega`/`b` use the same pattern.
 - All eleven layers read their input shape through `dl_techniques.utils.tensors.canonical_binary_input_shape`, in `build` as well as in `compute_output_shape`, which tolerates a list-wrapped single shape such as `[[None, 8]]`. `KANvolution` still requires the shape to have four elements.
 - References: Wang et al. 2024 (BitNet); Stoudenmire and Schwab 2016, Novikov et al. 2015 (tensor trains); Rahimi and Recht 2007 (random features); Liu et al. 2024 and Bodner et al. 2024 (KAN, convolutional KAN); Baek et al. 2025 (harmonic loss); Papyan, Han and Donoho 2020 (neural collapse); Strohmer and Heath 2003 (Grassmannian frames).

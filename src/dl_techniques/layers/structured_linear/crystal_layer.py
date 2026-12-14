@@ -196,6 +196,7 @@ class CrystalLayer(keras.layers.Layer):
             )
 
         self._input_dim = input_dim
+        self.input_spec = keras.layers.InputSpec(min_ndim=2, axes={-1: input_dim})
 
         self.crystal_weights = self.add_weight(
             name='crystal_vertices',
@@ -225,12 +226,6 @@ class CrystalLayer(keras.layers.Layer):
         :raises ValueError: If the last dimension of ``inputs`` disagrees with
             the width this layer was built for.
         """
-
-        if inputs.shape[-1] != self._input_dim:
-            raise ValueError(
-                f"CrystalLayer was built for input_dim={self._input_dim} "
-                f"but received input_dim={inputs.shape[-1]}"
-            )
 
         # keras.ops has no l2_normalize in keras 3.8, so this routes through the
         # shared utils helper, which rescales before squaring. The naive form

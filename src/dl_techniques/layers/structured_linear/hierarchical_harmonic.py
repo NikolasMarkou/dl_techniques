@@ -478,6 +478,8 @@ class HierarchicalHarmonicHead(keras.layers.Layer):
                 "The last dimension of the input shape must be defined. "
                 f"Received input_shape={input_shape}"
             )
+        self.input_spec = keras.layers.InputSpec(min_ndim=2, axes={-1: dim})
+
         heuristic = float(dim) ** 0.5
         if self.n is None:
             resolved = [heuristic] * self.depth

@@ -188,6 +188,7 @@ class OrthogonalButterfly(keras.layers.Layer):
         levels = d.bit_length() - 1
         self._dim = d
         self._levels = levels
+        self.input_spec = keras.layers.InputSpec(min_ndim=2, axes={-1: d})
 
         if levels > 0:
             self.angles = self.add_weight(

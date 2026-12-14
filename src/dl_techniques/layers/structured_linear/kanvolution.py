@@ -290,6 +290,7 @@ class KANvolution(keras.layers.Layer):
         if input_channels is None:
             raise ValueError("Input channels dimension must be defined")
         self._input_channels = input_channels
+        self.input_spec = keras.layers.InputSpec(ndim=4, axes={-1: input_channels})
 
         # DECISION plan-2026-09-07T161712-985e4d31/D-003 (corrected by D-009):
         # control_points, w_spline and w_silu each draw from their OWN
