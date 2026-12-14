@@ -365,3 +365,23 @@ class TestCallSignature:
         import keras
 
         assert keras.ops.depthwise_conv is keras.ops.nn.depthwise_conv
+
+
+class TestSymmetricPadLivesInOnePlace:
+
+    def test_it_is_importable_from_both_homes(self):
+        from dl_techniques.layers.signal_processing._padding import (
+            symmetric_same_pad as from_padding,
+        )
+        from dl_techniques.layers.signal_processing.gaussian_filter import (
+            symmetric_same_pad as from_filter,
+        )
+
+        assert from_padding is from_filter
+
+    def test_the_layer_module_no_longer_owns_a_warning_registry(self):
+        """The one-shot warning goes through ``utils.logger.warn_once``."""
+        import dl_techniques.layers.signal_processing.gaussian_filter as module
+
+        assert not hasattr(module, "_WARNED")
+        assert not hasattr(module, "_warn_once")

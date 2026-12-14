@@ -32,7 +32,7 @@ from typing import Optional, Tuple, Dict, Any
 # local imports
 # ---------------------------------------------------------------------
 
-from .gaussian_filter import symmetric_same_pad
+from ._padding import symmetric_same_pad
 from dl_techniques.utils.keras_registration import register_dl_technique
 
 # ---------------------------------------------------------------------

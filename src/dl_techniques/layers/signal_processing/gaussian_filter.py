@@ -25,7 +25,7 @@ References:
 """
 
 import keras
-from typing import Tuple, Union, List, Optional, Sequence
+from typing import Tuple, Union, List, Optional
 
 # ---------------------------------------------------------------------
 # local imports
@@ -39,68 +39,11 @@ from ._args import as_data_format, as_int_pair, as_padding, as_sigma_pair
 
 # ---------------------------------------------------------------------
 
-_WARNED = set()
+# Re-exported so ``from .gaussian_filter import symmetric_same_pad`` keeps
+# working; the helper itself lives in ``_padding``.
+from ._padding import symmetric_same_pad  # noqa: E402
 
-
-def _warn_once(key: str, reason: str) -> None:
-    """Log that mirrored padding fell back to zero padding, once per reason."""
-    if key not in _WARNED:
-        _WARNED.add(key)
-        logger.warning(
-            f"padding='symmetric' fell back to zero 'same' padding because {reason}; "
-            "the border is zero-padded for these calls."
-        )
-
-
-def symmetric_same_pad(
-        inputs,
-        kernel_size: Sequence[int],
-        strides: Sequence[int],
-        data_format: str = "channels_last",
-):
-    """Mirror-pad ``inputs`` so a ``'valid'`` convolution matches a ``'same'`` one.
-
-    The pad widths are the ones ``'same'`` zero padding would use (total
-    ``max((ceil(n / s) - 1) * s + k - n, 0)`` per axis, the smaller half first),
-    so output size and sampling phase are unchanged and only the border values
-    differ. Returns ``None`` (and logs a one-time warning, because the border is
-    then zero-padded) when the widths cannot be used: a stride above 1 on an axis
-    of unknown length, or a pad wider than its axis, which mirror padding cannot
-    fill. The caller then falls back to ``'same'``.
-
-    Both checks read STATIC shapes. On an axis of unknown length the "pad wider
-    than the axis" test cannot run, so a runtime input smaller than its pad
-    fails inside ``keras.ops.pad`` rather than falling back; keep such an input
-    at least as large as ``kernel_size`` or use ``padding='same'``.
-
-    :param inputs: 4D tensor.
-    :param kernel_size: ``(kernel_h, kernel_w)``.
-    :param strides: ``(stride_h, stride_w)``.
-    :param data_format: ``"channels_last"`` or ``"channels_first"``.
-    :return: The padded tensor, or ``None``.
-    """
-    axes = (1, 2) if data_format == "channels_last" else (2, 3)
-    pads = []
-    for axis, k, stride in zip(axes, kernel_size, strides):
-        size = inputs.shape[axis]
-        if size is None:
-            if stride != 1:
-                _warn_once("dynamic-stride", "an axis has unknown length and a stride above 1")
-                return None
-            total = k - 1
-        else:
-            out = -(-size // stride)
-            total = max((out - 1) * stride + k - size, 0)
-            if total - total // 2 > size:
-                _warn_once("pad-wider-than-axis", "the pad is wider than the axis it mirrors")
-                return None
-        pads.append((total // 2, total - total // 2))
-
-    if data_format == "channels_last":
-        pad_width = [[0, 0], list(pads[0]), list(pads[1]), [0, 0]]
-    else:
-        pad_width = [[0, 0], [0, 0], list(pads[0]), list(pads[1])]
-    return keras.ops.pad(inputs, pad_width, mode="symmetric")
+__all__ = ["GaussianFilter", "symmetric_same_pad"]
 
 
 @register_dl_technique("dl_techniques.layers.signal_processing.gaussian_filter")
