@@ -548,25 +548,4 @@ class KANvolution(keras.layers.Layer):
         })
         return config
 
-    @classmethod
-    def from_config(cls, config: Dict[str, Any]) -> "KANvolution":
-        """Create a layer instance from configuration.
-
-        :param config: Configuration dictionary.
-        :type config: Dict[str, Any]
-        :return: New KANvolution instance.
-        :rtype: KANvolution
-        """
-        config = dict(config)
-
-        if isinstance(config.get("kernel_initializer"), dict):
-            config["kernel_initializer"] = keras.initializers.deserialize(config["kernel_initializer"])
-        if isinstance(config.get("bias_initializer"), dict):
-            config["bias_initializer"] = keras.initializers.deserialize(config["bias_initializer"])
-        for key in ("kernel_regularizer", "bias_regularizer", "activity_regularizer"):
-            if isinstance(config.get(key), dict):
-                config[key] = keras.regularizers.deserialize(config[key])
-
-        return cls(**config)
-
 # ---------------------------------------------------------------------

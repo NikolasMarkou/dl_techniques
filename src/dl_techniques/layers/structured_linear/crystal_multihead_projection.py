@@ -352,8 +352,8 @@ class CrystalMultiHeadProjection(keras.layers.Layer):
         Return layer configuration for serialization.
 
         The output projection's own config is **not** nested under a sub-key;
-        this layer's constructor reproduces those settings directly, and
-        ``from_config`` rebuilds the Dense from them.
+        this layer's constructor reproduces those settings directly, and the
+        default ``Layer.from_config`` rebuilds the Dense from them.
 
         :return: Dictionary containing every constructor argument.
         :rtype: Dict[str, Any]
@@ -372,21 +372,5 @@ class CrystalMultiHeadProjection(keras.layers.Layer):
         })
 
         return config
-
-    @classmethod
-    def from_config(cls, config: Dict[str, Any]) -> "CrystalMultiHeadProjection":
-        """Create a layer instance from configuration.
-
-        :param config: Configuration dictionary.
-        :type config: Dict[str, Any]
-        :return: New CrystalMultiHeadProjection instance.
-        :rtype: CrystalMultiHeadProjection
-        """
-        config = dict(config)
-
-        if isinstance(config.get("kernel_initializer"), dict):
-            config["kernel_initializer"] = keras.initializers.deserialize(config["kernel_initializer"])
-
-        return cls(**config)
 
 # ---------------------------------------------------------------------

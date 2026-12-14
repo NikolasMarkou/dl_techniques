@@ -622,28 +622,4 @@ class BitLinear(keras.layers.Layer):
         })
         return config
 
-    @classmethod
-    def from_config(cls, config: Dict[str, Any]) -> "BitLinear":
-        """Create a layer instance from configuration.
-
-        :param config: Configuration dictionary.
-        :type config: Dict[str, Any]
-        :return: New BitLinear instance.
-        :rtype: BitLinear
-        """
-        config = dict(config)
-
-        for key in ("kernel_initializer", "bias_initializer"):
-            if isinstance(config.get(key), dict):
-                config[key] = keras.initializers.deserialize(config[key])
-        for key in ("kernel_regularizer", "bias_regularizer"):
-            if isinstance(config.get(key), dict):
-                config[key] = keras.regularizers.deserialize(config[key])
-        if isinstance(config.get("kernel_constraint"), dict):
-            config["kernel_constraint"] = keras.constraints.deserialize(
-                config["kernel_constraint"]
-            )
-
-        return cls(**config)
-
 # ---------------------------------------------------------------------

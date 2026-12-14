@@ -358,24 +358,4 @@ class MPSLayer(keras.layers.Layer):
         })
         return config
 
-    @classmethod
-    def from_config(cls, config: Dict[str, Any]) -> "MPSLayer":
-        """Create a layer instance from configuration.
-
-        :param config: Configuration dictionary.
-        :type config: Dict[str, Any]
-        :return: New MPSLayer instance.
-        :rtype: MPSLayer
-        """
-        config = dict(config)
-
-        for key in ("kernel_initializer", "bias_initializer"):
-            if isinstance(config.get(key), dict):
-                config[key] = keras.initializers.deserialize(config[key])
-        for key in ("kernel_regularizer", "bias_regularizer", "activity_regularizer"):
-            if isinstance(config.get(key), dict):
-                config[key] = keras.regularizers.deserialize(config[key])
-
-        return cls(**config)
-
 # ---------------------------------------------------------------------

@@ -28,7 +28,7 @@ Layers are otherwise independent. Common construction pattern:
 1. `__init__` validates arguments (raises `ValueError`), resolves initializers/regularizers, creates sub-layers (never in `build`).
 2. `build(input_shape)` requires a static last dimension and creates weights.
 3. `call` is graph-safe (`keras.ops` only; NumPy only inside initializers or `reassign`).
-4. `get_config` serializes every constructor argument; `from_config` deserializes nested initializer/regularizer/constraint dicts, then `cls(**config)`.
+4. `get_config` serializes every constructor argument. No layer defines `from_config`: every constructor resolves its initializer, regularizer and constraint arguments through `keras.*.get`, which accepts a serialized dict, so Keras' own `Layer.from_config` round-trips all eleven (pinned by `test_the_eleven_layers_round_trip_every_regularizer_and_constraint.py`, which also pins that no override comes back).
 
 ## Key files
 
@@ -202,7 +202,7 @@ Known consumers outside the package: `layers/ffn/orthoglu_ffn.py` (`OrthoBlock`)
 
 ## Working here
 
-- Follow the existing layer shape: sub-layers in `__init__`, weights in `build`, `get_config` listing every constructor argument, explicit `from_config` that deserializes initializer/regularizer/constraint dicts (and tuple-typed values such as `branching` and `n` in the hierarchical head).
+- Follow the existing layer shape: sub-layers in `__init__`, weights in `build`, `get_config` listing every constructor argument. Do not add a `from_config`: the eleven that existed duplicated what the constructors already do, and the one that tried to be clever looked up `keras.kernels` and made every regularized model unloadable. Add the per-layer round-trip case to `test_the_eleven_layers_round_trip_every_regularizer_and_constraint.py` instead, which builds every initializer/regularizer/constraint argument from the constructor signature.
 - Register with `@register_dl_technique("dl_techniques.layers.structured_linear.<module_name>")`. Registering a second class with the same bare name anywhere in the repo collides in the serialization registry.
 - Route `build` and `compute_output_shape` through `canonical_binary_input_shape` so a list-wrapped single shape (for example `[[None, 8]]`) does not corrupt the batch axis. All eleven layers do, `KANvolution` included.
 - Docstrings are Sphinx/reST (`:param:`, `:type:`, `:raises:`); match the file you edit. Use `import keras` and `keras.ops.*`; never `from keras import ops`. Log through `dl_techniques.utils.logger`, no `print`.

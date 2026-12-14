@@ -292,26 +292,4 @@ class OrthogonalButterfly(keras.layers.Layer):
         })
         return config
 
-    @classmethod
-    def from_config(cls, config: Dict[str, Any]) -> "OrthogonalButterfly":
-        """Create a layer instance from configuration.
-
-        :param config: Configuration dictionary.
-        :type config: Dict[str, Any]
-        :return: New OrthogonalButterfly instance.
-        :rtype: OrthogonalButterfly
-        """
-        config = dict(config)
-
-        if isinstance(config.get("angle_initializer"), dict):
-            config["angle_initializer"] = keras.initializers.deserialize(config["angle_initializer"])
-        if isinstance(config.get("angle_regularizer"), dict):
-            config["angle_regularizer"] = keras.regularizers.deserialize(config["angle_regularizer"])
-        if isinstance(config.get("bias_initializer"), dict):
-            config["bias_initializer"] = keras.initializers.deserialize(config["bias_initializer"])
-        if isinstance(config.get("bias_regularizer"), dict):
-            config["bias_regularizer"] = keras.regularizers.deserialize(config["bias_regularizer"])
-
-        return cls(**config)
-
 # ---------------------------------------------------------------------

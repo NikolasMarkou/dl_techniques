@@ -386,24 +386,4 @@ class OrthoBlock(keras.layers.Layer):
         })
         return config
 
-    @classmethod
-    def from_config(cls, config: Dict[str, Any]) -> "OrthoBlock":
-        """Create a layer instance from configuration.
-
-        :param config: Configuration dictionary.
-        :type config: Dict[str, Any]
-        :return: New OrthoBlock instance.
-        :rtype: OrthoBlock
-        """
-        config = dict(config)
-
-        if isinstance(config.get("kernel_initializer"), dict):
-            config["kernel_initializer"] = keras.initializers.deserialize(config["kernel_initializer"])
-        if isinstance(config.get("bias_initializer"), dict):
-            config["bias_initializer"] = keras.initializers.deserialize(config["bias_initializer"])
-        if isinstance(config.get("bias_regularizer"), dict):
-            config["bias_regularizer"] = keras.regularizers.deserialize(config["bias_regularizer"])
-
-        return cls(**config)
-
 # ---------------------------------------------------------------------

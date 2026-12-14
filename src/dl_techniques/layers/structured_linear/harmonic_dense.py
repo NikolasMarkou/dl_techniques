@@ -298,22 +298,4 @@ class HarmonicDense(keras.layers.Layer):
         })
         return config
 
-    @classmethod
-    def from_config(cls, config: Dict[str, Any]) -> "HarmonicDense":
-        """Create a layer instance from configuration.
-
-        :param config: Configuration dictionary.
-        :type config: Dict[str, Any]
-        :return: New HarmonicDense instance.
-        :rtype: HarmonicDense
-        """
-        config = dict(config)
-
-        if isinstance(config.get("kernel_initializer"), dict):
-            config["kernel_initializer"] = keras.initializers.deserialize(config["kernel_initializer"])
-        if isinstance(config.get("kernel_regularizer"), dict):
-            config["kernel_regularizer"] = keras.regularizers.deserialize(config["kernel_regularizer"])
-
-        return cls(**config)
-
 # ---------------------------------------------------------------------
