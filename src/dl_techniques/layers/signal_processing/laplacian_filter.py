@@ -636,6 +636,10 @@ class LaplacianPyramidLevel(keras.layers.Layer):
     def build(self, input_shape) -> None:
         """Build the blur, downsample and upsample sub-layers in order.
 
+        The even-size check reads the STATIC shape. An axis of unknown length
+        cannot be checked here, so an odd runtime size fails later in the
+        subtraction of :meth:`split` rather than at build.
+
         :param input_shape: Shape tuple of the input tensor.
         :type input_shape: Tuple[Optional[int], ...]
         """

@@ -815,3 +815,47 @@ class TestEdgeCases:
 
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])
+
+# ---------------------------------------------------------------------
+# B-14 — one warning per inert argument, and a size mismatch after build is
+# reported by the layer rather than by the backend.
+# ---------------------------------------------------------------------
+
+
+@pytest.fixture
+def cleared_warn_once_registry():
+    """``utils.logger.warn_once`` is keyed by message for the whole process."""
+    from dl_techniques.utils import logger as logger_module
+
+    logger_module._WARNED.clear()
+    yield
+    logger_module._WARNED.clear()
+
+
+class TestInertArgumentWarnings:
+
+    def test_each_inert_argument_warns_on_its_own(
+            self, cleared_warn_once_registry, caplog
+    ):
+        """Pre-fix: one latch for two arguments, so ``high_freq`` was silent and
+        the single warning named only ``alpha``."""
+        import logging
+
+        with caplog.at_level(logging.WARNING, logger="dl"):
+            ShearletTransform(alpha=0.7)
+            ShearletTransform(high_freq=False)
+
+        messages = [record.getMessage() for record in caplog.records]
+        assert any("alpha" in message for message in messages)
+        assert any("high_freq" in message for message in messages)
+
+
+class TestShearletInputSpec:
+
+    def test_a_different_spatial_size_after_build_is_rejected(self):
+        """Pre-fix: "Incompatible shapes: [1,1,1,32,32] vs. [1,1,37,64,64]".
+        """
+        layer = ShearletTransform(scales=2, directions=4)
+        layer.build((None, 64, 64, 1))
+        with pytest.raises(ValueError):
+            layer(np.zeros((1, 32, 32, 1), "float32"))

@@ -30,12 +30,10 @@ from typing import List, Tuple, Optional, Dict, Any
 # local imports
 # ---------------------------------------------------------------------
 
-from dl_techniques.utils.logger import logger
+from dl_techniques.utils.logger import warn_once
 from dl_techniques.utils.keras_registration import register_dl_technique
 
 # ---------------------------------------------------------------------
-
-_INERT_WARNED = set()
 
 @register_dl_technique("dl_techniques.layers.signal_processing.shearlet_transform")
 class ShearletTransform(keras.layers.Layer):
@@ -121,11 +119,12 @@ class ShearletTransform(keras.layers.Layer):
             name for name, changed in (("alpha", alpha != 0.5), ("high_freq", not high_freq))
             if changed
         ]
-        if inert and not _INERT_WARNED:
-            _INERT_WARNED.add(True)
-            logger.warning(
-                f"ShearletTransform: {' and '.join(inert)} do not change the filter "
-                "bank; a non-default value builds the same bank as the default."
+        # One warning per ARGUMENT, not one per layer: a latch shared by both
+        # silenced the second and named only the first.
+        for name in inert:
+            warn_once(
+                f"ShearletTransform: {name} does not change the filter bank; a "
+                "non-default value builds the same bank as the default."
             )
 
         self.scales = scales
@@ -189,6 +188,12 @@ class ShearletTransform(keras.layers.Layer):
             trainable=False,
             dtype="float32",
             autocast=False,
+        )
+
+        # The bank is fixed for one spatial size, so a call at another size is a
+        # configuration error rather than a shape mismatch inside the multiply.
+        self.input_spec = keras.layers.InputSpec(
+            ndim=4, axes={1: self.height, 2: self.width}
         )
 
         super().build(input_shape)

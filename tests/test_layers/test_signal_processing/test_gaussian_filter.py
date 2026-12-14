@@ -207,3 +207,23 @@ def test_gaussian_filter_gradient(batch, kernel_size, sigma):
 
 if __name__ == "__main__":
     pytest.main([__file__])
+
+# ---------------------------------------------------------------------
+# B-14 — a constructor runs on every ``from_config`` and ``clone_model``, so
+# it must not log at INFO.
+# ---------------------------------------------------------------------
+
+
+class TestConstructorLogging:
+
+    def test_construction_does_not_log_at_info(self, caplog):
+        """Pre-fix: one ``logger.info`` record per construction."""
+        import logging
+
+        with caplog.at_level(logging.INFO, logger="dl"):
+            GaussianFilter()
+
+        info_records = [
+            record for record in caplog.records if record.levelno == logging.INFO
+        ]
+        assert info_records == []

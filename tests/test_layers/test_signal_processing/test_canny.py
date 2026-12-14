@@ -392,3 +392,55 @@ class TestCannyLayer:
 
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])
+
+# ---------------------------------------------------------------------
+# B-14 — the directional max padded a four-channel copy of the magnitude and
+# immediately sliced the copies apart again; the angle table was a tracked
+# instance attribute.
+# ---------------------------------------------------------------------
+
+
+class TestDirectionalMax:
+
+    def test_single_channel_magnitude_gives_the_four_directional_maxima(self):
+        """Pre-fix: ``_directional_max`` sliced four channels out of a
+        one-channel tensor and failed on the empty slices."""
+        import keras
+
+        from dl_techniques.layers.signal_processing.canny import Canny
+
+        magnitude = np.random.default_rng(0).random((1, 8, 8, 1)).astype("float32")
+        out = np.asarray(Canny._directional_max(keras.ops.convert_to_tensor(magnitude)))
+        assert out.shape == (1, 8, 8, 4)
+
+        padded = np.pad(
+            magnitude, ((0, 0), (1, 1), (1, 1), (0, 0)), constant_values=-np.inf
+        )[..., 0]
+        reference = {
+            0: np.maximum(
+                np.maximum(padded[:, :-2, 1:-1], padded[:, 1:-1, 1:-1]),
+                padded[:, 2:, 1:-1],
+            ),
+            45: np.maximum(
+                np.maximum(padded[:, :-2, :-2], padded[:, 1:-1, 1:-1]),
+                padded[:, 2:, 2:],
+            ),
+            90: np.maximum(
+                np.maximum(padded[:, 1:-1, :-2], padded[:, 1:-1, 1:-1]),
+                padded[:, 1:-1, 2:],
+            ),
+            135: np.maximum(
+                np.maximum(padded[:, :-2, 2:], padded[:, 1:-1, 1:-1]),
+                padded[:, 2:, :-2],
+            ),
+        }
+        for channel, angle in enumerate((0, 45, 90, 135)):
+            np.testing.assert_array_equal(out[..., channel], reference[angle])
+
+    def test_angle_ranges_is_a_module_constant(self):
+        """Pre-fix: a tracked instance attribute."""
+        from dl_techniques.layers.signal_processing import canny as canny_module
+
+        layer = Canny()
+        assert not hasattr(layer, "angle_ranges")
+        assert hasattr(canny_module, "_ANGLE_RANGES")

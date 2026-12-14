@@ -151,7 +151,7 @@ class GaussianPyramid(keras.layers.Layer):
             )
             self.gaussian_filters.append(gaussian_filter)
 
-        logger.info(
+        logger.debug(
             f"GaussianPyramid: levels={self.levels}, "
             f"kernel_size={self.kernel_size}, "
             f"scale_factor={self.scale_factor}, "

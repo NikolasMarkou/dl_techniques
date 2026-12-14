@@ -37,6 +37,16 @@ from dl_techniques.utils.keras_registration import register_dl_technique
 
 # ---------------------------------------------------------------------
 
+#: Orientation bins, in degrees, of the four non-maximum-suppression channels.
+#: The first entry wraps around 0/180, so it is read as ``theta >= low or
+#: theta <= high``; the others as ``low <= theta < high``.
+_ANGLE_RANGES = (
+    (157.5, 22.5),
+    (22.5, 67.5),
+    (67.5, 112.5),
+    (112.5, 157.5),
+)
+
 @register_dl_technique("dl_techniques.layers.signal_processing.canny")
 class Canny(keras.layers.Layer):
     """Multi-stage Canny edge detection layer for single-channel images.
@@ -92,10 +102,10 @@ class Canny(keras.layers.Layer):
         un-normalized Sobel gradient magnitude of an image on a 0-255 scale
         (a unit-range image needs thresholds scaled down accordingly).
         Defaults to 50.
-    :type threshold_min: int
+    :type threshold_min: float
     :param threshold_max: Upper threshold for double thresholding, same scale
         as ``threshold_min``. Defaults to 80.
-    :type threshold_max: int
+    :type threshold_max: float
     :param tracking_connection: Side of the square window used to grow strong
         edges into adjacent weak ones during hysteresis tracking. Must be >= 1;
         use an odd value for a symmetric window. Defaults to 5.
@@ -109,8 +119,8 @@ class Canny(keras.layers.Layer):
     def __init__(
             self,
             sigma: float = 0.8,
-            threshold_min: int = 50,
-            threshold_max: int = 80,
+            threshold_min: float = 50,
+            threshold_max: float = 80,
             tracking_connection: int = 5,
             tracking_iterations: int = 3,
             **kwargs: Any
@@ -142,11 +152,6 @@ class Canny(keras.layers.Layer):
         self.threshold_max = float(threshold_max)
         self.tracking_connection = tracking_connection
         self.tracking_iterations = tracking_iterations
-
-        # Static data for angle calculations, not a weight.
-        self.angle_ranges = [
-            [157.5, 22.5], [22.5, 67.5], [67.5, 112.5], [112.5, 157.5]
-        ]
 
         # Initialize weight attributes - created in build()
         self.gaussian_kernel = None
@@ -237,9 +242,7 @@ class Canny(keras.layers.Layer):
         # orientation bin they fall in: reading them from ``angle_responses``
         # would give 0 for a neighbour in another bin, and a much stronger
         # neighbour across the edge could then never suppress the centre.
-        max_pool_angle = self._directional_max(
-            keras.ops.tile(grad_mag, [1, 1, 1, 4])
-        )
+        max_pool_angle = self._directional_max(grad_mag)
 
         # Stage 4: Double thresholding
         strong_edges, weak_edges = self._apply_double_threshold(
@@ -286,14 +289,14 @@ class Canny(keras.layers.Layer):
         :rtype: keras.KerasTensor
         """
         angle_masks = []
-        low, high = self.angle_ranges[0]
+        low, high = _ANGLE_RANGES[0]
         mask = keras.ops.logical_or(
             keras.ops.greater_equal(theta, low),
             keras.ops.less_equal(theta, high)
         )
         angle_masks.append(mask)
 
-        for low, high in self.angle_ranges[1:]:
+        for low, high in _ANGLE_RANGES[1:]:
             mask = keras.ops.logical_and(
                 keras.ops.greater_equal(theta, low),
                 keras.ops.less(theta, high)
@@ -306,53 +309,55 @@ class Canny(keras.layers.Layer):
         return stacked_masks * grad_mag
 
     @staticmethod
-    def _directional_max(angle_responses: keras.KerasTensor) -> keras.KerasTensor:
+    def _directional_max(grad_mag: keras.KerasTensor) -> keras.KerasTensor:
         """Per-angle directional dilation over a fixed 3-pixel line footprint.
 
-        Channel ``c`` holds responses for edges of orientation ``c`` and is
-        maxed over the 3 pixels lying on the line through the center that runs
-        *across* that edge, i.e. along the gradient direction, which is where
-        non-maximum suppression must compare neighbours: a 0° (horizontal)
-        edge is compared vertically, 90° horizontally, 45° along the main
-        diagonal and 135° along the anti-diagonal. Comparing along the edge
-        instead would keep every pixel of a ridge flank and thin nothing.
-        ``-inf`` padding means out-of-bounds taps never win a max.
+        Channel ``c`` of the result is the maximum of the gradient magnitude
+        over the 3 pixels lying on the line through the center that runs
+        *across* an edge of orientation ``c``, i.e. along the gradient
+        direction, which is where non-maximum suppression must compare
+        neighbours: a 0° (horizontal) edge is compared vertically, 90°
+        horizontally, 45° along the main diagonal and 135° along the
+        anti-diagonal. Comparing along the edge instead would keep every pixel
+        of a ridge flank and thin nothing. ``-inf`` padding means out-of-bounds
+        taps never win a max.
 
-        :param angle_responses: Tensor of shape ``(B, H, W, 4)`` whose channel
-            order is ``[0°, 45°, 90°, 135°]`` of the edge orientation. ``call``
-            passes the gradient magnitude tiled over the four channels.
-        :type angle_responses: keras.KerasTensor
-        :return: Directional max tensor of the same shape.
+        The magnitude is padded ONCE as a single channel and each direction is
+        read from that one copy; tiling it to four channels first only to slice
+        the copies apart again costs four times the memory for the same values.
+
+        :param grad_mag: Gradient magnitude of shape ``(B, H, W, 1)``.
+        :type grad_mag: keras.KerasTensor
+        :return: Directional maxima of shape ``(B, H, W, 4)``, channel order
+            ``[0°, 45°, 90°, 135°]`` of the edge orientation.
         :rtype: keras.KerasTensor
         """
         padded = keras.ops.pad(
-            angle_responses, [[0, 0], [1, 1], [1, 1], [0, 0]],
+            grad_mag, [[0, 0], [1, 1], [1, 1], [0, 0]],
             constant_values=-np.inf
         )
 
-        c0, c45, c90, c135 = (padded[..., i:i + 1] for i in range(4))
-
         # 0 degree edge: gradient is vertical (top, mid, bottom row)
         out0 = keras.ops.maximum(
-            keras.ops.maximum(c0[:, :-2, 1:-1, :], c0[:, 1:-1, 1:-1, :]),
-            c0[:, 2:, 1:-1, :]
+            keras.ops.maximum(padded[:, :-2, 1:-1, :], padded[:, 1:-1, 1:-1, :]),
+            padded[:, 2:, 1:-1, :]
         )
         # 45 degree edge (anti-diagonal): gradient runs along the main
         # diagonal (top-left, mid, bottom-right)
         out45 = keras.ops.maximum(
-            keras.ops.maximum(c45[:, :-2, :-2, :], c45[:, 1:-1, 1:-1, :]),
-            c45[:, 2:, 2:, :]
+            keras.ops.maximum(padded[:, :-2, :-2, :], padded[:, 1:-1, 1:-1, :]),
+            padded[:, 2:, 2:, :]
         )
         # 90 degree edge: gradient is horizontal (left, mid, right column)
         out90 = keras.ops.maximum(
-            keras.ops.maximum(c90[:, 1:-1, :-2, :], c90[:, 1:-1, 1:-1, :]),
-            c90[:, 1:-1, 2:, :]
+            keras.ops.maximum(padded[:, 1:-1, :-2, :], padded[:, 1:-1, 1:-1, :]),
+            padded[:, 1:-1, 2:, :]
         )
         # 135 degree edge (main diagonal): gradient runs along the
         # anti-diagonal (top-right, mid, bottom-left)
         out135 = keras.ops.maximum(
-            keras.ops.maximum(c135[:, :-2, 2:, :], c135[:, 1:-1, 1:-1, :]),
-            c135[:, 2:, :-2, :]
+            keras.ops.maximum(padded[:, :-2, 2:, :], padded[:, 1:-1, 1:-1, :]),
+            padded[:, 2:, :-2, :]
         )
 
         return keras.ops.concatenate([out0, out45, out90, out135], axis=-1)

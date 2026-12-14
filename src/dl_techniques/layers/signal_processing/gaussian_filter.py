@@ -68,6 +68,11 @@ def symmetric_same_pad(
     of unknown length, or a pad wider than its axis, which mirror padding cannot
     fill. The caller then falls back to ``'same'``.
 
+    Both checks read STATIC shapes. On an axis of unknown length the "pad wider
+    than the axis" test cannot run, so a runtime input smaller than its pad
+    fails inside ``keras.ops.pad`` rather than falling back; keep such an input
+    at least as large as ``kernel_size`` or use ``padding='same'``.
+
     :param inputs: 4D tensor.
     :param kernel_size: ``(kernel_h, kernel_w)``.
     :param strides: ``(stride_h, stride_w)``.
@@ -198,7 +203,7 @@ class GaussianFilter(keras.layers.Layer):
         # Will be set in build()
         self.kernel = None
 
-        logger.info(
+        logger.debug(
             f"kernel_size: {self.kernel_size}, "
             f"padding: {self.padding}, "
             f"sigma: {self.sigma}"
@@ -260,7 +265,9 @@ class GaussianFilter(keras.layers.Layer):
         :type inputs: keras.KerasTensor
         :param training: Boolean indicating training mode (unused).
         :type training: Optional[bool]
-        :return: Filtered tensor with the same shape as the input.
+        :return: Filtered tensor. Same spatial size as the input for
+            ``"same"``/``"symmetric"`` at stride 1; ``"valid"`` padding or a
+            stride above 1 shrinks it (see :meth:`compute_output_shape`).
         :rtype: keras.KerasTensor
         """
         padding = self.padding
