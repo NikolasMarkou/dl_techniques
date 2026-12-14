@@ -126,11 +126,11 @@ MUTATIONS = {
         "        features = features * 1.0",
         'make the non-linearity a no-op',
     ),
-    'multihead-inverts-the-scale-guard': (
+    'multihead-drops-the-output-dim-guard': (
         os.path.join(_PACKAGE, 'crystal_multihead_projection.py'),
-        "        if output_dim is not None and output_dim <= 0:",
-        "        if output_dim is not None and output_dim > 0:",
-        'invert the output_dim validation condition',
+        '            output_dim = positive_int(output_dim, "output_dim", owner)',
+        "            output_dim = int(output_dim)",
+        'drop the output_dim validation, so a non-positive width builds',
     ),
 }
 

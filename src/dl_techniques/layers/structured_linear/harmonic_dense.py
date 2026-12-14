@@ -38,6 +38,7 @@ from dl_techniques.utils.tensors import (
     canonical_binary_input_shape,
     squared_distances,
 )
+from dl_techniques.utils.validation import one_of, positive_float, positive_int
 
 # ---------------------------------------------------------------------
 
@@ -173,24 +174,18 @@ class HarmonicDense(keras.layers.Layer):
             positive, or if ``epsilon`` is not positive.
         """
         super().__init__(**kwargs)
-        if isinstance(units, bool) or not isinstance(units, int) or units <= 0:
-            raise ValueError(f"units must be a positive integer, got {units}")
-        if output_mode not in self._SUPPORTED_MODES:
-            raise ValueError(
-                f"Invalid output_mode '{output_mode}'. "
-                f"Supported modes: {list(self._SUPPORTED_MODES)}"
-            )
+        units = positive_int(units, "units", "HarmonicDense")
+        output_mode = one_of(
+            output_mode, "output_mode", "HarmonicDense", legal=self._SUPPORTED_MODES
+        )
         if n is not None:
-            n = float(n)
-            if n <= 0:
-                raise ValueError(f"n must be positive or None, got {n}")
-        if epsilon <= 0:
-            raise ValueError(f"epsilon must be positive, got {epsilon}")
+            n = positive_float(n, "n", "HarmonicDense")
+        epsilon = positive_float(epsilon, "epsilon", "HarmonicDense")
 
         self.units = units
         self.n = n
         self.output_mode = output_mode
-        self.epsilon = float(epsilon)
+        self.epsilon = epsilon
         self.seed = seed
 
         # The argument as the caller gave it, kept for ``seeded_initializers``.

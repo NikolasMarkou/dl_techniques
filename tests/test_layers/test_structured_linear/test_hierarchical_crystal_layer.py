@@ -85,17 +85,17 @@ class TestHierarchicalCrystalLayerInstantiation:
         'kwargs,match',
         [
             ({'num_macro_classes': 0, 'num_micro_per_macro': 4},
-             'num_macro_classes must be positive'),
+             'num_macro_classes must be a positive integer'),
             ({'num_macro_classes': 4, 'num_micro_per_macro': 0},
-             'num_micro_per_macro must be positive'),
+             'num_micro_per_macro must be a positive integer'),
             ({'num_macro_classes': 4, 'num_micro_per_macro': -2},
-             'num_micro_per_macro must be positive'),
+             'num_micro_per_macro must be a positive integer'),
             ({'num_macro_classes': 4, 'num_micro_per_macro': 4, 'cluster_spread': -0.1},
-             'cluster_spread must be non-negative'),
+             'cluster_spread must be a non-negative'),
             ({'num_macro_classes': 4, 'num_micro_per_macro': 4, 'scale': 0.0},
-             'scale must be positive'),
+             'scale must be a positive'),
             ({'num_macro_classes': 4, 'num_micro_per_macro': 4, 'eps': 0.0},
-             'eps must be positive'),
+             'eps must be a positive'),
         ]
     )
     def test_invalid_arguments_raise(self, kwargs, match):

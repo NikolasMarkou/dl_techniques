@@ -51,6 +51,7 @@ from dl_techniques.utils.tensors import (
     canonical_binary_input_shape,
     l2_normalize
 )
+from dl_techniques.utils.validation import positive_float, positive_int
 
 # ---------------------------------------------------------------------
 
@@ -135,14 +136,12 @@ class CrystalMultiHeadProjection(keras.layers.Layer):
     ) -> None:
         super().__init__(**kwargs)
 
-        if num_heads <= 0:
-            raise ValueError(f"num_heads must be positive, got {num_heads}")
-        if output_dim is not None and output_dim <= 0:
-            raise ValueError(f"output_dim must be positive or None, got {output_dim}")
-        if scale <= 0:
-            raise ValueError(f"scale must be positive, got {scale}")
-        if eps <= 0:
-            raise ValueError(f"eps must be positive, got {eps}")
+        owner = "CrystalMultiHeadProjection"
+        num_heads = positive_int(num_heads, "num_heads", owner)
+        if output_dim is not None:
+            output_dim = positive_int(output_dim, "output_dim", owner)
+        scale = positive_float(scale, "scale", owner)
+        eps = positive_float(eps, "eps", owner)
 
         self.num_heads = num_heads
         self.output_dim = output_dim

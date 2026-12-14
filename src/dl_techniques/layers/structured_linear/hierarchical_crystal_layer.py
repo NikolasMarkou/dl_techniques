@@ -102,6 +102,11 @@ from dl_techniques.utils.tensors import (
     canonical_binary_input_shape,
     l2_normalize
 )
+from dl_techniques.utils.validation import (
+    non_negative_float,
+    positive_float,
+    positive_int,
+)
 
 # ---------------------------------------------------------------------
 
@@ -265,22 +270,16 @@ class HierarchicalCrystalLayer(keras.layers.Layer):
     ) -> None:
         super().__init__(**kwargs)
 
-        if num_macro_classes <= 0:
-            raise ValueError(
-                f"num_macro_classes must be positive, got {num_macro_classes}"
-            )
-        if num_micro_per_macro <= 0:
-            raise ValueError(
-                f"num_micro_per_macro must be positive, got {num_micro_per_macro}"
-            )
-        if cluster_spread < 0:
-            raise ValueError(
-                f"cluster_spread must be non-negative, got {cluster_spread}"
-            )
-        if scale <= 0:
-            raise ValueError(f"scale must be positive, got {scale}")
-        if eps <= 0:
-            raise ValueError(f"eps must be positive, got {eps}")
+        owner = "HierarchicalCrystalLayer"
+        num_macro_classes = positive_int(
+            num_macro_classes, "num_macro_classes", owner
+        )
+        num_micro_per_macro = positive_int(
+            num_micro_per_macro, "num_micro_per_macro", owner
+        )
+        cluster_spread = non_negative_float(cluster_spread, "cluster_spread", owner)
+        scale = positive_float(scale, "scale", owner)
+        eps = positive_float(eps, "eps", owner)
 
         self.num_macro = num_macro_classes
         self.num_micro = num_micro_per_macro

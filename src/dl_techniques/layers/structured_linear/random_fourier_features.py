@@ -26,6 +26,7 @@ from typing import Optional, Union, Tuple, Any, Dict, Callable
 from dl_techniques.utils.keras_registration import register_dl_technique
 from dl_techniques.layers.activations.common import resolve_activation, serialize_activation
 from dl_techniques.utils.tensors import canonical_binary_input_shape
+from dl_techniques.utils.validation import positive_float, positive_int
 
 # ---------------------------------------------------------------------
 
@@ -144,12 +145,11 @@ class RFFKernelLayer(keras.layers.Layer):
     ) -> None:
         super().__init__(**kwargs)
 
-        if input_dim <= 0:
-            raise ValueError(f"input_dim must be positive, got {input_dim}")
-        if n_features <= 0:
-            raise ValueError(f"n_features must be positive, got {n_features}")
-        if gamma <= 0:
-            raise ValueError(f"gamma must be positive, got {gamma}")
+        input_dim = positive_int(input_dim, "input_dim", "RFFKernelLayer")
+        n_features = positive_int(n_features, "n_features", "RFFKernelLayer")
+        gamma = positive_float(gamma, "gamma", "RFFKernelLayer")
+        if output_dim is not None:
+            output_dim = positive_int(output_dim, "output_dim", "RFFKernelLayer")
 
         self.input_dim = input_dim
         self.output_dim = output_dim if output_dim is not None else input_dim
@@ -165,9 +165,6 @@ class RFFKernelLayer(keras.layers.Layer):
         self.bias_regularizer = keras.regularizers.get(bias_regularizer)
         self.kernel_constraint = keras.constraints.get(kernel_constraint)
         self.bias_constraint = keras.constraints.get(bias_constraint)
-
-        if self.output_dim <= 0:
-            raise ValueError(f"output_dim must be positive, got {self.output_dim}")
 
         self.linear = keras.layers.Dense(
             units=self.output_dim,

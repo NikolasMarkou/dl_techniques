@@ -32,6 +32,7 @@ from typing import Tuple, Optional, Union, Any, Dict, Callable
 from dl_techniques.initializers import seeded_initializers
 from dl_techniques.utils.logger import logger
 from dl_techniques.utils.tensors import canonical_binary_input_shape
+from dl_techniques.utils.validation import one_of, positive_int
 from dl_techniques.layers.activations.common import resolve_activation, serialize_activation
 from dl_techniques.utils.keras_registration import register_dl_technique
 
@@ -191,16 +192,19 @@ class KANvolution(keras.layers.Layer):
     ) -> None:
         super().__init__(**kwargs)
 
-        if filters <= 0:
-            raise ValueError(f"filters must be positive, got {filters}")
+        filters = positive_int(filters, "filters", "KANvolution")
+        grid_size = positive_int(grid_size, "grid_size", "KANvolution")
         if grid_size <= 1:
-            raise ValueError(f"grid_size must be > 1, got {grid_size}")
+            raise ValueError(f"KANvolution: grid_size must be > 1, got {grid_size}")
+        padding = one_of(
+            padding.lower(), "padding", "KANvolution", legal=("valid", "same")
+        )
 
         self.filters = filters
-        self.kernel_size = self._normalize_kernel_size(kernel_size)
+        self.kernel_size = self._normalize_tuple(kernel_size, 2, 'kernel_size')
         self.grid_size = grid_size
         self.strides = self._normalize_tuple(strides, 2, 'strides')
-        self.padding = padding.lower()
+        self.padding = padding
         self.dilation_rate = self._normalize_tuple(dilation_rate, 2, 'dilation_rate')
         self.activation = resolve_activation(activation)
         self.use_bias = use_bias
@@ -221,9 +225,6 @@ class KANvolution(keras.layers.Layer):
         self.bias_regularizer = keras.regularizers.get(bias_regularizer)
         self.activity_regularizer = keras.regularizers.get(activity_regularizer)
 
-        if self.padding not in ('valid', 'same'):
-            raise ValueError(f"padding must be 'valid' or 'same', got {padding}")
-
         if any(s > 1 for s in self.strides) and any(d > 1 for d in self.dilation_rate):
             raise ValueError(
                 f"strides > 1 is not supported in conjunction with dilation_rate > 1. "
@@ -237,34 +238,18 @@ class KANvolution(keras.layers.Layer):
         self.grid = None
         self._input_channels = None
 
-    def _normalize_kernel_size(self, kernel_size: Union[int, Tuple[int, int]]) -> Tuple[int, int]:
-        """Normalize kernel size to tuple format with validation.
-
-        :param kernel_size: Kernel size as int or tuple.
-        :type kernel_size: Union[int, Tuple[int, int]]
-        :return: Normalized kernel size tuple.
-        :rtype: Tuple[int, int]
-        """
-        if isinstance(kernel_size, int):
-            if kernel_size <= 0:
-                raise ValueError(f"kernel_size must be positive, got {kernel_size}")
-            return (kernel_size, kernel_size)
-
-        if not isinstance(kernel_size, (list, tuple)) or len(kernel_size) != 2:
-            raise ValueError(f"kernel_size must be int or tuple of 2 ints, got {kernel_size}")
-
-        if any(k <= 0 for k in kernel_size):
-            raise ValueError(f"kernel_size values must be positive, got {kernel_size}")
-
-        return tuple(kernel_size)
-
     def _normalize_tuple(
         self,
         value: Union[int, Tuple[int, int]],
         n: int,
         name: str
     ) -> Tuple[int, int]:
-        """Normalize tuple parameters with validation.
+        """Normalize a spatial argument to a tuple of positive ints.
+
+        One function for ``kernel_size``, ``strides`` and ``dilation_rate``;
+        the layer used to carry two copies of it. Every entry goes through
+        :func:`positive_int`, so a bool or a float is refused and a numpy
+        integer is accepted and coerced.
 
         :param value: Value to normalize.
         :type value: Union[int, Tuple[int, int]]
@@ -272,21 +257,22 @@ class KANvolution(keras.layers.Layer):
         :type n: int
         :param name: Parameter name for error messages.
         :type name: str
-        :return: Normalized tuple.
+        :return: Normalized tuple of Python ints.
         :rtype: Tuple[int, int]
         """
-        if isinstance(value, int):
-            if value <= 0:
-                raise ValueError(f"{name} must be positive, got {value}")
-            return tuple([value] * n)
+        if isinstance(value, (list, tuple)):
+            if len(value) != n:
+                raise ValueError(
+                    f"KANvolution: {name} must be int or tuple of {n} ints, "
+                    f"got {value!r}"
+                )
+            entries = value
+        else:
+            entries = [value] * n
 
-        if not isinstance(value, (list, tuple)) or len(value) != n:
-            raise ValueError(f"{name} must be int or tuple of {n} ints, got {value}")
-
-        if any(v <= 0 for v in value):
-            raise ValueError(f"{name} values must be positive, got {value}")
-
-        return tuple(value)
+        return tuple(
+            positive_int(entry, name, "KANvolution") for entry in entries
+        )
 
     def build(self, input_shape: Tuple[Optional[int], ...]) -> None:
         """Create the layer's weights including B-spline control points and combination weights.

@@ -37,6 +37,7 @@ from dl_techniques.utils.tensors import (
     canonical_binary_input_shape,
     resolve_training_factor,
 )
+from dl_techniques.utils.validation import one_of, positive_float, positive_int
 
 # ---------------------------------------------------------------------
 
@@ -224,36 +225,31 @@ class BitLinear(keras.layers.Layer):
         """Initialize the BitLinear layer."""
         super().__init__(**kwargs)
 
-        # Validate units parameter
-        if isinstance(units, bool) or not isinstance(units, int) or units <= 0:
-            raise ValueError(f"units must be a positive integer, got {units}")
-
-        # Validate scale methods
-        if weight_scale_method not in self.VALID_SCALE_METHODS:
-            raise ValueError(
-                f"weight_scale_method must be one of {list(self.VALID_SCALE_METHODS)}, "
-                f"got {weight_scale_method}"
-            )
-        if activation_scale_method not in self.VALID_SCALE_METHODS:
-            raise ValueError(
-                f"activation_scale_method must be one of {list(self.VALID_SCALE_METHODS)}, "
-                f"got {activation_scale_method}"
-            )
-
-        # Validate quantization method
-        if quantization_method not in self.VALID_QUANT_METHODS:
-            raise ValueError(
-                f"quantization_method must be one of {list(self.VALID_QUANT_METHODS)}, "
-                f"got {quantization_method}"
-            )
-
-        # Validate numerical parameters
-        if ste_lambda <= 0:
-            raise ValueError(f"ste_lambda must be positive, got {ste_lambda}")
-        if epsilon <= 0:
-            raise ValueError(f"epsilon must be positive, got {epsilon}")
-        if norm_epsilon <= 0:
-            raise ValueError(f"norm_epsilon must be positive, got {norm_epsilon}")
+        # One rule per argument, from the shared validators: bool refused, any
+        # ``numbers.Integral`` / ``numbers.Real`` accepted and coerced to a
+        # builtin, NaN and infinity refused, ``ValueError`` always.
+        units = positive_int(units, "units", "BitLinear")
+        weight_scale_method = one_of(
+            weight_scale_method,
+            "weight_scale_method",
+            "BitLinear",
+            legal=self.VALID_SCALE_METHODS,
+        )
+        activation_scale_method = one_of(
+            activation_scale_method,
+            "activation_scale_method",
+            "BitLinear",
+            legal=self.VALID_SCALE_METHODS,
+        )
+        quantization_method = one_of(
+            quantization_method,
+            "quantization_method",
+            "BitLinear",
+            legal=self.VALID_QUANT_METHODS,
+        )
+        ste_lambda = positive_float(ste_lambda, "ste_lambda", "BitLinear")
+        epsilon = positive_float(epsilon, "epsilon", "BitLinear")
+        norm_epsilon = positive_float(norm_epsilon, "norm_epsilon", "BitLinear")
 
         # Store configuration
         self.units = units

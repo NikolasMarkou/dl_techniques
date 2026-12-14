@@ -104,6 +104,7 @@ Tests: `tests/test_layers/test_structured_linear/` (for example `python -m pytes
 
 ## Things to know
 
+- Every constructor validates its numeric arguments through one contract: a `bool` is refused, any integer or real number (including a NumPy scalar) is accepted and stored as a builtin so `get_config` stays JSON-safe, NaN and infinity are refused, and the error names the layer and the argument. `MPSLayer(2.5)` and `OrthogonalButterfly(num_blocks=True)` used to be accepted, and `OrthogonalButterfly(num_blocks=np.int64(2))` used to be refused.
 - `use_bias` defaults differ. `False`: `BitLinear`, `OrthoBlock`, `OrthogonalButterfly`. `True`: `MPSLayer`, `RFFKernelLayer`, `KANvolution`, and the output projection of `CrystalMultiHeadProjection`. `HarmonicDense`, `HierarchicalHarmonicHead`, `CrystalLayer` and `HierarchicalCrystalLayer` have no bias at all.
 - `BitLinear(units=...)` has no bias unless you pass `use_bias=True`. This differs from `keras.layers.Dense`.
 - `BitLinear` bit widths accept any real number: `1` is binary, anything below 3 is ternary, and a width at or above 3 must be integral (a fractional one used to truncate silently). A width read from a NumPy array or a config, such as `np.float32(8)`, is accepted.

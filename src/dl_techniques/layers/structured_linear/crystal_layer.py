@@ -63,6 +63,7 @@ from dl_techniques.utils.tensors import (
     canonical_binary_input_shape,
     l2_normalize
 )
+from dl_techniques.utils.validation import positive_float, positive_int
 
 # ---------------------------------------------------------------------
 
@@ -131,14 +132,12 @@ class CrystalLayer(keras.layers.Layer):
     ) -> None:
         super().__init__(**kwargs)
 
-        if num_classes <= 0:
-            raise ValueError(f"num_classes must be positive, got {num_classes}")
-        if scale <= 0:
-            raise ValueError(f"scale must be positive, got {scale}")
-        if candidate_trials < 1:
-            raise ValueError(f"candidate_trials must be >= 1, got {candidate_trials}")
-        if eps <= 0:
-            raise ValueError(f"eps must be positive, got {eps}")
+        num_classes = positive_int(num_classes, "num_classes", "CrystalLayer")
+        scale = positive_float(scale, "scale", "CrystalLayer")
+        candidate_trials = positive_int(
+            candidate_trials, "candidate_trials", "CrystalLayer"
+        )
+        eps = positive_float(eps, "eps", "CrystalLayer")
 
         self.num_classes = num_classes
         self.scale = scale

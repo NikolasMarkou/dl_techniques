@@ -78,15 +78,15 @@ class TestOrthoBlock:
             OrthoBlock(units=10.5)
 
         # Test invalid ortho_reg_factor
-        with pytest.raises(ValueError, match="ortho_reg_factor must be non-negative"):
+        with pytest.raises(ValueError, match="ortho_reg_factor must be a non-negative"):
             OrthoBlock(units=32, ortho_reg_factor=-0.1)
 
         # Test invalid scale_initial_value - negative
-        with pytest.raises(ValueError, match="scale_initial_value must be between 0.0 and 1.0"):
+        with pytest.raises(ValueError, match=r"scale_initial_value must be a number in \[0, 1\]"):
             OrthoBlock(units=32, scale_initial_value=-0.1)
 
         # Test invalid scale_initial_value - too large
-        with pytest.raises(ValueError, match="scale_initial_value must be between 0.0 and 1.0"):
+        with pytest.raises(ValueError, match=r"scale_initial_value must be a number in \[0, 1\]"):
             OrthoBlock(units=32, scale_initial_value=1.5)
 
     def test_build_process_2d(self, input_tensor_2d):

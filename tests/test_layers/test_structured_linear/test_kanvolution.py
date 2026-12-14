@@ -157,42 +157,42 @@ class TestKANvolution:
     # ===============================================
     def test_invalid_filters_raises_error(self):
         """Tests that invalid filters parameter raises ValueError."""
-        with pytest.raises(ValueError, match="filters must be positive"):
+        with pytest.raises(ValueError, match="filters must be a positive integer"):
             KANvolution(filters=0, kernel_size=3)
 
-        with pytest.raises(ValueError, match="filters must be positive"):
+        with pytest.raises(ValueError, match="filters must be a positive integer"):
             KANvolution(filters=-5, kernel_size=3)
 
     def test_invalid_grid_size_raises_error(self):
         """Tests that invalid grid_size parameter raises ValueError."""
-        with pytest.raises(ValueError, match="grid_size must be > 1"):
+        with pytest.raises(ValueError, match="grid_size must be"):
             KANvolution(filters=8, kernel_size=3, grid_size=1)
 
-        with pytest.raises(ValueError, match="grid_size must be > 1"):
+        with pytest.raises(ValueError, match="grid_size must be"):
             KANvolution(filters=8, kernel_size=3, grid_size=0)
 
     def test_invalid_kernel_size_raises_error(self):
         """Tests that invalid kernel_size parameter raises ValueError."""
-        with pytest.raises(ValueError, match="kernel_size must be positive"):
+        with pytest.raises(ValueError, match="kernel_size must be a positive integer"):
             KANvolution(filters=8, kernel_size=0)
 
-        with pytest.raises(ValueError, match="kernel_size must be positive"):
+        with pytest.raises(ValueError, match="kernel_size must be a positive integer"):
             KANvolution(filters=8, kernel_size=-3)
 
-        with pytest.raises(ValueError, match="kernel_size values must be positive"):
+        with pytest.raises(ValueError, match="kernel_size must be a positive integer"):
             KANvolution(filters=8, kernel_size=(3, 0))
 
     def test_invalid_strides_raises_error(self):
         """Tests that invalid strides parameter raises ValueError."""
-        with pytest.raises(ValueError, match="strides must be positive"):
+        with pytest.raises(ValueError, match="strides must be a positive integer"):
             KANvolution(filters=8, kernel_size=3, strides=0)
 
-        with pytest.raises(ValueError, match="strides values must be positive"):
+        with pytest.raises(ValueError, match="strides must be a positive integer"):
             KANvolution(filters=8, kernel_size=3, strides=(2, 0))
 
     def test_invalid_padding_raises_error(self):
         """Tests that invalid padding parameter raises ValueError."""
-        with pytest.raises(ValueError, match="padding must be 'valid' or 'same'"):
+        with pytest.raises(ValueError, match="padding must be one of"):
             KANvolution(filters=8, kernel_size=3, padding='invalid')
 
     def test_invalid_input_shape_during_build(self):

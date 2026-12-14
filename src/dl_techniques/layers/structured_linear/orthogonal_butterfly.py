@@ -34,6 +34,7 @@ from dl_techniques.utils.logger import logger
 from dl_techniques.initializers import seeded_initializer
 from dl_techniques.utils.keras_registration import register_dl_technique
 from dl_techniques.utils.tensors import canonical_binary_input_shape, is_power_of_two
+from dl_techniques.utils.validation import positive_int
 
 # ---------------------------------------------------------------------
 
@@ -154,9 +155,7 @@ class OrthogonalButterfly(keras.layers.Layer):
         **kwargs: Any,
     ) -> None:
         super().__init__(**kwargs)
-        self._validate_inputs(num_blocks)
-
-        self.num_blocks = int(num_blocks)
+        self.num_blocks = positive_int(num_blocks, "num_blocks", "OrthogonalButterfly")
         self.use_bias = use_bias
         self.seed = seed
 
@@ -175,11 +174,6 @@ class OrthogonalButterfly(keras.layers.Layer):
         self._levels: Optional[int] = None
 
         logger.debug(f"Initialized OrthogonalButterfly(num_blocks={self.num_blocks})")
-
-    @staticmethod
-    def _validate_inputs(num_blocks: int) -> None:
-        if not isinstance(num_blocks, int) or num_blocks <= 0:
-            raise ValueError(f"num_blocks must be a positive integer, got {num_blocks}")
 
     def build(self, input_shape: Tuple[Optional[int], ...]) -> None:
         input_shape = canonical_binary_input_shape(input_shape)

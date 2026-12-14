@@ -48,6 +48,11 @@ from dl_techniques.utils.logger import logger
 from dl_techniques.utils.keras_registration import register_dl_technique
 from dl_techniques.layers.activations.common import resolve_activation, serialize_activation
 from dl_techniques.utils.tensors import canonical_binary_input_shape
+from dl_techniques.utils.validation import (
+    float_in_range,
+    non_negative_float,
+    positive_int,
+)
 
 # ---------------------------------------------------------------------
 
@@ -175,20 +180,26 @@ class OrthoBlock(keras.layers.Layer):
     ) -> None:
         super().__init__(**kwargs)
 
-        if isinstance(units, bool) or not isinstance(units, int) or units <= 0:
-            raise ValueError(f"units must be a positive integer, got {units}")
-        if not isinstance(ortho_reg_factor, (int, float)) or ortho_reg_factor < 0:
-            raise ValueError(f"ortho_reg_factor must be non-negative, got {ortho_reg_factor}")
-        if not isinstance(ortho_l1_factor, (int, float)) or ortho_l1_factor < 0:
-            raise ValueError(f"ortho_l1_factor must be non-negative, got {ortho_l1_factor}")
-        if not isinstance(ortho_l2_factor, (int, float)) or ortho_l2_factor < 0:
-            raise ValueError(f"ortho_l2_factor must be non-negative, got {ortho_l2_factor}")
-        if not isinstance(binary_preference_factor, (int, float)) or binary_preference_factor < 0:
-            raise ValueError(
-                f"binary_preference_factor must be non-negative, got {binary_preference_factor}"
-            )
-        if not isinstance(scale_initial_value, (int, float)) or not (0.0 <= scale_initial_value <= 1.0):
-            raise ValueError(f"scale_initial_value must be between 0.0 and 1.0, got {scale_initial_value}")
+        units = positive_int(units, "units", "OrthoBlock")
+        ortho_reg_factor = non_negative_float(
+            ortho_reg_factor, "ortho_reg_factor", "OrthoBlock"
+        )
+        ortho_l1_factor = non_negative_float(
+            ortho_l1_factor, "ortho_l1_factor", "OrthoBlock"
+        )
+        ortho_l2_factor = non_negative_float(
+            ortho_l2_factor, "ortho_l2_factor", "OrthoBlock"
+        )
+        binary_preference_factor = non_negative_float(
+            binary_preference_factor, "binary_preference_factor", "OrthoBlock"
+        )
+        scale_initial_value = float_in_range(
+            scale_initial_value,
+            "scale_initial_value",
+            "OrthoBlock",
+            low=0.0,
+            high=1.0,
+        )
 
         self.units = units
         self.activation = resolve_activation(activation)

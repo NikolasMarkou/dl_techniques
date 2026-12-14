@@ -74,13 +74,13 @@ class TestCrystalLayerInstantiation:
     @pytest.mark.parametrize(
         'kwargs,match',
         [
-            ({'num_classes': 0}, 'num_classes must be positive'),
-            ({'num_classes': -3}, 'num_classes must be positive'),
-            ({'num_classes': 4, 'scale': 0.0}, 'scale must be positive'),
-            ({'num_classes': 4, 'scale': -1.0}, 'scale must be positive'),
-            ({'num_classes': 4, 'candidate_trials': 0}, 'candidate_trials must be >= 1'),
-            ({'num_classes': 4, 'eps': 0.0}, 'eps must be positive'),
-            ({'num_classes': 4, 'eps': -1e-7}, 'eps must be positive'),
+            ({'num_classes': 0}, 'num_classes must be a positive integer'),
+            ({'num_classes': -3}, 'num_classes must be a positive integer'),
+            ({'num_classes': 4, 'scale': 0.0}, 'scale must be a positive'),
+            ({'num_classes': 4, 'scale': -1.0}, 'scale must be a positive'),
+            ({'num_classes': 4, 'candidate_trials': 0}, 'candidate_trials must be a positive integer'),
+            ({'num_classes': 4, 'eps': 0.0}, 'eps must be a positive'),
+            ({'num_classes': 4, 'eps': -1e-7}, 'eps must be a positive'),
         ]
     )
     def test_invalid_arguments_raise(self, kwargs, match):

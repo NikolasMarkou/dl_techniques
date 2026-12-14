@@ -64,13 +64,13 @@ class TestMPSLayer:
 
     def test_invalid_parameters(self):
         """Test that invalid parameters raise appropriate errors."""
-        with pytest.raises(ValueError, match="output_dim must be positive"):
+        with pytest.raises(ValueError, match="output_dim must be a positive integer"):
             MPSLayer(output_dim=0)
-        with pytest.raises(ValueError, match="output_dim must be positive"):
+        with pytest.raises(ValueError, match="output_dim must be a positive integer"):
             MPSLayer(output_dim=-10)
-        with pytest.raises(ValueError, match="bond_dim must be positive"):
+        with pytest.raises(ValueError, match="bond_dim must be a positive integer"):
             MPSLayer(output_dim=32, bond_dim=0)
-        with pytest.raises(ValueError, match="bond_dim must be positive"):
+        with pytest.raises(ValueError, match="bond_dim must be a positive integer"):
             MPSLayer(output_dim=32, bond_dim=-8)
 
     def test_build_process(self, input_tensor, layer_instance):

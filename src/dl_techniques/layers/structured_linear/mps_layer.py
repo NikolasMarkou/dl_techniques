@@ -41,6 +41,7 @@ from typing import Tuple, Optional, Union, Dict, Any
 from dl_techniques.initializers import seeded_initializers
 from dl_techniques.utils.keras_registration import register_dl_technique
 from dl_techniques.utils.tensors import canonical_binary_input_shape, l2_normalize
+from dl_techniques.utils.validation import positive_int
 
 # ---------------------------------------------------------------------
 
@@ -177,10 +178,9 @@ class MPSLayer(keras.layers.Layer):
         """Initialize the MPSLayer."""
         super().__init__(**kwargs)
 
-        if output_dim <= 0:
-            raise ValueError(f"output_dim must be positive, got {output_dim}")
-        if bond_dim <= 0:
-            raise ValueError(f"bond_dim must be positive, got {bond_dim}")
+        output_dim = positive_int(output_dim, "output_dim", "MPSLayer")
+        bond_dim = positive_int(bond_dim, "bond_dim", "MPSLayer")
+        local_dim = positive_int(local_dim, "local_dim", "MPSLayer")
         if local_dim not in (1, 2):
             raise ValueError(
                 f"local_dim must be 1 or 2, got {local_dim}. 2 is the "

@@ -92,6 +92,7 @@ from dl_techniques.utils.tensors import (
     canonical_binary_input_shape,
     squared_distances,
 )
+from dl_techniques.utils.validation import one_of, positive_float, positive_int
 
 # ---------------------------------------------------------------------
 
@@ -289,53 +290,45 @@ class HierarchicalHarmonicHead(keras.layers.Layer):
         :raises ValueError: If any argument violates its contract above.
         """
         super().__init__(**kwargs)
-        if isinstance(num_classes, bool) or not isinstance(num_classes, int) \
-                or num_classes <= 0:
-            raise ValueError(
-                f"num_classes must be a positive integer, got {num_classes}"
-            )
+        owner = "HierarchicalHarmonicHead"
+        num_classes = positive_int(num_classes, "num_classes", owner)
         if branching is None:
             branching = _balanced_branching(num_classes)
-        branching = tuple(int(b) for b in branching)
-        if len(branching) == 0 or any(b <= 0 for b in branching):
+        if len(branching) == 0:
             raise ValueError(
-                f"branching must be a non-empty tuple of positive integers, "
-                f"got {branching}"
+                f"{owner}: branching must be a non-empty tuple of positive "
+                f"integers, got {branching!r}"
             )
+        branching = tuple(
+            positive_int(entry, "branching", owner) for entry in branching
+        )
         total_leaves = int(np.prod(branching))
         if total_leaves < num_classes:
             raise ValueError(
-                f"branching product {total_leaves} does not cover "
+                f"{owner}: branching product {total_leaves} does not cover "
                 f"num_classes={num_classes}"
             )
-        if output_mode not in self._SUPPORTED_MODES:
-            raise ValueError(
-                f"Invalid output_mode '{output_mode}'. "
-                f"Supported modes: {list(self._SUPPORTED_MODES)}"
-            )
+        output_mode = one_of(
+            output_mode, "output_mode", owner, legal=self._SUPPORTED_MODES
+        )
         if n is not None:
             if isinstance(n, (tuple, list)):
                 if len(n) != len(branching):
                     raise ValueError(
-                        f"Per-level n has length {len(n)} but branching has "
-                        f"depth {len(branching)}"
+                        f"{owner}: per-level n has length {len(n)} but "
+                        f"branching has depth {len(branching)}"
                     )
-                n = tuple(float(v) for v in n)
-                if any(v <= 0 for v in n):
-                    raise ValueError(f"Every per-level n must be positive, got {n}")
+                n = tuple(positive_float(v, "n", owner) for v in n)
             else:
-                n = float(n)
-                if n <= 0:
-                    raise ValueError(f"n must be positive or None, got {n}")
-        if epsilon <= 0:
-            raise ValueError(f"epsilon must be positive, got {epsilon}")
+                n = positive_float(n, "n", owner)
+        epsilon = positive_float(epsilon, "epsilon", owner)
 
         self.num_classes = num_classes
         self.branching = branching
         self.depth = len(branching)
         self.n = n
         self.output_mode = output_mode
-        self.epsilon = float(epsilon)
+        self.epsilon = epsilon
         self.seed = seed
 
         # The arguments as the caller gave them, kept for ``seeded_initializers``.

@@ -95,12 +95,12 @@ class TestCrystalMultiHeadProjectionInstantiation:
     @pytest.mark.parametrize(
         'kwargs,match',
         [
-            ({'num_heads': 0}, 'num_heads must be positive'),
-            ({'num_heads': -2}, 'num_heads must be positive'),
-            ({'num_heads': 4, 'output_dim': 0}, 'output_dim must be positive or None'),
-            ({'num_heads': 4, 'output_dim': -8}, 'output_dim must be positive or None'),
-            ({'num_heads': 4, 'scale': 0.0}, 'scale must be positive'),
-            ({'num_heads': 4, 'eps': 0.0}, 'eps must be positive'),
+            ({'num_heads': 0}, 'num_heads must be a positive integer'),
+            ({'num_heads': -2}, 'num_heads must be a positive integer'),
+            ({'num_heads': 4, 'output_dim': 0}, 'output_dim must be a positive integer'),
+            ({'num_heads': 4, 'output_dim': -8}, 'output_dim must be a positive integer'),
+            ({'num_heads': 4, 'scale': 0.0}, 'scale must be a positive'),
+            ({'num_heads': 4, 'eps': 0.0}, 'eps must be a positive'),
         ]
     )
     def test_invalid_arguments_raise(self, kwargs, match):
