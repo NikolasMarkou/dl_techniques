@@ -217,3 +217,82 @@ class TestDeclaredInputValueRange:
         x = np.full((2, H, W, C), -0.7, dtype="float32")
         out = np.asarray(layer(x, training=True))
         assert float(out.min()) == pytest.approx(0.0, abs=1e-6)
+
+
+# ---------------------------------------------------------------------
+# B-04 — the CutMix blend must SELECT one source per pixel.
+#
+# `target * (1 - mask) + target_perm * mask` multiplies both sources, so
+# `inf * 0` is NaN: a non-finite value poisons the output on whichever side the
+# mask selects, and an integer target cannot be added to a float mask at all.
+# ---------------------------------------------------------------------
+
+
+class TestMixSelectsOneSource:
+    @staticmethod
+    def _layer():
+        return StrongAugmentation(
+            cutmix_prob=1.0, cutmix_ratio_range=(0.5, 0.5), color_jitter_strength=0.0
+        )
+
+    def test_mix_does_not_spread_nonfinite_values(self, pinned_reverse_permutation):
+        """Pre-fix: 2 non-finite target values came back as 4 (3 NaN, 1 inf)."""
+        layer = self._layer()
+        x, _ = _two_scene_batch()
+        _, mix = layer.augment_with_mix(x, training=True)
+
+        depth = np.full((2, H, W, 1), 3.0, dtype="float32")
+        depth[0, 0, 0, 0] = np.inf
+        depth[1, H - 1, W - 1, 0] = np.nan
+
+        out = np.asarray(layer.apply_mix_to_target(depth, mix))
+        assert int((~np.isfinite(out)).sum()) <= int((~np.isfinite(depth)).sum())
+
+    def test_image_blend_does_not_spread_nonfinite_values(self, pinned_reverse_permutation):
+        """Same defect on the image path. ``_apply_cutmix`` is called directly
+        because the colour jitter's per-sample mean would itself turn an ``inf``
+        pixel into ``NaN`` everywhere, hiding which stage spread it."""
+        layer = self._layer()
+        x = np.ones((2, H, W, C), dtype="float32")
+        x[0, 0, 0, 0] = np.inf
+        x[1, H - 1, W - 1, 0] = np.nan
+
+        out, _, _ = layer._apply_cutmix(keras.ops.convert_to_tensor(x))
+        assert int((~np.isfinite(np.asarray(out))).sum()) <= int((~np.isfinite(x)).sum())
+
+    def test_mix_preserves_integer_targets(self, pinned_reverse_permutation):
+        """Pre-fix: InvalidArgumentError, AddV2 wanted a float tensor."""
+        layer = self._layer()
+        x, _ = _two_scene_batch()
+        _, mix = layer.augment_with_mix(x, training=True)
+
+        labels = np.arange(2 * H * W, dtype="int32").reshape(2, H, W, 1)
+        out = layer.apply_mix_to_target(labels, mix)
+        assert out.dtype == "int32"
+        assert tuple(out.shape) == (2, H, W, 1)
+
+    def test_where_blend_matches_the_old_blend_on_finite_input(self, pinned_reverse_permutation):
+        """The selection is a drop-in for the weighted sum wherever both
+        sources are finite, so no training run changes by more than the sign of
+        a zero."""
+        layer = self._layer()
+        x, _ = _two_scene_batch()
+        _, mix = layer.augment_with_mix(x, training=True)
+        mask, perm = mix
+
+        target = np.random.default_rng(0).normal(size=(2, H, W, 2)).astype("float32")
+        new = np.asarray(layer.apply_mix_to_target(target, mix))
+
+        m = np.asarray(mask).astype("float32")[None, ...]
+        old = target * (1.0 - m) + np.take(target, np.asarray(perm), axis=0) * m
+        np.testing.assert_array_equal(new, old)
+
+    def test_rank_five_target_is_mixed(self, pinned_reverse_permutation):
+        """A target with two trailing axes still shares the batch and spatial
+        axes, so the mask must broadcast onto it."""
+        layer = self._layer()
+        x, _ = _two_scene_batch()
+        _, mix = layer.augment_with_mix(x, training=True)
+        target = np.zeros((2, H, W, 2, 3), dtype="float32")
+        out = layer.apply_mix_to_target(target, mix)
+        assert tuple(out.shape) == (2, H, W, 2, 3)

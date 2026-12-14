@@ -5,7 +5,7 @@ Applies color jittering (per-sample brightness and contrast) followed by
 CutMix to produce a heavily distorted view of an input image — the "strong"
 view a consistency method such as FixMatch compares against a weakly
 augmented view. CutMix pastes a random rectangular patch from another image
-in the batch: ``x_new = mask * x_perm + (1 - mask) * x``.
+in the batch: ``x_new = x_perm`` inside the box, ``x`` outside it.
 
 ``call()`` returns the mixed image only, which is correct for a target-free
 consumer. A supervised caller must use
@@ -16,6 +16,13 @@ sample's label as noise. ``input_value_range`` declares the input's valid
 range for clipping; pass ``None`` for standardized or ``[-1, +1]`` inputs,
 where clipping to ``[0, 1]`` would zero out negative pixels on the training
 path only.
+
+The paste is a SELECTION, not a weighted sum: every pixel takes its value from
+exactly one source, the donor inside the box and the base outside it. A
+weighted blend ``x * (1 - mask) + x_perm * mask`` multiplies both sources, so
+``inf * 0`` is ``NaN`` and one non-finite depth pixel poisons the output on
+whichever side the mask selects; it also cannot add an integer target to a
+float mask at all.
 
 References:
     - Yun, S., et al. (2019). CutMix: Regularization Strategy to Train Strong
@@ -38,6 +45,38 @@ from dl_techniques.utils.keras_registration import register_dl_technique
 
 # ---------------------------------------------------------------------
 
+
+def _select_by_mask(
+        base: keras.KerasTensor,
+        donor: keras.KerasTensor,
+        mask: keras.KerasTensor,
+) -> keras.KerasTensor:
+    """Return ``donor`` where ``mask`` is set and ``base`` everywhere else.
+
+    ``mask`` is the ``(H, W, 1)`` CutMix box; ``base`` and ``donor`` share its
+    batch and spatial axes and may carry any trailing axes. The mask is cast to
+    ``base``'s dtype first, so an integer target stays integral, and the result
+    reads exactly one source per pixel, so a non-finite value never spreads.
+
+    :param base: The tensor whose values survive outside the box.
+    :type base: keras.KerasTensor
+    :param donor: The tensor whose values are pasted inside the box.
+    :type donor: keras.KerasTensor
+    :param mask: Box mask of shape ``(H, W, 1)``, non-zero inside the box.
+    :type mask: keras.KerasTensor
+    :return: ``donor`` inside the box, ``base`` outside it.
+    :rtype: keras.KerasTensor
+    """
+    selection = keras.ops.cast(mask, base.dtype)
+    # (H, W, 1) -> (1, H, W, 1) for a rank-4 tensor, plus one trailing axis per
+    # extra trailing axis of the target.
+    selection = keras.ops.expand_dims(selection, 0)
+    for _ in range(len(base.shape) - 4):
+        selection = keras.ops.expand_dims(selection, -1)
+    return keras.ops.where(selection > 0, donor, base)
+
+# ---------------------------------------------------------------------
+
 @register_dl_technique("dl_techniques.layers.signal_processing.strong_augmentation")
 class StrongAugmentation(keras.layers.Layer):
     """
@@ -47,7 +86,8 @@ class StrongAugmentation(keras.layers.Layer):
     CutMix augmentation during training. During inference the input is passed
     through unchanged. Color jittering modifies pixel values via random scaling
     factors, while CutMix pastes a random rectangular patch from a shuffled
-    batch image onto the original: ``x_new = M * x_perm + (1-M) * x``.
+    batch image onto the original: inside the box ``x_new = x_perm``, outside it
+    ``x_new = x``.
 
     Supervised callers must use :meth:`augment_with_mix` +
     :meth:`apply_mix_to_target` rather than ``call``, so the CutMix box that was
@@ -211,11 +251,8 @@ class StrongAugmentation(keras.layers.Layer):
         if mix is None:
             return target
         mix_mask, perm_indices = mix
-        mask = keras.ops.cast(mix_mask, target.dtype)
         target_perm = keras.ops.take(target, perm_indices, axis=0)
-        return keras.ops.multiply(target, keras.ops.subtract(1.0, mask)) + keras.ops.multiply(
-            target_perm, mask
-        )
+        return _select_by_mask(target, target_perm, mix_mask)
 
     def _apply_color_jitter(self, x: keras.KerasTensor) -> keras.KerasTensor:
         """
@@ -323,11 +360,9 @@ class StrongAugmentation(keras.layers.Layer):
         # trailing singleton channel axis broadcasts onto any target channel count.
         mask = mask * gate
 
-        # Mix images
-        mask_x = keras.ops.cast(mask, x.dtype)
-        x = keras.ops.multiply(x, keras.ops.subtract(1.0, mask_x)) + keras.ops.multiply(
-            x_perm, mask_x
-        )
+        # Paste the donor's pixels inside the box: a selection, so one source
+        # per pixel (see ``_select_by_mask``).
+        x = _select_by_mask(x, x_perm, mask)
 
         return x, mask, perm_indices
 
