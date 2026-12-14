@@ -53,7 +53,7 @@ by the test suite so it cannot be mistaken for one.
 zero the bundle collapses: all ``num_micro_per_macro`` leaves of a group become
 the same vector as their centroid, so the frame holds ``num_macro_classes``
 distinct columns out of ``num_macro_classes * num_micro_per_macro`` -- the same
-duplication ``tiled_simplex_frame`` produces, arriving through a different door
+duplication that tiling one simplex produces, arriving through a different door
 (measured at 3 distinct of 15 at ``num_macro_classes=3``). Every leaf of a group
 then receives an identical logit, and the conditional softmax within that group
 is **uniform by construction** (measured within-group logit spread: exactly
@@ -111,13 +111,16 @@ from dl_techniques.utils.validation import (
 # ---------------------------------------------------------------------
 
 
-def _split_leading_dims(
+def _split_last_axis(
         tensor: keras.KerasTensor,
         macro: int,
         micro: int
 ) -> keras.KerasTensor:
     """
     Reshape ``(..., macro * micro)`` to ``(..., macro, micro)`` symbolically.
+
+    It splits the LAST axis, not the leading ones; the old name said the
+    opposite.
 
     ``ops.shape(x)`` returns a *tuple* whose elements are Python ``int``s in
     eager mode but symbolic scalars under ``tf.function``, so it cannot be fed
@@ -148,7 +151,7 @@ def _merge_trailing_pair(
     """
     Reshape ``(..., width_a, width_b)`` back to ``(..., width_a * width_b)``.
 
-    The inverse of :func:`_split_leading_dims`, and subject to the same
+    The inverse of :func:`_split_last_axis`, and subject to the same
     constraint on why the shape tuple is built by concatenation. The two
     trailing axes are dropped -- ``shape[:-2]``, not ``shape[:-1]`` -- because
     both of them are absorbed into ``width``; keeping either would leave the
@@ -353,8 +356,9 @@ class HierarchicalCrystalLayer(keras.layers.Layer):
         return crystal_frame(
             dimensions=input_dim,
             width=self.num_macro,
-            seed=self._child_seeds()[0]
-        ).astype(np.float64)
+            seed=self._child_seeds()[0],
+            dtype=np.float64,
+        )
 
     def _macro_initializer(self, shape: Tuple[int, ...], dtype=None) -> np.ndarray:
         """
@@ -368,7 +372,7 @@ class HierarchicalCrystalLayer(keras.layers.Layer):
         :rtype: np.ndarray
         """
 
-        return self._macro_frame(shape[0]).astype(dtype or self.dtype)
+        return self._macro_frame(shape[0]).astype(dtype or self.variable_dtype)
 
     def _micro_initializer(self, shape: Tuple[int, ...], dtype=None) -> np.ndarray:
         """
@@ -404,16 +408,18 @@ class HierarchicalCrystalLayer(keras.layers.Layer):
         centroids = crystal_frame(
             dimensions=input_dim,
             width=self.num_macro,
-            seed=children[0]
-        ).astype(np.float64)
+            seed=children[0],
+            dtype=np.float64,
+        )
 
         bundles = []
         for group in range(self.num_macro):
             frame = crystal_frame(
                 dimensions=input_dim,
                 width=self.num_micro,
-                seed=children[group + 1]
-            ).astype(np.float64)  # (input_dim, num_micro)
+                seed=children[group + 1],
+                dtype=np.float64,
+            )  # (input_dim, num_micro)
 
             centroid = centroids[:, group:group + 1]  # (input_dim, 1)
 
@@ -428,7 +434,7 @@ class HierarchicalCrystalLayer(keras.layers.Layer):
             norms = np.linalg.norm(bundle, axis=0, keepdims=True)
             bundles.append(bundle / np.maximum(norms, 1e-12))
 
-        return np.concatenate(bundles, axis=1).astype(dtype or self.dtype)
+        return np.concatenate(bundles, axis=1).astype(dtype or self.variable_dtype)
 
     def build(self, input_shape: Tuple[Optional[int], ...]) -> None:
         """
@@ -530,7 +536,7 @@ class HierarchicalCrystalLayer(keras.layers.Layer):
 
         # (..., num_macro * num_micro) -> (..., num_macro, num_micro) so the
         # conditional softmax reduces within a group rather than across groups.
-        grouped = _split_leading_dims(micro_logits, self.num_macro, self.num_micro)
+        grouped = _split_last_axis(micro_logits, self.num_macro, self.num_micro)
         conditional_probs = keras.ops.softmax(grouped, axis=-1)
 
         # Broadcast the macro distribution down the micro axis and multiply.

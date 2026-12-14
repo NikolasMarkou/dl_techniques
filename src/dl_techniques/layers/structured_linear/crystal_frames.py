@@ -81,8 +81,10 @@ existing frames keep their values.
 
 Pure NumPy by design. These run once per layer, inside a weight initializer,
 where a ``keras.ops`` call would be tracing-time work for no benefit. The
-layers consume the result as a NumPy array and hand it to
-``keras.initializers.Constant``.
+layers consume the result as a NumPy array inside a CALLABLE initializer
+(``_frame_initializer``, ``_macro_initializer``, ``_micro_initializer``,
+``_prism_initializer``): a frame assigned after ``add_weight`` is discarded by
+the ``StatelessScope`` a parent's symbolic build runs in.
 
 References:
     - Papyan, Han and Donoho, 2020. Prevalence of Neural Collapse during the
@@ -104,7 +106,6 @@ __all__ = [
     'crystal_frame',
     'haar_orthogonal',
     'hyperspherical_simplex',
-    'tiled_simplex_frame',
 ]
 
 # ---------------------------------------------------------------------
@@ -187,43 +188,12 @@ def haar_orthogonal(dimensions: int, rng: np.random.Generator) -> np.ndarray:
     return q * phase
 
 
-def tiled_simplex_frame(dimensions: int, width: int) -> np.ndarray:
-    """
-    Build a frame by repeating one simplex's vertices until ``width`` is met.
-
-    This is the **degenerate** construction, retained so that configurations
-    written against it keep loading and keep producing their original values.
-    A width at or below ``dimensions + 1`` is exact. Beyond it the frame holds
-    only ``dimensions + 1`` distinct columns, each repeated, and every repeated
-    pair sits at inner product exactly ``1.0``. Prefer
-    :func:`crystal_frame` for any new configuration.
-
-    :param dimensions: Ambient dimensionality ``N``. Must be at least 1.
-    :type dimensions: int
-    :param width: Number of columns. Must be at least 1.
-    :type width: int
-    :return: Array of shape ``(N, width)``, columns unit-norm, drawn from the
-        ``N + 1`` simplex vertices.
-    :rtype: np.ndarray
-    :raises ValueError: If ``dimensions`` or ``width`` is less than 1.
-    """
-
-    if dimensions < 1:
-        raise ValueError(f"dimensions must be >= 1, got {dimensions}")
-    if width < 1:
-        raise ValueError(f"width must be >= 1, got {width}")
-
-    frame = hyperspherical_simplex(dimensions).T  # (N, N + 1)
-    repeats = int(np.ceil(width / frame.shape[1]))
-
-    return np.tile(frame, (1, repeats))[:, :width].astype(np.float32)
-
-
 def crystal_frame(
         dimensions: int,
         width: int,
         candidate_trials: int = 5,
-        seed=None
+        seed=None,
+        dtype="float32"
 ) -> np.ndarray:
     """
     Pack a frame of arbitrary width from rotated simplexes on the sphere.
@@ -258,6 +228,11 @@ def crystal_frame(
         ``dimensions=1024, width=4096``: ~1.0 s at 1 trial against ~3.3 s at
         5), so lowering it to 1 is the lever when build time matters.
     :type candidate_trials: int
+    :param dtype: Dtype of the returned array. The default ``"float32"`` is
+        what every layer stores. ``HierarchicalCrystalLayer`` asks for
+        ``np.float64`` because its leaf bundles are built from the centroids in
+        float64, and the float32 round trip in between was lossy for no reason.
+    :type dtype: Any
     :param seed: Anything ``np.random.default_rng`` accepts -- an integer, a
         sequence of integers, or a ``SeedSequence``. ``None`` (the default)
         draws a fresh, unreproducible frame on every construction. An integer
@@ -310,6 +285,6 @@ def crystal_frame(
 
         stacked = best if stacked is None else np.vstack([stacked, best])
 
-    return stacked[:width].T.astype(np.float32)
+    return stacked[:width].T.astype(dtype)
 
 # ---------------------------------------------------------------------

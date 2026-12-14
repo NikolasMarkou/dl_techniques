@@ -104,8 +104,8 @@ MUTATIONS = {
     ),
     'hierarchical-transposes-the-reshape': (
         os.path.join(_PACKAGE, 'hierarchical_crystal_layer.py'),
-        "        grouped = _split_leading_dims(micro_logits, self.num_macro, self.num_micro)",
-        "        grouped = _split_leading_dims(micro_logits, self.num_micro, self.num_macro)",
+        "        grouped = _split_last_axis(micro_logits, self.num_macro, self.num_micro)",
+        "        grouped = _split_last_axis(micro_logits, self.num_micro, self.num_macro)",
         'split the leaf axis the wrong way round, breaking the Bayes identity',
     ),
     'hierarchical-drops-the-broadcast': (

@@ -58,7 +58,7 @@ Short description of each layer:
 - `kanvolution.py` - `KANvolution`, convolution with per-tap learnable spline activation.
 - `harmonic_dense.py` - `HarmonicDense`, distance-scored classifier head.
 - `hierarchical_harmonic.py` - `HierarchicalHarmonicHead`, tree-factored harmonic head, plus `_balanced_branching` and `_greedy_capacity_assignment` helpers.
-- `crystal_frames.py` - pure NumPy geometry: `hyperspherical_simplex`, `haar_orthogonal`, `crystal_frame`, `tiled_simplex_frame`.
+- `crystal_frames.py` - pure NumPy geometry: `hyperspherical_simplex`, `haar_orthogonal`, `crystal_frame`.
 - `crystal_layer.py` - `CrystalLayer`, cosine logits against a packed frame.
 - `hierarchical_crystal_layer.py` - `HierarchicalCrystalLayer`, macro/micro two-tier crystal classifier.
 - `crystal_multihead_projection.py` - `CrystalMultiHeadProjection`, per-head simplex prisms plus output projection.

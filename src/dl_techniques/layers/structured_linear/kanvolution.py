@@ -281,7 +281,7 @@ class KANvolution(keras.layers.Layer):
         :type input_shape: Tuple[Optional[int], ...]
         """
         input_shape = canonical_binary_input_shape(input_shape)
-        logger.info(f"Building KANvolution layer with input shape: {input_shape}")
+        logger.debug(f"Building KANvolution layer with input shape: {input_shape}")
 
         if len(input_shape) != 4:
             raise ValueError(f"Expected 4D input shape, got {input_shape}")
@@ -378,7 +378,7 @@ class KANvolution(keras.layers.Layer):
             trainable=False,
         )
 
-        logger.info("KANvolution layer built successfully")
+        logger.debug("KANvolution layer built successfully")
 
         super().build(input_shape)
 

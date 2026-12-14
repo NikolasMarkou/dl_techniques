@@ -193,7 +193,7 @@ class CrystalMultiHeadProjection(keras.layers.Layer):
             # gives the (D_h, D_h + 1) contraction the einsum consumes.
             prisms.append((simplex @ rotation).T)
 
-        return np.stack(prisms, axis=0).astype(dtype or self.compute_dtype)
+        return np.stack(prisms, axis=0).astype(dtype or self.variable_dtype)
 
     def build(self, input_shape: Tuple[Optional[int], ...]) -> None:
         """

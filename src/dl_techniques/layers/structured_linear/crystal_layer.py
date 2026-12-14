@@ -176,7 +176,7 @@ class CrystalLayer(keras.layers.Layer):
             seed=self.seed
         )
 
-        return frame.astype(dtype or self.compute_dtype)
+        return frame.astype(dtype or self.variable_dtype)
 
     def build(self, input_shape: Tuple[Optional[int], ...]) -> None:
         """

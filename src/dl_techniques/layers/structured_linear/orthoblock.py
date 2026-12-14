@@ -44,7 +44,7 @@ from dl_techniques.regularizers.binary_preference import BinaryPreferenceRegular
 from dl_techniques.regularizers.soft_orthogonal import SoftOrthonormalConstraintRegularizer
 from dl_techniques.initializers.hypersphere_orthogonal_initializer import OrthogonalHypersphereInitializer
 from dl_techniques.initializers import seeded_initializer
-from dl_techniques.utils.logger import logger
+from dl_techniques.utils.logger import logger, warn_once
 from dl_techniques.utils.keras_registration import register_dl_technique
 from dl_techniques.layers.activations.common import resolve_activation, serialize_activation
 from dl_techniques.utils.tensors import canonical_binary_input_shape
@@ -288,10 +288,22 @@ class OrthoBlock(keras.layers.Layer):
         ``ValueRangeConstraint`` is therefore absorbing rather than reflecting:
         a gate that closes can never reopen. GELU, SiLU, tanh and the linear
         default all have nonzero derivative at the origin and are unaffected.
+
+        The check keys on ``activation.__name__``, so it sees the string
+        ``"relu"``, ``"relu6"`` and ``keras.ops.relu6``. A lambda wrapping
+        the same function (``lambda t: keras.ops.relu(t)``) is named
+        ``"<lambda>"`` and is NOT detected: a callable cannot be classified
+        without calling it, and calling it at construction would cost a
+        forward pass. Pass the name instead of a lambda when this warning
+        matters.
+
+        The warning is emitted ONCE per process, keyed by its text: a layer
+        rebuilt by ``from_config`` or ``clone_model`` is constructed again for
+        every rebuild, and a per-construction warning is noise.
         """
         name = getattr(self.activation, "__name__", "")
         if name in _ZERO_DERIVATIVE_AT_ORIGIN:
-            logger.warning(
+            warn_once(
                 f"OrthoBlock configured with activation '{name}', whose "
                 f"derivative at zero is zero. Combined with the [0, 1] gate "
                 f"constraint this makes s_i = 0 an absorbing state: a gate "
@@ -318,7 +330,7 @@ class OrthoBlock(keras.layers.Layer):
         # say so once at build time rather than leaving it to the regularizer's
         # own log line.
         if self.units > input_dim:
-            logger.info(
+            logger.debug(
                 f"OrthoBlock: units ({self.units}) exceeds input_dim "
                 f"({input_dim}), so {self.units} mutually orthonormal output "
                 f"features do not exist. The regularizer will constrain the "

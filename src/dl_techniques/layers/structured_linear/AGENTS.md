@@ -13,7 +13,7 @@ Out of scope: no factory, no registry dict, no model code. `__init__.py` is empt
 
 ```mermaid
 flowchart TD
-    CF[crystal_frames.py<br/>hyperspherical_simplex, haar_orthogonal,<br/>crystal_frame, tiled_simplex_frame]
+    CF[crystal_frames.py<br/>hyperspherical_simplex, haar_orthogonal,<br/>crystal_frame]
     CF -->|crystal_frame| CL[CrystalLayer]
     CF -->|crystal_frame| HCL[HierarchicalCrystalLayer]
     CF -->|haar_orthogonal, hyperspherical_simplex| CMP[CrystalMultiHeadProjection]
@@ -42,9 +42,9 @@ Layers are otherwise independent. Common construction pattern:
 | `kanvolution.py` | `KANvolution` | Weights `control_points`, `w_spline`, `w_silu`, `bias`, frozen `grid`. `w_spline`/`w_silu` are drawn in Keras' `(kh, kw, C, F)` layout and transposed into storage; `control_points` has its own initializer argument. |
 | `harmonic_dense.py` | `HarmonicDense` | Weight `kernel (dim, units)`; frozen `exponent ()`. |
 | `hierarchical_harmonic.py` | `HierarchicalHarmonicHead` | Weights `nodes_l{k}`, `members`, frozen `exponents (depth,)`, `slot_of_class`, `class_of_slot`. Helpers `_balanced_branching`, `_greedy_capacity_assignment`. |
-| `crystal_frames.py` | geometry | `__all__` = `crystal_frame`, `haar_orthogonal`, `hyperspherical_simplex`, `tiled_simplex_frame`. |
+| `crystal_frames.py` | geometry | `__all__` = `crystal_frame`, `haar_orthogonal`, `hyperspherical_simplex`. |
 | `crystal_layer.py` | `CrystalLayer` | Weight `crystal_vertices (input_dim, num_classes)`. |
-| `hierarchical_crystal_layer.py` | `HierarchicalCrystalLayer` | Weights `macro_centroids`, `micro_leaves`. Module helpers `_split_leading_dims`, `_merge_trailing_pair`. |
+| `hierarchical_crystal_layer.py` | `HierarchicalCrystalLayer` | Weights `macro_centroids`, `micro_leaves`. Module helpers `_split_last_axis`, `_merge_trailing_pair`. |
 | `crystal_multihead_projection.py` | `CrystalMultiHeadProjection` | Weight `crystal_prisms (H, D_h, D_h+1)`; sub-layer `out_projection` Dense. |
 
 ## Public interface
@@ -120,8 +120,7 @@ CrystalMultiHeadProjection(num_heads, output_dim=None, scale=5.0, trainable_crys
 ```python
 hyperspherical_simplex(dimensions: int) -> np.ndarray          # (N+1, N) float64, pairwise inner product -1/N
 haar_orthogonal(dimensions: int, rng: np.random.Generator) -> np.ndarray   # (N, N)
-crystal_frame(dimensions, width, candidate_trials=5, seed=None) -> np.ndarray  # (N, width) float32, unit columns
-tiled_simplex_frame(dimensions, width) -> np.ndarray           # (N, width) float32, degenerate, no layer uses it
+crystal_frame(dimensions, width, candidate_trials=5, seed=None, dtype="float32") -> np.ndarray  # (N, width), unit columns
 ```
 
 `crystal_frame` raises `ValueError` for `dimensions < 1`, `width < 1`, `candidate_trials < 1`. `seed` accepts anything `np.random.default_rng` accepts, including a `SeedSequence`.
@@ -174,6 +173,7 @@ Mode strings: `output_mode` in `"logits" | "probs" | "distances" | "log_probs"` 
 - Hierarchical head padding: empty nodes are known statically from `(num_classes, branching)`. Fully empty sibling groups are evaluated on zeros then overwritten with `-inf` so `log_softmax` gradients stay finite. Keep that pattern in `_level_logprob` and `beam_call`.
 - `reassign` is deterministic (stable sorts, ties by index), keeps per-node capacity exact, and permutes `members` columns with the classes. It must not run inside a traced function. It returns `{"moved": int, "permutation": np.ndarray}`; `permutation[c]` is the slot class `c` now occupies. Optimizer slot variables for `members` are NOT permuted with the kernel, so each class inherits another class's accumulated statistics until a caller that owns the optimizer permutes or resets them; `PeriodicReassignCallback` does neither, it only logs `moved`.
 - Crystal layers: the packing metric is `max <v, w>` on the signed inner product, so antipodal pairs are unpenalized. Switching to `max |.|` moves every frame wider than `dimensions + 1` and invalidates existing seeded frames; it is a recorded, deferred option.
+- `crystal_frame(dtype=...)` defaults to `float32`, which is what every layer stores; `HierarchicalCrystalLayer` asks for `np.float64` because its leaf bundles are built from the centroids in float64 and the float32 round trip in between was lossy for no reason.
 - `crystal_frame` first `dimensions + 1` columns are one rotated simplex (equiangular at `-1/dimensions`); later simplexes are placed by best-of-`candidate_trials` Haar rotations; `candidate_trials < 2` skips the search. The last simplex is sliced to fit `width`.
 - `HierarchicalCrystalLayer`: macro frame uses `SeedSequence.spawn(num_macro + 1)` child 0, leaf bundle `g` uses child `g + 1`. The root and the spawn result are cached on the instance (`_child_seed_cache`) because `spawn` is stateful and `SeedSequence(None)` draws fresh entropy per construction. `_micro_initializer` deliberately re-derives the centroids instead of reading `macro_weights`. Leaf bundle norm is floored at `1e-12`. `candidate_trials` is not a constructor argument here (macro and bundle frames use the `crystal_frame` default).
 - Shape helpers in the hierarchical layer and `CrystalMultiHeadProjection` build reshape targets by tuple concatenation (`ops.shape(x)[:-2] + (n,)`), not `ops.concatenate`/`ops.stack`, because traced shape elements are not Python ints. Slice the shape of the tensor being reshaped (`features`), not of `inputs`.
@@ -187,7 +187,7 @@ Internal:
 - `dl_techniques.utils.keras_registration.register_dl_technique` (all layers).
 - `dl_techniques.utils.validation`: `positive_int`, `positive_float`, `non_negative_float`, `float_in_range`, `one_of` (every layer constructor).
 - `dl_techniques.utils.tensors`: `canonical_binary_input_shape` (all 11 layers), `is_power_of_two` (butterfly), `l2_normalize` (three crystal layers, `MPSLayer`), `squared_distances` (both harmonic heads).
-- `dl_techniques.utils.logger.logger` (`OrthogonalButterfly`, `KANvolution`, `OrthoBlock`).
+- `dl_techniques.utils.logger.logger` (`OrthogonalButterfly`, `KANvolution`, `OrthoBlock`) and `warn_once` (`OrthoBlock`: advice to the caller fires once per process, keyed by its text, not on every `from_config` rebuild).
 - `dl_techniques.initializers.seeded_initializers` (`MPSLayer`, `KANvolution`, `HierarchicalHarmonicHead`) and `seeded_initializer` (`HarmonicDense`, `OrthogonalButterfly`, `OrthoBlock`).
 - `dl_techniques.layers.activations.common`: `resolve_activation`, `serialize_activation` (`BitLinear`, `KANvolution`, `OrthoBlock`, `RFFKernelLayer`); `layers.activations.gelu_tanh.gelu_tanh` (`CrystalMultiHeadProjection`).
 - `OrthoBlock` also uses `layers.regularization.layer_scale.LayerScale`, `layers.norms.mean_centered_rms_norm.MeanCenteredRMSNorm`, `constraints.value_range_constraint.ValueRangeConstraint`, `regularizers.binary_preference.BinaryPreferenceRegularizer`, `regularizers.soft_orthogonal.SoftOrthonormalConstraintRegularizer`, `initializers.hypersphere_orthogonal_initializer.OrthogonalHypersphereInitializer`.
@@ -217,7 +217,7 @@ Known consumers outside the package: `layers/ffn/orthoglu_ffn.py` (`OrthoBlock`)
 - Follow the existing layer shape: sub-layers in `__init__`, weights in `build`, `get_config` listing every constructor argument. Do not add a `from_config`: the eleven that existed duplicated what the constructors already do, and the one that tried to be clever looked up `keras.kernels` and made every regularized model unloadable. Add the per-layer round-trip case to `test_the_eleven_layers_round_trip_every_regularizer_and_constraint.py` instead, which builds every initializer/regularizer/constraint argument from the constructor signature.
 - Register with `@register_dl_technique("dl_techniques.layers.structured_linear.<module_name>")`. Registering a second class with the same bare name anywhere in the repo collides in the serialization registry.
 - Route `build` and `compute_output_shape` through `canonical_binary_input_shape` so a list-wrapped single shape (for example `[[None, 8]]`) does not corrupt the batch axis. All eleven layers do in BOTH methods, `KANvolution` included; a width check that reads `input_shape[-1]` before canonicalizing compares against the outer list.
-- Docstrings are Sphinx/reST (`:param:`, `:type:`, `:raises:`); match the file you edit. Use `import keras` and `keras.ops.*`; never `from keras import ops`. Log through `dl_techniques.utils.logger`, no `print`.
+- Docstrings are Sphinx/reST (`:param:`, `:type:`, `:raises:`); match the file you edit. Use `import keras` and `keras.ops.*`; never `from keras import ops`. Log through `dl_techniques.utils.logger`, no `print`. Constructors and `build` log at `debug`; advice to the CALLER goes through `warn_once`, which fires once per process.
 - When adding a layer with several kernel-fed weights, give each its own initializer through `seeded_initializers(spec, self.seed, count)`; keep the caller's identifier on a private attribute so `get_config` never serializes a derived seed.
 - Adding a new `seed` option: decide and document what it covers. Today it differs by layer (see Invariants); do not assume it seeds every random site.
 - Tests: `tests/test_layers/test_structured_linear/`, one `test_<module>.py` per layer plus single-claim guards (`test_the_eleven_layers_take_a_list_wrapped_shape.py`, `test_the_constructor_validation_is_one_contract.py`, `test_the_annealed_exponent_reaches_a_traced_function.py`, `test_the_default_head_output_trains.py`, `test_the_harmonic_heads_stay_finite_in_float16.py`, `test_the_eleven_layers_round_trip_every_regularizer_and_constraint.py`, `test_the_seeded_sites_do_not_tie.py`, `test_the_rff_layer_survives_a_second_trace.py`, `test_the_beam_call_traces_with_an_unknown_batch_size.py`, `test_the_public_methods_refuse_an_unbuilt_layer.py`, `test_the_reassign_reports_the_permutation_it_applied.py`, `test_the_mps_layer_is_rank_generic.py`, `test_the_kanvolution_guard_and_activation.py`, `test_the_rff_projection_is_reproducible_and_dtype_honest.py`, `test_the_crystal_frame_antipodal_characterisation.py`, `test_the_mutation_suite_found_no_new_holes.py`). `mutation_audit.py` there is a harness without a `test_` prefix, run directly with `python tests/test_layers/test_structured_linear/mutation_audit.py`.

@@ -14,8 +14,27 @@ from dl_techniques.layers.structured_linear.crystal_frames import (
     crystal_frame,
     haar_orthogonal,
     hyperspherical_simplex,
-    tiled_simplex_frame
 )
+
+
+def tiled_simplex_frame(dimensions: int, width: int) -> np.ndarray:
+    """The degenerate tiling construction, kept here rather than in the package.
+
+    It used to be a public symbol of ``crystal_frames``, documented as
+    "retained so that configurations written against it keep loading". Nothing
+    imports it outside this file, so the compatibility claim had no subject and
+    the symbol is gone from ``__all__``. The construction itself is still worth
+    pinning: it is the counter-example the packing search exists to beat.
+    """
+    if dimensions < 1:
+        raise ValueError(f"dimensions must be >= 1, got {dimensions}")
+    if width < 1:
+        raise ValueError(f"width must be >= 1, got {width}")
+
+    frame = hyperspherical_simplex(dimensions).T  # (N, N + 1)
+    repeats = int(np.ceil(width / frame.shape[1]))
+
+    return np.tile(frame, (1, repeats))[:, :width].astype(np.float32)
 
 
 def _max_off_diagonal(gram: np.ndarray) -> float:
@@ -232,11 +251,15 @@ class TestTiledSimplexFrame:
 class TestTheGuardHasSubjects:
     """Anti-vacuity for the module: an import failure would silence everything."""
 
-    def test_the_geometry_module_exposes_all_four_builders(self):
+    def test_the_geometry_module_exposes_its_three_builders(self):
         import dl_techniques.layers.structured_linear.crystal_frames as module
 
         for name in ('hyperspherical_simplex', 'haar_orthogonal',
-                     'crystal_frame', 'tiled_simplex_frame'):
+                     'crystal_frame'):
             assert callable(getattr(module, name, None)), (
                 f"{name} is missing from crystal_frames"
             )
+        assert not hasattr(module, 'tiled_simplex_frame'), (
+            "tiled_simplex_frame is back in the package; it has no consumer "
+            "and its docstring claimed a compatibility role nobody used"
+        )
