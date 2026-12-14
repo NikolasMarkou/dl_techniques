@@ -504,6 +504,18 @@ class Canny(keras.layers.Layer):
         )
         return final_edges
 
+    def compute_output_shape(
+            self, input_shape: Tuple[Optional[int], ...]
+    ) -> Tuple[Optional[int], ...]:
+        """Compute the output shape (same as input).
+
+        :param input_shape: Input tensor shape.
+        :type input_shape: Tuple[Optional[int], ...]
+        :return: Output tensor shape (identical to input).
+        :rtype: Tuple[Optional[int], ...]
+        """
+        return input_shape
+
     def get_config(self) -> Dict[str, Any]:
         """Return the configuration of the layer for serialization.
 
@@ -528,18 +540,6 @@ class Canny(keras.layers.Layer):
             "value_range": self.value_range,
         })
         return config
-
-    def compute_output_shape(
-            self, input_shape: Tuple[Optional[int], ...]
-    ) -> Tuple[Optional[int], ...]:
-        """Compute the output shape (same as input).
-
-        :param input_shape: Input tensor shape.
-        :type input_shape: Tuple[Optional[int], ...]
-        :return: Output tensor shape (identical to input).
-        :rtype: Tuple[Optional[int], ...]
-        """
-        return input_shape
 
 
 # ---------------------------------------------------------------------

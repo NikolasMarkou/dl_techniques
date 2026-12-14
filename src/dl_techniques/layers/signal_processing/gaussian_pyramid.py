@@ -20,7 +20,7 @@ from typing import Tuple, Union, Optional, List, Dict, Any
 # local imports
 # ---------------------------------------------------------------------
 
-from ...utils.logger import logger
+from dl_techniques.utils.logger import logger
 from .gaussian_filter import GaussianFilter
 from dl_techniques.utils.keras_registration import register_dl_technique
 

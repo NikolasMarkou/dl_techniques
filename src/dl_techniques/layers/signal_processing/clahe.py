@@ -288,6 +288,18 @@ class CLAHE(keras.layers.Layer):
             out = out[0]
         return keras.ops.cast(out, self.compute_dtype)
 
+    def compute_output_shape(
+        self, input_shape: Tuple[Optional[int], ...]
+    ) -> Tuple[Optional[int], ...]:
+        """Compute the output shape (same as input).
+
+        :param input_shape: Input tensor shape.
+        :type input_shape: Tuple[Optional[int], ...]
+        :return: Output tensor shape (identical to input).
+        :rtype: Tuple[Optional[int], ...]
+        """
+        return input_shape
+
     def get_config(self) -> Dict[str, Any]:
         """Return the configuration of the layer for serialization.
 
@@ -306,16 +318,5 @@ class CLAHE(keras.layers.Layer):
         })
         return config
 
-    def compute_output_shape(
-        self, input_shape: Tuple[Optional[int], ...]
-    ) -> Tuple[Optional[int], ...]:
-        """Compute the output shape (same as input).
-
-        :param input_shape: Input tensor shape.
-        :type input_shape: Tuple[Optional[int], ...]
-        :return: Output tensor shape (identical to input).
-        :rtype: Tuple[Optional[int], ...]
-        """
-        return input_shape
 
 # ---------------------------------------------------------------------

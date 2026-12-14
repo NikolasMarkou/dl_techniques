@@ -115,11 +115,8 @@ class LaplacianFilter(keras.layers.Layer):
     :type kernel_regularizer: Optional[keras.regularizers.Regularizer]
     :param kwargs: Additional ``Layer`` base-class arguments.
 
-    Input shape:
-        4D tensor ``(batch_size, height, width, channels)``.
-
-    Output shape:
-        ``(batch_size, height, width, channels)``, unchanged.
+    :Input shape: 4D tensor ``(batch_size, height, width, channels)``.
+    :Output shape: ``(batch_size, height, width, channels)``, unchanged.
 
     :raises ValueError: If ``kernel_size`` is not length 2 or has an entry that
         is not a positive odd integer, or ``sigma`` is neither a number nor a
@@ -309,13 +306,10 @@ class AdvancedLaplacianFilter(keras.layers.Layer):
     :type kernel_regularizer: Optional[keras.regularizers.Regularizer]
     :param kwargs: Additional ``Layer`` base-class arguments.
 
-    Input shape:
-        4D tensor ``(batch_size, height, width, channels)``, with the channel
-        count known at build time.
-
-    Output shape:
-        ``(batch_size, height, width, channels)`` for ``'dog'``, otherwise the
-        stride-reduced spatial size with ``'same'`` padding.
+    :Input shape: 4D tensor ``(batch_size, height, width, channels)``, with the
+        channel count known at build time.
+    :Output shape: ``(batch_size, height, width, channels)`` for ``'dog'``,
+        otherwise the stride-reduced spatial size with ``'same'`` padding.
 
     :raises ValueError: If ``method`` is not one of the three names, if
         ``kernel_size`` is not length 2, if ``sigma`` is neither a positive
@@ -642,11 +636,8 @@ class LaplacianPyramidLevel(keras.layers.Layer):
     :type blur_trainable: bool
     :param kwargs: Additional ``Layer`` base-class arguments.
 
-    Input shape:
-        4D tensor ``(batch_size, height, width, channels)``.
-
-    Output shape:
-        Tuple of two 4D tensors ``(low, high)``, where ``low`` is
+    :Input shape: 4D tensor ``(batch_size, height, width, channels)``.
+    :Output shape: Tuple of two 4D tensors ``(low, high)``, where ``low`` is
         ``(batch_size, height / 2, width / 2, channels)`` and ``high`` is
         ``(batch_size, height, width, channels)``.
 
@@ -701,7 +692,7 @@ class LaplacianPyramidLevel(keras.layers.Layer):
             size=(2, 2), interpolation="bilinear", data_format="channels_last"
         )
 
-    def build(self, input_shape) -> None:
+    def build(self, input_shape: Tuple[Optional[int], ...]) -> None:
         """Build the blur, downsample and upsample sub-layers in order.
 
         The even-size check reads the STATIC shape. An axis of unknown length
@@ -723,7 +714,9 @@ class LaplacianPyramidLevel(keras.layers.Layer):
         self.input_spec = keras.layers.InputSpec(ndim=4)
         super().build(input_shape)
 
-    def split(self, x):
+    def split(
+            self, x: keras.KerasTensor
+    ) -> Tuple[keras.KerasTensor, keras.KerasTensor]:
         """Decompose ``x`` into ``(low, high)`` signal bands.
 
         :param x: Input tensor ``(B, H, W, C)``.
@@ -736,7 +729,9 @@ class LaplacianPyramidLevel(keras.layers.Layer):
         high = keras.ops.subtract(x, self.up(low))
         return low, high
 
-    def merge(self, low, high):
+    def merge(
+            self, low: keras.KerasTensor, high: keras.KerasTensor
+    ) -> keras.KerasTensor:
         """Reconstruct the level as ``high + up(low)``, inverting :meth:`split`.
 
         :param low: Low band ``(B, H/2, W/2, C)``.
@@ -748,7 +743,9 @@ class LaplacianPyramidLevel(keras.layers.Layer):
         """
         return keras.ops.add(high, self.up(low))
 
-    def call(self, inputs):
+    def call(
+            self, inputs: keras.KerasTensor
+    ) -> Tuple[keras.KerasTensor, keras.KerasTensor]:
         """Return :meth:`split` of the input.
 
         :param inputs: Input tensor ``(B, H, W, C)``.
@@ -758,7 +755,9 @@ class LaplacianPyramidLevel(keras.layers.Layer):
         """
         return self.split(inputs)
 
-    def compute_output_shape(self, input_shape):
+    def compute_output_shape(
+            self, input_shape: Tuple[Optional[int], ...]
+    ) -> Tuple[Tuple[Optional[int], ...], Tuple[Optional[int], ...]]:
         """Compute the shapes of both bands.
 
         :param input_shape: Shape tuple ``(batch, height, width, channels)``.

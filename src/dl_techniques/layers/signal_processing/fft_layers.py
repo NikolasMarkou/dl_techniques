@@ -329,7 +329,8 @@ class IFFTLayer(keras.layers.Layer):
             spatial domain.
         :rtype: keras.KerasTensor
         """
-        # Same float32 island as FFTLayer.call -- ifft2 has no float16 kernel either. See decisions.md D-054.
+        # Same float32 island as FFTLayer.call -- ifft2 has no float16 kernel either.
+        # See DECISION plan-2026-08-19T163559-499b6f0e/D-054 in decisions.md.
         real_part, imag_part = keras.ops.split(
             keras.ops.cast(inputs, "float32"), 2, axis=-1
         )

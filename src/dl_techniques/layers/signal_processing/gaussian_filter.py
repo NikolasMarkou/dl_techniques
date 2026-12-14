@@ -25,14 +25,14 @@ References:
 """
 
 import keras
-from typing import Tuple, Union, List, Optional
+from typing import Any, Dict, Tuple, Union, List, Optional
 
 # ---------------------------------------------------------------------
 # local imports
 # ---------------------------------------------------------------------
 
-from ...utils.logger import logger
-from ...utils.tensors import depthwise_gaussian_kernel
+from dl_techniques.utils.logger import logger
+from dl_techniques.utils.tensors import depthwise_gaussian_kernel
 from dl_techniques.utils.keras_registration import register_dl_technique
 
 from ._args import as_data_format, as_int_pair, as_padding, as_sigma_pair
@@ -131,11 +131,12 @@ class GaussianFilter(keras.layers.Layer):
             f"sigma: {self.sigma}"
         )
 
-    def build(self, input_shape):
+    def build(self, input_shape: Tuple[Optional[int], ...]) -> None:
         """Build the Gaussian kernel weights based on input shape.
 
         :param input_shape: Shape tuple of the input tensor.
         :type input_shape: Tuple[Optional[int], ...]
+        :raises ValueError: If the channel dimension is undefined.
         """
         if self.built:
             return
@@ -190,7 +191,7 @@ class GaussianFilter(keras.layers.Layer):
 
         super().build(input_shape)
 
-    def call(self, inputs):
+    def call(self, inputs: keras.KerasTensor) -> keras.KerasTensor:
         """Apply the Gaussian filter to the input tensor.
 
         :param inputs: Input tensor.
@@ -220,8 +221,16 @@ class GaussianFilter(keras.layers.Layer):
 
         return outputs
 
-    def compute_output_shape(self, input_shape):
-        """Compute output spatial dims from strides/padding/kernel_size."""
+    def compute_output_shape(
+            self, input_shape: Tuple[Optional[int], ...]
+    ) -> Tuple[Optional[int], ...]:
+        """Compute output spatial dims from strides/padding/kernel_size.
+
+        :param input_shape: Shape tuple of the input.
+        :type input_shape: Tuple[Optional[int], ...]
+        :return: Output shape; an unknown spatial dim stays unknown.
+        :rtype: Tuple[Optional[int], ...]
+        """
         if self.data_format == "channels_last":
             batch, h, w, c = input_shape
         else:
@@ -236,7 +245,7 @@ class GaussianFilter(keras.layers.Layer):
             return (batch, out_h, out_w, c)
         return (batch, c, out_h, out_w)
 
-    def get_config(self):
+    def get_config(self) -> Dict[str, Any]:
         """Return the configuration for serialization.
 
         :return: Dictionary containing the layer configuration.

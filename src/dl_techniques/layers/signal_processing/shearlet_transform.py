@@ -350,8 +350,8 @@ class ShearletTransform(keras.layers.Layer):
         mirror_w = (2 * (width // 2) - np.arange(width)) % width
         return 0.5 * (f + f[mirror_h][:, mirror_w])
 
+    @staticmethod
     def _meyer_window_numpy(
-            self,
             x: np.ndarray, a: float = 1.0,
             eps: float = 1e-6
     ) -> np.ndarray:
@@ -374,11 +374,19 @@ class ShearletTransform(keras.layers.Layer):
         )
         return value + eps
 
+    @staticmethod
     def _normalize_filter_bank_numpy(
-            self,
             filters: List[np.ndarray]
     ) -> List[np.ndarray]:
-        """Normalize filter bank for tight frame property (NumPy version)."""
+        """Normalize filter bank for tight frame property (NumPy version).
+
+        Every filter is energy-normalized a SECOND time here: the generation
+        loop already normalized each one. The repetition is deliberate and the
+        two are not interchangeable, because the epsilon is placed differently
+        (``+ 1e-6`` inside the square root here, against a plain ``1e-6`` added
+        to the mean energy there). Removing one changes the bank, so it belongs
+        with the bank redesign rather than here.
+        """
         normalized = []
         for f in filters:
             energy = np.mean(np.abs(f) ** 2)
@@ -460,7 +468,10 @@ class ShearletTransform(keras.layers.Layer):
             out_ch = channels_dim * num_base_filters
             final_shape = (-1, self.height, self.width, out_ch)
 
-        # Spectral island is float32 (see D-054 in build); cast to compute_dtype for the caller.
+        # Spectral island is float32 (see DECISION
+        # plan-2026-08-19T163559-499b6f0e/D-054 in build); cast to
+        # compute_dtype for the caller. A plain cast is safe here because the
+        # bank is a tight frame, so no coefficient is unbounded.
         return keras.ops.cast(keras.ops.reshape(coeffs, final_shape), self.compute_dtype)
 
     def compute_output_shape(
