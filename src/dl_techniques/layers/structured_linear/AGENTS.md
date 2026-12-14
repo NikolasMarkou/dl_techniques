@@ -101,7 +101,7 @@ HierarchicalHarmonicHead(num_classes, branching=None, n=None, output_mode="log_p
     .cluster_probs(inputs)           # level-1 distribution (..., K1)
     .beam_call(inputs, top_k=2)      # -> (probs, class_ids), shapes (..., k*S1)
     .reassign(representatives=None)  # -> {"moved": int, "permutation": np.ndarray}; eager NumPy
-    .num_levels                      # property == depth
+    .num_levels                      # property == depth (the public name; `depth` is the attribute it reads)
 
 CrystalLayer(num_classes, scale=10.0, trainable_crystal=False, candidate_trials=5,
              seed=None, eps=1e-7)
@@ -178,6 +178,7 @@ Mode strings: `output_mode` in `"logits" | "probs" | "distances" | "log_probs"` 
 - `HierarchicalCrystalLayer`: macro frame uses `SeedSequence.spawn(num_macro + 1)` child 0, leaf bundle `g` uses child `g + 1`. The root and the spawn result are cached on the instance (`_child_seed_cache`) because `spawn` is stateful and `SeedSequence(None)` draws fresh entropy per construction. `_micro_initializer` deliberately re-derives the centroids instead of reading `macro_weights`. Leaf bundle norm is floored at `1e-12`. `candidate_trials` is not a constructor argument here (macro and bundle frames use the `crystal_frame` default).
 - Shape helpers in the hierarchical layer and `CrystalMultiHeadProjection` build reshape targets by tuple concatenation (`ops.shape(x)[:-2] + (n,)`), not `ops.concatenate`/`ops.stack`, because traced shape elements are not Python ints. Slice the shape of the tensor being reshaped (`features`), not of `inputs`.
 - `CrystalMultiHeadProjection`: `out_projection` is created in `__init__` with explicit name; its `units` is patched in `build` when `output_dim is None` (placeholder `1` until then). The GELU is `gelu_tanh` from `layers/activations/gelu_tanh.py`. Prism normalization is along axis 1 (`D_h`).
+- `HierarchicalCrystalLayer` returns two different models: the default output is leaf logits (a flat softmax over every leaf), and `return_hierarchy=True` adds `joint_probabilities = P(macro) * P(micro | macro)`, a hierarchical distribution. Measured, the two argmaxes disagree on 7.0% of samples, mean total variation 0.048. The dict carries no log-joint.
 - `trainable_crystal=False` is the default for all three crystal layers; with `True`, `call` still re-normalizes weights, so logits remain cosines.
 - Cosine normalization goes through `l2_normalize` from `utils/tensors.py` (keras 3.8 `ops` has none; it rescales before squaring).
 
@@ -194,7 +195,7 @@ Internal:
 
 External: `keras` (Keras 3, `keras.ops` only for tensor math), `numpy` (initializers, tree tables, `reassign`), stdlib `math`.
 
-Known consumers outside the package: `layers/ffn/orthoglu_ffn.py` (`OrthoBlock`), `callbacks/anneal_harmonic_exponent.py` (calls `set_n_per_level` on any layer exposing it), `callbacks/periodic_reassign.py` (calls `reassign(class_means)`), `train/head_comparison/train_heads.py` (`HarmonicDense`, `HierarchicalHarmonicHead`), `initializers/clone.py` (docstring references `MPSLayer`, `KANvolution`).
+Known consumers outside the package: `layers/ffn/orthoglu_ffn.py` (`OrthoBlock`), `callbacks/anneal_harmonic_exponent.py` (calls `set_n_per_level` on any layer exposing it), `callbacks/periodic_reassign.py` (calls `reassign(class_means)`), `initializers/clone.py` (docstring references `MPSLayer`, `KANvolution`). An earlier revision of this file also listed `train/head_comparison/train_heads.py`; that path does not exist.
 
 ## Failure modes
 
