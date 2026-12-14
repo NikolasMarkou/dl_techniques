@@ -69,7 +69,7 @@ class MPSLayer(keras.layers.Layer):
     .. code-block:: text
 
         ┌──────────────────────────────────────┐
-        │    Input [..., input_dim]          │
+        │    Input [..., input_dim]            │
         └───────────────┬──────────────────────┘
                         │
                         ▼
@@ -94,7 +94,7 @@ class MPSLayer(keras.layers.Layer):
                         │
                         ▼
         ┌──────────────────────────────────────┐
-        │    Output [..., output_dim]        │
+        │    Output [..., output_dim]          │
         └──────────────────────────────────────┘
 
     :param output_dim: Dimension of the output tensor. Must be positive.

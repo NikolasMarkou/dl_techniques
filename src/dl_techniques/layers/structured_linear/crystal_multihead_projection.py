@@ -68,7 +68,7 @@ class CrystalMultiHeadProjection(keras.layers.Layer):
                │  l2 normalize per head
                ▼
         ┌────────────────────────────────────┐
-        │ einsum "...hd,hdv->...hv"           │  crystal_prisms (H, D_h, V)
+        │ einsum "...hd,hdv->...hv"          │  crystal_prisms (H, D_h, V)
         │ × scale, then GELU                 │  V = D_h + 1 vertices per head
         └────────────────────────────────────┘
                │ (..., H, V)
