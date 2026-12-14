@@ -201,3 +201,46 @@ def test_clahe_pins_the_rank_it_was_built_for():
     assert unbatched.input_spec.ndim == 3
     batched = _build(CLAHE(), (None, 8, 8, 1))
     assert batched.input_spec.ndim == 4
+
+
+# ---------------------------------------------------------------------
+# N-11 — the package re-exports its public names.
+# ---------------------------------------------------------------------
+
+
+class TestPackageSurface:
+
+    def test_every_layer_is_reachable_from_the_package(self):
+        import dl_techniques.layers.signal_processing as package
+
+        expected = {
+            "AdvancedLaplacianFilter", "CLAHE", "Canny", "FFTLayer",
+            "GaussianFilter", "GaussianPyramid", "HaarWaveletDecomposition",
+            "HaarWaveletReconstruction", "IFFTLayer", "LaplacianFilter",
+            "LaplacianPyramidLevel", "ShearletTransform", "StrongAugmentation",
+            "gaussian_pyramid", "symmetric_same_pad",
+        }
+        assert set(package.__all__) == expected
+        for name in expected:
+            assert getattr(package, name) is not None
+
+    def test_the_module_imports_still_work(self):
+        from dl_techniques.layers.signal_processing.gaussian_pyramid import (
+            GaussianPyramid as FromModule,
+        )
+        import dl_techniques.layers.signal_processing as package
+
+        assert FromModule is package.GaussianPyramid
+
+    def test_the_function_shadows_the_module_of_the_same_name(self):
+        """Documented, not accidental: ``gaussian_pyramid`` is the functional
+        wrapper at package level, and the module is still reachable through
+        ``sys.modules``."""
+        import sys
+
+        import dl_techniques.layers.signal_processing as package
+
+        assert package.gaussian_pyramid is not sys.modules[
+            "dl_techniques.layers.signal_processing.gaussian_pyramid"
+        ]
+        assert callable(package.gaussian_pyramid)

@@ -68,7 +68,7 @@ Subpackages. F = has `factory.py`. Counts were measured with the registry object
 | `yolo12/` | | `Bottleneck`, `C3k2Block`, `A2C2fBlock`, three heads | |
 | `conv_blocks/` | | Conv building blocks | `__all__` is only `ConvStem`. Import every other class from its module |
 | `pooling/` | | `BlurPool2D`, `PixelShuffle2D`, `PixelUnshuffle2D`, `PatchMerging`, `GlobalSumPooling`, `DownsampleAndSkip` | Mostly channels-last |
-| `signal_processing/` | | `Canny`, `CLAHE`, `GaussianFilter`, `GaussianPyramid`, `LaplacianFilter`, `HaarWaveletDecomposition`, `ShearletTransform`, `FFTLayer`, `IFFTLayer`, `StrongAugmentation` | Mostly fixed formulas. `CLAHE` has one trainable gate |
+| `signal_processing/` | | `Canny`, `CLAHE`, `GaussianFilter`, `GaussianPyramid`, `LaplacianFilter`, `AdvancedLaplacianFilter`, `LaplacianPyramidLevel`, `HaarWaveletDecomposition`, `HaarWaveletReconstruction`, `ShearletTransform`, `FFTLayer`, `IFFTLayer`, `StrongAugmentation` | Mostly fixed formulas. `CLAHE` has one trainable gate. Curated `__init__` (15 names); the functional wrapper `gaussian_pyramid` shadows the module of the same name at package level |
 | `complex/` | | `ComplexLayer` base, conv2d, dense, ReLU, two average poolings, dropout | One class per module. TensorFlow backend only |
 | `structured_linear/` | | `BitLinear`, `MPSLayer`, `OrthoBlock`, `OrthogonalButterfly`, `RFFKernelLayer`, `KANvolution`, `HarmonicDense`, `HierarchicalHarmonicHead`, crystal family | `crystal_frames.py` is shared geometry. No factory |
 | `regularization/` | | `LayerScale`, `ScheduledDropout`, `StochasticDepth`, `StochasticGradient`, `SelectiveGradientMask`, `RouterLayer`, `FiLMLayer`, `ConditionalOutputLayer`, `SpatialSmoothness`, `GaussianReadout` | Name is wider than the content |
@@ -128,8 +128,8 @@ Import shape, re-derived from each `__init__.py`:
 
 | Shape | Packages |
 | --- | --- |
-| Curated re-export with `__all__` (19) | `activations` (43 names), `adapters` (13), `attention` (46), `conv_blocks` (1), `dynamic_chunking` (3), `embedding` (11), `ffn` (27), `heads` (49), `logic` (10), `memory` (25), `mixtures` (11), `moe` (5), `norms` (26), `sequence_pooling` (14), `ssm` (15), `structured_linear` (14), `time_series` (29), `tokenizers` (8), `transformers` (34) |
-| Exports nothing (16) | `acc_unet`, `blt`, `complex`, `fusion`, `generative`, `geometric`, `graphs`, `matching`, `physics`, `pooling`, `reasoning`, `regularization`, `signal_processing`, `statistics`, `tabular`, `yolo12`, and the top-level modules |
+| Curated re-export with `__all__` (20) | `activations` (43 names), `adapters` (13), `attention` (46), `conv_blocks` (1), `dynamic_chunking` (3), `embedding` (11), `ffn` (27), `heads` (49), `logic` (10), `memory` (25), `mixtures` (11), `moe` (5), `norms` (26), `sequence_pooling` (14), `signal_processing` (15), `ssm` (15), `structured_linear` (14), `time_series` (29), `tokenizers` (8), `transformers` (34) |
+| Exports nothing (15) | `acc_unet`, `blt`, `complex`, `fusion`, `generative`, `geometric`, `graphs`, `matching`, `physics`, `pooling`, `reasoning`, `regularization`, `statistics`, `tabular`, `yolo12`, and the top-level modules |
 
 Exported without a registry key: `AxialRoPE2D` (embedding), `MambaResidualBlock` and `Mamba2ResidualBlock` (ssm), `GatedAdapter` (adapters), `PolarWeightNorm` and `GeoNorm` (norms), `AttentionRoutingCapsule`, `CapsuleBlockV2`, `Ideogram4Attention`, `MMDiTJointAttention` (attention). Not exported by their curated package, so import from the module or `factory`: 21 of the 24 embedding classes (14 reachable through the factory, 7 without a key), `embedding.factory.get_embedding_info`, `attention.factory.assemble_attention_config`, and the transformers and moe items in the Key files table.
 
