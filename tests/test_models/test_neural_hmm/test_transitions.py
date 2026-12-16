@@ -17,8 +17,15 @@ Guards (SC3):
 * a ``get_config``/``from_config`` + ``set_weights`` round trip and a ``.keras`` round trip
   reproduce every output exactly (``rtol=0, atol=0``); registration keys are literal;
 * the symbolic output dtype under ``mixed_float16`` is the float32 that ``call()`` returns;
-* unknown batch and time axes trace; bad arguments raise ``ValueError`` naming the value.
+* unknown batch and time axes trace; bad arguments raise ``ValueError`` naming the value;
+* ``parameterization="square_root"``: the layer starts at the distribution of its softmax
+  twin, keeps forbidden entries at 0 and every row on the sphere through a real ``fit``,
+  reads its coordinates in float32 under ``mixed_float16``, round-trips, and refuses a
+  weights file of the other parameterization; the input-dependent layer refuses the mode.
 """
+
+import json
+import zipfile
 
 import keras
 import numpy as np
@@ -328,3 +335,275 @@ def test_bad_arguments_raise_naming_the_value(cls, kwargs, match):
 def test_the_input_dependent_transition_refuses_a_non_sequence_context():
     with pytest.raises(ValueError, match="batch, time, features"):
         InputDependentTransition(K)(np.ones((2, 5), "float32"))
+
+
+# ---------------------------------------------------------------------
+# Square-root simplex coordinates
+# ---------------------------------------------------------------------
+
+N = 8
+ALLOWED = (np.add.outer(np.arange(N), 2 * np.arange(N)) % 3 != 1) | np.eye(N, dtype=bool)
+STARTS = np.arange(N) % 3 != 2
+START_CONFIGS = {
+    "ergodic": {},
+    "left_to_right": {"topology": "left_to_right"},
+    "banded": {"topology": "banded", "band_width": 2},
+    "constrained": {"allowed_transitions": ALLOWED.tolist(), "allowed_starts": STARTS.tolist()},
+}
+
+
+def _start_masks(name):
+    if name == "constrained":
+        return STARTS, ALLOWED
+    return _allowed(N, "ergodic" if name == "ergodic" else START_CONFIGS[name]["topology"], 2)
+
+
+@pytest.mark.parametrize("self_loop_init", [0.0, 2.0])
+@pytest.mark.parametrize("name", list(START_CONFIGS))
+def test_square_root_coordinates_encode_the_exact_distribution_the_logits_start_at(name, self_loop_init):
+    """The float32 coordinates, read in float64, are within 2 float32 ulp of the exact softmax."""
+    layer = StaticTransition(
+        N, parameterization="square_root", self_loop_init=self_loop_init, **START_CONFIGS[name]
+    )
+    layer(_context())
+    start_keep, transition_keep = _start_masks(name)
+    logits = {"pi": np.zeros(N), "A": self_loop_init * np.eye(N)}
+    keeps = {"pi": start_keep, "A": transition_keep}
+    for key, u in zip(("pi", "A"), layer.get_weights()):
+        squares = u.astype("float64") ** 2
+        p = squares / squares.sum(-1, keepdims=True)
+        exact = np.exp(_log_softmax_masked(logits[key], keeps[key]))
+        keep = np.broadcast_to(keeps[key], p.shape)
+        assert np.all(u[~keep] == 0.0)
+        ulps = np.abs(p - exact)[keep] / np.spacing(exact[keep].astype("float32"))
+        assert ulps.max() <= 2.0, (key, ulps.max())
+
+
+@pytest.mark.parametrize("name", list(START_CONFIGS))
+def test_both_parameterizations_start_at_the_same_probabilities(name):
+    outputs = {}
+    for parameterization in ("softmax", "square_root"):
+        layer = StaticTransition(N, parameterization=parameterization, **START_CONFIGS[name])
+        outputs[parameterization] = [np.exp(_np(t)) for t in layer(_context())]
+    for got, want in zip(outputs["square_root"], outputs["softmax"]):
+        np.testing.assert_allclose(got, want, rtol=0, atol=2e-6)
+
+
+@pytest.mark.parametrize("topology", TOPOLOGIES)
+def test_square_root_log_outputs_are_the_masked_squares_of_the_coordinates(topology):
+    layer = _built(StaticTransition, topology=topology, band_width=1, parameterization="square_root")
+    start_keep, transition_keep = _allowed(K, topology, 1)
+    log_pi, log_A = layer(_context())
+    assert log_pi.dtype == "float32" and log_A.dtype == "float32"
+    pi, A = np.exp(_np(log_pi)), np.exp(_np(log_A))
+    u_pi, u_A = (w.astype("float64") ** 2 for w in layer.get_weights())
+    want_pi = np.where(start_keep, u_pi, 0.0)
+    want_A = np.where(transition_keep, u_A, 0.0)
+    want_pi /= want_pi.sum(-1, keepdims=True)
+    want_A /= want_A.sum(-1, keepdims=True)
+    np.testing.assert_allclose(pi, np.broadcast_to(want_pi, pi.shape), rtol=0, atol=2e-6)
+    np.testing.assert_allclose(A, np.broadcast_to(want_A, A.shape), rtol=0, atol=2e-6)
+    assert np.all(pi[:, ~start_keep] == 0.0)
+    assert np.all(A[:, :, ~transition_keep] == 0.0)
+
+
+def test_the_variables_are_named_for_what_they_hold_and_the_attributes_are_not_renamed():
+    layer = StaticTransition(K, parameterization="square_root", coordinate_radius=1.5, end_potential=True)
+    layer(_context())
+    assert [w.name for w in layer.weights] == ["pi_coordinates", "transition_coordinates", "end_logits"]
+    assert layer.weights[0] is layer.pi_logits and layer.weights[1] is layer.transition_logits
+    for coordinates in (layer.pi_logits, layer.transition_logits):
+        assert coordinates.constraint.radius == 1.5
+        np.testing.assert_allclose(np.linalg.norm(_np(coordinates), axis=-1), 1.5, rtol=0, atol=2e-6)
+    assert layer.end_logits.constraint is None
+
+    softmax = StaticTransition(K, end_potential=True)
+    softmax(_context())
+    assert [w.name for w in softmax.weights] == ["pi_logits", "transition_logits", "end_logits"]
+    assert all(w.constraint is None for w in softmax.weights)
+
+
+def test_after_a_real_fit_rows_are_on_the_sphere_and_forbidden_transitions_stay_forbidden():
+    radius = 1.5
+    inputs = keras.Input((5, 6))
+    layer = StaticTransition(
+        N, allowed_transitions=ALLOWED.tolist(), allowed_starts=STARTS.tolist(),
+        parameterization="square_root", coordinate_radius=radius,
+    )
+    log_pi, log_A = layer(inputs)
+    model = keras.Model(inputs, {"pi": log_pi, "A": log_A})
+    before = layer.get_weights()
+
+    rng = np.random.default_rng(5)
+    targets = {
+        "pi": rng.normal(size=(16, N)).astype("float32"),
+        "A": rng.normal(size=(16, 5, N, N)).astype("float32"),
+    }
+
+    def loss_pi(y_true, y_pred):
+        return -keras.ops.sum(y_true * keras.ops.exp(y_pred), axis=-1)
+
+    def loss_A(y_true, y_pred):
+        return -keras.ops.sum(y_true * keras.ops.exp(y_pred), axis=(1, 2, 3))
+
+    model.compile(optimizer=keras.optimizers.Adam(0.1), loss={"pi": loss_pi, "A": loss_A})
+    model.fit(np.ones((16, 5, 6), "float32"), targets, batch_size=4, epochs=3, shuffle=False, verbose=0)
+
+    u_pi, u_A = layer.get_weights()
+    assert np.abs(u_pi - before[0]).max() > 1e-2 and np.abs(u_A - before[1]).max() > 1e-2
+    np.testing.assert_allclose(np.linalg.norm(u_pi), radius, rtol=0, atol=2e-6)
+    np.testing.assert_allclose(np.linalg.norm(u_A, axis=-1), radius, rtol=0, atol=2e-6)
+    assert np.all(u_pi[~STARTS] == 0.0)
+    assert np.all(u_A[~ALLOWED] == 0.0)
+    out = model.predict(np.ones((2, 5, 6), "float32"), verbose=0)
+    assert np.all(np.exp(out["pi"])[:, ~STARTS] == 0.0)
+    assert np.all(np.exp(out["A"])[:, :, ~ALLOWED] == 0.0)
+
+
+def test_square_root_coordinates_are_read_in_float32_under_mixed_float16():
+    """1e-9 is 0 in float16: an autocast weight would read this entry as exactly zero."""
+    with precision_policy("mixed_float16"):
+        layer = StaticTransition(K, parameterization="square_root")
+        symbolic = layer(keras.Input((None, 6)))
+        layer(_context())
+    assert layer.compute_dtype == "float16"
+    assert [s.dtype for s in symbolic] == ["float32", "float32"]
+    assert [keras.backend.standardize_dtype(w.dtype) for w in layer.weights] == ["float32", "float32"]
+
+    u_pi = np.array([1.0, 1e-9, 1.0, 1.0], "float32")
+    u_A = np.ones((K, K), "float32")
+    u_A[:, 1] = 1e-9
+    layer.set_weights([u_pi, u_A])
+    log_pi, log_A = layer(_context())
+    assert [str(t.dtype.name) for t in (log_pi, log_A)] == ["float32", "float32"]
+    expected = np.log(1e-18 / 3.0)
+    np.testing.assert_allclose(_np(log_pi)[:, 1], expected, rtol=0, atol=1e-2)
+    np.testing.assert_allclose(_np(log_A)[..., 1], expected, rtol=0, atol=1e-2)
+
+
+def test_square_root_get_config_from_config_and_set_weights_reproduce_every_output_exactly():
+    layer = _built(
+        StaticTransition, topology="banded", band_width=2, parameterization="square_root", coordinate_radius=0.75
+    )
+    config = layer.get_config()
+    assert (config["parameterization"], config["coordinate_radius"]) == ("square_root", 0.75)
+    clone = StaticTransition.from_config(config)
+    clone(_context())
+    clone.set_weights(layer.get_weights())
+    for got, want in zip(clone(_context()), layer(_context())):
+        np.testing.assert_array_equal(_np(got), _np(want))
+
+
+@pytest.mark.parametrize("cls", CLASSES)
+def test_the_default_config_says_softmax_at_radius_two(cls):
+    config = cls(K).get_config()
+    assert (config["parameterization"], config["coordinate_radius"]) == ("softmax", 2.0)
+
+
+def _transition_model(parameterization, seed, **kwargs):
+    inputs = keras.Input((5, 6))
+    layer = StaticTransition(K, parameterization=parameterization, name="transition", **kwargs)
+    model = keras.Model(inputs, layer(inputs))
+    rng = np.random.default_rng(seed)
+    layer.set_weights([rng.normal(size=w.shape).astype("float32") for w in layer.get_weights()])
+    return model, layer
+
+
+def test_a_square_root_keras_archive_round_trip_reproduces_every_output_and_weight(tmp_path):
+    model, layer = _transition_model("square_root", seed=11, topology="left_to_right", coordinate_radius=1.5)
+    path = tmp_path / "transition.keras"
+    model.save(path)
+    loaded = keras.models.load_model(path)
+    restored = loaded.get_layer("transition")
+    assert (restored.parameterization, restored.coordinate_radius) == ("square_root", 1.5)
+    assert restored.transition_logits.name == "transition_coordinates"
+    assert restored.transition_logits.constraint.radius == 1.5
+    for got, want in zip(loaded.predict(_context(), verbose=0), model.predict(_context(), verbose=0)):
+        np.testing.assert_array_equal(got, want)
+    for got, want in zip(restored.get_weights(), layer.get_weights()):
+        np.testing.assert_array_equal(got, want)
+
+
+CROSSINGS = [("softmax", "square_root"), ("square_root", "softmax")]
+
+
+@pytest.mark.parametrize("suffix", [".weights.h5", ".keras"])
+@pytest.mark.parametrize("saved, loading", CROSSINGS)
+def test_load_weights_refuses_a_file_of_the_other_parameterization(saved, loading, suffix, tmp_path):
+    source, _ = _transition_model(saved, seed=1)
+    path = tmp_path / f"saved{suffix}"
+    if suffix == ".keras":
+        source.save(path)
+    else:
+        source.save_weights(path)
+    target, layer = _transition_model(loading, seed=2)
+    before = layer.get_weights()
+    with pytest.raises(ValueError, match=f"parameterization='{loading}'.*saved with parameterization='{saved}'"):
+        target.load_weights(path)
+    for got, want in zip(layer.get_weights(), before):
+        np.testing.assert_array_equal(got, want)
+
+
+@pytest.mark.parametrize("parameterization", ["softmax", "square_root"])
+def test_load_weights_accepts_a_file_of_the_same_parameterization(parameterization, tmp_path):
+    source, source_layer = _transition_model(parameterization, seed=1)
+    path = tmp_path / "saved.weights.h5"
+    source.save_weights(path)
+    target, layer = _transition_model(parameterization, seed=2)
+    target.load_weights(path)
+    for got, want in zip(layer.get_weights(), source_layer.get_weights()):
+        np.testing.assert_array_equal(got, want)
+
+
+@pytest.mark.parametrize("saved, loading", CROSSINGS)
+def test_load_model_refuses_an_archive_whose_config_names_the_other_parameterization(saved, loading, tmp_path):
+    source, _ = _transition_model(saved, seed=1)
+    honest, edited = tmp_path / "honest.keras", tmp_path / "edited.keras"
+    source.save(honest)
+    with zipfile.ZipFile(honest) as zin, zipfile.ZipFile(edited, "w") as zout:
+        for info in zin.infolist():
+            data = zin.read(info.filename)
+            if info.filename == "config.json":
+                config = json.loads(data)
+                (entry,) = [e for e in config["config"]["layers"] if e["class_name"] == "StaticTransition"]
+                assert entry["config"]["parameterization"] == saved
+                entry["config"]["parameterization"] = loading
+                data = json.dumps(config).encode()
+            zout.writestr(info.filename, data)
+    with pytest.raises(ValueError, match=f"parameterization='{loading}'.*saved with parameterization='{saved}'"):
+        keras.models.load_model(edited)
+
+
+def test_the_input_dependent_transition_refuses_square_root():
+    with pytest.raises(ValueError, match="InputDependentTransition does not support parameterization='square_root'"):
+        InputDependentTransition(K, parameterization="square_root")
+
+
+def test_the_input_dependent_transition_refuses_square_root_from_a_config():
+    config = InputDependentTransition(K).get_config()
+    config["parameterization"] = "square_root"
+    # Keras' from_config re-raises a constructor error as a TypeError carrying its message.
+    with pytest.raises(TypeError, match="InputDependentTransition does not support parameterization='square_root'"):
+        InputDependentTransition.from_config(config)
+
+
+@pytest.mark.parametrize("radius", [1.0, 4.0])
+@pytest.mark.parametrize("cls", CLASSES)
+def test_a_coordinate_radius_under_softmax_is_refused(cls, radius):
+    with pytest.raises(ValueError, match="coordinate_radius=.* is not read under parameterization='softmax'"):
+        cls(K, coordinate_radius=radius)
+
+
+@pytest.mark.parametrize(
+    "kwargs, match",
+    [
+        ({"parameterization": "sqrt"}, "Unknown parameterization 'sqrt'"),
+        ({"parameterization": "square_root", "coordinate_radius": 0.0}, "coordinate_radius"),
+        ({"parameterization": "square_root", "coordinate_radius": -2.0}, "coordinate_radius"),
+        ({"parameterization": "square_root", "coordinate_radius": float("nan")}, "coordinate_radius"),
+        ({"parameterization": "square_root", "coordinate_radius": float("inf")}, "coordinate_radius"),
+    ],
+)
+def test_bad_parameterization_arguments_raise_naming_the_argument(kwargs, match):
+    with pytest.raises(ValueError, match=match):
+        StaticTransition(K, **kwargs)

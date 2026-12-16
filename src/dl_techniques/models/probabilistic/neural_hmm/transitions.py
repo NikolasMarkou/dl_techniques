@@ -30,6 +30,12 @@ A forbidden transition (or start state) has probability exactly 0. It is masked 
 selection (``keras.ops.where`` with :func:`dl_techniques.utils.dtype_policy.mask_sentinel`),
 never by adding a large negative number, which overflows float16.
 
+:class:`StaticTransition` stores ``pi`` and ``A`` either as logits
+(``parameterization="softmax"``, the default) or as square-root simplex coordinates
+(``parameterization="square_root"``, ``p = u**2 / sum(u**2)``, see
+:mod:`dl_techniques.layers.activations.square_root_simplex`).
+:class:`InputDependentTransition` has logits only: its logits depend on a network output.
+
 References:
     - Rabiner, 1989. A Tutorial on Hidden Markov Models and Selected Applications in
       Speech Recognition. Proceedings of the IEEE 77(2), pp. 257-286.
@@ -46,8 +52,13 @@ import numpy as np
 # Local Imports
 # ---------------------------------------------------------------------
 
+from dl_techniques.constraints.sphere_constraint import SphereConstraint
+from dl_techniques.initializers.square_root_simplex_initializer import SquareRootSimplexInitializer
+from dl_techniques.layers.activations.common import require_finite
+from dl_techniques.layers.activations.square_root_simplex import log_square_root_simplex
 from dl_techniques.utils.dtype_policy import accumulation_dtype, mask_sentinel
 from dl_techniques.utils.keras_registration import register_dl_technique
+from dl_techniques.utils.weight_parameterization import WeightParameterizationTag
 
 from .inference import LogSpaceOutputSpec
 
@@ -55,6 +66,9 @@ from .inference import LogSpaceOutputSpec
 
 #: Topologies the transition layers accept.
 TOPOLOGIES: Tuple[str, ...] = ("ergodic", "left_to_right", "banded")
+
+#: How :class:`StaticTransition` can store its initial and transition distributions.
+PARAMETERIZATIONS: Tuple[str, ...] = ("softmax", "square_root")
 
 # ---------------------------------------------------------------------
 
@@ -112,13 +126,24 @@ def _batch_time_zeros(inputs: keras.KerasTensor, dtype: str) -> keras.KerasTenso
 
 
 @register_dl_technique("dl_techniques.models.neural_hmm.transitions")
-class StaticTransition(LogSpaceOutputSpec, keras.layers.Layer):
+class StaticTransition(WeightParameterizationTag, LogSpaceOutputSpec, keras.layers.Layer):
     """A time-invariant transition matrix and initial distribution, with a topology.
 
     ``log_pi = log_softmax(where(start_keep, pi_logits, sentinel))`` and
     ``log_A = log_softmax(where(transition_keep, transition_logits, sentinel), axis=-1)``,
     broadcast to ``(B, K)`` and ``(B, T, K, K)``. Both outputs are in the accumulation dtype
     (float32 under a float16 policy).
+
+    With ``parameterization="square_root"`` the two weights hold square-root simplex
+    coordinates ``u`` instead, and the same outputs are
+    :func:`~dl_techniques.layers.activations.square_root_simplex.log_square_root_simplex`
+    of ``u`` under the same masks. The attributes keep their names (``pi_logits``,
+    ``transition_logits``); the variables are named ``pi_coordinates`` and
+    ``transition_coordinates``. They start at the distribution the logits would start at,
+    a forbidden entry at exactly 0, are never cast to a float16 compute dtype, and every
+    row is rescaled to norm ``coordinate_radius`` after each optimizer step. ``end_logits``
+    are logits in both modes. A weights file saved under one parameterization is refused
+    by a layer of the other.
 
     :param n_states: Number of hidden states ``K``; positive.
     :param topology: One of ``ergodic``, ``left_to_right``, ``banded``.
@@ -132,10 +157,17 @@ class StaticTransition(LogSpaceOutputSpec, keras.layers.Layer):
     :param allowed_starts: Optional ``(K,)`` booleans, ANDed with the topology's start states.
     :param allowed_ends: Optional ``(K,)`` booleans: the states a sequence may end in.
     :param end_potential: Whether to learn a logit per end state.
+    :param parameterization: ``softmax`` (logits) or ``square_root`` (square-root simplex
+        coordinates) for the initial distribution and the transition rows.
+    :param coordinate_radius: L2 norm of every row of coordinates under ``square_root``;
+        finite and positive. It acts as the learning rate of these two weights: under Adam,
+        radius ``r`` at learning rate ``lr`` behaves as radius 2 at ``lr * 2 / r``. Not read
+        under ``softmax``, where any value but the default is refused.
     :param kwargs: Base ``keras.layers.Layer`` arguments.
-    :raises ValueError: If an argument is out of range, ``topology`` is unknown, a
-        constraint has the wrong shape, or leaves a state with no destination, no start
-        state or no end state.
+    :raises ValueError: If an argument is out of range, ``topology`` or
+        ``parameterization`` is unknown, ``coordinate_radius`` is set without
+        ``square_root``, a constraint has the wrong shape, or leaves a state with no
+        destination, no start state or no end state.
     """
 
     def __init__(
@@ -148,9 +180,23 @@ class StaticTransition(LogSpaceOutputSpec, keras.layers.Layer):
         allowed_starts: Optional[Sequence] = None,
         allowed_ends: Optional[Sequence] = None,
         end_potential: bool = False,
+        parameterization: str = "softmax",
+        coordinate_radius: float = 2.0,
         **kwargs: Any,
     ) -> None:
         super().__init__(**kwargs)
+        if parameterization not in PARAMETERIZATIONS:
+            raise ValueError(
+                f"Unknown parameterization {parameterization!r}. Available: {list(PARAMETERIZATIONS)}."
+            )
+        coordinate_radius = require_finite("coordinate_radius", coordinate_radius, positive=True)
+        if parameterization == "softmax" and coordinate_radius != 2.0:
+            raise ValueError(
+                f"coordinate_radius={coordinate_radius} is not read under parameterization='softmax'. "
+                "Pass parameterization='square_root' or leave coordinate_radius at 2.0."
+            )
+        self.parameterization = parameterization
+        self.coordinate_radius = coordinate_radius
         if n_states <= 0:
             raise ValueError(f"n_states must be positive, got {n_states}.")
         if band_width < 0:
@@ -191,15 +237,42 @@ class StaticTransition(LogSpaceOutputSpec, keras.layers.Layer):
         """
         if len(input_shape) < 2:
             raise ValueError(f"Expected an input of shape (batch, time, ...), got {tuple(input_shape)}.")
-        self.pi_logits = self.add_weight(name="pi_logits", shape=(self.n_states,), initializer="zeros")
-        self.transition_logits = self.add_weight(
-            name="transition_logits",
-            shape=(self.n_states, self.n_states),
-            initializer=keras.initializers.Identity(gain=self.self_loop_init),
-        )
+        self_loops = keras.initializers.Identity(gain=self.self_loop_init)
+        if self.parameterization == "square_root":
+            # DECISION plan-2026-12-16T123229-904e59a9/D-006
+            # Only the VARIABLE names change with the parameterization. Do NOT rename the
+            # attributes to ``*_coordinates``: ``call``, the child class and the tests read
+            # ``pi_logits`` / ``transition_logits``. Do NOT drop ``autocast=False``: under
+            # mixed_float16 the coordinate of a small probability is 0 in float16, and a zero
+            # coordinate has a zero gradient. See decisions.md D-006.
+            self.pi_logits = self._add_coordinates("pi_coordinates", "zeros", self._start_keep)
+            self.transition_logits = self._add_coordinates(
+                "transition_coordinates", self_loops, self._transition_keep
+            )
+        else:
+            self.pi_logits = self.add_weight(name="pi_logits", shape=(self.n_states,), initializer="zeros")
+            self.transition_logits = self.add_weight(
+                name="transition_logits", shape=(self.n_states, self.n_states), initializer=self_loops
+            )
         if self.end_potential:
             self.end_logits = self.add_weight(name="end_logits", shape=(self.n_states,), initializer="zeros")
         super().build(input_shape)
+
+    def _add_coordinates(self, name: str, logits_initializer: Any, keep: np.ndarray) -> keras.Variable:
+        """Create one weight of square-root coordinates, shaped like ``keep``.
+
+        :param name: The variable's name.
+        :param logits_initializer: Initializer of the logits whose softmax the weight starts at.
+        :param keep: Boolean array, True for an allowed entry; the others start at exactly 0.
+        :return: The new variable, constrained to the sphere of ``coordinate_radius``.
+        """
+        return self.add_weight(
+            name=name,
+            shape=keep.shape,
+            initializer=SquareRootSimplexInitializer(logits_initializer, radius=self.coordinate_radius, keep=keep),
+            constraint=SphereConstraint(self.coordinate_radius),
+            autocast=False,
+        )
 
     @property
     def returns_log_end(self) -> bool:
@@ -220,13 +293,21 @@ class StaticTransition(LogSpaceOutputSpec, keras.layers.Layer):
     def _normalize(self, pi_logits: keras.KerasTensor, transition_logits: keras.KerasTensor) -> Tuple:
         """Mask forbidden entries, then log-normalize in the accumulation dtype.
 
-        :param pi_logits: ``(K,)`` logits in the compute dtype.
-        :param transition_logits: ``(..., K, K)`` logits in the compute dtype.
+        :param pi_logits: ``(K,)`` logits in the compute dtype, or coordinates in the
+            variable dtype under ``square_root``.
+        :param transition_logits: ``(..., K, K)``, likewise.
         :return: ``(log_pi (K,), log_A (..., K, K))`` in the accumulation dtype.
         """
-        sentinel = mask_sentinel(self.compute_dtype)
         start_keep = keras.ops.convert_to_tensor(self._start_keep)
         transition_keep = keras.ops.convert_to_tensor(self._transition_keep)
+        if self.parameterization == "square_root":
+            # Cast first: the map and its mask sentinel then run in the accumulation dtype.
+            accum = accumulation_dtype(self.compute_dtype)
+            return (
+                log_square_root_simplex(keras.ops.cast(pi_logits, accum), logit_mask=start_keep),
+                log_square_root_simplex(keras.ops.cast(transition_logits, accum), logit_mask=transition_keep),
+            )
+        sentinel = mask_sentinel(self.compute_dtype)
         pi_logits = keras.ops.where(start_keep, pi_logits, keras.ops.full_like(pi_logits, sentinel))
         transition_logits = keras.ops.where(
             transition_keep, transition_logits, keras.ops.full_like(transition_logits, sentinel)
@@ -281,6 +362,8 @@ class StaticTransition(LogSpaceOutputSpec, keras.layers.Layer):
                 "allowed_starts": self.allowed_starts,
                 "allowed_ends": self.allowed_ends,
                 "end_potential": self.end_potential,
+                "parameterization": self.parameterization,
+                "coordinate_radius": self.coordinate_radius,
             }
         )
         return config
@@ -304,8 +387,12 @@ class InputDependentTransition(StaticTransition):
     :param allowed_starts: See :class:`StaticTransition`.
     :param allowed_ends: See :class:`StaticTransition`.
     :param end_potential: See :class:`StaticTransition`.
+    :param parameterization: Only ``softmax``. ``square_root`` is refused: the logits here
+        are a weight plus a network output, not a free weight.
+    :param coordinate_radius: Only the default 2.0; see :class:`StaticTransition`.
     :param kwargs: Base ``keras.layers.Layer`` arguments.
-    :raises ValueError: See :class:`StaticTransition`.
+    :raises ValueError: If ``parameterization`` is ``square_root``; otherwise see
+        :class:`StaticTransition`.
     """
 
     def __init__(
@@ -318,11 +405,19 @@ class InputDependentTransition(StaticTransition):
         allowed_starts: Optional[Sequence] = None,
         allowed_ends: Optional[Sequence] = None,
         end_potential: bool = False,
+        parameterization: str = "softmax",
+        coordinate_radius: float = 2.0,
         **kwargs: Any,
     ) -> None:
+        if parameterization == "square_root":
+            raise ValueError(
+                "InputDependentTransition does not support parameterization='square_root': its "
+                "transition logits are a weight plus a projection of the context, and square-root "
+                "coordinates apply to a free weight only. Use StaticTransition."
+            )
         super().__init__(
             n_states, topology, band_width, self_loop_init, allowed_transitions, allowed_starts, allowed_ends,
-            end_potential, **kwargs,
+            end_potential, parameterization=parameterization, coordinate_radius=coordinate_radius, **kwargs,
         )
         self.context_projection = keras.layers.Dense(
             n_states * n_states, use_bias=False, kernel_initializer="zeros", name="context_projection"
