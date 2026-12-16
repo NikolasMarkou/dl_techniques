@@ -202,6 +202,8 @@ LOGIC_REGISTRY: Dict[str, Dict[str, Any]] = {
             "entropy_coefficient": 0.0,
             "selection_mode": "global",
             "exponent_clip_mode": "hard",
+            "selection_parameterization": "softmax",
+            "selection_coordinate_radius": 2.0,
         },
         "enum_params": {
             "safe_divide_mode": {"hard_clamp", "smooth"},
@@ -235,6 +237,8 @@ LOGIC_REGISTRY: Dict[str, Dict[str, Any]] = {
             "allow_unary_degenerate": False,
             "selection_mode": "global",
             "yager_p": 2.0,
+            "selection_parameterization": "softmax",
+            "selection_coordinate_radius": 2.0,
         },
         "enum_params": {
             "selection_mode": {"global", "per_channel"},

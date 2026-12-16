@@ -440,7 +440,7 @@ class FiniteForwardObserver:
 # --------------------------------------------------------------------
 
 #: The knob classes the dispatcher below understands.
-KNOB_CLASSES = ("structural", "value", "scoped_value", "loss")
+KNOB_CLASSES = ("structural", "value", "scoped_value", "renamed_value", "loss")
 
 
 class Knob:
@@ -454,9 +454,11 @@ class Knob:
     :param measured: The number this pin was written against, quoted in
         the assertion message. A tolerance or a delta with no recorded
         measurement is the §13.1 rule-1 violation.
-    :param scope: For ``scoped_value`` only: a substring of ``w.path``
+    :param scope: For ``scoped_value``: a substring of ``w.path``
         naming the weight subtree whose VALUES must move. Every other
-        weight is ignored.
+        weight is ignored. For ``renamed_value``: a substring of the
+        SECOND variant's name of the weight that must be renamed, with
+        the same shape and other values.
     :param training: Passed to ``call``. ``True`` only for the Gumbel
         knobs, which are no-ops at inference.
     :param feature: Feature-shape override, for knobs that need a
@@ -474,9 +476,11 @@ class Knob:
     ) -> None:
         assert knob_class in KNOB_CLASSES, knob_class
         assert len(variants) >= 2, f"{param}: a knob needs two variants"
-        assert (scope is None) == (knob_class != "scoped_value"), (
+        assert (scope is None) == (
+            knob_class not in ("scoped_value", "renamed_value")
+        ), (
             f"{param}: scope is required for scoped_value and "
-            f"meaningless otherwise"
+            f"renamed_value and meaningless otherwise"
         )
         self.param = param
         self.knob_class = knob_class
@@ -622,6 +626,27 @@ def assert_knob_is_honoured(cls, base, knob, sample_for):
             f"weight-shape signature unchanged across "
             f"{names}; an output difference here would have been "
             f"random-init luck (§13.3.2). Signatures: {signatures}"
+        )
+        return
+
+    if knob.knob_class == "renamed_value":
+        # The same weights under another parameterization: shapes must agree, the
+        # scoped weight changes its NAME, and its stored values change with it.
+        left, right = names
+        pairs = list(zip(signatures[left], signatures[right]))
+        assert len(signatures[left]) == len(signatures[right]) and all(
+            a[1] == b[1] for a, b in pairs
+        ), f"{cls.__name__}.{knob.param} changed the weight shapes: {signatures}"
+        renamed = [(a[0], b[0]) for a, b in pairs if a[0] != b[0]]
+        assert len(renamed) == 1 and knob.scope in renamed[0][1], (
+            f"{cls.__name__}.{knob.param}: expected exactly one weight renamed "
+            f"to {knob.scope!r}, got {renamed}"
+        )
+        old, new = renamed[0]
+        delta = float(np.max(np.abs(realized[left][2][old] - realized[right][2][new])))
+        assert delta > 0.0, (
+            f"{cls.__name__}.{knob.param}: {new!r} holds the values of {old!r}; "
+            f"measured {knob.measured} when this pin was written"
         )
         return
 

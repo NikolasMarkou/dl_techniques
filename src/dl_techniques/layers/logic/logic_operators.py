@@ -74,15 +74,114 @@ from typing import List, Optional, Union, Any, Dict, Tuple
 # local imports
 # ---------------------------------------------------------------------
 
+from dl_techniques.constraints.sphere_constraint import SphereConstraint
+from dl_techniques.layers.activations.square_root_simplex import log_square_root_simplex
 from dl_techniques.utils.logger import logger
 from dl_techniques.initializers.clone import clone_initializer
+from dl_techniques.initializers.square_root_simplex_initializer import SquareRootSimplexInitializer
+from dl_techniques.utils.weight_parameterization import WeightParameterizationTag
 from dl_techniques.utils.keras_registration import register_dl_technique
 from dl_techniques.utils.tensors import canonical_binary_input_shape
 
 # ---------------------------------------------------------------------
 
+def validate_selection_parameterization(
+        owner: str, parameterization: str, radius: float, use_temperature: bool
+) -> float:
+    """
+    Check the two selection-parameterization arguments of an operator.
+
+    :param owner: Class name, quoted in the error messages.
+    :type owner: str
+    :param parameterization: ``'softmax'`` or ``'square_root'``.
+    :type parameterization: str
+    :param radius: Coordinate radius: finite, positive, and 2.0 under
+        ``'softmax'``, which never reads it.
+    :type radius: float
+    :param use_temperature: Whether the layer divides its selection scores by
+        a temperature. Must be False under ``'square_root'``.
+    :type use_temperature: bool
+    :return: The radius as a float.
+    :rtype: float
+    :raises ValueError: If any of the conditions above does not hold.
+    """
+    if parameterization not in ("softmax", "square_root"):
+        raise ValueError(
+            f"{owner}: selection_parameterization must be 'softmax' or 'square_root', "
+            f"got {parameterization!r}."
+        )
+    radius = float(radius)
+    if not (math.isfinite(radius) and radius > 0):
+        raise ValueError(
+            f"{owner}: selection_coordinate_radius must be finite and positive, got {radius}."
+        )
+    if parameterization == "softmax":
+        if radius != 2.0:
+            raise ValueError(
+                f"{owner}: selection_coordinate_radius={radius} is not read under "
+                "selection_parameterization='softmax'. Pass "
+                "selection_parameterization='square_root' or leave the radius at 2.0."
+            )
+    elif use_temperature:
+        # DECISION plan-2026-12-16T123229-904e59a9/D-009
+        # Do NOT accept a temperature here, not even one initialised at 1. The reason for
+        # square-root coordinates is how a near-zero entry's gradient scales, and that holds
+        # only for softmax(log p / T) at T = 1: below 1 the gradient collapses, above 1 it
+        # diverges, and a learnable T moves. See decisions.md D-009.
+        raise ValueError(
+            f"{owner}: selection_parameterization='square_root' requires "
+            "use_temperature=False. The square-root coordinates keep their gradient "
+            "property only at temperature 1, and a learnable temperature moves away from it."
+        )
+    return radius
+
+
+def add_selection_weight(
+        layer: keras.layers.Layer,
+        name: str,
+        coordinates_name: str,
+        shape: Tuple[int, ...],
+        initializer: keras.initializers.Initializer,
+) -> keras.Variable:
+    """
+    Create a free categorical weight of ``layer`` in the layer's parameterization.
+
+    Reads ``layer.selection_parameterization`` and
+    ``layer.selection_coordinate_radius``. Call it from ``build``.
+
+    :param layer: The owning layer.
+    :type layer: keras.layers.Layer
+    :param name: Variable name of the logits, used under ``'softmax'``.
+    :type name: str
+    :param coordinates_name: Variable name used under ``'square_root'``.
+    :type coordinates_name: str
+    :param shape: Weight shape; the last axis holds the categories.
+    :type shape: Tuple[int, ...]
+    :param initializer: Initializer of the LOGITS, already cloned for this
+        weight. Under ``'square_root'`` it is wrapped, so the weight starts at
+        the same probabilities.
+    :type initializer: keras.initializers.Initializer
+    :return: The new trainable variable.
+    :rtype: keras.Variable
+    """
+    if layer.selection_parameterization == "softmax":
+        return layer.add_weight(name=name, shape=shape, initializer=initializer, trainable=True)
+    radius = layer.selection_coordinate_radius
+    # autocast=False: under mixed_float16 the coordinates would otherwise be read as
+    # float16, where a small coordinate squares to 0.
+    return layer.add_weight(
+        name=coordinates_name,
+        shape=shape,
+        initializer=SquareRootSimplexInitializer(initializer, radius=radius),
+        constraint=SphereConstraint(radius),
+        trainable=True,
+        autocast=False,
+    )
+
+# ---------------------------------------------------------------------
+
 @register_dl_technique("dl_techniques.layers.logic.logic_operators")
-class LearnableLogicOperator(keras.layers.Layer):
+class LearnableLogicOperator(WeightParameterizationTag, keras.layers.Layer):
     """
     A learnable choice among 18 soft logic gates.
 
@@ -213,6 +312,19 @@ class LearnableLogicOperator(keras.layers.Layer):
     :param yager_p: The w exponent of the Yager t-norm pair. Must be > 0.
         Larger w moves the Yager gates toward min and max.
     :type yager_p: float
+    :param selection_parameterization: How the selection weights are stored.
+        ``'softmax'`` (the default) stores logits. ``'square_root'`` stores
+        square-root simplex coordinates ``u``, read as ``u**2 / sum(u**2)``:
+        the attribute is still ``operation_weights``, the variable is named
+        ``operation_coordinates``. Both start at the same probabilities, and a
+        weights file saved under one value is refused by the other.
+        ``'square_root'`` needs ``use_temperature=False``.
+    :type selection_parameterization: str
+    :param selection_coordinate_radius: L2 norm of each coordinate row under
+        ``'square_root'``, restored after every optimizer step; it acts as the
+        learning rate of the selection. Under ``'softmax'`` any value but the
+        default 2.0 is refused.
+    :type selection_coordinate_radius: float
     :param kwargs: Passed to ``keras.layers.Layer``.
     :type kwargs: Any
 
@@ -265,7 +377,9 @@ class LearnableLogicOperator(keras.layers.Layer):
         one of the two keys, ``yager_p`` is not positive,
         ``operation_types`` is empty or names an unknown gate,
         ``temperature_init`` is not positive, or ``entropy_coefficient`` is
-        negative.
+        negative, or the selection parameterization arguments are refused
+        (unknown value, ``'square_root'`` with a temperature, a bad radius,
+        a radius under ``'softmax'``).
     :raises ValueError: From ``build`` if two input shapes differ, more than
         two are given, or ``selection_mode="per_channel"`` gets an unknown
         last axis.
@@ -308,6 +422,8 @@ class LearnableLogicOperator(keras.layers.Layer):
             y2 = op2([y, y])
     """
 
+    parameterization_attribute = "selection_parameterization"
+
     # Every accepted gate key. A key is binary unless it is in UNARY_OPS.
     # The class docstring holds the formula for each one.
     VALID_OPS = frozenset({
@@ -340,6 +456,8 @@ class LearnableLogicOperator(keras.layers.Layer):
             allow_unary_degenerate: bool = False,
             selection_mode: str = "global",
             yager_p: float = 2.0,
+            selection_parameterization: str = "softmax",
+            selection_coordinate_radius: float = 2.0,
             **kwargs: Any
     ) -> None:
         """
@@ -379,6 +497,12 @@ class LearnableLogicOperator(keras.layers.Layer):
             raise ValueError("temperature_init must be positive.")
         if entropy_coefficient < 0:
             raise ValueError("entropy_coefficient must be non-negative.")
+
+        self.selection_coordinate_radius = validate_selection_parameterization(
+            type(self).__name__, selection_parameterization,
+            selection_coordinate_radius, use_temperature,
+        )
+        self.selection_parameterization = selection_parameterization
 
         # Store ALL configuration parameters
         self.operation_types = operation_types
@@ -465,11 +589,9 @@ class LearnableLogicOperator(keras.layers.Layer):
         # INSTANCE redraws identical values at every matching shape
         # (MEASURED max|delta| 0.0 on 8 pairs). Do not pass
         # self.operation_initializer here. See decisions.md D-001.
-        self.operation_weights = self.add_weight(
-            name="operation_weights",
-            shape=weight_shape,
-            initializer=clone_initializer(self.operation_initializer),
-            trainable=True,
+        self.operation_weights = add_selection_weight(
+            self, "operation_weights", "operation_coordinates", weight_shape,
+            clone_initializer(self.operation_initializer),
         )
 
         # The temperature weight, when one was asked for. Under
@@ -858,6 +980,9 @@ class LearnableLogicOperator(keras.layers.Layer):
         :rtype: keras.KerasTensor
         """
         weights = self.operation_weights
+        if self.selection_parameterization == "square_root":
+            # log p are logits of p, so every branch below runs unchanged (T is 1 here).
+            weights = log_square_root_simplex(weights)
         skip_gumbel = deterministic or (training is not True)
 
         if self.gumbel_softmax and not skip_gumbel:
@@ -1066,6 +1191,9 @@ class LearnableLogicOperator(keras.layers.Layer):
         # One probability per gate, plus the optional entropy penalty.
         operation_probs = self._operation_probs(training=training)
         self._maybe_add_entropy_loss(operation_probs)
+        if self.selection_parameterization == "square_root":
+            # Computed in float32 or wider; cast where they meet the data.
+            operation_probs = keras.ops.cast(operation_probs, self.compute_dtype)
 
         # Run every selected gate.
         operations = []
@@ -1183,6 +1311,8 @@ class LearnableLogicOperator(keras.layers.Layer):
             "allow_unary_degenerate": self.allow_unary_degenerate,
             "selection_mode": self.selection_mode,
             "yager_p": self.yager_p,
+            "selection_parameterization": self.selection_parameterization,
+            "selection_coordinate_radius": self.selection_coordinate_radius,
         })
         return config
 

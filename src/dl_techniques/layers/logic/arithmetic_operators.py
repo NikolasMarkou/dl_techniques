@@ -60,15 +60,19 @@ from typing import List, Optional, Union, Any, Dict, Tuple
 # local imports
 # ---------------------------------------------------------------------
 
+from dl_techniques.layers.activations.square_root_simplex import log_square_root_simplex
 from dl_techniques.utils.logger import logger
 from dl_techniques.initializers.clone import clone_initializer
+from dl_techniques.utils.weight_parameterization import WeightParameterizationTag
 from dl_techniques.utils.keras_registration import register_dl_technique
 from dl_techniques.utils.tensors import canonical_binary_input_shape
+
+from .logic_operators import add_selection_weight, validate_selection_parameterization
 
 # ---------------------------------------------------------------------
 
 @register_dl_technique("dl_techniques.layers.logic.arithmetic_operators")
-class LearnableArithmeticOperator(keras.layers.Layer):
+class LearnableArithmeticOperator(WeightParameterizationTag, keras.layers.Layer):
     """
     A learnable choice among seven arithmetic operations.
 
@@ -188,6 +192,19 @@ class LearnableArithmeticOperator(keras.layers.Layer):
         the gradient outside the range. ``"smooth"`` squashes it with tanh
         and keeps a gradient everywhere.
     :type exponent_clip_mode: str
+    :param selection_parameterization: How the selection weights are stored.
+        ``'softmax'`` (the default) stores logits. ``'square_root'`` stores
+        square-root simplex coordinates ``u``, read as ``u**2 / sum(u**2)``:
+        the attribute is still ``operation_weights``, the variable is named
+        ``operation_coordinates``. Both start at the same probabilities, and a
+        weights file saved under one value is refused by the other.
+        ``'square_root'`` needs ``use_temperature=False``.
+    :type selection_parameterization: str
+    :param selection_coordinate_radius: L2 norm of each coordinate row under
+        ``'square_root'``, restored after every optimizer step; it acts as the
+        learning rate of the selection. Under ``'softmax'`` any value but the
+        default 2.0 is refused.
+    :type selection_coordinate_radius: float
     :param kwargs: Passed to ``keras.layers.Layer``.
     :type kwargs: Any
 
@@ -250,8 +267,11 @@ class LearnableArithmeticOperator(keras.layers.Layer):
         ``selection_mode`` or ``safe_divide_mode`` is not one of its two
         keys, ``operation_types`` is empty or names an unknown operation,
         ``temperature_init`` or ``scaling_init`` or ``epsilon`` is not
-        positive, either clip range is not increasing, or
-        ``entropy_coefficient`` is negative.
+        positive, either clip range is not increasing,
+        ``entropy_coefficient`` is negative, or the selection
+        parameterization arguments are refused (unknown value,
+        ``'square_root'`` with a temperature, a bad radius, a radius under
+        ``'softmax'``).
     :raises ValueError: From ``build`` if two input shapes differ, more
         than two are given, or ``selection_mode="per_channel"`` gets an
         unknown last axis.
@@ -290,6 +310,8 @@ class LearnableArithmeticOperator(keras.layers.Layer):
             op.to_symbolic(top_k=2)
     """
 
+    parameterization_attribute = "selection_parameterization"
+
     # The default operation_types, in the order the weight vector indexes
     # them. VALID_OPS is derived from it, so the accepted key set and the
     # default list can never drift apart.
@@ -316,6 +338,8 @@ class LearnableArithmeticOperator(keras.layers.Layer):
             entropy_coefficient: float = 0.0,
             selection_mode: str = "global",
             exponent_clip_mode: str = "hard",
+            selection_parameterization: str = "softmax",
+            selection_coordinate_radius: float = 2.0,
             **kwargs: Any
     ) -> None:
         """
@@ -383,6 +407,12 @@ class LearnableArithmeticOperator(keras.layers.Layer):
 
         if entropy_coefficient < 0:
             raise ValueError("entropy_coefficient must be non-negative.")
+
+        self.selection_coordinate_radius = validate_selection_parameterization(
+            type(self).__name__, selection_parameterization,
+            selection_coordinate_radius, use_temperature,
+        )
+        self.selection_parameterization = selection_parameterization
 
         # Store ALL configuration parameters
         self.operation_types = operation_types
@@ -476,11 +506,9 @@ class LearnableArithmeticOperator(keras.layers.Layer):
         # instance defeats the clone, and so does a deterministic one
         # ('zeros'/'ones'/Constant), correctly.
         # See decisions.md D-001.
-        self.operation_weights = self.add_weight(
-            name="operation_weights",
-            shape=weight_shape,
-            initializer=clone_initializer(self.operation_initializer),
-            trainable=True,
+        self.operation_weights = add_selection_weight(
+            self, "operation_weights", "operation_coordinates", weight_shape,
+            clone_initializer(self.operation_initializer),
         )
 
         # The temperature weight, when one was asked for. Under
@@ -732,6 +760,9 @@ class LearnableArithmeticOperator(keras.layers.Layer):
         :rtype: keras.KerasTensor
         """
         weights = self.operation_weights
+        if self.selection_parameterization == "square_root":
+            # log p are logits of p, so every branch below runs unchanged (T is 1 here).
+            weights = log_square_root_simplex(weights)
         skip_gumbel = deterministic or (training is not True)
 
         if self.gumbel_softmax and not skip_gumbel:
@@ -921,6 +952,9 @@ class LearnableArithmeticOperator(keras.layers.Layer):
         # One probability per operation, plus the optional entropy penalty.
         operation_probs = self._operation_probs(training=training)
         self._maybe_add_entropy_loss(operation_probs)
+        if self.selection_parameterization == "square_root":
+            # Computed in float32 or wider; cast where they meet the data.
+            operation_probs = keras.ops.cast(operation_probs, self.compute_dtype)
 
         # Run every selected operation.
         operations = []
@@ -1033,6 +1067,8 @@ class LearnableArithmeticOperator(keras.layers.Layer):
             "entropy_coefficient": self.entropy_coefficient,
             "selection_mode": self.selection_mode,
             "exponent_clip_mode": self.exponent_clip_mode,
+            "selection_parameterization": self.selection_parameterization,
+            "selection_coordinate_radius": self.selection_coordinate_radius,
         })
         return config
 

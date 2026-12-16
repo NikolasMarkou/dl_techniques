@@ -3,14 +3,18 @@ import tempfile
 import os
 import numpy as np
 import keras
+import tensorflow as tf
 from keras import ops
 from typing import Any, Dict
 
+from dl_techniques.constraints.sphere_constraint import SphereConstraint
+from dl_techniques.layers.logic.arithmetic_operators import LearnableArithmeticOperator
 from dl_techniques.layers.logic.logic_operators import LearnableLogicOperator
 
 from .logic_subject_oracle import (
     Knob,
     assert_knob_is_honoured,
+    frozen_random_uniform,
     assert_the_harness_is_deterministic,
 )
 
@@ -1056,6 +1060,18 @@ LOGIC_KNOBS = [
         "two": {"operation_types": ["yager_and", "yager_or"], "yager_p": 2.0},
         "five": {"operation_types": ["yager_and", "yager_or"], "yager_p": 5.0},
     }, measured=0.0548472),
+    # Both modes give the same OUTPUT at init, so the pins read the weights.
+    Knob("selection_parameterization", "renamed_value", {
+        "softmax": {"operation_initializer": _KNOB_LIVE, "use_temperature": False},
+        "square_root": {"operation_initializer": _KNOB_LIVE, "use_temperature": False,
+                        "selection_parameterization": "square_root"},
+    }, measured=1.11766, scope="operation_coordinates"),
+    Knob("selection_coordinate_radius", "scoped_value", {
+        "two": {"use_temperature": False, "selection_parameterization": "square_root",
+                "selection_coordinate_radius": 2.0},
+        "one": {"use_temperature": False, "selection_parameterization": "square_root",
+                "selection_coordinate_radius": 1.0},
+    }, measured=0.57735, scope="operation_coordinates"),
 ]
 
 #: `allow_unary_degenerate` is a GUARD knob: it decides whether a
@@ -1087,7 +1103,7 @@ def _logic_sample(knob):
 class TestEveryLogicConstructorKnobIsPinned:
     """§12.5. Reading the value back off `self` is not coverage.
 
-    Fourteen constructor parameters, each varied and each asserted to
+    Sixteen constructor parameters, each varied and each asserted to
     make a measured difference, with the instrument matching its
     §13.3.2 class. The measurement each pin was written against is
     carried in the `Knob.measured` field and quoted on failure.
@@ -1189,3 +1205,229 @@ class TestEveryLogicConstructorKnobIsPinned:
         assert one == pytest.approx(
             float(np.log(np.expm1(1.0))), rel=0, abs=1e-6
         ), f"the softplus path stored {one}, not log(expm1(1.0))"
+
+
+# --------------------------------------------------------------------
+# Square-root selection weights, on BOTH operator classes: they share
+# one validation and one weight-creation helper.
+# --------------------------------------------------------------------
+
+#: class -> kwargs of a bounded operation set, so an output tolerance is meaningful.
+_SQUARE_ROOT_SUBJECTS = {
+    LearnableLogicOperator: {"operation_types": ["and", "or", "xor", "nand"]},
+    LearnableArithmeticOperator: {"operation_types": ["add", "multiply", "max", "min"]},
+}
+
+
+@pytest.mark.parametrize(
+    "cls", list(_SQUARE_ROOT_SUBJECTS), ids=lambda c: c.__name__
+)
+class TestSquareRootSelection:
+    """``selection_parameterization='square_root'``: ``p = u**2 / sum(u**2)``."""
+
+    X = [
+        np.random.default_rng(seed).uniform(0.05, 0.95, size=(4, 5)).astype("float32")
+        for seed in (21, 22)
+    ]
+    U = np.array([-1.6, 0.4, 1.1, -0.3], dtype="float32")
+
+    @staticmethod
+    def _built(cls, mode="square_root", **kwargs):
+        layer = cls(
+            use_temperature=False, selection_parameterization=mode,
+            **{**_SQUARE_ROOT_SUBJECTS[cls], **kwargs},
+        )
+        layer(TestSquareRootSelection.X)
+        return layer
+
+    @pytest.mark.parametrize("selection_mode", ["global", "per_channel"])
+    def test_the_variable_holds_coordinates_on_the_sphere(self, cls, selection_mode):
+        layer = self._built(
+            cls, selection_mode=selection_mode, selection_coordinate_radius=1.5,
+            operation_initializer=keras.initializers.RandomNormal(stddev=1.0, seed=5),
+        )
+        weight = layer.operation_weights
+        assert weight.name == "operation_coordinates"
+        assert isinstance(weight.constraint, SphereConstraint)
+        u = ops.convert_to_numpy(weight).astype("float64")
+        assert u.shape == ((4,) if selection_mode == "global" else (5, 4))
+        np.testing.assert_allclose(np.linalg.norm(u, axis=-1), 1.5, atol=1e-6, rtol=0)
+
+    def test_the_default_is_unconstrained_logits(self, cls):
+        layer = cls()
+        layer(self.X)
+        assert layer.selection_parameterization == "softmax"
+        assert layer.operation_weights.name == "operation_weights"
+        assert layer.operation_weights.constraint is None
+
+    @pytest.mark.parametrize("selection_mode", ["global", "per_channel"])
+    def test_same_outputs_at_init_as_softmax(self, cls, selection_mode):
+        kwargs = {
+            "selection_mode": selection_mode,
+            "operation_initializer": keras.initializers.RandomNormal(stddev=1.0, seed=5),
+        }
+        soft = self._built(cls, "softmax", **kwargs)
+        root = self._built(cls, **kwargs)
+        z = ops.convert_to_numpy(soft.operation_weights).astype("float64")
+        exact = np.exp(z) / np.exp(z).sum(axis=-1, keepdims=True)
+        assert np.ptp(exact) > 0.1, "a uniform start would not tell the two apart"
+        u = ops.convert_to_numpy(root.operation_weights).astype("float64")
+        read = u * u / np.sum(u * u, axis=-1, keepdims=True)
+        assert np.all(np.abs(read - exact) <= 2 * np.spacing(exact.astype("float32")))
+        np.testing.assert_allclose(
+            ops.convert_to_numpy(root._operation_probs()),
+            ops.convert_to_numpy(soft._operation_probs()), atol=2e-6, rtol=0,
+        )
+        np.testing.assert_allclose(
+            ops.convert_to_numpy(root(self.X)), ops.convert_to_numpy(soft(self.X)),
+            atol=2e-6, rtol=0,
+        )
+
+    def test_the_probabilities_are_the_normalized_squares(self, cls):
+        layer = self._built(cls)
+        layer.operation_weights.assign(self.U)
+        u = self.U.astype("float64")
+        np.testing.assert_allclose(
+            ops.convert_to_numpy(layer._operation_probs()), u * u / np.sum(u * u),
+            atol=2e-6, rtol=0,
+        )
+
+    @pytest.mark.parametrize("selection_mode", ["global", "per_channel"])
+    def test_a_real_optimizer_step_keeps_the_norm_and_moves_p(self, cls, selection_mode):
+        layer = self._built(
+            cls, selection_mode=selection_mode, selection_coordinate_radius=1.5,
+            operation_initializer=keras.initializers.RandomNormal(stddev=1.0, seed=5),
+        )
+        weight = layer.operation_weights
+        before = ops.convert_to_numpy(layer._operation_probs())
+        optimizer = keras.optimizers.SGD(learning_rate=1.0)
+        optimizer.build([weight])
+        with tf.GradientTape() as tape:
+            loss = ops.sum(ops.square(layer(self.X)))
+        optimizer.apply([tape.gradient(loss, weight.value)], [weight])
+        u = ops.convert_to_numpy(weight).astype("float64")
+        np.testing.assert_allclose(np.linalg.norm(u, axis=-1), 1.5, atol=1e-5, rtol=0)
+        assert np.abs(ops.convert_to_numpy(layer._operation_probs()) - before).max() > 1e-3
+
+    @pytest.mark.parametrize("hard", [False, True], ids=["soft", "hard"])
+    def test_gumbel_noise_is_added_to_the_log_probabilities(self, cls, hard):
+        layer = self._built(cls, gumbel_softmax=True, gumbel_hard=hard)
+        layer.operation_weights.assign(self.U)
+        with frozen_random_uniform() as draws:
+            probs = ops.convert_to_numpy(layer._operation_probs(training=True))
+        assert draws["calls"] == 1
+        noise = -np.log(-np.log(np.random.default_rng(4242).uniform(1e-9, 1.0, size=(4,))))
+        u = self.U.astype("float64")
+        scores = np.log(u * u / np.sum(u * u)) + noise
+        expected = np.exp(scores - scores.max())
+        expected /= expected.sum()
+        if hard:
+            expected = np.eye(4)[expected.argmax()]
+        np.testing.assert_allclose(probs, expected, atol=1e-5, rtol=0)
+        output = ops.convert_to_numpy(layer(self.X, training=True))
+        assert np.all(np.isfinite(output))
+
+    @pytest.mark.parametrize("selection_mode", ["global", "per_channel"])
+    def test_mixed_float16_output_is_float16_and_coordinates_are_float32(
+            self, cls, selection_mode
+    ):
+        layer = self._built(cls, selection_mode=selection_mode, dtype="mixed_float16")
+        assert keras.backend.standardize_dtype(layer(self.X).dtype) == "float16"
+        assert layer.operation_weights.dtype == "float32"
+        assert layer.operation_weights._autocast is False
+        assert keras.backend.standardize_dtype(layer._operation_probs().dtype) == "float32"
+
+    def test_one_shared_initializer_instance_still_draws_per_layer(self, cls):
+        shared = keras.initializers.RandomNormal(stddev=1.0)
+        first = self._built(cls, operation_initializer=shared)
+        second = self._built(cls, operation_initializer=shared)
+        assert not np.allclose(
+            ops.convert_to_numpy(first.operation_weights),
+            ops.convert_to_numpy(second.operation_weights),
+        )
+        assert first.operation_initializer is shared
+
+    def test_keras_round_trip(self, cls, tmp_path):
+        layer = cls(
+            use_temperature=False, selection_parameterization="square_root",
+            selection_coordinate_radius=1.5, name="operator",
+            **_SQUARE_ROOT_SUBJECTS[cls],
+        )
+        inputs = [keras.Input(shape=(5,)), keras.Input(shape=(5,))]
+        model = keras.Model(inputs, layer(inputs))
+        layer.operation_weights.assign([0.9, -0.6, 0.6, 0.9])
+        model.save(tmp_path / "operator.keras")
+        loaded = keras.saving.load_model(tmp_path / "operator.keras")
+        restored = loaded.get_layer("operator")
+        assert restored.selection_parameterization == "square_root"
+        assert restored.selection_coordinate_radius == 1.5
+        assert restored.operation_weights.name == "operation_coordinates"
+        assert restored.operation_weights.constraint.radius == 1.5
+        np.testing.assert_array_equal(
+            ops.convert_to_numpy(loaded(self.X)), ops.convert_to_numpy(model(self.X)),
+        )
+
+    @staticmethod
+    def _host(cls, mode, subclassed):
+        layer = cls(
+            use_temperature=False, selection_parameterization=mode,
+            **_SQUARE_ROOT_SUBJECTS[cls],
+        )
+        if not subclassed:
+            inputs = [keras.Input(shape=(5,)), keras.Input(shape=(5,))]
+            return keras.Model(inputs, layer(inputs)), layer
+
+        class Host(keras.Model):
+            def __init__(self):
+                super().__init__()
+                self.operator = layer
+
+            def call(self, x):
+                return self.operator(list(x))
+
+        model = Host()
+        model(TestSquareRootSelection.X)
+        return model, layer
+
+    @pytest.mark.parametrize("subclassed", [True, False], ids=["subclassed", "functional"])
+    @pytest.mark.parametrize(
+        ("saved", "into"), [("softmax", "square_root"), ("square_root", "softmax")]
+    )
+    def test_a_weights_file_of_the_other_parameterization_is_refused(
+            self, cls, tmp_path, saved, into, subclassed
+    ):
+        path = str(tmp_path / "source.weights.h5")
+        self._host(cls, saved, subclassed)[0].save_weights(path)
+        with pytest.raises(ValueError) as raised:
+            self._host(cls, into, subclassed)[0].load_weights(path)
+        assert f"selection_parameterization='{saved}'" in str(raised.value)
+        assert f"selection_parameterization='{into}'" in str(raised.value)
+
+    @pytest.mark.parametrize("subclassed", [True, False], ids=["subclassed", "functional"])
+    def test_a_weights_file_of_the_same_parameterization_loads(
+            self, cls, tmp_path, subclassed
+    ):
+        source, source_layer = self._host(cls, "square_root", subclassed)
+        target, target_layer = self._host(cls, "square_root", subclassed)
+        source_layer.operation_weights.assign(self.U)
+        source.save_weights(str(tmp_path / "same.weights.h5"))
+        target.load_weights(str(tmp_path / "same.weights.h5"))
+        np.testing.assert_array_equal(
+            ops.convert_to_numpy(target_layer.operation_weights), self.U
+        )
+
+    @pytest.mark.parametrize(("kwargs", "message"), [
+        ({"selection_parameterization": "square_root"}, "requires use_temperature=False"),
+        ({"selection_parameterization": "square_root", "use_temperature": True,
+          "softplus_temperature": False}, "requires use_temperature=False"),
+        ({"selection_parameterization": "sphere"}, "must be 'softmax' or 'square_root'"),
+        ({"selection_coordinate_radius": 1.5}, "not read under"),
+        ({"selection_parameterization": "square_root", "use_temperature": False,
+          "selection_coordinate_radius": 0.0}, "finite and positive"),
+        ({"selection_parameterization": "square_root", "use_temperature": False,
+          "selection_coordinate_radius": float("inf")}, "finite and positive"),
+    ], ids=["default-temperature", "fixed-raw-temperature", "unknown-value",
+            "radius-under-softmax", "zero-radius", "infinite-radius"])
+    def test_refusals(self, cls, kwargs, message):
+        with pytest.raises(ValueError, match=message):
+            cls(**kwargs)

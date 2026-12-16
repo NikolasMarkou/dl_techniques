@@ -900,6 +900,18 @@ ARITHMETIC_KNOBS = [
         "per_channel": {"operation_initializer": _KNOB_LIVE,
                         "selection_mode": "per_channel"},
     }, measured=0.26746),
+    # Both modes give the same OUTPUT at init, so the pins read the weights.
+    Knob("selection_parameterization", "renamed_value", {
+        "softmax": {"operation_initializer": _KNOB_LIVE, "use_temperature": False},
+        "square_root": {"operation_initializer": _KNOB_LIVE, "use_temperature": False,
+                        "selection_parameterization": "square_root"},
+    }, measured=1.29128, scope="operation_coordinates"),
+    Knob("selection_coordinate_radius", "scoped_value", {
+        "two": {"use_temperature": False, "selection_parameterization": "square_root",
+                "selection_coordinate_radius": 2.0},
+        "one": {"use_temperature": False, "selection_parameterization": "square_root",
+                "selection_coordinate_radius": 1.0},
+    }, measured=0.707107, scope="operation_coordinates"),
 ]
 
 ARITHMETIC_KNOB_NAMES = [knob.param for knob in ARITHMETIC_KNOBS]
@@ -926,7 +938,7 @@ def _arithmetic_sample(knob):
 
 
 class TestEveryArithmeticConstructorKnobIsPinned:
-    """§12.5. Eighteen constructor parameters, each varied and each
+    """§12.5. Twenty constructor parameters, each varied and each
     asserted to make a measured difference, with the instrument
     matching its §13.3.2 class.
     """
