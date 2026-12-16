@@ -47,7 +47,9 @@ class WeightParameterizationTag:
       ``keras.saving.load_model`` re-raise it as their own ``ValueError`` with this
       message inside. ``load_weights(..., skip_mismatch=True)`` turns it into a
       warning and leaves the layer's weights as they were. A store with no entries
-      at all is passed to Keras, whose own count error applies.
+      at all is passed to Keras, whose own count error applies, unless this layer
+      has just refused a file: Keras retries a failed sublayer under its other
+      paths and reports the last error, so the refusal is raised again.
 
     Not covered, because these paths never call the two methods: ``set_weights``,
     direct ``variable.assign`` and the legacy ``.h5`` (non ``.weights.h5``) format.
@@ -80,9 +82,17 @@ class WeightParameterizationTag:
         """
         keys = list(store.keys())
         if not keys:
-            # Nothing was saved under this path. Keras' own message is the right one.
+            # DECISION plan-2026-12-16T123229-904e59a9/D-015
+            # Do NOT pass an empty store straight to Keras after a refusal. A sublayer that
+            # raised is not marked visited, so Keras 3.8 retries it under its ``layers/...``
+            # path, where nothing is saved, and reports only the LAST error: a count mismatch
+            # that names neither parameterization. See decisions.md D-015.
+            refusal = getattr(self, "_parameterization_refusal", None)
+            if refusal is not None:
+                raise ValueError(refusal)
             super().load_own_variables(store)
             return
+        self._parameterization_refusal = None
 
         tagged = PARAMETERIZATION_TAG_KEY in keys
         if tagged:
@@ -96,7 +106,7 @@ class WeightParameterizationTag:
         # and never reads the names, so without this check logits load as coordinates (and
         # the reverse) silently. See decisions.md D-004.
         if saved != own:
-            raise ValueError(
+            self._parameterization_refusal = (
                 f"Layer '{getattr(self, 'name', type(self).__name__)}' ({type(self).__name__}) has "
                 f"{self.parameterization_attribute}='{own}', but the weights being loaded were saved "
                 f"with {self.parameterization_attribute}='{saved}'. The two parameterizations store "
@@ -104,6 +114,7 @@ class WeightParameterizationTag:
                 f"each other. Build the layer with {self.parameterization_attribute}='{saved}' to "
                 "read this file."
             )
+            raise ValueError(self._parameterization_refusal)
         if tagged:
             store = {key: store[key] for key in keys if key != PARAMETERIZATION_TAG_KEY}
         super().load_own_variables(store)

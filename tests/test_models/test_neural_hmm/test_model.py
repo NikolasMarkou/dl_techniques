@@ -439,6 +439,7 @@ ROUND_TRIP_CONFIGS = [
         "encoder_type": "transformer", "num_layers": 3, "num_heads": 3, "intermediate_size": 20,
         "max_seq_len": 40, "kernel_size": 3, "ffn_type": "glu", "normalization_type": "rms_norm",
         "dropout_rate": 0.1, "attention_dropout_rate": 0.2,
+        "transition_parameterization": "softmax", "transition_coordinate_radius": 2.0,
     },
     {
         "n_states": 4, "mode": "generative", "obs_type": "categorical", "obs_dim": None, "vocab_size": 7,
@@ -447,6 +448,7 @@ ROUND_TRIP_CONFIGS = [
         "encoder_type": "conv", "num_layers": 3, "num_heads": 4, "intermediate_size": 128,
         "max_seq_len": 512, "kernel_size": 5, "ffn_type": "mlp", "normalization_type": "rms_norm",
         "dropout_rate": 0.2, "attention_dropout_rate": 0.0,
+        "transition_parameterization": "square_root", "transition_coordinate_radius": 1.5,
     },
     {
         "n_states": 3, "mode": "discriminative", "obs_type": "gaussian", "obs_dim": 2, "vocab_size": None,
@@ -455,6 +457,7 @@ ROUND_TRIP_CONFIGS = [
         "encoder_type": "gru", "num_layers": 1, "num_heads": 4, "intermediate_size": 128,
         "max_seq_len": 512, "kernel_size": 3, "ffn_type": "mlp", "normalization_type": "layer_norm",
         "dropout_rate": 0.0, "attention_dropout_rate": 0.0,
+        "transition_parameterization": "softmax", "transition_coordinate_radius": 2.0,
     },
 ]
 
@@ -503,6 +506,83 @@ def test_the_registration_keys_are_literal():
         GenerativeEmission: "dl_techniques.models.neural_hmm.emissions>GenerativeEmission",
         DiscriminativeEmission: "dl_techniques.models.neural_hmm.emissions>DiscriminativeEmission",
     }
+
+
+# ---------------------------------------------------------------------
+# square-root transition coordinates
+# ---------------------------------------------------------------------
+
+
+def test_a_square_root_model_trains_on_the_sphere_and_reloads_exactly(tmp_path):
+    """Both arguments reach the transition: coordinate weights on the sphere of the given
+    radius after a real fit, and an archive that rebuilds the same model."""
+    model, x, y = _compiled("neural-hmm", transition_parameterization="square_root",
+                            transition_coordinate_radius=1.5)
+    model(x, training=False)
+    weights = {w.name: w for w in model.transition.weights}
+    assert sorted(weights) == ["pi_coordinates", "transition_coordinates"]
+    before = {name: _np(w).copy() for name, w in weights.items()}
+    history = model.fit(x, y, batch_size=2, epochs=1, verbose=0)
+    assert np.isfinite(history.history["loss"][0])
+    for name, w in weights.items():
+        assert not np.array_equal(_np(w), before[name]), name
+        np.testing.assert_allclose(np.linalg.norm(_np(w), axis=-1), 1.5, rtol=0, atol=1e-5)
+
+    path = os.path.join(str(tmp_path), "square_root.keras")
+    model.save(path)
+    loaded = keras.models.load_model(path)
+    assert loaded.transition_parameterization == loaded.transition.parameterization == "square_root"
+    assert loaded.transition_coordinate_radius == loaded.transition.coordinate_radius == 1.5
+    assert [w.name for w in loaded.weights] == [w.name for w in model.weights]
+    for a, b in zip(model.weights, loaded.weights):
+        assert np.array_equal(_np(a), _np(b)), a.path
+    assert np.array_equal(_flat(model(x, training=False)), _flat(loaded(x, training=False)))
+    assert _loss(model, x, y) == _loss(loaded, x, y)
+
+
+@pytest.mark.parametrize("saved,target", [("softmax", "square_root"), ("square_root", "softmax")])
+def test_a_weights_load_across_parameterizations_is_refused_through_the_model(saved, target, tmp_path):
+    """The tag sits on the transition, a sublayer: model.load_weights must reach it. Both
+    models have the same weights by count, order and shape, so nothing else would object."""
+    def built(parameterization):
+        model = _model(transition_parameterization=parameterization)
+        model(_inputs(), training=False)
+        return model
+
+    path = os.path.join(str(tmp_path), "model.weights.h5")
+    source = built(saved)
+    source.save_weights(path)
+    same = built(saved)
+    same.load_weights(path)
+    for a, b in zip(source.weights, same.weights):
+        assert np.array_equal(_np(a), _np(b)), a.path
+
+    other = built(target)
+    assert [tuple(w.shape) for w in other.weights] == [tuple(w.shape) for w in source.weights]
+    before = [_np(w).copy() for w in other.transition.weights]
+    with pytest.raises(ValueError) as info:
+        other.load_weights(path)
+    message = str(info.value)
+    assert f"parameterization='{target}'" in message and f"parameterization='{saved}'" in message, message
+    for value, weight in zip(before, other.transition.weights):
+        assert np.array_equal(value, _np(weight)), weight.path
+
+
+@pytest.mark.parametrize("variant", ["context-transition-hmm", "io-hmm"])
+def test_square_root_is_refused_with_input_dependent_transitions(variant):
+    extra = {"input_dim": 3} if variant == "io-hmm" else {}
+    with pytest.raises(ValueError, match="transition_parameterization='square_root' needs transition='static'"):
+        create_neural_hmm(variant, **_shape_kwargs(extra), transition_parameterization="square_root")
+
+
+def test_from_config_refuses_square_root_with_input_dependent_transitions():
+    """It must raise, not reset to softmax the way an unread argument is reset. A
+    keras.Model's from_config passes the constructor's ValueError through unwrapped (a
+    keras.layers.Layer's re-raises it as a TypeError)."""
+    reference = create_neural_hmm("context-transition-hmm", **_shape_kwargs({}))
+    config = {**reference.get_config(), "transition_parameterization": "square_root"}
+    with pytest.raises(ValueError, match="transition_parameterization='square_root' needs transition='static'"):
+        NeuralHMM.from_config(config)
 
 
 # ---------------------------------------------------------------------
@@ -1173,6 +1253,15 @@ def test_an_unknown_variant_lists_the_keys():
     ({"transition": "dynamic"}, "Unknown transition 'dynamic'"),
     ({"encoder_type": "rnn"}, "Unknown encoder_type 'rnn'"),
     ({"topology": "circular"}, "Unknown topology 'circular'"),
+    ({"transition_parameterization": "sphere"}, "Unknown transition_parameterization 'sphere'"),
+    ({"transition": "input_dependent", "transition_parameterization": "square_root"},
+     "needs transition='static'"),
+    ({"transition_parameterization": "square_root", "transition_coordinate_radius": 0.0},
+     "transition_coordinate_radius must be positive"),
+    ({"transition_parameterization": "square_root", "transition_coordinate_radius": float("inf")},
+     "transition_coordinate_radius must be finite"),
+    ({"transition_parameterization": "square_root", "transition_coordinate_radius": "2"},
+     "transition_coordinate_radius must be a real number"),
 ])
 def test_bad_arguments_raise_naming_the_value(overrides, match):
     kwargs = {"n_states": K, "obs_type": "gaussian", "obs_dim": D, **overrides}
@@ -1228,6 +1317,8 @@ INAPPLICABLE = [
     ("neural-crf-tagger", {}, "min_scale", 0.5, "mode='discriminative'"),
     ("neural-crf-tagger", {"obs_type": "categorical"}, "min_scale", 0.5, "mode='discriminative'"),
     ("neural-crf-tagger", {}, "state_emb_dim", 9, "mode='discriminative'"),
+    # the radius belongs to square-root coordinates; logits have none
+    ("neural-hmm", {}, "transition_coordinate_radius", 1.5, "transition_parameterization='softmax'"),
 ]
 INAPPLICABLE_IDS = [
     f"{variant}-{'-'.join(f'{k}={v}' for k, v in extra.items()) or 'preset'}-{knob}"

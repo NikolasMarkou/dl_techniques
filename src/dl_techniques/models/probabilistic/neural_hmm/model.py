@@ -75,6 +75,7 @@ import keras
 # Local Imports
 # ---------------------------------------------------------------------
 
+from dl_techniques.layers.activations.common import require_finite
 from dl_techniques.utils.dtype_policy import mask_sentinel
 from dl_techniques.utils.keras_registration import register_dl_technique
 from dl_techniques.utils.logger import logger
@@ -83,7 +84,7 @@ from . import inference
 from .emissions import OBS_TYPES, DiscriminativeEmission, GenerativeEmission
 from .encoders import ARGUMENT_READERS, ENCODER_TYPES, NeuralHMMEncoder
 from .inference import LogSpaceOutputSpec
-from .transitions import InputDependentTransition, StaticTransition
+from .transitions import PARAMETERIZATIONS, InputDependentTransition, StaticTransition
 
 # ---------------------------------------------------------------------
 
@@ -113,7 +114,8 @@ class NeuralHMM(LogSpaceOutputSpec, keras.Model):
     An argument the configuration does not read must keep its default:
     :meth:`unread_arguments` names those arguments (the encoder's without an encoder, the
     other encoder types' with one, ``band_width`` off ``banded``, ``min_scale`` for a
-    categorical or discriminative emission, ``state_emb_dim`` in discriminative mode), and
+    categorical or discriminative emission, ``state_emb_dim`` in discriminative mode,
+    ``transition_coordinate_radius`` under ``transition_parameterization='softmax'``), and
     a non-default value for one raises ``ValueError`` rather than being ignored.
 
     :param n_states: Number of hidden states ``K``; at least 2 in every configuration
@@ -168,6 +170,16 @@ class NeuralHMM(LogSpaceOutputSpec, keras.Model):
         less than 1 over ``x``.
     :param end_potential: Learn a logit per end state, as a CRF's END tag does.
         Discriminative mode only: in generative mode it would break the normalization.
+    :param transition_parameterization: How the initial distribution and the transition
+        rows are stored: ``softmax`` (logits) or ``square_root`` (square-root simplex
+        coordinates ``u``, read as ``u**2 / sum(u**2)``). ``square_root`` needs
+        ``transition='static'``: input-dependent logits are a network output, not a free
+        weight. Both start at the same distributions. See
+        :class:`~.transitions.StaticTransition`.
+    :param transition_coordinate_radius: L2 norm of every row of coordinates under
+        ``square_root``; finite and positive. It acts as the learning rate of those
+        weights: under Adam, radius ``r`` at learning rate ``lr`` behaves as radius 2 at
+        ``lr * 2 / r``. Not read under ``softmax``.
     :param kwargs: Base ``keras.Model`` arguments.
     :raises ValueError: If an argument is out of range, unknown, missing for the
         ``obs_type``, the combination is invalid, or an argument the configuration does
@@ -267,6 +279,8 @@ class NeuralHMM(LogSpaceOutputSpec, keras.Model):
         allowed_starts: Optional[Sequence] = None,
         allowed_ends: Optional[Sequence] = None,
         end_potential: bool = False,
+        transition_parameterization: str = "softmax",
+        transition_coordinate_radius: float = 2.0,
         **kwargs: Any,
     ) -> None:
         super().__init__(**kwargs)
@@ -276,9 +290,25 @@ class NeuralHMM(LogSpaceOutputSpec, keras.Model):
             ("emission_context", emission_context, EMISSION_CONTEXTS),
             ("transition", transition, TRANSITIONS),
             ("encoder_type", encoder_type, ENCODER_TYPES),
+            ("transition_parameterization", transition_parameterization, PARAMETERIZATIONS),
         ):
             if value not in allowed:
                 raise ValueError(f"Unknown {name} '{value}'. Available: {list(allowed)}.")
+        transition_coordinate_radius = require_finite(
+            "transition_coordinate_radius", transition_coordinate_radius, positive=True
+        )
+        # DECISION plan-2026-12-16T123229-904e59a9/D-001
+        # An explicit refusal. Do NOT turn it into an ``unread_arguments`` entry for
+        # ``transition_parameterization``: ``from_config`` resets unread values to their
+        # default, so a config asking for square_root would load as a softmax model with
+        # only a warning. See decisions.md D-001 (refuse, no weaker variant).
+        if transition == "input_dependent" and transition_parameterization == "square_root":
+            raise ValueError(
+                "transition_parameterization='square_root' needs transition='static': input-dependent "
+                "transition logits are a weight plus a projection of the context, and square-root "
+                "coordinates apply to a free weight only. Use transition='static', or leave "
+                "transition_parameterization at 'softmax'."
+            )
         if obs_type == "categorical":
             if vocab_size is None or vocab_size <= 0 or obs_dim is not None:
                 raise ValueError(
@@ -340,6 +370,8 @@ class NeuralHMM(LogSpaceOutputSpec, keras.Model):
         self.allowed_starts = allowed_starts
         self.allowed_ends = allowed_ends
         self.end_potential = end_potential
+        self.transition_parameterization = transition_parameterization
+        self.transition_coordinate_radius = transition_coordinate_radius
 
         if input_dim is not None and input_dim <= 0:
             raise ValueError(f"input_dim must be positive or None, got {input_dim}.")
@@ -400,6 +432,8 @@ class NeuralHMM(LogSpaceOutputSpec, keras.Model):
             allowed_starts=allowed_starts,
             allowed_ends=allowed_ends,
             end_potential=end_potential,
+            parameterization=transition_parameterization,
+            coordinate_radius=transition_coordinate_radius,
             name="transition",
         )
         if generative:
@@ -848,6 +882,11 @@ class NeuralHMM(LogSpaceOutputSpec, keras.Model):
             unread["min_scale"] = "mode='discriminative' has no emission density to floor"
         elif resolved["obs_type"] == "categorical":
             unread["min_scale"] = "a categorical emission has no scale or rate to floor"
+        if resolved["transition_parameterization"] == "softmax":
+            unread["transition_coordinate_radius"] = (
+                "transition_parameterization='softmax' stores logits, which have no radius "
+                "(only 'square_root' reads it)"
+            )
         return unread
 
     def _arguments(self) -> Dict[str, Any]:
@@ -885,6 +924,8 @@ class NeuralHMM(LogSpaceOutputSpec, keras.Model):
             "allowed_starts": self.allowed_starts,
             "allowed_ends": self.allowed_ends,
             "end_potential": self.end_potential,
+            "transition_parameterization": self.transition_parameterization,
+            "transition_coordinate_radius": self.transition_coordinate_radius,
         }
 
     @classmethod
