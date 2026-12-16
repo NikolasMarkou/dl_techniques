@@ -574,6 +574,14 @@ classification task calls the same `train.common.classification_run` helpers as 
   `out` never inside or around `root`, only an empty directory or an earlier output of the same command, no deletion call
   (the source-rules guard), a resume that changes `root`, `mapping` or `k` refused by key, and a mask written to `.tmp`
   then `os.replace`d. `ade20k` and `coco` share `_open_out`, `_run_tasks` (a windowed pool that appends each record to the manifest as it arrives), `_save_mask`, `_unusable` and `_write_outputs`; a third dataset reuses them, not a copy.
+  `emnist` is a third dataset and shares only `_check_roots` (`allow_inside=True`, its one deviation: its source is six
+  files at the top level of `root`, so a fresh subdirectory of it collides with nothing, where a release tree must keep
+  the strict rule; `out == root` stays refused) and `_write_text`. It does NOT use the per-image manifest, `_run_tasks`,
+  `_save_mask`, `_unusable` or `_write_outputs`: it writes six whole arrays, and its resume key is each source file's
+  sha256, recorded by `datasets/vision/emnist.py:convert_emnist` in the `mapping.json` beside them (`_open_out` would
+  compare a header of mask keys it does not have). It is the one dataset whose `variants` key is a string, checked inside
+  `_convert_emnist` against `EMNIST_VARIANTS` — the split names' one home, which `convert.py` may not import at module
+  scope — so a typo is a `ConfigError` and not a traceback, before anything is created.
   `cli.main(argv) -> int` registers the built-in families and tasks itself (`train.api.main([...])`
   from Python and `python -m train` are the same), and `__main__.py` is only
   `sys.exit(main(sys.argv[1:]))`. A new task is a `TaskSpec` row in `api/tasks/__init__.py` (strings,

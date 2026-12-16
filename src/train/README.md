@@ -124,6 +124,23 @@ python -m train image_segmentation out=auto model=accunet/base data.format=folde
   0.0089 on the 5,000 test images, 0.723 and 0.0091 on the selection split): the model learned the background and `person` (IoU 0.214)
   and 9 other classes above 0 (`zebra` 0.016, `banana` 0.014). **Re-run on the corrected ConvNeXt V2 block** (step 10c, D-037; the old block gave 0.0118, 0.0106, 0.721,
   `person` 0.123 and 5 other classes above 0): same command, same seed.
+* **Converting EMNIST**: the six MATLAB files of the release (`emnist-{balanced,byclass,bymerge,digits,letters,mnist}.mat`,
+  MATLAB v5, read with `scipy.io.loadmat`) are a classification dataset, so
+  `python -m train convert emnist root=<the MATLAB directory> out=<dir>` writes ARRAYS, not masks: one
+  `emnist_<variant>.npz` per split (`x_train`, `y_train`, `x_test`, `y_test` and the writer ids), a `mapping.json` that is
+  the one home of the class names and of the measured `[0, 1]` train statistics, and a generated `README.md`. A subdirectory
+  of `root` is allowed for `out` (the source is six files at its top level, so a fresh `out` beside them collides with
+  nothing); `out` equal to `root` is refused. `variants=all` (the default) is ALL SIX: a directory holding some of them is
+  refused, naming the files it lacks; `variants=balanced,digits` converts a subset, and a later run of another subset keeps
+  the entries of the splits it does not name. It is resumable without the mask manifest: each `.npz` is written to `.tmp` and
+  moved into place, and a split whose source file's sha256 is unchanged is not converted again (the digest is the resume key,
+  so another source file with the same name IS converted again). Read the result with
+  `dl_techniques.datasets.vision.emnist.load_emnist`. Three measured traps the conversion handles for you: the MAT files
+  store the images TRANSPOSED (one `transpose(0, 2, 1)`; the common "transpose then flip left-right" snippet is wrong),
+  `letters` labels are 1-based where the other five splits are 0-based (all six are served 0-based), and `emnist-mnist` is
+  NOT `keras.datasets.mnist` (same 60,000/10,000 sizes, different images; its `[0, 1]` train mean is 0.17330445 against
+  0.13066048). **Measured**: the full conversion of all six splits took 3 min 54 s and wrote 731 MB, 264 MB of them
+  `emnist_byclass.npz` and 264 MB `emnist_bymerge.npz` (deflated `uint8`, against 1.77 GB of pixels) on 2026-12-16.
 * **SUT-Crack** (pavement cracks, `pavement_defect/SUT-Crack/segmentation/{Original Image,Ground Truth}`; plan 98b866fb step 7,
   D-007). **Measured**: 130 pairs joined by the stem (`1` to `130`), JPEG photographs and 1-bit PNG masks of 3024 by 4032 pixels
   holding exactly {0, 255}. 119 JPEGs are stored 4032 by 3024 with EXIF orientation 6 (the loader turns them upright, so

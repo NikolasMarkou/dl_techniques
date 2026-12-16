@@ -1,13 +1,17 @@
-"""``python -m train convert``: write a source dataset as index masks and the listings the segmentation task reads.
+"""``python -m train convert``: write a source dataset in the form its loader reads.
 
-``convert ade20k`` reads the full ADE20K release (3,688 classes coded in RGB ``_seg.png`` files, see
-:mod:`dl_techniques.datasets.vision.ade20k`) and ``convert coco`` reads COCO 2017's instance annotations (see
-:mod:`dl_techniques.datasets.vision.coco_semantic`). Each writes, to a NEW directory, one ``uint8`` PNG of
-class indices per image (``255`` is void), ``train.csv`` and ``val.csv`` (columns ``image`` and ``mask``; the
-image is the original JPEG, never copied), ``mapping.json`` (what every class is, its pixels, the coverage)
-and ``data.yaml``, which ``python -m train image_segmentation data=<out>/data.yaml`` reads. Neither result is
-the benchmark its source is known for: its mIoU is not comparable to published numbers (README,
-``Converting ADE20K``, ``Converting COCO``).
+Two shapes of output. ``convert ade20k`` reads the full ADE20K release (3,688 classes coded in RGB ``_seg.png``
+files, see :mod:`dl_techniques.datasets.vision.ade20k`) and ``convert coco`` reads COCO 2017's instance
+annotations (see :mod:`dl_techniques.datasets.vision.coco_semantic`); each writes, to a NEW directory, one
+``uint8`` PNG of class indices per image (``255`` is void), ``train.csv`` and ``val.csv`` (columns ``image`` and
+``mask``; the image is the original JPEG, never copied), ``mapping.json`` (what every class is, its pixels, the
+coverage) and ``data.yaml``, which ``python -m train image_segmentation data=<out>/data.yaml`` reads. Neither
+result is the benchmark its source is known for: its mIoU is not comparable to published numbers (README,
+``Converting ADE20K``, ``Converting COCO``). ``convert emnist`` reads the six EMNIST MATLAB splits (see
+:mod:`dl_techniques.datasets.vision.emnist`) and writes, to a directory that need not be new, one ``.npz`` per
+split (``x_train``/``y_train``/``x_test``/``y_test``/``writers_*``), the ``mapping.json`` that is the one home of
+the class names and the measured statistics, and a generated ``README.md``, which
+``dl_techniques.datasets.vision.emnist.load_emnist`` reads.
 
 Interface contract
 ------------------
@@ -32,13 +36,28 @@ Interface contract
         have no stuff), the 80 things (1 to 80, category-id order) and void 255 for crowd regions and for pixels
         two classes claim. Needs ``pycocotools`` (not a declared dependency; a missing one exits 2 naming it).
 
+``convert emnist root=<the MATLAB directory> out=<dir> [variants=all]``
+    :param root: the directory that holds ``emnist-<variant>.mat`` (MATLAB v5, as published). Read only. An
+        ``out`` INSIDE ``root`` is allowed here and refused for ade20k and coco: this source is six files at the
+        top level of ``root``, so a fresh subdirectory of it cannot collide with one, while a release tree can.
+        ``out`` may never BE ``root``.
+    :param out: where to write, one ``emnist_<variant>.npz`` per split plus ``mapping.json`` and a generated
+        ``README.md``. Created if absent; an existing one must be empty or an earlier output of this command.
+    :param variants: ``all`` (default) or a comma-separated list of ``balanced``, ``byclass``, ``bymerge``,
+        ``digits``, ``letters``, ``mnist``.
+    :return: exit 0 and ONLY ``out`` on stdout; 2 for a bad key, path or source. The images are transposed,
+        the ``letters`` labels are shifted to 0-based, and the ``[0, 1]`` train statistics are measured: three
+        things the MATLAB files do not tell you (the module docstring of ``emnist`` records each).
+
 Resumable and never deleting: ``manifest.jsonl`` holds the header of the run (dataset, root, mapping, k) and
 one line per finished image; a rerun skips an image whose mask file exists at the recorded size, and refuses a
 changed ``root``, ``mapping`` or ``k`` naming the key. A mask is written to ``<name>.png.tmp`` and moved into
 place with ``os.replace``, so a killed run leaves whole masks and at most stale ``.tmp`` files (overwritten by
 the next run, deleted by nobody). An image whose JPEG and mask (or annotation) differ in size, whose JPEG
 carries an EXIF orientation, or that cannot be decoded is EXCLUDED: listed in ``mapping.json`` and left out of
-the CSVs (the segmentation loader would refuse it).
+the CSVs (the segmentation loader would refuse it). ``convert emnist`` is resumable the same way without the
+manifest: each ``.npz`` is written to ``.tmp`` and moved into place, and a split whose recorded source sha256 is
+unchanged is not converted again.
 
 Import rule
 -----------
@@ -121,17 +140,67 @@ class ConvertCoco(StrictConfig):
         return lines
 
 
+@dataclasses.dataclass(frozen=True)
+class ConvertEmnist(StrictConfig):
+    """The keys of ``convert emnist``.
+
+    ``variants`` is a string rather than a tuple of choices because the split names' ONE home is
+    :data:`dl_techniques.datasets.vision.emnist.EMNIST_VARIANTS`, and this module may not import
+    it at module scope (the import rule below). The names are checked against that tuple inside
+    :func:`_convert_emnist`, before anything is created, so a typo is a ``ConfigError`` and not a
+    traceback.
+    """
+
+    root: str = dataclasses.field(
+        metadata={"help": "the directory that holds emnist-<variant>.mat (MATLAB v5); read only"})
+    out: str = dataclasses.field(
+        metadata={"help": "directory to write (created; empty or an earlier output of this command); "
+                  "a subdirectory of root is allowed, because the source is six files at its top level"})
+    variants: str = dataclasses.field(
+        default="all",
+        metadata={"help": "all, or a comma-separated list of balanced, byclass, bymerge, digits, letters, mnist"})
+
+    def problems(self, prefix: str) -> List[str]:
+        """Name every key out of range, at its dotted path."""
+        lines = [f"Invalid value for {join_path(prefix, name)!r}: expected a non-empty path"
+                 for name in ("root", "out") if not getattr(self, name).strip()]
+        if not self.variants.strip():
+            lines.append(f"Invalid value for {join_path(prefix, 'variants')!r}: expected 'all' or a "
+                         "comma-separated list of split names")
+        elif any(not name.strip() for name in self.variants.split(",")):
+            lines.append(f"Invalid value for {join_path(prefix, 'variants')!r}: empty name in "
+                         f"{self.variants!r}; give 'all' or a comma-separated list of split names")
+        return lines
+
+
 # ---------------------------------------------------------------------
 # Paths
 # ---------------------------------------------------------------------
 
-def _check_roots(root: str, out: str, sources: Sequence[str] = ()) -> Tuple[str, str]:
-    """Return the real paths of ``root`` and ``out``; refuse an ``out`` in or around ``root`` or a source directory."""
+def _check_roots(root: str, out: str, sources: Sequence[str] = (), allow_inside: bool = False) -> Tuple[str, str]:
+    """Return the real paths of ``root`` and ``out``; refuse an ``out`` in or around ``root`` or a source directory.
+
+    :param allow_inside: accept an ``out`` INSIDE ``root``, for a dataset whose source is a
+        handful of files at the top level of ``root`` rather than a tree. ``allow_inside``
+        keeps every other refusal: ``out`` may not BE ``root`` (a conversion never writes
+        beside its source files), may not hold ``root``, and may not lie inside a ``sources``
+        directory. Only ``convert emnist`` passes it, with that reason; ade20k and coco, whose
+        source is a whole release tree, must not.
+    """
     if not os.path.isdir(root):
         raise ConfigError(f"Invalid value for 'root': {root!r} is not a directory")
     real_root, real_out = os.path.realpath(root), os.path.realpath(out)
+    if allow_inside and real_out == real_root:
+        # `out` IS `root`: refused for every dataset, and `allow_inside` must not quietly accept it,
+        # because the files it would write beside the source are the ones a resume then reads.
+        raise ConfigError(
+            f"Invalid value for 'out': {out!r} (real path {real_out!r}) IS 'root'; write to a subdirectory of it or "
+            "beside it, never over the source files")
     for real in (real_root, *[os.path.realpath(source) for source in sources]):
-        if os.path.commonpath([real, real_out]) in (real, real_out):
+        shared = os.path.commonpath([real, real_out])
+        if allow_inside and real == real_root and shared == real and real_out != real:
+            continue   # `out` is INSIDE `root`: the one refusal this dataset relaxes
+        if shared in (real, real_out):
             raise ConfigError(
                 f"Invalid value for 'out': {out!r} (real path {real_out!r}) lies inside {real!r} or contains it; a "
                 "conversion never writes into the source tree, so give a directory beside it")
@@ -588,6 +657,49 @@ def _convert_coco(config: ConvertCoco) -> str:
 
 
 # ---------------------------------------------------------------------
+# EMNIST
+# ---------------------------------------------------------------------
+
+def _emnist_variants(spec: str, module: Any) -> List[str]:
+    """The split names ``variants=`` asks for, checked against the module's own tuple.
+
+    :param spec: ``all`` (or empty) or a comma-separated list of split names.
+    :param module: ``dl_techniques.datasets.vision.emnist``, imported by the caller.
+    :raises ConfigError: An unknown name, an empty one, or a name given twice.
+    """
+    text = spec.strip()
+    if text.lower() in ("", "all"):
+        return list(module.EMNIST_VARIANTS)
+    names = [name.strip() for name in text.split(",")]
+    unknown = [name for name in names if name not in module.EMNIST_VARIANTS]
+    if unknown:
+        raise ConfigError(
+            f"Invalid value for 'variants': {spec!r} names {', '.join(repr(name) for name in unknown)}; give 'all' "
+            f"or a comma-separated list of {', '.join(module.EMNIST_VARIANTS)}")
+    if len(set(names)) != len(names):
+        raise ConfigError(f"Invalid value for 'variants': {spec!r} names a split twice")
+    return names
+
+
+def _convert_emnist(config: ConvertEmnist) -> str:
+    """Run ``convert emnist``; return the output directory.
+
+    This dataset's conversion is six whole-array writes, not one file per image, so it does not
+    use the per-image manifest of ``_run_tasks``/``_save_mask``/``_write_outputs``: the sha256 of
+    each source file, recorded by ``emnist.convert_emnist`` beside the arrays, is the resume key
+    instead. ``_check_roots`` is shared, with ``allow_inside=True`` and its reason.
+    """
+    from dl_techniques.datasets.vision import emnist
+
+    wanted = _emnist_variants(config.variants, emnist)
+    root, out = _check_roots(config.root, config.out, allow_inside=True)
+    try:
+        return emnist.convert_emnist(root, out, wanted)
+    except emnist.EmnistError as exc:
+        raise ConfigError(str(exc)) from exc
+
+
+# ---------------------------------------------------------------------
 # The command
 # ---------------------------------------------------------------------
 
@@ -597,6 +709,8 @@ DATASETS = {
                ConvertAde20k, _convert_ade20k),
     "coco": ("COCO 2017 instances to semantic masks (background + 80 things, void 255) and CSV listings",
              ConvertCoco, _convert_coco),
+    "emnist": ("the six EMNIST MATLAB splits to one .npz per split, with mapping.json and a README",
+               ConvertEmnist, _convert_emnist),
 }
 
 

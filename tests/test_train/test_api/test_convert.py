@@ -341,13 +341,15 @@ def test_the_help_lists_the_datasets_and_the_keys_and_loads_no_tensorflow():
         "assert cli.main(['convert', 'help']) == 0\n"
         "assert cli.main(['convert', 'ade20k']) == 0\n"
         "assert cli.main(['convert', 'ade20k', 'help']) == 0\n"
+        "assert cli.main(['convert', 'emnist', 'help']) == 0\n"
         "assert cli.main(['help']) == 0\n"
-        "heavy = [m for m in ('tensorflow', 'keras', 'numpy', 'PIL', 'yaml') if m in sys.modules]\n"
+        "heavy = [m for m in ('tensorflow', 'keras', 'numpy', 'PIL', 'yaml', 'scipy') if m in sys.modules]\n"
         "assert not heavy, heavy\n")
     done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, env={**os.environ, "CUDA_VISIBLE_DEVICES": "-1"})
     assert done.returncode == 0, done.stderr
     assert "ade20k" in done.stdout and "mapping" in done.stdout and "convert" in done.stdout
     assert "  mapping  (" in done.stdout and "[default: 'official']" in done.stdout
+    assert "emnist" in done.stdout and "[default: 'all']" in done.stdout
 
 
 @pytest.mark.skipif(not (REAL_RELEASE / "objects.txt").is_file(), reason="the ADE20K release is not on this disk")
@@ -492,3 +494,121 @@ def test_the_coco_help_lists_its_keys(capsys):
     assert "root" in text and "out" in text and "workers" in text and "mapping" not in text
     assert cli.main(["convert"]) == 0
     assert "coco" in capsys.readouterr().out
+
+
+# ---------------------------------------------------------------------
+# EMNIST
+# ---------------------------------------------------------------------
+
+def run_emnist(*tokens: str) -> int:
+    return cli.main(["convert", "emnist", *tokens])
+
+
+@pytest.fixture
+def emnist_source(tmp_path, monkeypatch):
+    """A tiny EMNIST source (``tests/emnist_fakes.py``) whose sizes replace the release's own.
+
+    The release's ``balanced`` train split is 112,800 images, so the two splits this fixture
+    writes are declared through the module's table, exactly as the loader and the converter read
+    it: the check the command runs is the check the loader will run.
+    """
+    from dl_techniques.datasets.vision import emnist
+
+    from tests.emnist_fakes import BALANCED_SPEC, LETTERS_SPEC, synthetic
+
+    monkeypatch.setitem(emnist.EMNIST_SPECS, "balanced", BALANCED_SPEC)
+    monkeypatch.setitem(emnist.EMNIST_SPECS, "letters", LETTERS_SPEC)
+    return synthetic(tmp_path / "emnist")
+
+
+def test_an_emnist_run_writes_the_npz_files_the_record_and_the_readme_inside_the_root(
+        emnist_source, tmp_path, capsys):
+    from dl_techniques.datasets.vision import emnist
+
+    out = emnist_source.root / "keras"
+    assert run_emnist(f"root={emnist_source.root}", f"out={out}", "variants=balanced,letters") == 0
+    assert capsys.readouterr().out == f"{out}\n"
+    assert sorted(path.name for path in out.iterdir()) == [
+        "README.md", "emnist_balanced.npz", "emnist_letters.npz", "mapping.json"]
+    record = json.loads((out / "mapping.json").read_text())
+    assert record["dataset"] == "emnist" and record["source_root"] == str(emnist_source.root)
+    assert record["variants"]["letters"]["first_label"] == 1
+    assert record["variants"]["balanced"]["source"]["sha256"] == \
+        hashlib.sha256(emnist_source.balanced.read_bytes()).hexdigest()
+    assert emnist.read_emnist_arrays("balanced", out).class_names == ["0", "1", "2"]
+    assert "EMNIST, prepared for Keras" in (out / "README.md").read_text()
+
+
+def test_an_emnist_out_beside_the_root_is_allowed_too(emnist_source, tmp_path, capsys):
+    out = tmp_path / "elsewhere"
+    assert run_emnist(f"root={emnist_source.root}", f"out={out}", "variants=balanced,letters") == 0
+    assert capsys.readouterr().out == f"{out}\n" and (out / "mapping.json").is_file()
+
+
+def test_the_default_emnist_variants_is_all_six_so_a_partial_source_is_refused(emnist_source, tmp_path, capsys):
+    """``all`` is the release's six splits, not "whatever is there": six files or a refusal."""
+    out = tmp_path / "out"
+    assert run_emnist(f"root={emnist_source.root}", f"out={out}") == 2
+    error = capsys.readouterr().err
+    for missing in ("emnist-byclass.mat", "emnist-bymerge.mat", "emnist-digits.mat", "emnist-mnist.mat"):
+        assert missing in error
+    assert not out.exists()
+
+
+def test_the_emnist_variants_key_converts_only_what_it_names_and_a_rerun_keeps_the_rest(emnist_source, capsys):
+    out = emnist_source.root / "keras"
+    assert run_emnist(f"root={emnist_source.root}", f"out={out}", "variants=balanced") == 0
+    assert sorted(path.name for path in out.iterdir()) == ["README.md", "emnist_balanced.npz", "mapping.json"]
+    assert run_emnist(f"root={emnist_source.root}", f"out={out}", "variants=letters") == 0
+    assert (out / "emnist_balanced.npz").is_file() and (out / "emnist_letters.npz").is_file()
+    record = json.loads((out / "mapping.json").read_text())
+    assert sorted(record["variants"]) == ["balanced", "letters"]
+
+
+def test_a_bad_emnist_variants_value_is_refused_by_key_and_nothing_is_created(emnist_source, tmp_path, capsys):
+    out = tmp_path / "out"
+    for value, message in (("letter", "Invalid value for 'variants'"),
+                           ("balanced,letter", "names 'letter'"),
+                           ("balanced,balanced", "names a split twice"),
+                           ("balanced,,letters", "empty name")):
+        assert run_emnist(f"root={emnist_source.root}", f"out={out}", f"variants={value}") == 2
+        assert message in capsys.readouterr().err
+    assert not out.exists()
+
+
+def test_an_emnist_root_without_the_matlab_files_is_refused_naming_the_file(emnist_source, tmp_path, capsys):
+    (emnist_source.root / "emnist-balanced.mat").unlink()
+    out = tmp_path / "out"
+    assert run_emnist(f"root={emnist_source.root}", f"out={out}", "variants=balanced") == 2
+    error = capsys.readouterr().err
+    assert "does not hold the EMNIST MATLAB files" in error and "emnist-balanced.mat" in error
+    assert not out.exists()
+
+
+def test_an_emnist_out_that_is_the_root_itself_is_refused(emnist_source, capsys):
+    assert run_emnist(f"root={emnist_source.root}", f"out={emnist_source.root}") == 2
+    assert "IS 'root'" in capsys.readouterr().err
+
+
+def test_a_foreign_emnist_out_and_a_file_out_are_refused_with_nothing_written(emnist_source, tmp_path, capsys):
+    foreign = tmp_path / "foreign"
+    foreign.mkdir()
+    (foreign / "notes.txt").write_text("mine")
+    assert run_emnist(f"root={emnist_source.root}", f"out={foreign}", "variants=balanced,letters") == 2
+    assert "holds files and no mapping.json" in capsys.readouterr().err
+    assert sorted(path.name for path in foreign.iterdir()) == ["notes.txt"]
+    afile = tmp_path / "afile"
+    afile.write_text("x")
+    assert run_emnist(f"root={emnist_source.root}", f"out={afile}", "variants=balanced,letters") == 2
+    assert "is not a directory" in capsys.readouterr().err and afile.read_text() == "x"
+
+
+def test_the_emnist_help_lists_its_keys_and_refuses_a_config_file(emnist_source, capsys, tmp_path):
+    assert cli.main(["convert", "emnist", "help"]) == 0
+    text = capsys.readouterr().out
+    assert "root" in text and "out" in text and "variants" in text and "workers" not in text
+    assert "balanced, byclass, bymerge, digits, letters, mnist" in text
+    assert cli.main(["convert"]) == 0
+    assert "emnist" in capsys.readouterr().out
+    assert run_emnist("config=a.yaml") == 2
+    assert "takes no config=" in capsys.readouterr().err

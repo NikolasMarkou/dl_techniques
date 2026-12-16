@@ -5,12 +5,17 @@
 :func:`tiny_raw` (through :func:`use_tiny_raw`). The shapes and class counts follow the
 dataset spec, the pixels are noise, and the default sizes leave a train split of at least
 one batch of 4 after the 10% selection cut.
+
+The Imagenette record reader and the EMNIST prepared-array reader, the two other dataset
+seams of this package, have their stand-ins here too (:func:`use_fake_imagenette`,
+:func:`use_fake_emnist`), so a loader test never needs the prepared data on disk.
 """
 
 import numpy as np
 import tensorflow as tf
 
 import dl_techniques.datasets.vision.classification as classification
+import dl_techniques.datasets.vision.emnist as emnist
 import dl_techniques.datasets.vision.imagenette as imagenette
 import train.common.classification_data as classification_data
 
@@ -102,6 +107,54 @@ def use_fake_imagenette(monkeypatch, n_train: int = IMAGENETTE_FAKE_TRAIN,
                 else imagenette_fake_records(n_test, 2))
 
     monkeypatch.setattr(imagenette, "read_imagenette_records", read)
+    return calls
+
+
+# ---------------------------------------------------------------------
+# EMNIST prepared arrays
+# ---------------------------------------------------------------------
+
+EMNIST_FAKE_TRAIN = 40
+EMNIST_FAKE_TEST = 8
+
+
+def emnist_fake_arrays(variant: str = "balanced", n_train: int = EMNIST_FAKE_TRAIN,
+                       n_test: int = EMNIST_FAKE_TEST, classes: int = 3,
+                       mean=(0.5,), std=(0.25,)) -> emnist.EMNISTArrays:
+    """One prepared split in memory: row ``i`` is filled with ``i``, so its pixels ARE its identity.
+
+    Train rows carry their index, test rows carry ``100 + index``, which is how a loader test
+    reads back which rows a split holds. ``classes`` is the class count of the fake (the labels
+    cycle it), so a fake can stand in for any variant.
+    """
+
+    def side(n: int, offset: int):
+        x = np.broadcast_to((offset + np.arange(n))[:, None, None].astype(np.uint8), (n, 28, 28))
+        y = (np.arange(n) % classes).astype(np.uint8)
+        return np.ascontiguousarray(x), y, np.arange(1, n + 1, dtype=np.uint16)
+
+    x_train, y_train, w_train = side(n_train, 0)
+    x_test, y_test, w_test = side(n_test, 100)
+    return emnist.EMNISTArrays(
+        variant=variant, x_train=x_train, y_train=y_train, x_test=x_test, y_test=y_test,
+        writers_train=w_train, writers_test=w_test,
+        class_names=[f"class_{i}" for i in range(classes)],
+        mean=list(mean), std=list(std), record={})
+
+
+def use_fake_emnist(monkeypatch, **kwargs):
+    """Replace ``emnist.read_emnist_arrays`` (the ONE seam the loader reads) with the fake above.
+
+    :return: the list of variants the loader asked for, so a test can prove the pipeline read
+        through the seam and nothing else.
+    """
+    calls = []
+
+    def read(variant, root=None):
+        calls.append(variant)
+        return emnist_fake_arrays(variant=variant, **kwargs)
+
+    monkeypatch.setattr(emnist, "read_emnist_arrays", read)
     return calls
 
 

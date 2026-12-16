@@ -842,7 +842,7 @@ COMMANDS: Dict[str, Command] = {
         Command("list_models", "list family/variant names, task=<name> filters", _list_models),
         Command("export", "write a trained run as keras, saved_model, tflite or onnx", _export),
         Command("predict", "label the images in a file or directory with a trained run", _predict),
-        Command("convert", "write a source dataset (ade20k, coco) as index masks and CSV listings", _convert),
+        Command("convert", "write a source dataset (ade20k, coco as index masks and CSV listings; emnist as one .npz per split)", _convert),
     )
 }
 

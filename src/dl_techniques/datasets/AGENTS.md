@@ -7,7 +7,7 @@ Purpose: Data loading, generation, and preprocessing utilities for vision, NLP, 
 
 This package contains 15 top-level modules plus 4 subpackages (`arc/`, `vision/`, `document_rectification/`, `document_restoration/`, `time_series/`, `graphs/`). It covers:
 
-- **Vision**: Classification (ImageNet, CIFAR, MNIST, Imagenette), detection/segmentation (COCO, ADE20K), tracking (Siamese), re-ID (Market1501), self-supervised (masked patches, multi-crop, BEiT, transform sequences), augmentation hooks.
+- **Vision**: Classification (ImageNet, CIFAR, MNIST, Imagenette, the six EMNIST splits), detection/segmentation (COCO, ADE20K), tracking (Siamese), re-ID (Market1501), self-supervised (masked patches, multi-crop, BEiT, transform sequences), augmentation hooks.
 - **NLP**: Wikipedia/HF streaming, byte-level packed CLM (vocab=256), VQA (Cauldron format).
 - **Documents**: DocScanner geometric GT (synthetic warps + UVDoc), DocRes photometric tasks (5 prompts).
 - **Time series**: Config-driven framework with Favorita, M4, Long Horizon domain datasets.
@@ -45,6 +45,7 @@ flowchart TD
         CLS[classification.py: DatasetSpec constants]
         IN12[imagenet2012.py: raw ImageNet-1k]
         INET[imagenette.py: TFDS Imagenette]
+        EMN[emnist.py: 6 MATLAB splits, convert + loader]
         ADE[ade20k.py: full ADE20K]
         COCO[coco.py, coco_semantic.py, coco_multitask_local.py]
         TRK[tracking.py: Siamese pairs]
@@ -127,6 +128,7 @@ flowchart TD
 | `classification.py` | **Single source of truth** for dataset constants | `DatasetSpec` (class count, train size, native shape, per-channel mean/std of [0,1] images, class names) for mnist/cifar10/cifar100/imagenette/imagenet. `CLASSIFICATION_DATASETS`, `get_spec`, `CIFAR10_MEAN/STD`, `CIFAR100_MEAN/STD`, `MNIST_MEAN/STD`. Guarded by test. |
 | `imagenet2012.py` | ImageNet-1k from raw dirs | `load_imagenet2012` -> batched (image, label) + counts + wnid names. Class index = sorted train wnids. Val labels from ILSVRC2012 devkit (`meta.mat` + ground truth txt). File list cached in `<root>/.index/`. Finite, no `repeat()`. `augment_color` on [0,1]. Used by `train_capsnet`, `train_alexnet`, `image_classification` task. |
 | `imagenette.py` | Imagenette from TFDS | `load_imagenette(split, ImagenetteConfig)` -> `train` (minus selection), `select` (seeded val_split of train, no augment), `test` (labelled val). JPEGs in memory once. `crop_policy`: `random_resized_crop` or `resize`. `read_imagenette_records` only TFDS touch. `imagenette_examples` shared with self-supervised trainers. |
+| `emnist.py` | EMNIST, 6 MATLAB splits prepared as `.npz` | `convert_emnist(source_root, out, variants)` = the body of `python -m train convert emnist`; `read_emnist_arrays(variant, root)` is the ONE read seam of the loader; `find_prepared_emnist(root)` is path-only (pre-claim); `load_emnist(split, EMNISTConfig)` serves `train`/`select`/`test` per the shared split protocol, `normalize="standardize"|"unit"`, `channels=1|3`, `augment_hook`. THREE measured traps: the MAT file stores the images TRANSPOSED (ONE `transpose(0, 2, 1)`; "transpose then fliplr" is WRONG), `letters` labels are 1-based (served 0-based), `emnist-mnist` is NOT `keras.datasets.mnist`. `mapping.json` is the ONE home of the class names (the source's ASCII column) and of the `[0, 1]` statistics. NumPy + SciPy at module scope, TF imported inside the pipeline functions. Convert: `python -m train convert emnist`. |
 | `ade20k.py` | Full ADE20K (3688 classes) | `decode_class_ids`: `(R // 10) * 256 + G` from RGB `_seg.png`. `list_release` pairs JPEGs/masks. `read_object_names` reads `objects.txt` (latin-1, 1599 classes). `class_pixel_counts`. `official_mapping` = SceneParse150. `frequency_mapping` = top-k. `ClassMapping.lut()` -> void 255 (mmsegmentation `reduce_zero_label`). NumPy+PIL only, no TF. Convert: `python -m train convert ade20k`. |
 | `coco_semantic.py` | COCO instance -> semantic | Background 0, 80 things 1..80 by category-id, void 255. `category_table`, `annotation_region` (polygon/RLE via lazy `pycocotools`), `rasterize` (crowd=void, conflict=void, duplicate=keep). Not COCO-Stuff. NumPy only. Convert: `python -m train convert coco`. |
 | `coco_multitask_local.py` | Local multi-task COCO | Detection + segmentation + keypoints |
@@ -195,6 +197,7 @@ flowchart TD
 - `vision.classification`: `DatasetSpec`, `CLASSIFICATION_DATASETS`, `get_spec`, `CIFAR10_MEAN/STD`, `CIFAR100_MEAN/STD`, `MNIST_MEAN/STD`
 - `vision.imagenet2012`: `load_imagenet2012`, `augment_color`
 - `vision.imagenette`: `load_imagenette`, `ImagenetteConfig`, `imagenette_examples`, `read_imagenette_records`
+- `vision.emnist`: `load_emnist`, `EMNISTConfig`, `emnist_examples`, `read_emnist_arrays`, `find_prepared_emnist`, `convert_emnist`, `read_emnist_mat`, `EMNIST_VARIANTS`, `EMNIST_SPECS`, `EMNISTData`, `EMNISTArrays`, `EmnistError`
 - `vision.ade20k`: `decode_class_ids`, `list_release`, `read_object_names`, `class_pixel_counts`, `official_mapping`, `frequency_mapping`, `ClassMapping`
 - `vision.coco_semantic`: `category_table`, `annotation_region`, `rasterize`
 - `vision.tracking`: `coco_tracking_generator`, `synthetic_tracking_generator`, `build_mambalct_clip_example`
@@ -220,6 +223,9 @@ flowchart TD
 | `load_wikipedia_train_val` | `(train_texts, val_texts)` | Raw UTF-8 strings, streaming |
 | `build_byte_clm_dataset` | `tf.data.Dataset` | Elements: `{"input_ids": (seq_len,), "labels": (seq_len,)}` uint8 |
 | `load_imagenette` | `tf.data.Dataset` | `(image, label)` batched, image in [0,1] |
+| `load_emnist` | `EMNISTData` (`tf.data.Dataset` + counts) | `(image, label)` batched, `(28, 28, channels)`; `normalize="standardize"` for `[0,1]` statistics |
+| `read_emnist_arrays` | `EMNISTArrays` | `x_train` `(N, 28, 28)` `uint8`, `y_*` 0-based `uint8`, `writers_*` `uint16`, `class_names`, `mean`/`std` |
+| `convert_emnist` | `str` (the output directory) | one `<out>/emnist_<variant>.npz` per split + `mapping.json` + a generated `README.md` |
 | `load_imagenet2012` | `tf.data.Dataset` | `(image, label)` batched, image in [0,1] + counts + wnid names |
 | `list_release` (ADE20K/COCO) | `(image_paths, mask_paths)` | Paired lists |
 | `rasterize` (COCO semantic) | `(H, W)` uint8 | 0=bg, 1..80=things, 255=void |
@@ -260,6 +266,14 @@ flowchart TD
 
 14. **Tests in `tests/test_datasets/`** - Flat for top-level modules: `byte_lm.py` tested by `test_byte_lm.py`, mirroring `test_masked_patches.py` etc.
 
+15. **The EMNIST MATLAB files store the images TRANSPOSED** - `dataset.<side>.images` is `(N, 784)` and a row read as `(28, 28)` is the glyph turned a quarter turn. The ONE transform is a per-image `transpose(0, 2, 1)`; the widely copied "transpose and then flip left-right" snippet is WRONG for these files. Measured against `keras.datasets.mnist` (the per-class mean images of `emnist-mnist`, full train split): 0.48 to 0.95, mean 0.80, after the transpose; 0.21 to 0.88, mean 0.46, for the file's own layout; 0.29 to 0.85, mean 0.64, for transpose+fliplr. The transpose wins on all ten digits, and `tests/test_datasets/test_emnist.py::TestThePreparedSplits::test_the_transpose_puts_the_glyphs_upright_against_keras_mnist` holds it there. A fixture can see it too: `tests/emnist_fakes.write_mat` stores the release's layout, and the conversion test asserts the exact glyph.
+
+16. **`letters` labels are 1-based; `emnist-mnist` is not `keras.datasets.mnist`** - the five other splits are 0-based, and a label is mapped to its CLASS INDEX through the source's own `mapping[:, 0]`, so every split is SERVED 0-based (the shift is recorded as `first_label`). `emnist-mnist` has MNIST's sizes (60,000/10,000) but not its images: the `[0, 1]` train mean is 0.17330445 against the Keras array's 0.13066048. Do not use one as a stand-in for the other in a comparison.
+
+17. **`mapping.json` is the ONE home of the EMNIST class names and statistics** - the class names are the ASCII column of the source's own mapping table (`chr(mapping[i, 1])`), never a typed tuple, and `mean`/`std` are the measured `[0, 1]` train statistics. The converter writes them, `read_emnist_arrays` reads them, and a test recomputes the pair from the arrays the record describes. Do not add `EMNIST_MEAN`/`EMNIST_STD` module constants beside it: there are six splits and six hand-typed pairs would be six copies of a measured quantity (contrast `vision/classification.py`, where the ONE home for the four in-memory datasets is a spec).
+
+18. **`convert emnist` writes INSIDE its `root`** - `_check_roots(root, out, allow_inside=True)`, which only `convert emnist` passes, because its source is six files at the top level of `root` so a fresh subdirectory cannot collide with one (ade20k's and coco's source is a whole release tree and keeps the strict rule). `out == root` is still refused by both `_check_roots` and `emnist.convert_emnist`. `convert emnist` also does NOT use the per-image manifest of the two mask datasets: its resume key is each source file's sha256, recorded in `mapping.json` beside the arrays.
+
 ## Dependencies
 
 **Internal**:
@@ -286,6 +300,11 @@ flowchart TD
 | `FileNotFoundError` on ImageNet val | ILSVRC2012 devkit missing (`meta.mat` + ground truth txt) | Provide devkit; train never needs it |
 | `ValueError: local_crop_size != global_crop_size` | DINO multi-crop config mismatch | Set `local_crop_size == global_crop_size` or implement positional-embedding interpolation |
 | `scipy.io.loadmat` fails on UVDoc `.mat` | Files are MATLAB v7.3 = HDF5 | Use `h5py` (see `uvdoc.py`) |
+| `EmnistError: ... does not hold the EMNIST MATLAB files` | The source directory is missing a split, or `variants=all` (the default) was asked of a partial release | Give the directory that holds all six `emnist-<variant>.mat`, or name the splits with `variants=` |
+| `EmnistError: ... cannot be read as a MATLAB v5 file` | A v7.3/HDF5 file under an EMNIST name | The release is v5; `scipy.io.loadmat` reads it and `h5py` cannot. Find the real v5 file |
+| `FileNotFoundError: ... mapping.json is missing` | The splits are not prepared under that root | `python -m train convert emnist root=<MATLAB dir> out=<that root>` |
+| A converted EMNIST glyph is turned, or a flip is "fixed" into the conversion | The MAT file stores the transpose; a flip is an inversion nobody asked for | The transform is ONE `transpose(0, 2, 1)`; read the `emnist.py` docstring before touching it |
+| `EmnistError: ... the mapping's first column` | A hand-built or truncated MATLAB file | The table's first column must run from `first_label` for `num_classes` rows |
 | `KeyError` on ADE20K class ID | Using SceneParse150 mapping on full release | Use `official_mapping` or `frequency_mapping`; `ClassMapping.lut()` handles void |
 | Silent wrong warp direction | Emitting forward map as `f_gt` | `f_gt` = backward (rectified -> distorted); read `synthetic_warp.py` docstring |
 | `ImportError: cv2` / `skimage` in `dtsprompt.py` | Module imports banned dependencies | Remove imports; use NumPy/SciPy only; tests import as oracle |
