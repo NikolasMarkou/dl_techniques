@@ -12,8 +12,8 @@ one place that lists them, with the class each builds), and what they eat:
   normalization. Takes logits.
 - **scalable_softmax** -- Scalable-Softmax, ``softmax((s * log(n) + b) * z)``.
   Keeps the distribution sharp as the number of valid positions ``n`` grows.
-  Takes logits, and with ``softmax`` and ``harmax`` the only strategies that
-  use ``logit_mask``.
+  Takes logits, and with ``softmax``, ``harmax`` and ``square_root_simplex`` the
+  only strategies that use ``logit_mask``.
 - **sparsemax** -- Euclidean projection onto the simplex. Produces exact
   zeros. Takes logits.
 - **thresh_max** -- confidence gating against ``1/N``, then renormalization.
@@ -24,6 +24,9 @@ one place that lists them, with the class each builds), and what they eat:
   ``d_i^-n / sum_j d_j^-n``. Takes **distances**, not logits, and applies
   ``logit_mask`` like ``softmax`` does.
 - **sigsoftmax** -- sigmoid-weighted softmax. Takes logits.
+- **square_root_simplex** -- ``u_i^2 / sum_j u_j^2``. Takes the **coordinates**
+  of a free categorical weight, not logits (it is sign and scale invariant), and
+  applies ``logit_mask`` like ``softmax`` does.
 - **routing_probabilities** -- deterministic, parameter-free factorized
   bit-code head (``d = ceil(log2 N)`` logits for ``N`` classes). Takes
   **features**, not logits, and does its own projection.
@@ -54,6 +57,7 @@ from .adaptive_softmax import AdaptiveTemperatureSoftmax
 from .harmax import HarMax
 from .sigsoftmax import SigSoftmax
 from .scalable_softmax import ScalableSoftmax
+from .square_root_simplex import SquareRootSimplex
 from .routing_probabilities import RoutingProbabilitiesLayer
 from dl_techniques.utils.keras_registration import register_dl_technique
 from dl_techniques.utils.logger import logger
@@ -73,6 +77,7 @@ ProbabilityType = Literal[
     "adaptive",
     "harmax",
     "sigsoftmax",
+    "square_root_simplex",
     "routing_probabilities",
     "routing",
     "deterministic_routing",
@@ -98,6 +103,7 @@ PROBABILITY_STRATEGIES: Dict[str, Tuple[type, Dict[str, Any]]] = {
     ),
     "harmax": (HarMax, {"name": "harmax"}),
     "sigsoftmax": (SigSoftmax, {"name": "sigsoftmax"}),
+    "square_root_simplex": (SquareRootSimplex, {"name": "square_root_simplex"}),
     "routing_probabilities": (RoutingProbabilitiesLayer, {"name": "routing_probs"}),
     "hierarchical_routing": (
         RoutingProbabilitiesLayer,
@@ -148,7 +154,8 @@ class ProbabilityOutput(keras.layers.Layer):
         │ Sparsemax, SigSoft- │   │ tiesLayer, mode     │
         │ max, ThreshMax      │   │ deterministic or    │
         │ AdaptiveTempSoftmax │   │ trainable           │
-        │ HarMax              │   │                     │
+        │ HarMax, SquareRoot- │   │                     │
+        │ Simplex             │   │                     │
         └──────────┬──────────┘   └──────────┬──────────┘
                    │ [B, ..., D]             │ [B, ..., output_dim]
                    └────────────┬────────────┘
@@ -171,6 +178,7 @@ class ProbabilityOutput(keras.layers.Layer):
           adaptive                      adaptive_temperature_softmax    AdaptiveTemperatureSoftmax
         harmax                          harmax                          HarMax
         sigsoftmax                      sigsoftmax                      SigSoftmax
+        square_root_simplex             square_root_simplex             SquareRootSimplex
         routing_probabilities, routing,
           deterministic_routing         routing_probabilities           RoutingProbabilitiesLayer
         hierarchical_routing,
@@ -189,8 +197,8 @@ class ProbabilityOutput(keras.layers.Layer):
 
     Behaviours to know before you rely on them, all measured:
 
-    - **``logit_mask`` reaches the softmax, scalable_softmax and harmax
-      strategies only.** For every other type ``call`` raises ``ValueError``
+    - **``logit_mask`` reaches the softmax, scalable_softmax, harmax and
+      square_root_simplex strategies only.** For every other type ``call`` raises ``ValueError``
       when one is passed. It used to drop the mask silently, and a ``sparsemax`` instance
       returned bit-identical output with and without one, which hides a
       padded or causal head that is not actually masked. The word ``mask`` is
@@ -200,8 +208,9 @@ class ProbabilityOutput(keras.layers.Layer):
       the output (:meth:`compute_mask`, delegated to the strategy) and is
       never applied to the logits and never raises.
     - **A row emptied by ``logit_mask`` is not the same for every strategy** (measured,
-      D-040): ``scalable_softmax`` returns a row of zeros, ``softmax`` and ``harmax``
-      return a uniform row (``1 / K``, the ``keras.layers.Softmax(mask=...)`` answer).
+      D-040): ``scalable_softmax`` returns a row of zeros, ``softmax``, ``harmax`` and
+      ``square_root_simplex`` return a uniform row (``1 / K``, the
+      ``keras.layers.Softmax(mask=...)`` answer).
       Inside attention a row cannot be empty (the layers rescue it), so this reaches
       direct users of ``logit_mask`` only.
     - **``scalable_softmax`` counts ``n`` from ``logit_mask``, and only from
@@ -249,7 +258,9 @@ class ProbabilityOutput(keras.layers.Layer):
     _SUPPORTED_TYPES: Tuple[str, ...] = get_args(ProbabilityType)
 
     #: The strategies that can apply a per-logit mask (``logit_mask``).
-    _LOGIT_MASK_TYPES: Tuple[str, ...] = ("softmax", "scalable_softmax", "harmax")
+    _LOGIT_MASK_TYPES: Tuple[str, ...] = (
+        "softmax", "scalable_softmax", "harmax", "square_root_simplex"
+    )
 
     def __init__(
             self,
@@ -382,6 +393,7 @@ class ProbabilityOutput(keras.layers.Layer):
 
         :param inputs: Logits shaped ``(B, ..., C)`` for the logit
             strategies, distances shaped ``(B, ..., C)`` for ``harmax``,
+            coordinates shaped ``(B, ..., C)`` for ``square_root_simplex``,
             or features shaped ``(B, ..., D)`` for the routing strategies. A
             non-floating input is promoted to the compute dtype by every
             strategy (D-040), so an ``int32`` input gives the result of the
@@ -391,10 +403,11 @@ class ProbabilityOutput(keras.layers.Layer):
             strategy except ``softmax``.
         :type training: Optional[bool]
         :param logit_mask: Per-logit mask, ``True`` / 1 for a kept position.
-            Forwarded to ``softmax``, ``scalable_softmax`` and ``harmax``
-            only; for ``scalable_softmax`` it also defines ``n``. Any other
-            strategy cannot use it, so passing one raises. A row emptied by it is zeros
-            for ``scalable_softmax`` and uniform for ``softmax`` and ``harmax``. Not the Keras mask: an
+            Forwarded to ``softmax``, ``scalable_softmax``, ``harmax`` and
+            ``square_root_simplex`` only; for ``scalable_softmax`` it also defines
+            ``n``. Any other strategy cannot use it, so passing one raises. A row
+            emptied by it is zeros for ``scalable_softmax`` and uniform for
+            ``softmax``, ``harmax`` and ``square_root_simplex``. Not the Keras mask: an
             implicit mask attached to ``inputs`` is carried to the output by
             :meth:`compute_mask` and never applied here.
         :type logit_mask: Optional[keras.KerasTensor]
@@ -403,7 +416,8 @@ class ProbabilityOutput(keras.layers.Layer):
             return ``output_dim`` on the last axis.
         :rtype: keras.KerasTensor
         :raises ActivationArgumentError: If ``logit_mask`` is given for a strategy other
-            than ``softmax``, ``scalable_softmax`` and ``harmax``.
+            than ``softmax``, ``scalable_softmax``, ``harmax`` and
+            ``square_root_simplex``.
         """
         if logit_mask is not None and (
                 self._probability_type not in self._LOGIT_MASK_TYPES
@@ -433,7 +447,7 @@ class ProbabilityOutput(keras.layers.Layer):
             inputs = as_floating(inputs, self.compute_dtype)
             return self.strategy_layer(inputs, mask=logit_mask)
 
-        if self._probability_type in ("scalable_softmax", "harmax"):
+        if self._probability_type in ("scalable_softmax", "harmax", "square_root_simplex"):
             return self.strategy_layer(
                 inputs, training=training, logit_mask=logit_mask
             )
@@ -467,7 +481,7 @@ class ProbabilityOutput(keras.layers.Layer):
         """Return the strategy layer's output shape.
 
         Delegated, because the routing strategies change the last dimension
-        and the other six do not.
+        and the other strategies do not.
 
         :param input_shape: Shape of the input tensor.
         :type input_shape: Tuple[Optional[int], ...]

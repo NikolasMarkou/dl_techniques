@@ -201,8 +201,10 @@ class WindowAttention(keras.layers.Layer):
         the old spelling ``'adaptive_softmax'`` is refused), ``'sparsemax'``, and
         ``'threshmax'``. Score-level routing variants
         (``'routing'`` / ``'deterministic_routing'`` /
-        ``'hierarchical'`` / ``'hierarchical_routing'``) are not supported by
-        windowed attention and will raise ``ValueError``. Default: 'softmax'.
+        ``'hierarchical'`` / ``'hierarchical_routing'``) and the other types in
+        ``common.NON_LOGIT_PROBABILITY_TYPES`` (the canonical routing key and the
+        square-root simplex coordinates) are not supported by windowed attention
+        and will raise ``ValueError``. Default: 'softmax'.
     :type probability_type: str
     :param probability_config: Optional config dict forwarded to
         :class:`ProbabilityOutput` (e.g. ``entropy_threshold`` or ``max_beta``

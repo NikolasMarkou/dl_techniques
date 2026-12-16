@@ -28,6 +28,7 @@ from dl_techniques.layers.activations.routing_probabilities import (
 )
 from dl_techniques.layers.activations.scalable_softmax import ScalableSoftmax
 from dl_techniques.layers.activations.sigsoftmax import SigSoftmax
+from dl_techniques.layers.activations.square_root_simplex import SquareRootSimplex
 
 from .registry_subjects import masked_embedding
 
@@ -868,6 +869,7 @@ _EXPECTED = {
     ),
     "harmax": ("harmax", HarMax, "harmax"),
     "sigsoftmax": ("sigsoftmax", SigSoftmax, "sigsoftmax"),
+    "square_root_simplex": ("square_root_simplex", SquareRootSimplex, "square_root_simplex"),
     "routing": ("routing_probabilities", RoutingProbabilitiesLayer, "routing_probs"),
     "deterministic_routing": (
         "routing_probabilities", RoutingProbabilitiesLayer, "routing_probs"
@@ -1050,7 +1052,7 @@ class TestProbabilityOutputKerasMask:
     """An implicit Keras mask is carried to the output and never read as a per-logit mask."""
 
     @pytest.mark.parametrize("spelling", ["softmax", "ssmax", "sparsemax", "threshmax", "adaptive",
-                                          "harmax", "sigsoftmax"])
+                                          "harmax", "sigsoftmax", "square_root_simplex"])
     def test_the_mask_is_carried_unchanged(self, spelling) -> None:
         ids, masked = masked_embedding()
         out = ProbabilityOutput(spelling)(masked)

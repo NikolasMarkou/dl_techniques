@@ -188,11 +188,11 @@ class GatedAttention(keras.layers.Layer):
     :type bias_regularizer: keras.regularizers.Regularizer or None
     :param probability_type: Strategy used by :class:`ProbabilityOutput` to turn
         raw attention scores into weights. Defaults to ``"softmax"``, which
-        reproduces standard attention. The score-level routing/hierarchical
-        variants (``"routing"``, ``"deterministic_routing"``, ``"hierarchical"``,
-        ``"hierarchical_routing"``) are rejected at construction time: they
-        alter the shape/semantics of their input in ways this layer does not
-        support.
+        reproduces standard attention. The types in
+        ``common.NON_LOGIT_PROBABILITY_TYPES`` are rejected at construction time:
+        the routing/hierarchical variants alter the shape/semantics of their input
+        in ways this layer does not support, and ``"square_root_simplex"`` reads
+        the coordinates of a free weight rather than score logits.
     :type probability_type: str
     :param probability_config: Optional keyword arguments forwarded to the
         :class:`ProbabilityOutput` constructor (as its ``type_config``). ``None``
@@ -235,8 +235,8 @@ class GatedAttention(keras.layers.Layer):
     :raises ValueError: If ``rope_percentage`` is not in ``(0, 1]``.
     :raises ValueError: If ``dropout_rate`` is not in ``[0, 1]``.
     :raises ValueError: If ``max_seq_len`` is not positive.
-    :raises ValueError: If ``probability_type`` is one of the four disallowed
-        score-level routing/hierarchical strategies listed above.
+    :raises ValueError: If ``probability_type`` is one of the disallowed
+        non-logit strategies named above.
     :raises ValueError: If ``num_kv_heads`` is not positive.
     :raises ValueError: If ``num_kv_heads`` exceeds ``num_heads``.
     :raises ValueError: If ``num_heads`` is not divisible by ``num_kv_heads``.

@@ -62,6 +62,7 @@ PROMOTING = frozenset(
         "registry:hierarchical_routing",
         "registry:harmax",
         "registry:sigsoftmax",
+        "registry:square_root_simplex",
     }
     | set(PROBABILITY_IDS)
 )

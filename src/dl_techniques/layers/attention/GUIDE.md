@@ -270,16 +270,18 @@ distinct unbuilt layers from `create_normalization_layer`, query first, named `q
 
 #### `validate_logit_probability_type(probability_type, layer_name)` and `NON_LOGIT_PROBABILITY_TYPES`
 
-Refuses the `ProbabilityOutput` types that consume features rather than score logits
-(`routing`, `deterministic_routing`, `routing_probabilities`, `hierarchical`, `hierarchical_routing`; the tuple is
-`NON_LOGIT_PROBABILITY_TYPES`). The value is lowered once, so `"Routing"` is refused too, for
+Refuses the `ProbabilityOutput` types that do not take score logits: the ones that consume
+features (`routing`, `deterministic_routing`, `routing_probabilities`, `hierarchical`,
+`hierarchical_routing`) and `square_root_simplex`, which reads the coordinates of a free weight
+and is sign invariant (the tuple is `NON_LOGIT_PROBABILITY_TYPES`). The value is lowered once, so `"Routing"` is refused too, for
 consistency with the lowercase spelling that was already refused; the message
 is `Invalid probability_type '<x>': not supported by <layer_name> ...`, and the phrases
 `Invalid probability_type` and `not supported` are matched by two layer test files, so keep them.
 
-*   **Adopters (14):** `capsule_routing`, `differential`, `grouped_differential`, `gated`, `group_query`, `hopfield`,
-    `lighthouse`, `multi_head_cross`, `multi_head_latent`, `non_local`, `rpc`, `shared_weights_cross`,
-    `single_window`, `window`. Ten of them compared case-sensitively before, so a mixed-case invalid type
+*   **Adopters (16):** `anchor`, `area`, `capsule_routing`, `differential`, `grouped_differential`, `gated`, `group_query`,
+    `hopfield`, `lighthouse`, `multi_head_cross`, `multi_head_latent`, `non_local`, `rpc`, `shared_weights_cross`,
+    `single_window`, `window`. `anchor` and `area` refused nothing before they adopted the helper.
+    Ten of the first fourteen compared case-sensitively before, so a mixed-case invalid type
     (`"Routing"`, `"Deterministic_Routing"`) was not refused there. Measured at the base commit: eight
     built and ran it (`multi_head_latent`, `rpc`, `gated`, `group_query`, `lighthouse`, `non_local`,
     `window`, `single_window`), two built and failed at the first call (`hopfield`,

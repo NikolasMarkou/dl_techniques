@@ -638,11 +638,14 @@ NON_LOGIT_PROBABILITY_TYPES: Tuple[str, ...] = (
     "routing_probabilities",
     "hierarchical",
     "hierarchical_routing",
+    "square_root_simplex",
 )
-"""``ProbabilityOutput`` types that consume features, not score logits.
+"""``ProbabilityOutput`` types that do not take score logits.
 
-They need a fixed ``output_dim`` and replace a ``Dense`` layer, so they cannot
-normalise attention scores whose last axis is the (dynamic) key length. Lower case,
+The routing and hierarchical types consume features: they need a fixed ``output_dim``
+and replace a ``Dense`` layer, so they cannot normalise attention scores whose last
+axis is the (dynamic) key length. ``square_root_simplex`` consumes the coordinates of a
+free weight and is sign invariant, so a score of -5 would get the weight of +5. Lower case,
 as :func:`validate_logit_probability_type` compares after lowering the caller's value.
 Every ``ProbabilityOutput`` spelling that builds a routing class is listed, including
 the canonical registry key ``routing_probabilities`` that ``ProbabilityOutput`` stores;
@@ -655,9 +658,9 @@ def validate_logit_probability_type(probability_type: str, layer_name: str) -> N
 
     The check every attention layer that builds its softmax through
     :class:`~dl_techniques.layers.activations.probability_output.ProbabilityOutput`
-    runs in ``__init__``: the routing types in :data:`NON_LOGIT_PROBABILITY_TYPES` are
+    runs in ``__init__``: the types in :data:`NON_LOGIT_PROBABILITY_TYPES` are
     refused up front, before any sub-layer is built, with a message that names the
-    offending value and the layer. The comparison is case-insensitive because
+    offending value, the layer and the reason. The comparison is case-insensitive because
     ``ProbabilityOutput`` itself lowercases the type, and so that every spelling is
     refused the way the lowercase one already was.
 
@@ -702,11 +705,20 @@ def validate_logit_probability_type(probability_type: str, layer_name: str) -> N
     if isinstance(probability_type, str) and (
         probability_type.lower() in NON_LOGIT_PROBABILITY_TYPES
     ):
+        if probability_type.lower() == "square_root_simplex":
+            reason = (
+                "'square_root_simplex' reads the coordinates of a free weight and is "
+                "sign invariant, so a large negative score would get a large weight"
+            )
+        else:
+            reason = (
+                "The routing/hierarchical types consume features and replace a Dense "
+                "layer rather than normalising score logits"
+            )
         raise ValueError(
             f"Invalid probability_type '{probability_type}': not supported by "
-            f"{layer_name}. The routing/hierarchical types consume features and "
-            f"replace a Dense layer rather than normalising score logits; use one "
-            f"of 'softmax', 'sparsemax', 'threshmax', 'adaptive' or 'ssmax'."
+            f"{layer_name}. {reason}; use one of 'softmax', 'sparsemax', 'threshmax', "
+            f"'adaptive' or 'ssmax'."
         )
 
 

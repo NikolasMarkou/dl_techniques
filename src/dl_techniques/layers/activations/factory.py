@@ -106,6 +106,7 @@ from .sigsoftmax import SigSoftmax
 from .soft_value_range import SoftValueRange
 from .sparsemax import Sparsemax
 from .squash import SquashLayer
+from .square_root_simplex import SquareRootSimplex
 from .thresh_max import ThreshMax
 
 # ---------------------------------------------------------------------
@@ -134,6 +135,7 @@ ActivationType = Literal[
     'soft_value_range',
     'sparsemax',
     'squash',
+    'square_root_simplex',
     'thresh_max',
     'xatlu',
     'xgelu',
@@ -363,6 +365,18 @@ ACTIVATION_REGISTRY: Dict[str, Dict[str, Any]] = {
         'use_case': (
             'Core non-linearity for Capsule Networks, normalizing vector '
             'outputs to represent probabilities.'
+        )
+    },
+    'square_root_simplex': {
+        'class': SquareRootSimplex,
+        'description': (
+            'Reads probabilities off square-root coordinates: u^2 / sum(u^2). '
+            'Sign and scale invariant; the input is a free weight, not logits.'
+        ),
+        'required_params': [],
+        'use_case': (
+            'Free categorical weights (HMM transitions, mixing weights, operator '
+            'selection) where a softmax logit of a tiny probability would barely move.'
         )
     },
     'thresh_max': {

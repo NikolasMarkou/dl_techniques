@@ -61,6 +61,7 @@ PROBABILITY_TYPES: Dict[str, Dict[str, Any]] = {
     "adaptive": {},
     "harmax": {},
     "sigsoftmax": {},
+    "square_root_simplex": {},
     "routing": {},
     "hierarchical": {"output_dim": 4},
 }

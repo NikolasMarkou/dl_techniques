@@ -171,10 +171,12 @@ class CapsuleRoutingSelfAttention(keras.layers.Layer):
         three softmax sites (final attention weights, routing coupling
         coefficients, vertical-aggregation importance). Forwarded to
         ``ProbabilityOutput``. Defaults to ``"softmax"``. The
-        ``"routing"``/``"deterministic_routing"``/``"hierarchical"``/
-        ``"hierarchical_routing"`` family is rejected in ``__init__``: those types
-        consume features rather than logits and reshape their output, so they
-        cannot stand in for a logits-to-coefficients softmax.
+        ``"routing"``/``"deterministic_routing"``/``"routing_probabilities"``/
+        ``"hierarchical"``/``"hierarchical_routing"`` family is rejected in
+        ``__init__``: those types consume features rather than logits and reshape
+        their output, so they cannot stand in for a logits-to-coefficients softmax.
+        ``"square_root_simplex"`` is rejected too: it reads the coordinates of a
+        free weight and is sign invariant.
     :type probability_type: str
     :param probability_config: Optional configuration dictionary forwarded to
         ``ProbabilityOutput`` as ``type_config``. Any ``"axis"`` key it contains is

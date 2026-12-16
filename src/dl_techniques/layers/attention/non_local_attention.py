@@ -190,8 +190,9 @@ class NonLocalAttention(keras.layers.Layer):
     :raises ValueError: If ``dropout_rate`` not in ``[0, 1)``.
     :raises ValueError: If ``attention_mode`` not in ``['gaussian', 'dot_product']``.
     :raises ValueError: If ``probability_type`` is a score-level routing strategy
-        (``'routing'``, ``'deterministic_routing'``, ``'hierarchical'``,
-        ``'hierarchical_routing'``).
+        (``'routing'``, ``'deterministic_routing'``, ``'routing_probabilities'``,
+        ``'hierarchical'``, ``'hierarchical_routing'``) or
+        ``'square_root_simplex'``.
     """
 
     def __init__(

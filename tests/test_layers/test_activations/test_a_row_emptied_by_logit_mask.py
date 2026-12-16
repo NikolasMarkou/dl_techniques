@@ -1,12 +1,14 @@
 """Guard: what a row emptied by ``logit_mask`` returns, per strategy (measured 2026-12-10).
 
-The three strategies that share the ``logit_mask`` argument do NOT agree, and this file pins
+The strategies that share the ``logit_mask`` argument do NOT agree, and this file pins
 each answer so a change shows up and the docs (which state it) cannot drift from the code:
 
 * ``scalable_softmax`` returns a row of zeros (``n`` is the count of kept positions, and a
   count of 0 is a row with no probability mass to give).
 * ``softmax`` (``keras.layers.Softmax(mask=...)``) and ``harmax`` return a UNIFORM row: every
   dropped entry gets the same sentinel logit, so the softmax of equal logits is ``1 / K``.
+* ``square_root_simplex`` returns the same UNIFORM row, over all ``K`` entries and whatever
+  the coordinates are, and its log form returns ``-log K``.
 
 ``plans/plan-2026-12-09T143156-1f87a838`` D-014 once said "a row emptied by ``logit_mask`` keeps
 returning zeros where a strategy supports ``logit_mask``"; D-031 gave ``HarMax`` the
@@ -22,7 +24,10 @@ from dl_techniques.layers.activations import (
     HarMax,
     ProbabilityOutput,
     ScalableSoftmax,
+    SquareRootSimplex,
+    log_square_root_simplex,
     scalable_softmax,
+    square_root_simplex,
 )
 
 _LOGITS = np.array([[1.0, 2.0, 3.0, 0.5], [1.0, 2.0, 3.0, 0.5]], "float32")
@@ -50,6 +55,22 @@ def _subjects():
         "ProbabilityOutput(ssmax)": (
             lambda: ProbabilityOutput("ssmax")(_LOGITS, logit_mask=_MASK),
             _ZEROS,
+        ),
+        "SquareRootSimplex": (
+            lambda: SquareRootSimplex()(_LOGITS, logit_mask=_MASK),
+            _UNIFORM,
+        ),
+        "square_root_simplex": (
+            lambda: np.asarray(square_root_simplex(_LOGITS, logit_mask=_MASK)),
+            _UNIFORM,
+        ),
+        "exp(log_square_root_simplex)": (
+            lambda: np.exp(np.asarray(log_square_root_simplex(_LOGITS, logit_mask=_MASK))),
+            _UNIFORM,
+        ),
+        "ProbabilityOutput(square_root_simplex)": (
+            lambda: ProbabilityOutput("square_root_simplex")(_LOGITS, logit_mask=_MASK),
+            _UNIFORM,
         ),
     }
 
@@ -81,8 +102,14 @@ def _collapsed(text):
         (scalable_softmax, ["emptied by ``logit_mask``", "zeros"]),
         (HarMax, ["emptied by ``logit_mask``", "uniform"]),
         (ProbabilityOutput, ["emptied by ``logit_mask``", "zeros", "uniform"]),
+        (SquareRootSimplex, ["emptied by ``logit_mask``", "uniform"]),
+        (square_root_simplex, ["emptied by ``logit_mask``", "uniform"]),
+        (log_square_root_simplex, ["emptied by ``logit_mask``", "uniform"]),
     ],
-    ids=["ScalableSoftmax.call", "scalable_softmax", "HarMax", "ProbabilityOutput"],
+    ids=[
+        "ScalableSoftmax.call", "scalable_softmax", "HarMax", "ProbabilityOutput",
+        "SquareRootSimplex", "square_root_simplex", "log_square_root_simplex",
+    ],
 )
 def test_the_docstring_states_the_measured_behaviour(owner, needles):
     doc = _collapsed(owner.__doc__)

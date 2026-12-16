@@ -37,7 +37,8 @@ from .common import (
     compute_attention_scale,
     merge_heads,
     split_heads,
-    validate_head_divisibility
+    validate_head_divisibility,
+    validate_logit_probability_type
 )
 from dl_techniques.utils.keras_registration import register_dl_technique
 
@@ -204,6 +205,8 @@ class AnchorAttention(keras.layers.Layer):
     :type use_bias: bool
     :param probability_type: String, type of probability function for attention
         scores (e.g., 'softmax', 'sparsemax', 'adaptive'). Defaults to 'softmax'.
+        The routing and hierarchical types and 'square_root_simplex' are refused:
+        they do not take score logits.
     :type probability_type: str
     :param probability_config: Optional dictionary containing configuration for
         the probability layer. Defaults to None.
@@ -225,6 +228,8 @@ class AnchorAttention(keras.layers.Layer):
     :raises ValueError: If dim, num_heads or head_dim are not positive.
     :raises ValueError: If dim is not divisible by num_heads.
     :raises ValueError: If dropout_rate is outside [0.0, 1.0].
+    :raises ValueError: If probability_type is one of
+        ``common.NON_LOGIT_PROBABILITY_TYPES``.
     :raises ValueError: From ``build()``, if the input is not 3D or its last
         dimension does not match ``dim``.
     :raises ValueError: From ``call()``, if ``num_anchor_tokens`` is set but not
@@ -269,6 +274,7 @@ class AnchorAttention(keras.layers.Layer):
             raise ValueError(
                 f"dropout_rate must be between 0 and 1, got {dropout_rate}"
             )
+        validate_logit_probability_type(probability_type, "AnchorAttention")
 
         self.dim = dim
         self.num_heads = num_heads

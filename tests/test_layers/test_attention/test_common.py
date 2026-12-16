@@ -1541,10 +1541,13 @@ class TestSplitAndMergeHeads:
             assert not private, (name, private)
 
 
-# The 14 layers that refuse the five score-level routing types. ``formerly_lowercased`` marks
-# the three that already lowered the type before the helper existed; the other ten compared
-# case-sensitively, so a mixed-case type slipped past them (the behaviour D-035 fixes).
+# The 16 layers that refuse the non-logit types (the five score-level routing spellings and
+# ``square_root_simplex``). ``formerly_lowercased`` marks the three that already lowered the type
+# before the helper existed; ten compared case-sensitively, so a mixed-case type slipped past them
+# (the behaviour D-035 fixes), and ``area`` and ``anchor`` made no check at all.
 _VALIDATING_LAYERS = (
+    ("anchor_attention", "AnchorAttention", dict(dim=32, num_heads=2), False),
+    ("area_attention", "AreaAttention", dict(dim=32, num_heads=2), False),
     ("capsule_routing_attention", "CapsuleRoutingSelfAttention", dict(num_heads=2, key_dim=8), True),
     ("differential_attention", "DifferentialMultiHeadAttention", dict(dim=32, num_heads=2, head_dim=16), True),
     ("grouped_differential_attention", "GroupedDifferentialAttention", dict(dim=32, num_heads=4, head_dim=16), False),
@@ -1579,13 +1582,14 @@ class TestValidateLogitProbabilityType:
     ``"Routing"`` used to get past ten layers) and keeps every valid configuration as it was.
     """
 
-    def test_the_constant_is_the_five_score_level_types(self):
+    def test_the_constant_is_the_non_logit_types(self):
         assert NON_LOGIT_PROBABILITY_TYPES == (
             "routing",
             "deterministic_routing",
             "routing_probabilities",
             "hierarchical",
             "hierarchical_routing",
+            "square_root_simplex",
         )
 
     def test_every_probability_output_spelling_that_builds_a_routing_layer_is_in_the_set(self):
@@ -1609,7 +1613,7 @@ class TestValidateLogitProbabilityType:
             if isinstance(build(spelling).strategy_layer, RoutingProbabilitiesLayer)
         }
         assert routing_spellings, "no spelling resolves to a routing class: the probe is vacuous"
-        assert routing_spellings == set(NON_LOGIT_PROBABILITY_TYPES)
+        assert routing_spellings == set(NON_LOGIT_PROBABILITY_TYPES) - {"square_root_simplex"}
 
     @pytest.mark.parametrize("name", NON_LOGIT_PROBABILITY_TYPES)
     @pytest.mark.parametrize("spelling", [str.lower, str.upper, str.title])
@@ -1622,6 +1626,16 @@ class TestValidateLogitProbabilityType:
         assert "not supported" in message  # test_multi_head_cross_attention.py
         assert f"'{value}'" in message
         assert "not supported by FooAttention" in message
+
+    def test_each_refusal_states_the_reason_that_holds_for_its_type(self):
+        for name in NON_LOGIT_PROBABILITY_TYPES:
+            with pytest.raises(ValueError) as info:
+                validate_logit_probability_type(name, "FooAttention")
+            message = str(info.value)
+            coordinates = "coordinates of a free weight" in message
+            features = "consume features" in message
+            assert coordinates == (name == "square_root_simplex"), message
+            assert features == (name != "square_root_simplex"), message
 
     @pytest.mark.parametrize(
         "value", ["softmax", "Softmax", "sparsemax", "threshmax", "adaptive", "", "route"]
@@ -1645,6 +1659,15 @@ class TestValidateLogitProbabilityType:
         layer_cls = _validating_layer_class(module, cls)
         with pytest.raises(ValueError, match=f"Invalid probability_type 'Routing': not supported by {cls}"):
             layer_cls(probability_type="Routing", **kwargs)
+
+    @pytest.mark.parametrize("module,cls,kwargs,formerly_lowercased", _VALIDATING_LAYERS)
+    @pytest.mark.parametrize("value", ["square_root_simplex", "Square_Root_Simplex"])
+    def test_every_layer_refuses_square_root_simplex(
+        self, module, cls, kwargs, formerly_lowercased, value
+    ):
+        layer_cls = _validating_layer_class(module, cls)
+        with pytest.raises(ValueError, match=f"Invalid probability_type '{value}': not supported by {cls}"):
+            layer_cls(probability_type=value, **kwargs)
 
     @pytest.mark.parametrize("module,cls,kwargs,formerly_lowercased", _VALIDATING_LAYERS)
     @pytest.mark.parametrize("valid", ["softmax", "Softmax", "adaptive"])

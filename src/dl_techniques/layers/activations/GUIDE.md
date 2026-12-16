@@ -91,7 +91,7 @@ Keras autocasts a floating input to the compute dtype and leaves an integer one 
 ### Masking
 The word `mask` in a `call` signature is reserved for Keras: when `call` has a parameter named `mask`, Keras fills it with the implicit `(batch, time)` mask of `Embedding(mask_zero=True)` or `Masking`, which collides with a per-logit mask: it raises on a shape mismatch and, on Keras 3.8, corrupts the output silently when batch, time and the class count are all equal. So:
 
-*   an explicit per-logit mask is the argument `logit_mask`; a row emptied by `logit_mask` returns zeros from `scalable_softmax` and a uniform row from `softmax` and `harmax` (pinned by `test_a_row_emptied_by_logit_mask.py`);
+*   an explicit per-logit mask is the argument `logit_mask`; a row emptied by `logit_mask` returns zeros from `scalable_softmax` and a uniform row over all entries from `softmax`, `harmax` and `square_root_simplex` (pinned by `test_a_row_emptied_by_logit_mask.py`). `square_root_simplex` has one more edge row: kept coordinates that are all 0 give a uniform row over the kept entries, with zero gradient;
 *   a shape-preserving layer carries the implicit mask: put `ElementwiseActivationMixin` before `keras.layers.Layer` (it defines `compute_mask` as the identity and `compute_output_shape` as the identity, and Keras then sets `supports_masking`), or define `compute_mask` yourself where the mask is not the layer's to carry (`ProbabilityOutput`, `RoutingProbabilitiesLayer`);
 *   an implicit mask never raises and never warns.
 

@@ -18,7 +18,7 @@ Three groups, matching the sections of ``__all__`` below:
   every valid key.
 - **Activation functions** (``exact_activations.py``, ``gelu_tanh.py``,
   ``scalable_softmax.py``, ``sigsoftmax.py``, ``soft_value_range.py``,
-  ``mish.py``, ``thresh_max.py``). Plain callables, registered with Keras so they
+  ``square_root_simplex.py``, ``mish.py``, ``thresh_max.py``). Plain callables, registered with Keras so they
   survive a ``.keras`` round-trip. The one exception is ``resolve_activation``, a
   plain helper. Everything else exported here is a Layer.
 - **Layer classes**. One entry per activation module.
@@ -66,6 +66,9 @@ from .sigsoftmax import log_sigsoftmax, sigsoftmax, SigSoftmax
 from .soft_value_range import soft_value_range, SoftValueRange
 from .sparsemax import Sparsemax
 from .squash import SquashLayer
+from .square_root_simplex import (
+    log_square_root_simplex, square_root_simplex, SquareRootSimplex
+)
 from .thresh_max import ThreshMax, thresh_max
 from .probability_output import ProbabilityOutput
 
@@ -83,12 +86,14 @@ __all__ = [
     "exact_leaky_relu",
     "gelu_tanh",
     "log_sigsoftmax",
+    "log_square_root_simplex",
     "mish",
     "resolve_activation",
     "saturated_mish",
     "scalable_softmax",
     "sigsoftmax",
     "soft_value_range",
+    "square_root_simplex",
     "thresh_max",
 
     # Layer Classes
@@ -110,6 +115,7 @@ __all__ = [
     "SoftValueRange",
     "Sparsemax",
     "SquashLayer",
+    "SquareRootSimplex",
     "ThreshMax",
     "ProbabilityOutput",
 ]

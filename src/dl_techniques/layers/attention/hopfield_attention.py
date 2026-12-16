@@ -147,8 +147,9 @@ class HopfieldAttention(keras.layers.Layer):
     :param probability_type: Probability distribution type for attention
         weights. Forwarded to ``ProbabilityOutput``. Defaults to
         ``"softmax"``. Must not be one of ``"routing"``,
-        ``"deterministic_routing"``, ``"hierarchical"``, or
-        ``"hierarchical_routing"``.
+        ``"deterministic_routing"``, ``"routing_probabilities"``,
+        ``"hierarchical"``, ``"hierarchical_routing"`` or
+        ``"square_root_simplex"``.
     :type probability_type: str
     :param probability_config: Optional configuration dictionary forwarded
         to ``ProbabilityOutput`` as ``type_config``. Defaults to ``None``.

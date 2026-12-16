@@ -142,7 +142,8 @@ class SingleWindowAttention(keras.layers.Layer):
         :class:`ProbabilityOutput` for converting attention scores into
         attention weights. Defaults to ``'softmax'``. Score-level routing
         strategies (``'routing'``, ``'deterministic_routing'``,
-        ``'hierarchical'``, ``'hierarchical_routing'``) are not allowed.
+        ``'routing_probabilities'``, ``'hierarchical'``,
+        ``'hierarchical_routing'``) and ``'square_root_simplex'`` are not allowed.
     :type probability_type: str
     :param probability_config: Optional configuration dictionary forwarded
         to :class:`ProbabilityOutput` as its ``type_config`` argument.
@@ -206,9 +207,9 @@ class SingleWindowAttention(keras.layers.Layer):
     :param kwargs: Additional keyword arguments forwarded to the base Layer.
 
     :raises ValueError: If ``attention_mode`` is not one of
-        ``{'linear', 'kan_key'}``, if ``probability_type`` is a score-level
-        routing strategy (``'routing'``, ``'deterministic_routing'``,
-        ``'hierarchical'``, ``'hierarchical_routing'``), or if
+        ``{'linear', 'kan_key'}``, if ``probability_type`` is one of
+        ``common.NON_LOGIT_PROBABILITY_TYPES`` (the score-level routing
+        strategies and ``'square_root_simplex'``), or if
         ``kan_init_scheme`` is not ``None`` and not one of
         ``VALID_KAN_SCHEMES``.
     """

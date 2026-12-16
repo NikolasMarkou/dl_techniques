@@ -42,6 +42,7 @@ from .common import (
     probability_axis,
     ssmax_logit_mask,
     validate_head_divisibility,
+    validate_logit_probability_type,
 )
 
 # ---------------------------------------------------------------------
@@ -113,7 +114,9 @@ class AreaAttention(keras.layers.Layer):
         defaults. Callers that need a specific epsilon/momentum pair supply it here.
     :type normalization_kwargs: Optional[Dict[str, Any]]
     :param probability_type: Score-normalization strategy handed to
-        :class:`ProbabilityOutput`. Defaults to ``'softmax'``.
+        :class:`ProbabilityOutput`. Defaults to ``'softmax'``. The routing and
+        hierarchical types and ``'square_root_simplex'`` are refused: they do not
+        take score logits.
     :type probability_type: str
     :param probability_config: Configuration for the score-normalization strategy,
         e.g. ``{'axis': -1}``. ``None`` means the strategy's defaults.
@@ -130,8 +133,9 @@ class AreaAttention(keras.layers.Layer):
     :type kwargs: Any
 
     :raises ValueError: If ``dim``, ``num_heads`` or ``area`` is not positive, if
-        ``dim`` is not divisible by ``num_heads``, or if ``dropout_rate`` is outside
-        ``[0, 1]``.
+        ``dim`` is not divisible by ``num_heads``, if ``dropout_rate`` is outside
+        ``[0, 1]``, or if ``probability_type`` is one of
+        ``common.NON_LOGIT_PROBABILITY_TYPES``.
 
     Example:
         >>> import keras, numpy as np
@@ -175,6 +179,7 @@ class AreaAttention(keras.layers.Layer):
             raise ValueError(f"area must be positive, got {area}")
         if not (0.0 <= dropout_rate <= 1.0):
             raise ValueError(f"dropout_rate must be in [0, 1], got {dropout_rate}")
+        validate_logit_probability_type(probability_type, "AreaAttention")
 
         self.dim = dim
         self.num_heads = num_heads
