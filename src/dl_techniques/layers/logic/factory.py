@@ -74,10 +74,10 @@ the call.
 
     type key        class                        optional  enums
     --------------  ---------------------------  --------  -----
-    arithmetic      LearnableArithmeticOperator        18      3
-    logic           LearnableLogicOperator             14      1
-    circuit_depth   CircuitDepthLayer                  17      3
-    neural_circuit  LearnableNeuralCircuit             18      4
+    arithmetic      LearnableArithmeticOperator        20      4
+    logic           LearnableLogicOperator             16      2
+    circuit_depth   CircuitDepthLayer                  19      4
+    neural_circuit  LearnableNeuralCircuit             20      5
 
     Every entry has an empty required_params, so every key
     constructs with no arguments at all. The optional column
@@ -105,19 +105,23 @@ the call.
 
 .. code-block:: text
 
-    type key        parameter                allowed values
-    --------------  -----------------------  ----------------------
-    arithmetic      safe_divide_mode         hard_clamp, smooth
-    arithmetic      selection_mode           global, per_channel
-    arithmetic      exponent_clip_mode       hard, smooth
-    logic           selection_mode           global, per_channel
-    circuit_depth   circuit_routing          classic, output_only
-    circuit_depth   selection_mode           global, per_channel
-    circuit_depth   channel_mix              None, dense
-    neural_circuit  circuit_routing          classic, output_only
-    neural_circuit  apply_sigmoid_per_depth  all, first_only, none
-    neural_circuit  selection_mode           global, per_channel
-    neural_circuit  channel_mix              None, dense
+    type key        parameter                   allowed values
+    --------------  --------------------------  ----------------------
+    arithmetic      safe_divide_mode            hard_clamp, smooth
+    arithmetic      selection_mode              global, per_channel
+    arithmetic      exponent_clip_mode          hard, smooth
+    arithmetic      selection_parameterization  softmax, square_root
+    logic           selection_mode              global, per_channel
+    logic           selection_parameterization  softmax, square_root
+    circuit_depth   circuit_routing             classic, output_only
+    circuit_depth   selection_mode              global, per_channel
+    circuit_depth   channel_mix                 None, dense
+    circuit_depth   selection_parameterization  softmax, square_root
+    neural_circuit  circuit_routing             classic, output_only
+    neural_circuit  apply_sigmoid_per_depth     all, first_only, none
+    neural_circuit  selection_mode              global, per_channel
+    neural_circuit  channel_mix                 None, dense
+    neural_circuit  selection_parameterization  softmax, square_root
 
     Anything else is checked by the class itself, and the
     error comes back wrapped.
@@ -209,6 +213,7 @@ LOGIC_REGISTRY: Dict[str, Dict[str, Any]] = {
             "safe_divide_mode": {"hard_clamp", "smooth"},
             "selection_mode": {"global", "per_channel"},
             "exponent_clip_mode": {"hard", "smooth"},
+            "selection_parameterization": {"softmax", "square_root"},
         },
         "use_case": (
             "Learnable elementwise arithmetic between two same-shape tensors "
@@ -242,6 +247,7 @@ LOGIC_REGISTRY: Dict[str, Dict[str, Any]] = {
         },
         "enum_params": {
             "selection_mode": {"global", "per_channel"},
+            "selection_parameterization": {"softmax", "square_root"},
         },
         "use_case": (
             "Soft logical combination of two same-shape tensors interpreted "
@@ -274,11 +280,14 @@ LOGIC_REGISTRY: Dict[str, Dict[str, Any]] = {
             "diversity_coefficient": 0.0,
             "inner_logic_kwargs": None,
             "inner_arithmetic_kwargs": None,
+            "selection_parameterization": "softmax",
+            "selection_coordinate_radius": 2.0,
         },
         "enum_params": {
             "circuit_routing": {"output_only", "classic"},
             "selection_mode": {"global", "per_channel"},
             "channel_mix": {None, "dense"},
+            "selection_parameterization": {"softmax", "square_root"},
         },
         "use_case": (
             "Drop-in mid-network expert ensemble that preserves tensor shape "
@@ -311,12 +320,15 @@ LOGIC_REGISTRY: Dict[str, Dict[str, Any]] = {
             "diversity_coefficient": 0.0,
             "inner_logic_kwargs": None,
             "inner_arithmetic_kwargs": None,
+            "selection_parameterization": "softmax",
+            "selection_coordinate_radius": 2.0,
         },
         "enum_params": {
             "circuit_routing": {"output_only", "classic"},
             "apply_sigmoid_per_depth": {"first_only", "all", "none"},
             "selection_mode": {"global", "per_channel"},
             "channel_mix": {None, "dense"},
+            "selection_parameterization": {"softmax", "square_root"},
         },
         "use_case": (
             "Deep compositional reasoning block — shape-preserving, "
@@ -428,7 +440,7 @@ def validate_logic_config(layer_type: str, **kwargs: Any) -> None:
                 )
 
     # These names must be positive numbers wherever they appear.
-    positive_floats = ["temperature_init", "scaling_init", "epsilon"]
+    positive_floats = ["temperature_init", "scaling_init", "epsilon", "selection_coordinate_radius"]
     for name in positive_floats:
         if name in kwargs and kwargs[name] is not None:
             value = kwargs[name]

@@ -14,6 +14,7 @@ import numpy as np
 import pytest
 from keras import ops
 
+from dl_techniques.layers.logic import LearnableNeuralCircuit
 from train.logic.train_benchmark import (
     TASK_SPECS,
     _iter_inner_ops,
@@ -155,6 +156,7 @@ class TestTrainOne:
         assert row["epochs_used"] == 1
         assert 0.0 <= row["soft_test_acc"] <= 1.0
         assert row["hard_test_acc"] is not None
+        assert row["hard_extraction"] == ["softmax"]
         assert row["roundtrip_diff"] < 1e-6
 
     def test_one_epoch_smoke_mlp_matched(self):
@@ -199,3 +201,57 @@ class TestReport:
             assert "parity_k6" in md
             assert "Faithfulness summary" in md
             assert "FAITHFUL" in md or "LOSSY" in md
+
+
+class TestHardExtractionUnderSquareRoot:
+    """Coordinates are read as u**2, so the winner can be a negative coordinate."""
+
+    @staticmethod
+    def _model(selection_mode: str) -> keras.Model:
+        inputs = keras.Input(shape=(6,))
+        outputs = LearnableNeuralCircuit(
+            circuit_depth=1, num_logic_ops_per_depth=1, num_arithmetic_ops_per_depth=1,
+            logic_op_types=["and", "or", "xor"], arithmetic_op_types=["add", "max", "min"],
+            selection_mode=selection_mode, selection_parameterization="square_root",
+            selection_coordinate_radius=1.5,
+        )(inputs)
+        return keras.Model(inputs, outputs)
+
+    @pytest.mark.parametrize("selection_mode", ["global", "per_channel"])
+    def test_a_negative_coordinate_wins_and_restore_is_exact(self, selection_mode):
+        model = self._model(selection_mode)
+        # Raw argmax picks index 1; u**2 is largest at index 0.
+        u = np.array([-1.2, 0.8, 0.41], dtype=np.float32)
+        originals = []
+        for op in _iter_inner_ops(model):
+            op.operation_weights.assign(np.broadcast_to(u, op.operation_weights.shape))
+            originals.append((op, ops.convert_to_numpy(op.operation_weights).copy()))
+        assert len(originals) == 2
+        snap = extract_hard_inplace(model)
+        for op, before in originals:
+            one_hot = np.zeros_like(before)
+            one_hot[..., 0] = 1.0
+            np.testing.assert_array_equal(ops.convert_to_numpy(op.operation_weights), 1.5 * one_hot)
+            np.testing.assert_allclose(
+                ops.convert_to_numpy(op._operation_probs(deterministic=True)),
+                one_hot, atol=1e-7, rtol=0,
+            )
+        restore_soft_weights(snap)
+        for op, before in originals:
+            np.testing.assert_array_equal(ops.convert_to_numpy(op.operation_weights), before)
+
+    @pytest.mark.parametrize("modes, present, absent", [
+        ([], "+50", "one_hot(argmax(u^2))"),
+        (["softmax"], "+50", "one_hot(argmax(u^2))"),
+        (["square_root"], "one_hot(argmax(u^2))", "+50"),
+    ], ids=["unrecorded", "softmax", "square_root"])
+    def test_the_report_names_the_extraction_rule(self, tmp_path, modes, present, absent):
+        row = {
+            "task": "parity_k6", "model": "circuit", "params": 1, "epochs_used": 1, "wall_s": 0.0,
+            "soft_test_acc": 0.5, "exact_acc": 0.5, "hard_test_acc": 0.5, "hard_exact_acc": 0.5,
+            "roundtrip_diff": 0.0, "symbolic": None, "hard_extraction": modes,
+        }
+        path = str(tmp_path / "report.md")
+        write_report_md([row], path)
+        text = open(path).read()
+        assert present in text and absent not in text

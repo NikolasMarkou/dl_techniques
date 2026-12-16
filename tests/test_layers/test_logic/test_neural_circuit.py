@@ -6,6 +6,7 @@ import keras
 from keras import ops
 from typing import Any, Dict
 
+from dl_techniques.constraints.sphere_constraint import SphereConstraint
 from dl_techniques.layers.logic.neural_circuit import CircuitDepthLayer, LearnableNeuralCircuit
 
 from .logic_subject_oracle import (
@@ -1351,6 +1352,18 @@ _LIVE = {
     "inner_arithmetic_kwargs": {"operation_initializer": _KNOB_LIVE},
 }
 
+_INNER_NO_TEMPERATURE = {"operation_initializer": _KNOB_LIVE, "use_temperature": False}
+# Both modes give the same OUTPUT at init, so the pins read the weights.
+_PARAMETERIZATION_VARIANTS = {
+    "softmax": {**_LIVE, "inner_logic_kwargs": _INNER_NO_TEMPERATURE,
+                "inner_arithmetic_kwargs": _INNER_NO_TEMPERATURE},
+    "square_root": {**_LIVE, "selection_parameterization": "square_root"},
+}
+_RADIUS_VARIANTS = {
+    "two": {"selection_parameterization": "square_root", "selection_coordinate_radius": 2.0},
+    "one": {"selection_parameterization": "square_root", "selection_coordinate_radius": 1.0},
+}
+
 _DEPTH_BASE = {"num_logic_ops": 2, "num_arithmetic_ops": 1}
 _CIRCUIT_BASE = {"circuit_depth": 2}
 
@@ -1450,6 +1463,10 @@ DEPTH_KNOBS = [
         "wide": {"inner_arithmetic_kwargs":
                  {"operation_initializer": _KNOB_OTHER}},
     }, measured=2.57536, scope="arithmetic_op_"),
+    Knob("selection_parameterization", "renamed_value", _PARAMETERIZATION_VARIANTS,
+         measured=1.11766, scope="_coordinates", renamed=5),
+    Knob("selection_coordinate_radius", "scoped_value", _RADIUS_VARIANTS,
+         measured=0.57735, scope="combination_coordinates"),
 ]
 
 CIRCUIT_KNOBS = [
@@ -1541,6 +1558,10 @@ CIRCUIT_KNOBS = [
         "wide": {"inner_arithmetic_kwargs":
                  {"operation_initializer": _KNOB_OTHER}},
     }, measured=2.57536, scope="arithmetic_op_"),
+    Knob("selection_parameterization", "renamed_value", _PARAMETERIZATION_VARIANTS,
+         measured=0.966902, scope="_coordinates", renamed=12),
+    Knob("selection_coordinate_radius", "scoped_value", _RADIUS_VARIANTS,
+         measured=0.5, scope="combination_coordinates"),
 ]
 
 
@@ -1565,8 +1586,8 @@ def _declared_parameters(cls):
 
 
 class TestEveryCircuitConstructorKnobIsPinned:
-    """§12.5. `CircuitDepthLayer`'s 17 and `LearnableNeuralCircuit`'s
-    18 constructor parameters, each varied and each asserted to make a
+    """§12.5. `CircuitDepthLayer`'s 19 and `LearnableNeuralCircuit`'s
+    20 constructor parameters, each varied and each asserted to make a
     measured difference with the instrument matching its §13.3.2 class.
     """
 
@@ -1623,3 +1644,275 @@ class TestEveryCircuitConstructorKnobIsPinned:
         assert_knob_is_honoured(
             LearnableNeuralCircuit, _CIRCUIT_BASE, knob, _circuit_sample
         )
+
+
+# --------------------------------------------------------------------
+# Square-root selection weights: the stage's own combination and routing
+# weights and, through the same flag, every child operator.
+# --------------------------------------------------------------------
+
+_STAGE_KWARGS = {
+    "num_logic_ops": 2, "num_arithmetic_ops": 1,
+    "logic_op_types": ["and", "or", "xor", "nand"],
+    "arithmetic_op_types": ["add", "multiply", "max", "min"],
+}
+#: class -> kwargs of a small subject with bounded operation sets.
+_SQUARE_ROOT_SUBJECTS = {
+    CircuitDepthLayer: _STAGE_KWARGS,
+    LearnableNeuralCircuit: {
+        "circuit_depth": 2,
+        "num_logic_ops_per_depth": 2, "num_arithmetic_ops_per_depth": 1,
+        "logic_op_types": _STAGE_KWARGS["logic_op_types"],
+        "arithmetic_op_types": _STAGE_KWARGS["arithmetic_op_types"],
+    },
+}
+_X = np.random.default_rng(31).uniform(0.05, 0.95, size=(4, 5)).astype("float32")
+_U = np.array([-1.7, 0.4, 0.9], dtype="float32")
+
+
+def _subject(cls, mode="square_root", inner=None, **kwargs):
+    inner = dict(inner or {})
+    if mode == "softmax":
+        # The square-root children have no temperature weight; give the twin none either.
+        inner["use_temperature"] = False
+    return cls(
+        selection_parameterization=mode,
+        inner_logic_kwargs=inner or None, inner_arithmetic_kwargs=inner or None,
+        **{**_SQUARE_ROOT_SUBJECTS[cls], **kwargs},
+    )
+
+
+def _built(cls, mode="square_root", inner=None, **kwargs):
+    layer = _subject(cls, mode, inner, **kwargs)
+    layer(_X)
+    return layer
+
+
+def _selection_weights(layer):
+    stages = [layer] if isinstance(layer, CircuitDepthLayer) else layer.circuit_layers
+    found = []
+    for stage in stages:
+        found += [stage.routing_weights, stage.combination_weights]
+        found += [op.operation_weights for op in stage.logic_operators + stage.arithmetic_operators]
+    return found
+
+
+def _fused(stage, expert_inputs, beta):
+    experts = stage.logic_operators + stage.arithmetic_operators
+    outputs = [ops.convert_to_numpy(e(x)) for e, x in zip(experts, expert_inputs)]
+    return sum(b * y for b, y in zip(beta, outputs))
+
+
+@pytest.mark.parametrize("cls", list(_SQUARE_ROOT_SUBJECTS), ids=lambda c: c.__name__)
+class TestSquareRootSelectionOnBothCircuits:
+
+    @pytest.mark.parametrize("selection_mode", ["global", "per_channel"])
+    def test_every_selection_weight_holds_coordinates_on_the_sphere(self, cls, selection_mode):
+        layer = _built(cls, selection_mode=selection_mode, selection_coordinate_radius=1.5,
+                       circuit_routing="classic")
+        weights = _selection_weights(layer)
+        assert len(weights) == 5 * (1 if cls is CircuitDepthLayer else 2)
+        for weight in weights:
+            assert weight.name.endswith("_coordinates")
+            assert isinstance(weight.constraint, SphereConstraint)
+            u = ops.convert_to_numpy(weight).astype("float64")
+            np.testing.assert_allclose(np.linalg.norm(u, axis=-1), 1.5, atol=1e-6, rtol=0)
+        assert not [w for w in layer.weights if "temperature" in w.name]
+        assert {id(w) for w in weights} == {id(w) for w in layer.trainable_weights if "coordinates" in w.name}
+
+    def test_the_default_is_unconstrained_logits(self, cls):
+        layer = cls()
+        layer(_X)
+        assert layer.selection_parameterization == "softmax"
+        for weight in _selection_weights(layer):
+            assert weight.name.endswith("_weights") and weight.constraint is None
+
+    @pytest.mark.parametrize("selection_mode", ["global", "per_channel"])
+    def test_same_outputs_at_init_as_softmax(self, cls, selection_mode):
+        kwargs = {
+            "selection_mode": selection_mode, "circuit_routing": "classic",
+            "routing_initializer": keras.initializers.RandomNormal(stddev=1.0, seed=5),
+            "combination_initializer": keras.initializers.RandomNormal(stddev=1.0, seed=6),
+        }
+        inner = {"operation_initializer": keras.initializers.RandomNormal(stddev=1.0, seed=7)}
+        soft = _built(cls, "softmax", inner, **kwargs)
+        root = _built(cls, inner=inner, **kwargs)
+        for logits, coordinates in zip(_selection_weights(soft), _selection_weights(root)):
+            z = ops.convert_to_numpy(logits).astype("float64")
+            exact = np.exp(z) / np.exp(z).sum(axis=-1, keepdims=True)
+            assert np.ptp(exact) > 0.02, "a uniform start would not tell the two apart"
+            u = ops.convert_to_numpy(coordinates).astype("float64")
+            read = u * u / np.sum(u * u, axis=-1, keepdims=True)
+            assert np.all(np.abs(read - exact) <= 2 * np.spacing(exact.astype("float32")))
+        np.testing.assert_allclose(
+            ops.convert_to_numpy(root(_X)), ops.convert_to_numpy(soft(_X)), atol=2e-6, rtol=0,
+        )
+
+    @pytest.mark.parametrize("routing", ["output_only", "classic"])
+    @pytest.mark.parametrize("selection_mode", ["global", "per_channel"])
+    def test_mixed_float16_output_is_float16(self, cls, selection_mode, routing):
+        layer = _built(cls, selection_mode=selection_mode, circuit_routing=routing,
+                       dtype="mixed_float16")
+        assert keras.backend.standardize_dtype(layer(_X).dtype) == "float16"
+        for weight in _selection_weights(layer):
+            assert weight.dtype == "float32" and weight._autocast is False
+
+    def test_a_real_fit_step_keeps_every_norm(self, cls):
+        inputs = keras.Input(shape=(5,))
+        layer = _subject(cls, selection_coordinate_radius=1.5, circuit_routing="classic")
+        model = keras.Model(inputs, layer(inputs))
+        weights = _selection_weights(layer)
+        before = [ops.convert_to_numpy(w).copy() for w in weights]
+        model.compile(optimizer=keras.optimizers.SGD(learning_rate=0.5), loss="mse")
+        model.fit(_X, np.zeros_like(_X), batch_size=4, epochs=1, verbose=0)
+        for weight in weights:
+            u = ops.convert_to_numpy(weight).astype("float64")
+            np.testing.assert_allclose(np.linalg.norm(u, axis=-1), 1.5, atol=1e-5, rtol=0)
+        assert max(np.abs(ops.convert_to_numpy(w) - b).max() for w, b in zip(weights, before)) > 1e-4
+
+    def test_keras_round_trip(self, cls, tmp_path):
+        inputs = keras.Input(shape=(5,))
+        layer = _subject(cls, selection_coordinate_radius=1.5, circuit_routing="classic",
+                         name="circuit")
+        model = keras.Model(inputs, layer(inputs))
+        rng = np.random.default_rng(9)
+        for weight in _selection_weights(layer):
+            weight.assign(rng.normal(size=weight.shape))
+        model.save(tmp_path / "circuit.keras")
+        loaded = keras.saving.load_model(tmp_path / "circuit.keras")
+        restored = loaded.get_layer("circuit")
+        assert restored.selection_parameterization == "square_root"
+        assert restored.selection_coordinate_radius == 1.5
+        for weight in _selection_weights(restored):
+            assert weight.name.endswith("_coordinates") and weight.constraint.radius == 1.5
+        np.testing.assert_array_equal(
+            ops.convert_to_numpy(loaded(_X)), ops.convert_to_numpy(model(_X)),
+        )
+
+    @staticmethod
+    def _host(cls, mode, subclassed):
+        layer = _subject(cls, mode)
+        if not subclassed:
+            inputs = keras.Input(shape=(5,))
+            return keras.Model(inputs, layer(inputs)), layer
+
+        class Host(keras.Model):
+            def __init__(self):
+                super().__init__()
+                self.circuit = layer
+
+            def call(self, x):
+                return self.circuit(x)
+
+        model = Host()
+        model(_X)
+        return model, layer
+
+    @pytest.mark.parametrize("subclassed", [True, False], ids=["subclassed", "functional"])
+    @pytest.mark.parametrize(
+        ("saved", "into"), [("softmax", "square_root"), ("square_root", "softmax")]
+    )
+    def test_a_weights_file_of_the_other_parameterization_is_refused(
+            self, cls, tmp_path, saved, into, subclassed
+    ):
+        path = str(tmp_path / "source.weights.h5")
+        self._host(cls, saved, subclassed)[0].save_weights(path)
+        with pytest.raises(ValueError) as raised:
+            self._host(cls, into, subclassed)[0].load_weights(path)
+        assert f"selection_parameterization='{saved}'" in str(raised.value)
+        assert f"selection_parameterization='{into}'" in str(raised.value)
+
+    @pytest.mark.parametrize(
+        ("saved", "into"), [("softmax", "square_root"), ("square_root", "softmax")]
+    )
+    def test_every_weight_owner_refuses_by_itself(self, cls, saved, into):
+        # A model-level load raises as soon as ONE owner refuses, so a stage without the
+        # mixin would hide behind its children. Each owner is asked directly.
+        source, target = _built(cls, saved), _built(cls, into)
+
+        def owners(layer):
+            stages = [layer] if cls is CircuitDepthLayer else layer.circuit_layers
+            return [o for s in stages for o in [s] + s.logic_operators + s.arithmetic_operators]
+
+        for giver, taker in zip(owners(source), owners(target)):
+            store = {}
+            giver.save_own_variables(store)
+            with pytest.raises(ValueError, match=f"selection_parameterization='{saved}'"):
+                taker.load_own_variables(store)
+
+    @pytest.mark.parametrize("subclassed", [True, False], ids=["subclassed", "functional"])
+    def test_a_weights_file_of_the_same_parameterization_loads(self, cls, tmp_path, subclassed):
+        source, source_layer = self._host(cls, "square_root", subclassed)
+        target, target_layer = self._host(cls, "square_root", subclassed)
+        rng = np.random.default_rng(11)
+        for weight in _selection_weights(source_layer):
+            weight.assign(rng.normal(size=weight.shape))
+        source.save_weights(str(tmp_path / "same.weights.h5"))
+        target.load_weights(str(tmp_path / "same.weights.h5"))
+        for saved, loaded in zip(_selection_weights(source_layer), _selection_weights(target_layer)):
+            np.testing.assert_array_equal(ops.convert_to_numpy(loaded), ops.convert_to_numpy(saved))
+
+    @pytest.mark.parametrize("argument", ["inner_logic_kwargs", "inner_arithmetic_kwargs"])
+    def test_an_inner_temperature_is_refused_under_square_root(self, cls, argument):
+        kwargs = {argument: {"use_temperature": True}}
+        with pytest.raises(ValueError, match=f"{argument} sets use_temperature=True"):
+            cls(selection_parameterization="square_root", **kwargs)
+        cls(**kwargs)
+        cls(selection_parameterization="square_root", **{argument: {"use_temperature": False}})
+
+    def test_the_filled_temperature_does_not_enter_the_config(self, cls):
+        layer = cls(selection_parameterization="square_root",
+                    inner_logic_kwargs={"entropy_coefficient": 0.1})
+        config = layer.get_config()
+        assert config["inner_logic_kwargs"] == {"entropy_coefficient": 0.1}
+        assert config["inner_arithmetic_kwargs"] is None
+
+    @pytest.mark.parametrize(("kwargs", "message"), [
+        ({"selection_parameterization": "sphere"}, "must be 'softmax' or 'square_root'"),
+        ({"selection_coordinate_radius": 1.5}, "not read under"),
+        ({"selection_parameterization": "square_root", "selection_coordinate_radius": 0.0},
+         "finite and positive"),
+        ({"selection_parameterization": "square_root", "selection_coordinate_radius": float("nan")},
+         "finite and positive"),
+    ], ids=["unknown-value", "radius-under-softmax", "zero-radius", "nan-radius"])
+    def test_refusals(self, cls, kwargs, message):
+        with pytest.raises(ValueError, match=f"{cls.__name__}: .*{message}"):
+            cls(**kwargs)
+
+
+class TestSquareRootStageReads:
+    """The stage's own two reads, against a numpy fusion of its children's outputs."""
+
+    def test_the_combination_weights_are_read_as_normalized_squares(self):
+        stage = _built(CircuitDepthLayer, use_residual=False)
+        stage.combination_weights.assign(_U)
+        u = _U.astype("float64")
+        expected = _fused(stage, [_X] * 3, u * u / np.sum(u * u))
+        np.testing.assert_allclose(ops.convert_to_numpy(stage(_X)), expected, atol=2e-6, rtol=0)
+
+    def test_classic_routing_reads_the_routing_weights_as_normalized_squares(self):
+        stage = _built(CircuitDepthLayer, use_residual=False, circuit_routing="classic",
+                       apply_sigmoid=False)
+        stage.routing_weights.assign(_U)
+        u = _U.astype("float64")
+        alpha = (u * u / np.sum(u * u)).astype("float32")
+        expected = _fused(stage, [_X * a for a in alpha], np.full(3, 1 / 3))
+        np.testing.assert_allclose(ops.convert_to_numpy(stage(_X)), expected, atol=2e-6, rtol=0)
+
+    def test_to_symbolic_ranks_by_the_squared_coordinate(self):
+        # _U's argmax is index 2 as logits and index 0 as coordinates.
+        stage = _built(CircuitDepthLayer)
+        stage.combination_weights.assign(_U)
+        u = _U.astype("float64")
+        last = stage.to_symbolic(top_k=1).splitlines()[-1]
+        assert last == f"combination: logic_op_0({u[0] ** 2 / np.sum(u * u):.3f})"
+
+    def test_the_gate_loss_reads_the_normalized_squares(self):
+        stage = _subject(CircuitDepthLayer, gate_entropy_coefficient=0.5)
+        stage(_X)
+        stage.combination_weights.assign(_U)
+        stage(_X)
+        u = _U.astype("float64")
+        p = u * u / np.sum(u * u)
+        loss = float(ops.convert_to_numpy(stage.losses[-1]))
+        assert loss == pytest.approx(0.5 * 3 * np.sum(p * p), rel=0, abs=2e-6)

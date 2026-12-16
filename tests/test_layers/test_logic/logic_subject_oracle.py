@@ -459,6 +459,9 @@ class Knob:
         weight is ignored. For ``renamed_value``: a substring of the
         SECOND variant's name of the weight that must be renamed, with
         the same shape and other values.
+    :param renamed: For ``renamed_value``: how many weights the second
+        variant must rename. One for an operator; a circuit renames its
+        own selection weights and those of every child.
     :param training: Passed to ``call``. ``True`` only for the Gumbel
         knobs, which are no-ops at inference.
     :param feature: Feature-shape override, for knobs that need a
@@ -473,6 +476,7 @@ class Knob:
             measured: float,
             scope: Optional[str] = None,
             training: bool = False,
+            renamed: int = 1,
     ) -> None:
         assert knob_class in KNOB_CLASSES, knob_class
         assert len(variants) >= 2, f"{param}: a knob needs two variants"
@@ -488,6 +492,7 @@ class Knob:
         self.measured = measured
         self.scope = scope
         self.training = training
+        self.renamed = renamed
 
 
 @contextlib.contextmanager
@@ -638,16 +643,16 @@ def assert_knob_is_honoured(cls, base, knob, sample_for):
             a[1] == b[1] for a, b in pairs
         ), f"{cls.__name__}.{knob.param} changed the weight shapes: {signatures}"
         renamed = [(a[0], b[0]) for a, b in pairs if a[0] != b[0]]
-        assert len(renamed) == 1 and knob.scope in renamed[0][1], (
-            f"{cls.__name__}.{knob.param}: expected exactly one weight renamed "
-            f"to {knob.scope!r}, got {renamed}"
+        assert len(renamed) == knob.renamed and all(knob.scope in n for _, n in renamed), (
+            f"{cls.__name__}.{knob.param}: expected exactly {knob.renamed} weight(s) "
+            f"renamed to {knob.scope!r}, got {renamed}"
         )
-        old, new = renamed[0]
-        delta = float(np.max(np.abs(realized[left][2][old] - realized[right][2][new])))
-        assert delta > 0.0, (
-            f"{cls.__name__}.{knob.param}: {new!r} holds the values of {old!r}; "
-            f"measured {knob.measured} when this pin was written"
-        )
+        for old, new in renamed:
+            delta = float(np.max(np.abs(realized[left][2][old] - realized[right][2][new])))
+            assert delta > 0.0, (
+                f"{cls.__name__}.{knob.param}: {new!r} holds the values of {old!r}; "
+                f"measured {knob.measured} when this pin was written"
+            )
         return
 
     assert len(set(signatures.values())) == 1, (

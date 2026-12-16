@@ -49,6 +49,11 @@ the default and only depth 0 does, because a sigmoid of a sigmoid keeps
 squeezing the range and a 3-deep stack converges to a constant. ``'all'``
 is the old behavior; ``'none'`` trusts the caller to stay in [0, 1].
 
+``selection_parameterization='square_root'``, on both classes, stores the
+combination weights, the routing weights and every child's selection weights
+as square-root simplex coordinates ``u``; beta and alpha above are then
+``u**2 / sum(u**2)``. The children are built with ``use_temperature=False``.
+
 Every weight clones the initializer it is given, so one ``Initializer``
 INSTANCE passed to two parameters, or handed down by a parent to every
 child, still leaves each weight with an independent draw. A seeded
@@ -64,11 +69,17 @@ from typing import List, Optional, Union, Any, Dict, Tuple
 # local imports
 # ---------------------------------------------------------------------
 
+from dl_techniques.layers.activations.square_root_simplex import square_root_simplex
 from dl_techniques.utils.logger import logger
 from dl_techniques.initializers.clone import clone_initializer
 from dl_techniques.utils.keras_registration import register_dl_technique
+from dl_techniques.utils.weight_parameterization import WeightParameterizationTag
 
-from .logic_operators import LearnableLogicOperator
+from .logic_operators import (
+    LearnableLogicOperator,
+    add_selection_weight,
+    validate_selection_parameterization,
+)
 from .arithmetic_operators import LearnableArithmeticOperator
 
 # ---------------------------------------------------------------------
@@ -116,7 +127,7 @@ def _resolve_gate_entropy_coefficient(
 # ---------------------------------------------------------------------
 
 @register_dl_technique("dl_techniques.layers.logic.neural_circuit")
-class CircuitDepthLayer(keras.layers.Layer):
+class CircuitDepthLayer(WeightParameterizationTag, keras.layers.Layer):
     """
     One circuit stage: parallel logic and arithmetic experts, fused.
 
@@ -232,6 +243,19 @@ class CircuitDepthLayer(keras.layers.Layer):
     :param inner_arithmetic_kwargs: Extra arguments forwarded to every
         arithmetic child, filtered the same way.
     :type inner_arithmetic_kwargs: Optional[Dict[str, Any]]
+    :param selection_parameterization: How every selection weight of the stage
+        is stored: its combination weights, its routing weights and the
+        ``operation_weights`` of every child. ``'softmax'`` (the default) stores
+        logits. ``'square_root'`` stores square-root simplex coordinates ``u``,
+        read as ``u**2 / sum(u**2)``: the attributes keep their names, the
+        variables are named ``*_coordinates``, the children get
+        ``use_temperature=False``, and a weights file saved under one value is
+        refused by the other.
+    :type selection_parameterization: str
+    :param selection_coordinate_radius: L2 norm of each coordinate row under
+        ``'square_root'``, for the stage and its children. Under ``'softmax'``
+        any value but the default 2.0 is refused.
+    :type selection_coordinate_radius: float
     :param kwargs: Passed to ``keras.layers.Layer``.
     :type kwargs: Any
 
@@ -289,8 +313,10 @@ class CircuitDepthLayer(keras.layers.Layer):
     :raises ValueError: From the constructor if ``diversity_coefficient``
         is negative, ``selection_mode`` or ``circuit_routing`` or
         ``channel_mix`` is not one of its allowed values, either operator
-        count is not positive, or the resolved gate-entropy coefficient is
-        negative.
+        count is not positive, the resolved gate-entropy coefficient is
+        negative, the selection parameterization arguments are refused, or
+        ``'square_root'`` meets an ``inner_*_kwargs`` with
+        ``use_temperature=True``.
     :raises ValueError: From ``build`` if the input rank is below 2, or
         ``selection_mode="per_channel"`` gets an unknown last axis.
     :raises ValueError: From ``call`` if the input rank is below 2, or the
@@ -331,6 +357,8 @@ class CircuitDepthLayer(keras.layers.Layer):
             print(layer2.to_symbolic(top_k=2))
     """
 
+    parameterization_attribute = "selection_parameterization"
+
     def __init__(
             self,
             num_logic_ops: int = 2,
@@ -350,6 +378,8 @@ class CircuitDepthLayer(keras.layers.Layer):
             diversity_coefficient: float = 0.0,
             inner_logic_kwargs: Optional[Dict[str, Any]] = None,
             inner_arithmetic_kwargs: Optional[Dict[str, Any]] = None,
+            selection_parameterization: str = "softmax",
+            selection_coordinate_radius: float = 2.0,
             **kwargs: Any
     ) -> None:
         """
@@ -395,6 +425,13 @@ class CircuitDepthLayer(keras.layers.Layer):
             raise ValueError(
                 f"channel_mix must be None or 'dense', got {channel_mix!r}."
             )
+
+        # The stage's own weights have no temperature; the children's are handled below.
+        self.selection_coordinate_radius = validate_selection_parameterization(
+            type(self).__name__, selection_parameterization,
+            selection_coordinate_radius, use_temperature=False,
+        )
+        self.selection_parameterization = selection_parameterization
 
         # Store ALL configuration parameters
         self.num_logic_ops = num_logic_ops
@@ -442,9 +479,11 @@ class CircuitDepthLayer(keras.layers.Layer):
         logic_owned = {
             "operation_types", "apply_sigmoid", "allow_unary_degenerate",
             "force_clip_when_no_sigmoid", "selection_mode", "name",
+            "selection_parameterization", "selection_coordinate_radius",
         }
         arith_owned = {
             "operation_types", "selection_mode", "name",
+            "selection_parameterization", "selection_coordinate_radius",
         }
         logic_extra = {k: v for k, v in self.inner_logic_kwargs.items() if k not in logic_owned}
         arith_extra = {k: v for k, v in self.inner_arithmetic_kwargs.items() if k not in arith_owned}
@@ -465,6 +504,26 @@ class CircuitDepthLayer(keras.layers.Layer):
                 stacklevel=3,
             )
 
+        if self.selection_parameterization == "square_root":
+            for argument, extra in (
+                    ("inner_logic_kwargs", logic_extra), ("inner_arithmetic_kwargs", arith_extra)
+            ):
+                # DECISION plan-2026-12-16T123229-904e59a9/D-009
+                # Fill use_temperature=False only where the caller left it out, and refuse
+                # True. Do NOT overwrite a given True (a silent override), and do NOT leave
+                # the key out (the operators default to a learnable temperature and would
+                # refuse). The dicts here are filtered copies, so get_config is unaffected.
+                # See decisions.md D-009.
+                if extra.get("use_temperature"):
+                    raise ValueError(
+                        f"{type(self).__name__}: {argument} sets use_temperature=True, but "
+                        "selection_parameterization='square_root' requires "
+                        "use_temperature=False: the square-root coordinates keep their "
+                        "gradient property only at temperature 1. Drop the key or set it "
+                        "to False."
+                    )
+                extra["use_temperature"] = False
+
         # DECISION plan-2026-08-29T112804-aff039c4/D-007 -- pass
         # dtype=self.dtype_policy, never dtype=self.dtype, to every child
         # constructed here. Under mixed_float16 self.dtype reads
@@ -477,6 +536,8 @@ class CircuitDepthLayer(keras.layers.Layer):
                 allow_unary_degenerate=True,
                 force_clip_when_no_sigmoid=self.force_logic_input_clip,
                 selection_mode=self.selection_mode,
+                selection_parameterization=self.selection_parameterization,
+                selection_coordinate_radius=self.selection_coordinate_radius,
                 name=f"logic_op_{i}",
                 dtype=self.dtype_policy,
                 **logic_extra,
@@ -487,6 +548,8 @@ class CircuitDepthLayer(keras.layers.Layer):
             LearnableArithmeticOperator(
                 operation_types=self.arithmetic_op_types,
                 selection_mode=self.selection_mode,
+                selection_parameterization=self.selection_parameterization,
+                selection_coordinate_radius=self.selection_coordinate_radius,
                 name=f"arithmetic_op_{i}",
                 dtype=self.dtype_policy,
                 **arith_extra,
@@ -554,17 +617,13 @@ class CircuitDepthLayer(keras.layers.Layer):
         # instance defeats the clone, and so does a deterministic one
         # ('zeros'/'ones'/Constant), correctly.
         # See decisions.md D-001.
-        self.routing_weights = self.add_weight(
-            name="routing_weights",
-            shape=(total_operators,),
-            initializer=clone_initializer(self.routing_initializer),
-            trainable=True,
+        self.routing_weights = add_selection_weight(
+            self, "routing_weights", "routing_coordinates", (total_operators,),
+            clone_initializer(self.routing_initializer),
         )
-        self.combination_weights = self.add_weight(
-            name="combination_weights",
-            shape=combination_shape,
-            initializer=clone_initializer(self.combination_initializer),
-            trainable=True,
+        self.combination_weights = add_selection_weight(
+            self, "combination_weights", "combination_coordinates", combination_shape,
+            clone_initializer(self.combination_initializer),
         )
 
         for op in self.logic_operators:
@@ -584,6 +643,20 @@ class CircuitDepthLayer(keras.layers.Layer):
             self._channel_mix_layer.build(input_shape)
 
         super().build(input_shape)
+
+    def _combination_probs(self, weights: keras.Variable) -> keras.KerasTensor:
+        """
+        Read one of the stage's selection weights as probabilities.
+
+        :param weights: ``combination_weights`` or ``routing_weights``.
+        :type weights: keras.Variable
+        :return: Probabilities over the last axis: the softmax of the logits,
+            or ``u**2 / sum(u**2)`` in float32 or wider under ``'square_root'``.
+        :rtype: keras.KerasTensor
+        """
+        if self.selection_parameterization == "square_root":
+            return square_root_simplex(weights)
+        return keras.ops.softmax(weights, axis=-1)
 
     def _maybe_load_balance_loss(
         self, combination_probs: keras.KerasTensor
@@ -766,17 +839,22 @@ class CircuitDepthLayer(keras.layers.Layer):
         # before any loss is registered.
         self._assert_call_shape_contract(inputs)
 
-        combination_probs = keras.ops.softmax(self.combination_weights, axis=-1)
+        combination_probs = self._combination_probs(self.combination_weights)
         # Both aux losses are no-ops when their coefficients are 0.
         self._maybe_load_balance_loss(combination_probs)
         self._maybe_diversity_loss()
+        if self.selection_parameterization == "square_root":
+            # Computed in float32 or wider; cast where they meet the data.
+            combination_probs = keras.ops.cast(combination_probs, self.compute_dtype)
 
         all_outputs: List[keras.KerasTensor] = []
 
         if self.circuit_routing == "classic":
             # Legacy path: each expert's input is scaled by its own
             # softmax(routing_weights) entry before it runs.
-            routing_probs = keras.ops.softmax(self.routing_weights)
+            routing_probs = self._combination_probs(self.routing_weights)
+            if self.selection_parameterization == "square_root":
+                routing_probs = keras.ops.cast(routing_probs, self.compute_dtype)
 
             for i, logic_op in enumerate(self.logic_operators):
                 weight = routing_probs[i]
@@ -856,7 +934,7 @@ class CircuitDepthLayer(keras.layers.Layer):
             lines.append(f"logic_op_{i}: {op.to_symbolic(top_k=top_k)}")
         for j, op in enumerate(self.arithmetic_operators):
             lines.append(f"arithmetic_op_{j}: {op.to_symbolic(top_k=top_k)}")
-        cw = keras.ops.convert_to_numpy(keras.ops.softmax(self.combination_weights, axis=-1))
+        cw = keras.ops.convert_to_numpy(self._combination_probs(self.combination_weights))
         if cw.ndim > 1:
             cw = cw.mean(axis=0)
         names = (
@@ -910,6 +988,8 @@ class CircuitDepthLayer(keras.layers.Layer):
             "diversity_coefficient": self.diversity_coefficient,
             "inner_logic_kwargs": self.inner_logic_kwargs or None,
             "inner_arithmetic_kwargs": self.inner_arithmetic_kwargs or None,
+            "selection_parameterization": self.selection_parameterization,
+            "selection_coordinate_radius": self.selection_coordinate_radius,
         })
         return config
 
@@ -1026,6 +1106,14 @@ class LearnableNeuralCircuit(keras.layers.Layer):
     :param inner_arithmetic_kwargs: Extra arguments forwarded down to
         every arithmetic child, filtered the same way.
     :type inner_arithmetic_kwargs: Optional[Dict[str, Any]]
+    :param selection_parameterization: ``'softmax'`` (default) or
+        ``'square_root'``, passed to every stage, which applies it to its own
+        selection weights and to every child. See
+        :class:`CircuitDepthLayer`.
+    :type selection_parameterization: str
+    :param selection_coordinate_radius: Coordinate radius under
+        ``'square_root'``, passed to every stage.
+    :type selection_coordinate_radius: float
     :param kwargs: Passed to ``keras.layers.Layer``.
     :type kwargs: Any
 
@@ -1078,7 +1166,8 @@ class LearnableNeuralCircuit(keras.layers.Layer):
     :raises ValueError: From the constructor if ``selection_mode`` is not
         one of the two keys, ``circuit_depth`` or either per-depth expert
         count is not positive, ``apply_sigmoid_per_depth`` is not one of
-        the three keys, or ``diversity_coefficient`` is negative.
+        the three keys, ``diversity_coefficient`` is negative, or the
+        selection parameterization arguments are refused.
     :raises ValueError: Also from the constructor, raised by the stages it
         builds there, if ``circuit_routing`` or ``channel_mix`` is not one
         of its allowed values or the resolved gate-entropy coefficient is
@@ -1141,6 +1230,8 @@ class LearnableNeuralCircuit(keras.layers.Layer):
             diversity_coefficient: float = 0.0,
             inner_logic_kwargs: Optional[Dict[str, Any]] = None,
             inner_arithmetic_kwargs: Optional[Dict[str, Any]] = None,
+            selection_parameterization: str = "softmax",
+            selection_coordinate_radius: float = 2.0,
             **kwargs: Any
     ) -> None:
         """
@@ -1181,6 +1272,11 @@ class LearnableNeuralCircuit(keras.layers.Layer):
             )
         if diversity_coefficient < 0:
             raise ValueError("diversity_coefficient must be non-negative.")
+        self.selection_coordinate_radius = validate_selection_parameterization(
+            type(self).__name__, selection_parameterization,
+            selection_coordinate_radius, use_temperature=False,
+        )
+        self.selection_parameterization = selection_parameterization
 
         self.circuit_depth = circuit_depth
         self.num_logic_ops_per_depth = num_logic_ops_per_depth
@@ -1257,6 +1353,8 @@ class LearnableNeuralCircuit(keras.layers.Layer):
                     diversity_coefficient=self.diversity_coefficient,
                     inner_logic_kwargs=self.inner_logic_kwargs or None,
                     inner_arithmetic_kwargs=self.inner_arithmetic_kwargs or None,
+                    selection_parameterization=self.selection_parameterization,
+                    selection_coordinate_radius=self.selection_coordinate_radius,
                     name=f"circuit_depth_{depth}",
                     dtype=self.dtype_policy,
                 )
@@ -1477,6 +1575,8 @@ class LearnableNeuralCircuit(keras.layers.Layer):
             "diversity_coefficient": self.diversity_coefficient,
             "inner_logic_kwargs": self.inner_logic_kwargs or None,
             "inner_arithmetic_kwargs": self.inner_arithmetic_kwargs or None,
+            "selection_parameterization": self.selection_parameterization,
+            "selection_coordinate_radius": self.selection_coordinate_radius,
         })
         return config
 

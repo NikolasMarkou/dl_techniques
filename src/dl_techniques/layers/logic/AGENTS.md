@@ -40,6 +40,7 @@ flowchart TD
 - `LearnableNeuralCircuit` holds `circuit_layers` (a list of `circuit_depth` `CircuitDepthLayer`, named `circuit_depth_<i>`) and `layer_norms` (one `LayerNormalization` per depth, named `layer_norm_<i>`, empty unless `use_layer_norm`). It owns no weights.
 - Operators select among candidates with `softmax(w / T)`. `w` is `operation_weights`, shape `(N,)` in `global` mode and `(C, N)` in `per_channel`. `T` is `softplus(raw)` by default, floored at 1e-7. The result stacks the candidate outputs (axis 0 for global, axis -1 for per_channel) and sums them weighted by the probabilities.
 - `CircuitDepthLayer` fuses the same way with `beta = softmax(combination_weights, axis=-1)`.
+- `selection_parameterization='square_root'` (all four classes; default `'softmax'`) replaces each softmax above with `u**2 / sum(u**2)` over coordinates `u` held on a sphere of radius `selection_coordinate_radius` (default 2.0). Operators read `log p` in place of `w`, so Gumbel and hard mode are unchanged.
 - `circuit_routing='output_only'` (default): `Y = sum_i(beta_i * f_i(X)) [+ X]`. `'classic'`: expert `i` reads `X * softmax(routing_weights)[i]`. Logic experts come first in expert order, then arithmetic.
 - Children are built in `__init__` (so `logic_operators`, `arithmetic_operators`, `circuit_layers` can be inspected before running) and explicitly `build`-ed in the parent's `build()`.
 - Factory flow: `create_logic_from_config(dict)` copies the dict and pops `'type'`, then `create_logic_layer(type, name=None, **kwargs)` runs `validate_logic_config`, merges `optional_params` defaults with kwargs, adds `name` when given, and calls the class. A `TypeError` or `ValueError` anywhere in that block is re-raised as one `ValueError` chained with `from e`.
@@ -67,7 +68,7 @@ Operators (`logic_operators.py`, `arithmetic_operators.py`):
 
 Circuit layers (`neural_circuit.py`):
 
-- `CircuitDepthLayer(num_logic_ops=2, num_arithmetic_ops=2, use_residual=True, logic_op_types=None, arithmetic_op_types=None, routing_initializer="zeros", combination_initializer="zeros", circuit_routing="output_only", apply_sigmoid=True, gate_entropy_coefficient=None, load_balance_coefficient=None, channel_mix=None, force_logic_input_clip=False, selection_mode="global", diversity_coefficient=0.0, inner_logic_kwargs=None, inner_arithmetic_kwargs=None, **kwargs)`
+- `CircuitDepthLayer(num_logic_ops=2, num_arithmetic_ops=2, use_residual=True, logic_op_types=None, arithmetic_op_types=None, routing_initializer="zeros", combination_initializer="zeros", circuit_routing="output_only", apply_sigmoid=True, gate_entropy_coefficient=None, load_balance_coefficient=None, channel_mix=None, force_logic_input_clip=False, selection_mode="global", diversity_coefficient=0.0, inner_logic_kwargs=None, inner_arithmetic_kwargs=None, selection_parameterization="softmax", selection_coordinate_radius=2.0, **kwargs)`
 - `LearnableNeuralCircuit(circuit_depth=3, num_logic_ops_per_depth=2, num_arithmetic_ops_per_depth=2, use_residual=True, use_layer_norm=False, ..., apply_sigmoid_per_depth="first_only", ...)`. The `...` items match `CircuitDepthLayer` minus `num_*_ops`, `apply_sigmoid` and `force_logic_input_clip`.
 - Both: rank >= 2 input, output shape equals input shape. `to_symbolic(top_k=1)` is multi-line and raises `RuntimeError` if not built.
 
@@ -85,12 +86,12 @@ Registry (`LOGIC_REGISTRY[key]`): fields `class`, `description`, `required_param
 
 | Key | Class | `optional_params` | `enum_params` | Enum names |
 | --- | --- | ---: | ---: | --- |
-| `arithmetic` | `LearnableArithmeticOperator` | 18 | 3 | `safe_divide_mode`, `selection_mode`, `exponent_clip_mode` |
-| `logic` | `LearnableLogicOperator` | 14 | 1 | `selection_mode` |
-| `circuit_depth` | `CircuitDepthLayer` | 17 | 3 | `circuit_routing`, `selection_mode`, `channel_mix` |
-| `neural_circuit` | `LearnableNeuralCircuit` | 18 | 4 | `circuit_routing`, `apply_sigmoid_per_depth`, `selection_mode`, `channel_mix` |
+| `arithmetic` | `LearnableArithmeticOperator` | 20 | 4 | `safe_divide_mode`, `selection_mode`, `exponent_clip_mode`, `selection_parameterization` |
+| `logic` | `LearnableLogicOperator` | 16 | 2 | `selection_mode`, `selection_parameterization` |
+| `circuit_depth` | `CircuitDepthLayer` | 19 | 4 | `circuit_routing`, `selection_mode`, `channel_mix`, `selection_parameterization` |
+| `neural_circuit` | `LearnableNeuralCircuit` | 20 | 5 | `circuit_routing`, `apply_sigmoid_per_depth`, `selection_mode`, `channel_mix`, `selection_parameterization` |
 
-Every `required_params` is empty, so every key builds with no arguments. Allowed enum values: `safe_divide_mode` {hard_clamp, smooth}; `selection_mode` {global, per_channel}; `exponent_clip_mode` {hard, smooth}; `circuit_routing` {output_only, classic}; `apply_sigmoid_per_depth` {first_only, all, none}; `channel_mix` {None, dense}.
+Every `required_params` is empty, so every key builds with no arguments. Allowed enum values: `safe_divide_mode` {hard_clamp, smooth}; `selection_mode` {global, per_channel}; `exponent_clip_mode` {hard, smooth}; `circuit_routing` {output_only, classic}; `apply_sigmoid_per_depth` {first_only, all, none}; `channel_mix` {None, dense}; `selection_parameterization` {softmax, square_root}.
 
 Factory-specific defaults: the registry fills `gate_entropy_coefficient=None` and `load_balance_coefficient=None`, the same as the classes. (It used to fill `gate_entropy_coefficient=0.0`, which sat under the caller's kwargs and silently outranked the deprecated alias.)
 
@@ -103,6 +104,8 @@ Weights:
 | arithmetic | `scaling_factor` | `()`, only if `use_scaling` |
 | `CircuitDepthLayer` | `routing_weights` | `(N,)` always, read only by `'classic'` |
 | `CircuitDepthLayer` | `combination_weights` | `(N,)` or `(C, N)`, `N = num_logic_ops + num_arithmetic_ops` |
+
+Under `selection_parameterization='square_root'` the attributes keep their names and the variables are named `operation_coordinates`, `combination_coordinates`, `routing_coordinates` (`autocast=False`, `SphereConstraint`).
 
 Registration keys (verified with `keras.saving.get_registered_name`):
 
@@ -118,7 +121,9 @@ Each also binds the `Custom>ClassName` alias via `register_dl_technique`.
 - Rename or move of any of the four classes breaks saved `.keras` archives. The key includes the module path.
 - Registry key set, `LogicLayerType` literal, and each entry's `required_params` / `optional_params` / `enum_params` are public API. Changing them is a breaking change.
 - The factory never filters keywords. `validate_logic_config` subtracts the caller's kwargs (not the merged dict) from the declared set, so a typo cannot hide behind a default. Do not move this check into a layer constructor, which takes `**kwargs`.
-- Range checks in the factory are by NAME: positive int for `num_logic_ops`, `num_arithmetic_ops`, `circuit_depth`, `num_logic_ops_per_depth`, `num_arithmetic_ops_per_depth` (bool rejected); positive for `temperature_init`, `scaling_init`, `epsilon`.
+- Range checks in the factory are by NAME: positive int for `num_logic_ops`, `num_arithmetic_ops`, `circuit_depth`, `num_logic_ops_per_depth`, `num_arithmetic_ops_per_depth` (bool rejected); positive for `temperature_init`, `scaling_init`, `epsilon`, `selection_coordinate_radius`.
+- `selection_parameterization='square_root'`: operators refuse it unless `use_temperature=False`; a circuit applies it to its own weights and every child, fills `use_temperature=False` into the children and refuses an `inner_*_kwargs` with `use_temperature=True`. A radius other than 2.0 under `'softmax'` is refused. Initializers stay logits initializers (wrapped in `SquareRootSimplexInitializer`), so both modes start at the same probabilities.
+- The three weight-owning classes (both operators and `CircuitDepthLayer`) take `WeightParameterizationTag`: a weights file saved under one parameterization is refused by the other. Keras matches weights by position, so without the tag the load is silent.
 - Initializers are cloned at each `add_weight` site with `clone_initializer`, so one shared Initializer instance still gives independent draws. A seeded instance keeps its seed and replays. Never pass `self.*_initializer` straight to `add_weight`.
 - Gumbel noise is added only when `training is True` and `deterministic` is False. Form is `softmax((w + g) / T)`, not `softmax(w/T) + g`.
 - `gumbel_hard` uses the straight-through form: `soft + stop_gradient(hard - soft)`.
@@ -126,7 +131,7 @@ Each also binds the `Custom>ClassName` alias via `register_dl_technique`.
 - `_safe_power` is the real part of the complex power: `cos(pi*y) * |x|^y` on negative bases. Do not drop the sign.
 - `call()` raises on unknown op names (only reachable by mutating `operation_types`). Do not log in `call()`.
 - Each `call()` re-checks the shape contract `build` established (`_assert_call_shape_contract`): last axis must match when `per_channel` or `channel_mix='dense'` fixed it; circuit layers also require rank >= 2.
-- `CircuitDepthLayer` builds its logic children with `allow_unary_degenerate=True` because it feeds each child a single tensor. Keys it owns (`operation_types`, `apply_sigmoid`, `allow_unary_degenerate`, `force_clip_when_no_sigmoid`, `selection_mode`, `name` for logic; `operation_types`, `selection_mode`, `name` for arithmetic) are dropped from `inner_*_kwargs` with a `UserWarning`.
+- `CircuitDepthLayer` builds its logic children with `allow_unary_degenerate=True` because it feeds each child a single tensor. Keys it owns (`operation_types`, `apply_sigmoid`, `allow_unary_degenerate`, `force_clip_when_no_sigmoid`, `selection_mode`, `name` for logic; `operation_types`, `selection_mode`, `name` for arithmetic; `selection_parameterization` and `selection_coordinate_radius` for both) are dropped from `inner_*_kwargs` with a `UserWarning`.
 - Children get `dtype=self.dtype_policy`, not `self.dtype`. Under `mixed_float16`, `self.dtype` is the variable dtype and would build float32 children.
 - Parent `build()` must build every child explicitly (Keras 3 otherwise reloads child weights fresh).
 - `get_config` of both circuit layers always emits `load_balance_coefficient: None`; the value travels in `gate_entropy_coefficient`.
@@ -143,6 +148,7 @@ Internal:
 
 - `dl_techniques.utils.keras_registration.register_dl_technique` (class registration).
 - `dl_techniques.initializers.clone.clone_initializer`.
+- `dl_techniques.layers.activations.square_root_simplex`, `dl_techniques.constraints.sphere_constraint`, `dl_techniques.initializers.square_root_simplex_initializer` and `dl_techniques.utils.weight_parameterization` (the square-root parameterization).
 - `dl_techniques.utils.tensors.canonical_binary_input_shape` (shape pair validation in `build`, `call` and `compute_output_shape` of both operators).
 - `dl_techniques.utils.logger.logger` (debug logs in constructors and factory; a warning in `LearnableNeuralCircuit.__init__`).
 - `neural_circuit.py` imports both operators from the sibling modules; `factory.py` imports all four classes.
@@ -169,7 +175,7 @@ External: `keras` (only `keras.ops`, `keras.random`, `keras.layers.Dense`, `kera
 - Adding a parameter to a layer: add it to `__init__`, `get_config`, the class docstring, and the matching `optional_params` of `LOGIC_REGISTRY` (plus `enum_params` if it is an enum). Without the registry entry the factory rejects it as undeclared.
 - Adding a gate or arithmetic op: update `VALID_OPS` (and the `call()` branch plus a `_helper`). For arithmetic, `DEFAULT_OPS` order defines the weight-vector index and the default set. Changing it changes saved weights.
 - Adding a new layer type to the factory: new registry entry with all of `class`, `description`, `required_params`, `optional_params`, `enum_params`, `use_case`; extend `LogicLayerType`; re-export from `__init__.py`; register with `@register_dl_technique("dl_techniques.layers.logic.<module>")`.
-- Keep the `__all__` count and the registry counts (18/14/17/18 optional, 3/1/3/4 enums) in sync with any docs you edit.
+- Keep the `__all__` count and the registry counts (20/16/19/20 optional, 4/2/4/5 enums) in sync with any docs you edit.
 - Tests: `tests/test_layers/test_logic/`. Files: `test_arithmetic_operators.py`, `test_logic_operators.py`, `test_neural_circuit.py`, `test_factory.py`, `test_initializer_instances_are_cloned_per_weight.py`, `test_every_weight_is_reached_through_a_parent.py`, `test_no_unbound_names.py`, `test_the_nine_source_fixes_stay_fixed.py`, `test_the_precision_and_xla_arms_agree.py`, `test_the_saved_model_restores_values_and_weights.py`. `conftest.py` installs an autouse finiteness observer for every forward pass of the four classes and an opt-in `dtype_policy` fixture; `logic_subject_oracle.py` is a shared instrument, not collected.
 - Run only this directory: `.venv/bin/python -m pytest tests/test_layers/test_logic/ -q`. Do not run the full suite.
 - A change to `canonical_binary_input_shape` in `utils/tensors.py` affects both operators; its tests are in `tests/test_utils/test_tensors.py`.

@@ -24,8 +24,8 @@ Grid:
 
 For every circuit run we ALSO run a **hard-extraction faithfulness test**:
 after training, replace each inner op's ``operation_weights`` with a hard
-one-hot at ``argmax`` and re-evaluate. Accuracy delta = how load-bearing the
-soft mixture was.
+one-hot at its most probable operation and re-evaluate. Accuracy delta = how
+load-bearing the soft mixture was.
 
 Output:
   - ``results/logic_benchmark_<ts>/results.csv``  — one row per (task, model)
@@ -220,6 +220,12 @@ def _iter_inner_ops(model: keras.Model):
 # whole layer's weights and breaks aliasing with the original instance).
 _HARD_MAGNITUDE = 50.0
 
+#: How the one-hot is written, per ``selection_parameterization``; quoted in the report.
+_HARD_RULES = {
+    "softmax": "softmax ops get logits of +50 at the argmax logit and -50 elsewhere",
+    "square_root": "square-root ops get coordinates `u = radius * one_hot(argmax(u^2))`",
+}
+
 
 def extract_hard_inplace(model: keras.Model) -> List[Tuple[Any, np.ndarray]]:
     """Replace every inner op's operation_weights with a hard one-hot.
@@ -233,14 +239,18 @@ def extract_hard_inplace(model: keras.Model) -> List[Tuple[Any, np.ndarray]]:
             continue
         cur = np.array(keras.ops.convert_to_numpy(op.operation_weights), copy=True)
         snapshot.append((op, cur))
-        # operation_weights shape: (N,) global  OR  (C, N) per_channel.
-        argmax = np.argmax(cur, axis=-1)
-        hard = np.full_like(cur, -_HARD_MAGNITUDE)
-        if cur.ndim == 1:
-            hard[argmax] = _HARD_MAGNITUDE
+        if op.selection_parameterization == "square_root":
+            # DECISION plan-2026-12-16T123229-904e59a9/D-017
+            # Do NOT reuse the +/-50 logits or a raw argmax here. p is u**2 / sum(u**2), so
+            # +/-50 reads as exactly uniform and a large negative u is the most probable
+            # operation. abs(u) has the argmax of u**2 without the float32 underflow.
+            # See decisions.md D-017.
+            score, low, high = np.abs(cur), 0.0, op.selection_coordinate_radius
         else:
-            rows = np.arange(cur.shape[0])
-            hard[rows, argmax] = _HARD_MAGNITUDE
+            score, low, high = cur, -_HARD_MAGNITUDE, _HARD_MAGNITUDE
+        # operation_weights shape: (N,) global  OR  (C, N) per_channel.
+        hard = np.full_like(cur, low)
+        np.put_along_axis(hard, np.argmax(score, axis=-1)[..., None], high, axis=-1)
         op.operation_weights.assign(hard)
     return snapshot
 
@@ -394,6 +404,7 @@ def train_one(
     hard_test_acc: Optional[float] = None
     hard_exact_acc: Optional[float] = None
     symbolic: Optional[str] = None
+    hard_modes: List[str] = []
     if is_circuit:
         nc = model.get_layer("neural_circuit")
         try:
@@ -401,6 +412,7 @@ def train_one(
         except Exception as e:
             symbolic = f"<to_symbolic failed: {e}>"
         snapshot = extract_hard_inplace(model)
+        hard_modes = sorted({op.selection_parameterization for op, _ in snapshot})
         try:
             hard_test_acc = (
                 bitwise_accuracy(model, X_test, Y_test)
@@ -430,6 +442,7 @@ def train_one(
         "hard_exact_acc": round(hard_exact_acc, 4) if hard_exact_acc is not None else None,
         "roundtrip_diff": rt_diff,
         "symbolic": symbolic,
+        "hard_extraction": hard_modes,
     }
 
 
@@ -511,7 +524,9 @@ def write_report_md(rows: List[Dict[str, Any]], path: str) -> None:
     # Faithfulness summary.
     lines.append("## Faithfulness summary")
     lines.append("")
-    lines.append("Hard extraction replaces each inner op's `operation_weights` with a one-hot at the argmax (LARGE × one_hot) so softmax is numerically one-hot. Re-evaluates without retraining. |Δ| < 0.05 ⇒ readout faithful.")
+    modes = sorted({m for r in rows for m in r.get("hard_extraction") or []}) or ["softmax"]
+    rules = "; ".join(_HARD_RULES[m] for m in modes)
+    lines.append(f"Hard extraction replaces each inner op's `operation_weights` with a one-hot at its most probable operation: {rules}. Re-evaluates without retraining. |Δ| < 0.05 ⇒ readout faithful.")
     lines.append("")
     lines.append("| Task | Soft | Hard | Δ | Verdict |")
     lines.append("|---|---|---|---|---|")

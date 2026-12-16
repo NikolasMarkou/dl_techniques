@@ -306,3 +306,51 @@ class TestPlanE52a5ac8Factory:
             "outputs, so the flag the factory forwarded is not reaching "
             "the forward pass"
         )
+
+
+class TestSquareRootSelection:
+    """The two selection keys through the factory, on all four types."""
+
+    ROOT = {"selection_parameterization": "square_root", "selection_coordinate_radius": 1.5}
+    EXTRA = {
+        "arithmetic": {"use_temperature": False},
+        "logic": {"use_temperature": False, "allow_unary_degenerate": True},
+        "circuit_depth": {},
+        "neural_circuit": {"circuit_depth": 1},
+    }
+
+    @pytest.mark.parametrize("layer_type", sorted(LOGIC_REGISTRY))
+    def test_the_factory_builds_coordinates(self, layer_type):
+        layer = create_logic_layer(layer_type, **self.ROOT, **self.EXTRA[layer_type])
+        layer(np.full((2, 6), 0.4, dtype="float32"))
+        coordinates = [w for w in layer.weights if w.name.endswith("_coordinates")]
+        assert coordinates
+        assert {w.constraint.radius for w in coordinates} == {1.5}
+        assert not [w for w in layer.weights
+                    if w.name in ("operation_weights", "combination_weights", "routing_weights")]
+
+    @pytest.mark.parametrize("layer_type", sorted(LOGIC_REGISTRY))
+    def test_an_unknown_parameterization_is_refused_by_name(self, layer_type):
+        with pytest.raises(ValueError, match="selection_parameterization='sphere' is not a valid value"):
+            validate_logic_config(layer_type, selection_parameterization="sphere")
+
+    @pytest.mark.parametrize("radius", [0.0, -1.0])
+    @pytest.mark.parametrize("layer_type", sorted(LOGIC_REGISTRY))
+    def test_a_non_positive_radius_is_refused_by_name(self, layer_type, radius):
+        with pytest.raises(ValueError, match="selection_coordinate_radius must be positive"):
+            validate_logic_config(layer_type, selection_coordinate_radius=radius)
+
+    @pytest.mark.parametrize("layer_type", ["arithmetic", "logic"])
+    def test_an_operator_on_its_default_temperature_is_refused(self, layer_type):
+        with pytest.raises(ValueError, match="requires use_temperature=False"):
+            create_logic_layer(layer_type, selection_parameterization="square_root")
+
+    @pytest.mark.parametrize("layer_type", sorted(LOGIC_REGISTRY))
+    def test_create_logic_from_config_round_trip(self, layer_type):
+        first = create_logic_from_config({"type": layer_type, **self.ROOT, **self.EXTRA[layer_type]})
+        declared = LOGIC_REGISTRY[layer_type]["optional_params"]
+        config = {k: v for k, v in first.get_config().items() if k in declared}
+        second = create_logic_from_config({"type": layer_type, **config})
+        assert second.selection_parameterization == "square_root"
+        assert second.selection_coordinate_radius == 1.5
+        assert {k: v for k, v in second.get_config().items() if k in declared} == config
