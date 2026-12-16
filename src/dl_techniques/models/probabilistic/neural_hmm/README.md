@@ -96,8 +96,8 @@ Input:  {"obs": (B, T, obs_dim) | (B, T) int,  "mask": (B, T)}
    log_A  (B, T, K, K)
           └──────────┬───────────┘
                      ▼
-   inference.py: forward_log_likelihood, path_log_score,
-                 viterbi_decode, state_posteriors
+   inference.py: forward_log_likelihood, path_log_score, viterbi_decode,
+                 filtering_beliefs, state_posteriors
 ```
 
 All three outputs are float32 under both `float32` and `mixed_float16` (float64 under a float64 policy). Under mixed precision the encoder and the emission head run in float16 and the log-space math does not: a float16 Gaussian log-density overflows once `|x - mu| / sd` exceeds about 362, and the forward recursion accumulates.
@@ -213,7 +213,10 @@ All take `log_pi (B, K)`, `log_A (B, T, K, K)`, `log_emit (B, T, K)` and `mask (
 | `forward_log_likelihood(log_pi, log_A, log_emit, mask)` | `(B,)` `log Z` |
 | `path_log_score(log_pi, log_A, log_emit, states, mask)` | `(B,)` score of a given path; padded state values are ignored, and a state outside `[0, K)` at a valid step adds `-1e9` (float32) per step |
 | `viterbi_decode(log_pi, log_A, log_emit, mask)` | `(path (B, T) int32, score (B,))`, `-1` at padding |
-| `state_posteriors(log_pi, log_A, log_emit, mask)` | `(B, T, K)`, 0 at padding |
+| `filtering_beliefs(log_pi, log_A, log_emit, mask)` | `(B, T, K)` `p(z_t \| x_0..x_t)`; rows sum to 1 at every step, a padded step holds the last valid belief, a sequence with no valid step holds the normalized start distribution |
+| `state_posteriors(log_pi, log_A, log_emit, mask)` | `(B, T, K)` `p(z_t \| x)` over the whole sequence, 0 at padding |
+
+`filtering_beliefs` reads no observation after step `t` and `state_posteriors` reads them all; the two agree at a sequence's last valid step when no `log_end` is given. Both are differentiable. Padded rows of `filtering_beliefs` are not zero, so apply the mask before averaging beliefs over steps.
 
 The package `__init__.py` exports `NeuralHMM` and `create_neural_hmm`. The `probabilistic` family package re-exports nothing, so import from the leaf: `from dl_techniques.models.probabilistic.neural_hmm import NeuralHMM, create_neural_hmm`.
 

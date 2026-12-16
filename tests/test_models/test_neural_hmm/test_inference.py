@@ -23,7 +23,11 @@ Guards:
 * the package source uses no ``keras.ops.tril``/``triu``/``take_along_axis`` and no
   ``from keras import ops`` (AST scan, SC2);
 * float32 stays accurate on long sequences (D-001 of the rescaling plan): posteriors, the
-  Viterbi path and ``logZ`` agree with float64 at ``T`` in the thousands, ergodic and banded.
+  Viterbi path and ``logZ`` agree with float64 at ``T`` in the thousands, ergodic and banded;
+* ``filtering_beliefs`` equals a float64 probability-space enumeration of every prefix's
+  paths at 1e-12, holds the last valid belief across padding, agrees at the last valid
+  step with ``forward_log_likelihood`` and ``state_posteriors``, and has the gradient of
+  the enumeration.
 """
 
 import ast
@@ -499,6 +503,174 @@ def test_inference_traces_inside_a_keras_input_graph_and_predicts_the_oracle():
     case = _make_case(k, steps, "dynamic", dtype="float32")
     got = model.predict(list(case[:4]), verbose=0, batch_size=2)
     _assert_float32_matches_brute_force(got, case, k, steps)
+
+
+# ---------------------------------------------------------------------
+# Filtering beliefs p(z_t | x_<=t)
+# ---------------------------------------------------------------------
+
+#: Float64 bound for beliefs: they are probabilities, so an absolute bound is scale-free.
+ATOL_BELIEF = 1e-12
+
+
+def _hmm_case(n_states, steps, transition):
+    """A normalized HMM with asymmetric start and transitions and a non-uniform emission table.
+
+    The batch holds one sequence of every length ``T, ..., 1, 0``, each with its own
+    symbols. Padded positions hold large garbage.
+
+    :return: ``(log_pi, log_A, log_emit, mask, lengths)``, float64 numpy.
+    """
+    rng = np.random.default_rng(7000 + 100 * n_states + 10 * steps + (transition == "dynamic"))
+    batch, n_symbols = steps + 1, 4
+    pi = rng.dirichlet(np.arange(1, n_states + 1), size=batch)
+    if transition == "static":
+        A = np.broadcast_to(
+            rng.dirichlet(np.ones(n_states), size=(1, 1, n_states)), (batch, steps, n_states, n_states)
+        ).copy()
+    else:
+        A = rng.dirichlet(np.ones(n_states), size=(batch, steps, n_states))
+    table = rng.dirichlet(np.full(n_symbols, 0.7), size=n_states)
+    symbols = rng.integers(0, n_symbols, size=(batch, steps))
+    lengths = np.arange(steps, -1, -1)
+    mask = (np.arange(steps)[None, :] < lengths[:, None]).astype("float64")
+    log_emit = np.log(np.moveaxis(table[:, symbols], 0, -1))
+    log_emit = np.where(mask[:, :, None] > 0, log_emit, 1e3 * rng.normal(size=log_emit.shape))
+    log_A = np.log(A)
+    log_A = np.where(mask[:, :, None, None] > 0, log_A, 1e3 * rng.normal(size=log_A.shape))
+    return np.log(pi), log_A, log_emit, mask, lengths
+
+
+def _brute_force_beliefs(log_pi, log_A, log_emit, lengths):
+    """Enumerate the paths of every prefix in probability space and marginalize the last state.
+
+    Padded steps repeat the last valid belief; a sequence with no valid step holds the prior.
+    """
+    batch, steps, n_states = log_emit.shape
+    beliefs = np.zeros((batch, steps, n_states))
+    for b in range(batch):
+        current = np.exp(log_pi[b]) / np.exp(log_pi[b]).sum()
+        for t in range(steps):
+            if t < lengths[b]:
+                joint = np.zeros(n_states)
+                for path in itertools.product(range(n_states), repeat=t + 1):
+                    weight = np.exp(log_pi[b, path[0]] + log_emit[b, 0, path[0]])
+                    for s in range(1, t + 1):
+                        weight *= np.exp(log_A[b, s, path[s - 1], path[s]]) * np.exp(log_emit[b, s, path[s]])
+                    joint[path[-1]] += weight
+                current = joint / joint.sum()
+            beliefs[b, t] = current
+    return beliefs
+
+
+@pytest.mark.parametrize("n_states, steps, transition", CASES)
+def test_filtering_beliefs_match_brute_force(n_states, steps, transition):
+    log_pi, log_A, log_emit, mask, lengths = _hmm_case(n_states, steps, transition)
+    got = _np(inference.filtering_beliefs(log_pi, log_A, log_emit, mask))
+    assert got.dtype == np.float64 and got.shape == (steps + 1, steps, n_states)
+    expected = _brute_force_beliefs(log_pi, log_A, log_emit, lengths)
+    np.testing.assert_allclose(got, expected, rtol=0, atol=ATOL_BELIEF)
+    np.testing.assert_allclose(got.sum(axis=-1), 1.0, rtol=0, atol=ATOL_BELIEF)
+
+
+@pytest.mark.parametrize("transition", ["static", "dynamic"])
+def test_a_padded_step_holds_the_last_valid_belief(transition):
+    """Alpha is frozen exactly; the vectorized exp that normalizes it may round by position."""
+    steps = 5
+    log_pi, log_A, log_emit, mask, lengths = _hmm_case(3, steps, transition)
+    got = _np(inference.filtering_beliefs(log_pi, log_A, log_emit, mask))
+    for b, length in enumerate(lengths):
+        last = max(int(length) - 1, 0)
+        for t in range(last + 1, steps):
+            np.testing.assert_allclose(got[b, t], got[b, last], rtol=0, atol=4 * np.finfo(np.float64).eps)
+    empty =int(np.flatnonzero(lengths == 0)[0])
+    prior = np.exp(log_pi[empty]) / np.exp(log_pi[empty]).sum()
+    np.testing.assert_allclose(got[empty], np.tile(prior, (steps, 1)), rtol=0, atol=ATOL_BELIEF)
+
+
+@pytest.mark.parametrize("transition", ["static", "dynamic"])
+def test_the_last_belief_is_consistent_with_the_log_partition_function(transition):
+    """``p(z_last = k | x) = Z_k / Z``, with ``Z_k`` the forward pass restricted to end in ``k``."""
+    n_states, steps = 3, 5
+    log_pi, log_A, log_emit, mask, lengths = _hmm_case(n_states, steps, transition)
+    beliefs = _np(inference.filtering_beliefs(log_pi, log_A, log_emit, mask))
+    log_z = _np(inference.forward_log_likelihood(log_pi, log_A, log_emit, mask))
+    posteriors = _np(inference.state_posteriors(log_pi, log_A, log_emit, mask))
+    some = lengths > 0
+    for k in range(n_states):
+        log_end = np.full((len(lengths), n_states), mask_sentinel("float64"))
+        log_end[:, k] = 0.0
+        ending = _np(inference.forward_log_likelihood(log_pi, log_A, log_emit, mask, log_end))
+        np.testing.assert_allclose(
+            beliefs[some, -1, k], np.exp(ending - log_z)[some], rtol=0, atol=ATOL_F64
+        )
+    rows = np.flatnonzero(some)
+    np.testing.assert_allclose(
+        beliefs[rows, lengths[rows] - 1], posteriors[rows, lengths[rows] - 1], rtol=0, atol=ATOL_F64
+    )
+
+
+def test_the_gradient_of_the_filtering_beliefs_is_the_gradient_of_the_enumeration():
+    """Gradients of a fixed linear read-out against central differences of the oracle."""
+    n_states, steps = 2, 3
+    log_pi, log_A, log_emit, mask, lengths = _hmm_case(n_states, steps, "dynamic")
+    readout = np.random.default_rng(3).normal(size=log_emit.shape)
+    inputs = [tf.constant(a) for a in (log_pi, log_A, log_emit)]
+    with tf.GradientTape() as tape:
+        tape.watch(inputs)
+        total = tf.reduce_sum(inference.filtering_beliefs(*inputs, mask) * readout)
+    gradients = tape.gradient(total, inputs, unconnected_gradients=tf.UnconnectedGradients.ZERO)
+
+    valid = mask > 0
+    into_valid = valid.copy()
+    into_valid[:, 0] = False  # log_A[:, 0] is never read
+    read = [
+        np.ones_like(log_pi, dtype=bool),
+        np.broadcast_to(into_valid[:, :, None, None], log_A.shape),
+        np.broadcast_to(valid[:, :, None], log_emit.shape),
+    ]
+    arrays = [log_pi.copy(), log_A.copy(), log_emit.copy()]
+    step = 1e-6
+    for array, gradient, is_read in zip(arrays, gradients, read):
+        got = gradient.numpy()
+        assert np.all(got[~is_read] == 0.0)
+        expected = np.zeros_like(array)
+        for index in zip(*np.nonzero(is_read)):
+            kept = array[index]
+            array[index] = kept + step
+            high = np.sum(_brute_force_beliefs(*arrays, lengths) * readout)
+            array[index] = kept - step
+            low = np.sum(_brute_force_beliefs(*arrays, lengths) * readout)
+            array[index] = kept
+            expected[index] = (high - low) / (2.0 * step)
+        assert np.abs(expected).max() > 1e-2
+        # Central differences in float64 at step 1e-6 are good to about 1e-9.
+        np.testing.assert_allclose(got, expected, rtol=0, atol=1e-7)
+
+
+@pytest.mark.parametrize("dtype, expected", [("float16", "float32"), ("float32", "float32"), ("float64", "float64")])
+def test_filtering_beliefs_are_returned_in_the_accumulation_dtype(dtype, expected):
+    log_pi, log_A, log_emit, mask, _ = _hmm_case(2, 3, "static")
+    got = inference.filtering_beliefs(
+        *[tf.constant(a, dtype=dtype) for a in (log_pi, log_A[:, :1].repeat(3, 1), np.clip(log_emit, -30, 0))],
+        tf.constant(mask),
+    )
+    assert keras.backend.standardize_dtype(got.dtype) == expected
+
+
+def test_filtering_beliefs_run_under_a_tf_function_with_unknown_batch_and_time():
+    k = 3
+    signature = [
+        tf.TensorSpec((None, k), tf.float64),
+        tf.TensorSpec((None, None, k, k), tf.float64),
+        tf.TensorSpec((None, None, k), tf.float64),
+        tf.TensorSpec((None, None), tf.float64),
+    ]
+    run = tf.function(inference.filtering_beliefs, input_signature=signature)
+    for steps in (2, 5):
+        log_pi, log_A, log_emit, mask, lengths = _hmm_case(k, steps, "dynamic")
+        expected = _brute_force_beliefs(log_pi, log_A, log_emit, lengths)
+        np.testing.assert_allclose(_np(run(log_pi, log_A, log_emit, mask)), expected, rtol=0, atol=ATOL_BELIEF)
 
 
 # ---------------------------------------------------------------------

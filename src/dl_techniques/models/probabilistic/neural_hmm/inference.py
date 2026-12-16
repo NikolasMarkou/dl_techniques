@@ -1,7 +1,7 @@
 """
 Exact HMM inference in log space for the Neural HMM: the forward algorithm, the score of
-a given state path, Viterbi decoding, and forward-backward state posteriors. Every
-function takes the model's three outputs on one uniform, batched shape and a padding
+a given state path, Viterbi decoding, filtering beliefs, and forward-backward state
+posteriors. Every function takes the model's three outputs on one uniform, batched shape and a padding
 mask, and has no weights and no state, so the training loss, the decoding helpers and
 the trainer's evaluation all run the same code.
 
@@ -433,6 +433,38 @@ def viterbi_decode(
     _, path = _time_loop(backward, (last, path), num_steps, reverse=True)
     path = keras.ops.where(valid, path, keras.ops.full_like(path, -1))
     return path, _empty_to_zero(log_scale + keras.ops.max(delta, axis=-1), valid)
+
+
+def filtering_beliefs(
+    log_pi: keras.KerasTensor,
+    log_A: keras.KerasTensor,
+    log_emit: keras.KerasTensor,
+    mask: keras.KerasTensor,
+) -> keras.KerasTensor:
+    """Return the filtering distributions ``p(z_t = k | x_0, ..., x_t)`` of every sequence.
+
+    Unlike :func:`state_posteriors`, step ``t`` reads no observation after ``t``. The two
+    agree at a sequence's last valid step (when that function is called without
+    ``log_end``; end potentials play no part in filtering). With unnormalized potentials
+    the result is the state marginal of the prefix's path scores. Differentiable in the
+    three float inputs.
+
+    :param log_pi: ``(B, K)`` initial log-potentials.
+    :param log_A: ``(B, T, K, K)`` transition log-potentials; ``log_A[:, 0]`` is ignored.
+    :param log_emit: ``(B, T, K)`` emission log-potentials.
+    :param mask: ``(B, T)`` right-padding mask, nonzero at valid steps.
+    :return: ``(B, T, K)`` probabilities summing to 1 over ``K`` at EVERY step, in float32
+        (float64 for float64 input). A padded step holds the belief of the last valid
+        step, so ``out[:, -1]`` is each non-empty sequence's final belief; a sequence
+        with no valid step holds the normalized ``exp(log_pi)``. These rows are not zero
+        at padding: mask them before averaging over steps. A step no path can reach
+        (every entry ``-inf``) has no distribution and returns NaN.
+    :raises ValueError: If an input does not have the documented rank.
+    """
+    log_pi, log_A, log_emit, valid = _prepare(log_pi, log_A, log_emit, mask)
+    # The per-step shift _rescale left in each alpha cancels in the normalization.
+    alphas = _forward_alphas(log_pi, log_A, log_emit, valid)
+    return keras.ops.exp(alphas - keras.ops.logsumexp(alphas, axis=-1, keepdims=True))
 
 
 def state_posteriors(
