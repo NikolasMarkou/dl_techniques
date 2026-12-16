@@ -10,6 +10,7 @@ from datetime import datetime
 from typing import Tuple, List, Dict, Optional, Any, Sequence
 
 from dl_techniques.utils.logger import logger
+from dl_techniques.utils.model_graph import write_model_graph
 from dl_techniques.callbacks.analyzer_callback import EpochAnalyzerCallback
 from train.common.config_io import json_numpy_default
 from train.common.evaluation import generate_training_curves
@@ -354,6 +355,8 @@ def create_callbacks(
         csv_initial_rows: Sequence[Tuple[int, Dict[str, Any]]] = (),
         atomic_best_checkpoint: bool = False,
         selection_start_epoch: int = 0,
+        include_model_graph: bool = True,
+        model_graph_sample: Any = None,
 ) -> Tuple[List, str]:
     """
     Create standard training callbacks.
@@ -414,6 +417,13 @@ def create_callbacks(
         Use :class:`AtomicModelCheckpoint` for ``best_model.keras``: written to a
         temporary name in the same directory and moved into place, so a kill never
         leaves a torn file. ``False`` (default) is the legacy in-place write.
+    include_model_graph : bool
+        Attach :class:`ModelGraphCallback`, which writes ``visualizations/model_graph.*`` (the layer
+        tree always; the dataflow graph, the picture and the traced SavedModel when they are
+        available). ``True`` by default: a run should ship a picture of its own model.
+    model_graph_sample : Any
+        An input sample for that callback, or ``None`` to take one from the model. A trainer whose
+        subclassed model exposes neither ``inputs`` nor a single build shape passes a real batch.
     selection_start_epoch : int
         0-based absolute epoch from which a checkpoint may be saved and ``EarlyStopping`` counts
         (``EarlyStopping(start_from_epoch=...)`` and ``AtomicModelCheckpoint(start_from_epoch=...)``).
@@ -496,6 +506,14 @@ def create_callbacks(
             update_freq='epoch',
         ))
 
+    # EVERY trainer gets a picture of its own model (see ModelGraphCallback): the layer tree always,
+    # the dataflow graph when Keras can trace one. ``analysis_args.figures=False`` turns it off with
+    # the rest of the figures.
+    if include_model_graph:
+        callbacks.append(ModelGraphCallback(
+            out_dir=os.path.join(results_dir, "visualizations"),
+            sample=model_graph_sample, name=model_name))
+
     if not use_lr_schedule:
         callbacks.append(
             keras.callbacks.ReduceLROnPlateau(
@@ -512,6 +530,70 @@ def create_callbacks(
 
 
 # ---------------------------------------------------------------------
+
+class ModelGraphCallback(keras.callbacks.Callback):
+    """Write the model's graph into the run directory, once before training and again after it.
+
+    Why this is shared rather than per trainer: a subclassed ``keras.Model`` has no graph network, so
+    nothing can draw it until ``call`` is traced, and the recipe before this was a per-trainer
+    ``try``/``except`` around ``keras.utils.plot_model`` that logged a warning: a run shipped no
+    picture of its own model and nobody was told. ``create_callbacks`` attaches this for every
+    trainer, so every run now writes, into ``<run>/visualizations/``:
+
+    - ``model_graph.md``: the layer tree as a Mermaid block (GitHub and VS Code render it with
+      nothing installed) and the same layers as a table;
+    - ``model_graph.dot``: graphviz source for ``dot -Tpng``;
+    - ``model_graph.keras``: the DATAFLOW graph, a functional twin of the model's own layers, which
+      a graph viewer reads as a layer graph (that is the file that fixes a subclassed model showing
+      up as one opaque block);
+    - ``model_graph.png``/``.svg`` when ``pydot`` and the graphviz ``dot`` binary are installed, and
+      ``saved_model/`` (the traced TensorFlow graph, the op-level view) when the model holds no
+      resource that TensorFlow refuses to export;
+    - ``model_graph.json``: what was written, what was not, and why, so a missing picture is visible
+      instead of silent.
+
+    The first pass (``on_train_begin``) draws the layer tree alone: a model that has not been called
+    yet cannot be traced, and a killed run still ships a diagram. The full pass (``on_train_end``)
+    draws everything, by which point the model has certainly been built and called.
+
+    Nothing here fails a run: :func:`~dl_techniques.utils.model_graph.write_model_graph` records each
+    artifact it could not write and this callback logs the count and the keys.
+
+    Args:
+        out_dir: Directory for the artifacts (a trainer passes its run's ``visualizations/``).
+        sample: An input sample, or ``None`` to take one from the model itself. A trainer whose
+            subclassed model exposes neither ``inputs`` nor a single build shape passes a real batch
+            of its data here, and then gets the dataflow graph too.
+        name: The graph's title (a trainer passes the run's model name).
+    """
+
+    def __init__(self, out_dir: str, sample: Any = None, name: str = "model") -> None:
+        super().__init__()
+        self.out_dir = out_dir
+        self.sample = sample
+        self.name = name
+        self.result: Optional[Dict[str, Any]] = None
+
+    def _write(self, full: bool) -> None:
+        """Write the artifacts; ``full`` also asks for the picture and the traced SavedModel."""
+        result = write_model_graph(self.model, self.out_dir, self.sample, name=self.name,
+                                   graphviz=full, saved_model=full)
+        self.result = result
+        payload = {key: result[key] for key in ("written", "failed", "traced", "layers", "params")}
+        with open(os.path.join(self.out_dir, "model_graph.json"), "w") as handle:
+            json.dump(payload, handle, indent=1)
+        if result["failed"]:
+            logger.info(f"model graph: {len(result['written'])} artifact(s) written, "
+                        f"{len(result['failed'])} not ({sorted(result['failed'])})")
+
+    def on_train_begin(self, logs: Optional[Dict[str, Any]] = None) -> None:
+        """Write the layer tree before the first epoch (a killed run keeps it)."""
+        self._write(full=False)
+
+    def on_train_end(self, logs: Optional[Dict[str, Any]] = None) -> None:
+        """Write everything, now that the model has been built and called for real."""
+        self._write(full=True)
+
 
 # NOT @register_dl_technique: callbacks are never
 # serialized as part of a model (StepCheckpointCallback precedent, SYSTEM.md).

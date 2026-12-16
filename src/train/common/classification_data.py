@@ -59,6 +59,7 @@ import tensorflow as tf
 
 from dl_techniques.datasets.vision.augment_hook import Augment, with_hook
 from dl_techniques.datasets.vision.classification import DatasetSpec, get_spec
+from dl_techniques.datasets.vision import emnist
 from dl_techniques.datasets.vision.crops import flip_and_pad_crop
 from dl_techniques.datasets.vision.imagenet2012 import IMAGENET2012_DEFAULT_ROOT
 from dl_techniques.datasets.vision.imagenette import ImagenetteConfig, load_imagenette
@@ -523,6 +524,70 @@ def load_split_arrays(
         x_test=unit(x_test, test_order), y_test=label(y_test, test_order),
         input_shape=(*x_train.shape[1:3], n_channels), num_classes=spec.num_classes,
         class_names=spec.class_names_for(spec.num_classes),
+        index_train=train_idx, index_select=select_idx, index_test=test_order,
+    )
+
+
+def load_emnist_split_arrays(
+        variant: str = "byclass",
+        *,
+        root: Optional[str] = None,
+        seed: int,
+        validation_split: Optional[float] = None,
+        max_samples: Optional[int] = None,
+) -> SplitArrays:
+    """The in-memory splits of one EMNIST split in [0, 1], with no pipeline built.
+
+    The array form of :func:`dl_techniques.datasets.vision.emnist.load_emnist` for a trainer that
+    wants numpy (a VAE fits on arrays), through the SAME seeded three-way cut
+    :func:`load_split_arrays` uses: one permutation of the train rows, its first
+    ``validation_split`` slice held out for selection, and the test split scored as it is. A run
+    that reads this and a run that reads ``load_emnist`` therefore take the same rows for one
+    seed (a test holds the two equal).
+
+    Requires the prepared splits (``python -m train convert emnist``); nothing is downloaded.
+    The whole train split is held in memory: 2.2 GB of ``float32`` for ``byclass``.
+
+    :param variant: One of ``EMNIST_VARIANTS``; ``byclass`` (the default) is the largest and the
+        richest: 697,932 train rows of 62 classes. ``letters`` is 1-based in the source and is
+        served 0-based here like every other split.
+    :param root: The prepared root; ``None`` is
+        :data:`dl_techniques.datasets.vision.emnist.EMNIST_KERAS_DEFAULT_ROOT`.
+    :param seed: Seed of the split.
+    :param validation_split: Fraction of train held out for selection (``None`` is
+        :data:`DEFAULT_VALIDATION_SPLIT`), strictly inside (0, 1).
+    :param max_samples: Cap on the train pool (fit and selection together); the test split is
+        never capped.
+    :return: The same :class:`SplitArrays` shape :func:`load_split_arrays` returns, carrying the
+        split's own class names (the ASCII column of the release's mapping table) and its own
+        ``(28, 28, 1)`` input shape.
+    :raises ValueError: An unknown variant, a bad option, or a selection split holding out zero
+        samples.
+    :raises FileNotFoundError: The split is not prepared; the message names the convert command.
+    """
+    validation_split = DEFAULT_VALIDATION_SPLIT if validation_split is None else validation_split
+    check_validation_split(validation_split)
+    arrays = emnist.read_emnist_arrays(variant, root)
+    train_idx, select_idx, test_order = seeded_split_indices(
+        arrays.n_train, arrays.n_test, seed, validation_split, max_samples)
+
+    def unit(cube: np.ndarray, rows: np.ndarray) -> np.ndarray:
+        return cube[rows].astype(np.float32)[..., np.newaxis] / 255.0
+
+    def labels(values: np.ndarray, rows: np.ndarray) -> np.ndarray:
+        return values[rows].astype(np.int32)
+
+    logger.info(
+        f"emnist/{variant}: train {unit(arrays.x_train, train_idx).shape}, "
+        f"select {unit(arrays.x_train, select_idx).shape}, test {unit(arrays.x_test, test_order).shape}; "
+        f"{arrays.num_classes} classes, [0, 1]"
+    )
+    return SplitArrays(
+        x_train=unit(arrays.x_train, train_idx), y_train=labels(arrays.y_train, train_idx),
+        x_select=unit(arrays.x_train, select_idx), y_select=labels(arrays.y_train, select_idx),
+        x_test=unit(arrays.x_test, test_order), y_test=labels(arrays.y_test, test_order),
+        input_shape=(emnist.EMNIST_IMAGE_SIDE, emnist.EMNIST_IMAGE_SIDE, 1),
+        num_classes=arrays.num_classes, class_names=list(arrays.class_names),
         index_train=train_idx, index_select=select_idx, index_test=test_order,
     )
 

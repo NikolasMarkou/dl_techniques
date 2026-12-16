@@ -302,3 +302,66 @@ class TestEpochLogLine:
         _epoch_lines(callback, [{"loss": 1.0}])
         callback.epoch_times.append(99.0)
         assert len(callback.epoch_times) == 1 and callback.epoch_times[0] != 99.0
+
+
+# ---------------------------------------------------------------------
+# The model graph every run now ships
+# ---------------------------------------------------------------------
+
+def test_every_run_gets_a_model_graph_callback_and_can_opt_out():
+    """``create_callbacks`` attaches it for EVERY trainer (a subclassed model has no graph of its own)."""
+    from train.common.callbacks import ModelGraphCallback
+
+    callbacks, _ = create_callbacks(
+        model_name="graph_probe", results_dir_prefix="test_common_callbacks",
+        monitor="val_loss", include_analyzer=False,
+    )
+    graphs = [callback for callback in callbacks if isinstance(callback, ModelGraphCallback)]
+    assert len(graphs) == 1
+    assert graphs[0].name == "graph_probe"
+    assert graphs[0].out_dir.endswith("visualizations"), "the house figure directory"
+    plain, _ = create_callbacks(
+        model_name="graph_probe", results_dir_prefix="test_common_callbacks",
+        monitor="val_loss", include_analyzer=False, include_model_graph=False,
+    )
+    assert not [callback for callback in plain if isinstance(callback, ModelGraphCallback)]
+
+
+def test_a_fit_of_a_subclassed_model_writes_its_graph_artifacts(tmp_path):
+    """The end-to-end arm: a model that is not a graph network still gets a dataflow `.keras`.
+
+    ``on_train_begin`` runs before Keras has built the model (so the layer tree is all it can draw),
+    ``on_train_end`` runs after a real fit, when the model has been called and can be traced.
+    """
+    import json
+
+    from train.common.callbacks import ModelGraphCallback
+
+    class TwoDense(keras.Model):
+        def __init__(self):
+            super().__init__()
+            # Named on purpose: Keras' auto-names come from a PROCESS-GLOBAL counter, so in a long
+            # session an unnamed Dense is `dense_2087` and a test that asserts `dense_1` fails there
+            # while passing alone (measured, 2026-12-16).
+            self.dense1 = keras.layers.Dense(6, activation="relu", name="hidden")
+            self.dense2 = keras.layers.Dense(3, name="logits")
+
+        def call(self, inputs):
+            return self.dense2(self.dense1(inputs))
+
+    model = TwoDense()
+    model.compile(optimizer="adam", loss="mse")
+    out_dir = tmp_path / "visualizations"
+    model.fit(np.zeros((8, 5), dtype="float32"), np.zeros((8, 3), dtype="float32"),
+              epochs=1, verbose=0, callbacks=[ModelGraphCallback(str(out_dir), name="two_dense")])
+    written = sorted(path.name for path in out_dir.iterdir())
+    assert {"model_graph.md", "model_graph.dot", "model_graph.json"} <= set(written), written
+    payload = json.loads((out_dir / "model_graph.json").read_text())
+    assert payload["traced"] is True, "the model was called by fit, so the dataflow graph exists"
+    assert payload["layers"] >= 2 and payload["params"] > 0
+    document = (out_dir / "model_graph.md").read_text()
+    assert "```mermaid" in document, "the Mermaid block is what a Markdown reader renders"
+    # The path carries the MODEL's name too (`two_dense_8/hidden` in a long session: Keras' model
+    # names also come from the global counter), so the row is matched from the layer name on.
+    assert "hidden | Dense |" in document and "logits | Dense |" in document, document
+    assert "(None, 6)" in document, "a subclassed layer's output shape is computed from its build shapes"

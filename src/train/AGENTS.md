@@ -38,6 +38,19 @@ Six shapes. Pick the closest exemplar and copy it; do not re-derive the scaffold
 
 | **Pattern 8: NLP pretrain whose auxiliary term rides `add_loss`, with a post-hoc analysis block** — Pattern 3's data path unchanged, with four deviations that are each load-bearing. (i) The model adds its auxiliary term through `add_loss`, so the head MUST be constructed with `aggregate_backbone_losses=True`; without it the term is computed every step, discarded, and the run produces a non-topographic model with a healthy curve. (ii) Pretraining is ~one pass over a stream and Keras only validates at epoch ends, so the validation cadence IS the virtual epoch length — `fit(steps_per_epoch=eval_every_steps)` — which makes the step count `eval_every_steps * epochs` rather than one pass, so `--train-steps` pins it and both numbers are logged before the first step. (iii) The run assembles its OWN callback list rather than calling `create_nlp_callbacks`, because that helper unconditionally installs `keras.callbacks.EarlyStopping` and this pattern's stopping rule is a different question. (iv) The run's real output is a paper figure set from `dl_techniques.metrics`, not a single monitor, and the reported loss must be SPLIT so a rising curve can be attributed | TopoLM (`topolm/`): `SpatialSmoothness` taps on both branch outputs, `ConsecutiveIncreaseEarlyStopping` for the paper's three-consecutive-increases rule, `SpatialLossLogger` for the task/spatial split, and an evaluation block running t-map -> joint BH-FDR -> cluster growing -> Moran's I | `src/train/topolm/common.py` + `src/train/topolm/pretrain.py` | `val_loss` |
 
+**The VAE trainer (`src/train/vae/`) is Pattern 1 with a generative output instead of a monitor.**
+It reads the shared arrays by `--dataset` (MNIST, CIFAR, or the six EMNIST splits through
+`load_emnist_split_arrays`, below) and its real product is a figure set in
+`<run>/visualizations/`: reconstructions with the worst rows, one card per class, prior samples
+against the encoder's own posterior, a t-SNE latent atlas, decoded class morphs (and an animated
+GIF), the per-dimension KL, and the decoded manifold of a 2-D latent. `figures.json` records what was
+written, what failed and every number quoted; a figure that raises is collected there and never fails
+the run. Its README carries the flags, the measured recipe probe and the measured runs. Two shared
+pieces exist because of it: `classification_viz.TOTAL_LOSS_ALIASES` (the dashboard reads a
+`train_step`-owning model's total as `total_loss` as well as `loss`) and
+`classification_viz.COMPONENT_LOSS_KEYS` (the `Loss components` panel, drawn only when a history
+holds a component, so every other trainer's dashboard PNG is unchanged).
+
 **`src/train/mothnet/` fits none of the eight patterns either**, and is the reference for
 *hand-assembling figures from `dl_techniques` plugins*. Its training loop is its own
 (`train_hebbian`), and it is the only trainer that registers library classification
@@ -186,9 +199,14 @@ create_callbacks(
 ) -> Tuple[List[Callback], str]      # (callbacks, results_dir)
 ```
 
-Always included: EarlyStopping, ModelCheckpoint, CSVLogger. Optional: TensorBoard, TerminateOnNaN
+Always included: EarlyStopping, ModelCheckpoint, CSVLogger, and `ModelGraphCallback` (a picture of
+the model: `visualizations/model_graph.{png,dot,md,keras}` always, `model_graph_graphviz.png`/`.svg`
+with `pydot` and the graphviz `dot` binary, and `saved_model/` when the model can be exported;
+`include_model_graph=False` turns it off, and the api passes `analysis_args.figures`). Optional: TensorBoard, TerminateOnNaN
 (time-series / probabilistic), the epoch analyzer (off for sub-stages), and ReduceLROnPlateau via
-`use_lr_schedule=False` when there is no external schedule.
+`use_lr_schedule=False` when there is no external schedule. A trainer whose subclassed model exposes
+neither `inputs` nor a single build shape passes `model_graph_sample=<a batch>` to get the dataflow
+graph as well; without it such a run still gets the layer tree.
 
 **The monitor mode comes from a metric-name TOKEN REGISTRY, never a substring test.**
 `train.common.resolve_monitor_mode(monitor, mode=None)` lowercases the key, splits it into
@@ -373,6 +391,15 @@ train, and the TEST split never selects.
 - `load_split_arrays(name, seed=, ...)` is the same split with no pipeline, for a numpy loop or a
   flattened-input model (PowerMLP, MothNet, SOM, VAE, the logic E1, the MAE script). `index_*`
   give each split's rows in the Keras arrays, to align a second label set.
+- **EMNIST is an ARRAY loader, not a dataset name.** `load_emnist_split_arrays(variant, seed=, root=)`
+  (same module) returns the same `SplitArrays` for one of the six prepared splits, through the same
+  seeded three-way cut `load_split_arrays` applies and the same rows
+  `dl_techniques.datasets.vision.emnist.load_emnist` serves (a test holds the two equal for one seed).
+  It is deliberately NOT a `DatasetSpec`, not a key of `train.api.data_args.DATASETS` and not in the
+  classification table: nothing in that table moved, so `tests/test_train/test_api/test_data_args.py`
+  and the one-ingestion-path guard are untouched. Its consumer is `src/train/vae/`, by `--dataset emnist --emnist-variant <split>`.
+  The splits are prepared by `python -m train convert emnist` (nothing is downloaded), and the record
+  beside them (`mapping.json`) is the one home of the class names and of the statistics.
 - `normalize="standardize"` uses the dataset's published statistics, `"unit"` leaves [0, 1];
   `labels="one_hot"` for CapsNet; `channels=3` repeats MNIST's channel; `resize=` upsamples
   (AlexNet); `augment=` is a hook that sees the [0, 1] image BEFORE normalization (the vit D-006

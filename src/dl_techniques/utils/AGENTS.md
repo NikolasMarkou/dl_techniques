@@ -97,6 +97,7 @@ flowchart TD
 | `corruption.py` | 10 image corruption types | 5 severity levels; backend-agnostic via `keras.ops` |
 | `tokenizer.py` | `TiktokenPreprocessor` | BERT-compatible: special tokens, attention masks, truncation/padding |
 | `deep_supervision.py` | Auxiliary head helpers | `deep_supervision_outputs`, `deep_supervision_loss_weights`, `deep_supervision_weight_schedule` |
+| `model_graph.py` | Draw a model a viewer can open | A subclassed `keras.Model` has no graph network until `call` is traced, so a viewer reading the file (Netron) shows one block and `keras.utils.plot_model` refuses it. Two levels: the LAYER TREE (`layer_tree_rows`, `layer_tree_as_dot`, `layer_tree_as_mermaid`, always available, no dependency) and the DATAFLOW graph (`functional_twin`: a functional `keras.Model` over the model's OWN layers, weights shared; `sample_from_model` derives a zeros sample from `model.inputs` or, for a subclassed model, from its single `_build_shapes_dict` entry, a tripwire on a Keras private like `train.common.seed`'s). `write_model_graph` writes `model_graph.png` (the tree drawn with matplotlib, so a picture needs NO graphviz), `model_graph.dot`, `model_graph.md` (a Mermaid block, which GitHub renders with nothing installed), `model_graph.keras` (the twin, the file a graph viewer reads) and, when possible, `model_graph_graphviz.png`/`.svg` (needs `pydot` + the graphviz `dot` binary) and `saved_model/` (the traced TF graph; refused for a model holding a lazily-created resource, e.g. a VAE sampling layer's seed generator, measured), returning `{written, failed, traced, layers, params}` and never raising for one artifact. Every trainer gets it through `train.common.create_callbacks`. |
 | `drop_path.py` | Stochastic depth rates | `linear_drop_path_rates(num_blocks, max_rate)` |
 | `weight_transfer.py` | 4 weight loading functions | See detailed table below |
 | `sequence_length_guard.py` | Position limit enforcement | 13 guarded models; `RecordedBuildShapeMixin` FIRST base |
@@ -136,6 +137,7 @@ flowchart TD
 - `corrupt_image` (and 10 specific corruptions) from `corruption`
 - `TiktokenPreprocessor` from `tokenizer`
 - `deep_supervision_outputs`, `deep_supervision_loss_weights`, `deep_supervision_weight_schedule` from `deep_supervision`
+- `layer_tree_rows`, `layer_tree_as_dot`, `layer_tree_as_mermaid`, `layer_tree_as_figure`, `is_graph_network`, `functional_twin`, `sample_from_model`, `write_model_graph`, `ModelGraphError` from `model_graph`
 - `linear_drop_path_rates` from `drop_path`
 - `load_weights_from_checkpoint`, `read_checkpoint_config`, `vocab_change`, `load_backbone_from_checkpoint`, `load_pretrained_checkpoint`, `pretrained_path_or_raise`, `refuse_pretrained`, `load_weights_or_raise`, `plain_head_config_overrides`, `coerce_include_top`, `validate_rates`, `refuse_input_shape`, `require_channel_count` from `weight_transfer` / `model_build`
 - `SequenceLengthError`, `RecordedBuildShapeMixin`, `drop_cached_step_functions`, `refuse_static_sequence_length`, `gate_dynamic_sequence_length`, `check_sequence_length` from `sequence_length_guard`

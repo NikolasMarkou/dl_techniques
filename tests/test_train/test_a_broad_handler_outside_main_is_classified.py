@@ -51,6 +51,14 @@ FORBIDDEN_CALLS = frozenset({
 
 #: Optional output: path -> [(function, text in the handler, text in the try, what it makes)].
 _OPTIONAL_OUTPUT = {
+    'train/vae/train_vae.py': [
+        ('on_epoch_end', 'a per-epoch figure failed at epoch', 'plot_reconstructions(',
+         'the per-epoch reconstruction and class-card figures of one epoch'),
+    ],
+    'train/vae/vae_figures.py': [
+        ('attempt', 'figure failed and was skipped', 'function(*args, **kwargs)',
+         "one of the run's figures, logged and reported in the summary's failed list"),
+    ],
     'train/bfunet/common.py': [
         ('build_dashboard_from_dir', 'Could not reconstruct sigma_max:', 'cur = NoiseSigmaCurriculumCallback(sigma_max_',
          "dashboard rebuilt from a finished run's CSV"),
@@ -583,6 +591,14 @@ def test_the_census_counts_are_pinned():
     census classified as ``raises`` by itself (a re-raise). No other deleted file of the step held a handler outside ``main``;
     no handler is unclassified. The detection task's own overlay (``EpochFigureCallback._draw``) is counted since step 6.
 
+    Optional 60 -> 62 at the EMNIST VAE plan (2026-12-16): ``train/vae/train_vae.py``'s
+    ``VisualizationCallback.on_epoch_end`` wraps the per-epoch figure round, and
+    ``train/vae/vae_figures.py``'s ``attempt`` wraps each end-of-run figure. Both log the
+    exception and record it (the callback drops a picture it can redraw next epoch, the suite
+    reports it in the run's ``failed`` list); neither guards a training, evaluation or save call.
+    No handler is unclassified. This is the third ``attempt`` shape in the tree: the ConvUNeXt
+    and AccUNet trainers each lost theirs with plan 0cf2bb0d.
+
     Raises 8 -> 9 at plan-2026-10-31T180033-2faf890a step 25: ``train/common/segmentation_data.py``
     ``load_oxford_pet_arrays`` wraps ``tfds.load(..., download=False)`` in the legacy Pet loader's
     ``except Exception`` and re-raises a ``RuntimeError`` that names the cache directory (TFDS
@@ -592,8 +608,8 @@ def test_the_census_counts_are_pinned():
     counts = {kind: verdicts.count(kind)
               for kind in ("raises", "exits", "records", "optional", "exempt", None)}
     assert counts == {"raises": 7, "exits": 4, "records": 2,
-                      "optional": 60, "exempt": 47, None: 0}
-    assert sum(len(entries) for entries in _OPTIONAL_OUTPUT.values()) == 60
+                      "optional": 62, "exempt": 47, None: 0}
+    assert sum(len(entries) for entries in _OPTIONAL_OUTPUT.values()) == 62
     assert sum(len(entries) for entries in _EXEMPT.values()) == 47
 
 

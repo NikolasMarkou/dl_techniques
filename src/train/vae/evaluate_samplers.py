@@ -81,14 +81,14 @@ from sklearn.decomposition import PCA
 
 from dl_techniques.utils.logger import logger
 from dl_techniques.models.vision.vae.model import VAE
-from dl_techniques.layers.generative.sampling import Sampling, HypersphereSampling
-
 from train.common import set_seeds
-from train.common.classification_data import load_split_arrays
 
 # Reuse the trainer's plot helpers + custom-objects so the eval stays in lockstep
 # with how the model was trained/serialized (DRY: do not redefine these).
+from dl_techniques.datasets.vision.emnist import EMNIST_VARIANTS
+from train.common.classification_data import load_emnist_split_arrays, load_split_arrays
 from train.vae.train_vae import (
+    DEFAULT_EMNIST_VARIANT,
     CUSTOM_OBJECTS,
     plot_reconstruction_comparison,
 )
@@ -102,18 +102,34 @@ MMD_SEEDS = 3  # average MMD over this many subsample seeds
 # --------------------------------------------------------------------------- #
 
 
-def load_mnist_test() -> Tuple[np.ndarray, np.ndarray]:
-    """Load the MNIST test split with the EXACT trainer preprocessing.
+def load_test_split(
+    dataset: str = "mnist", emnist_variant: Optional[str] = None, seed: int = 0
+) -> Tuple[np.ndarray, np.ndarray]:
+    """Load the test split under evaluation with the EXACT trainer preprocessing.
 
-    The trainer's: ``float32`` / 255.0, channel-last shape ``(N, 28, 28, 1)``, through
-    ``train.common.classification_data``. The whole test split, in a seeded shuffled order.
+    The trainer's: ``float32`` / 255.0, channel-last shape, through
+    ``train.common.classification_data``. EMNIST reads the prepared splits
+    (``python -m train convert emnist``), the same cut ``load_emnist_split_arrays`` serves a run.
+
+    Args:
+        dataset: ``mnist``, ``cifar10``, ``cifar100`` or ``emnist``.
+        emnist_variant: The EMNIST split (default ``byclass``, the largest); ignored otherwise.
+        seed: Seed of the split (the test order only: the whole test split is scored).
 
     Returns:
-        Tuple of (x_test, y_test). ``x_test`` is ``(10000, 28, 28, 1)`` float32
-        in [0, 1]; ``y_test`` is ``(10000,)`` int labels.
+        Tuple of (x_test, y_test). ``x_test`` is ``(N, 28, 28, 1)`` (``32x32x3`` for CIFAR)
+        float32 in [0, 1]; ``y_test`` is ``(N,)`` int labels.
     """
-    arrays = load_split_arrays("mnist", seed=0)
+    if dataset == "emnist":
+        arrays = load_emnist_split_arrays(emnist_variant or DEFAULT_EMNIST_VARIANT, seed=seed)
+    else:
+        arrays = load_split_arrays(dataset, seed=seed)
     return arrays.x_test, arrays.y_test
+
+
+def load_mnist_test() -> Tuple[np.ndarray, np.ndarray]:
+    """The MNIST test split (the default dataset), for a caller that names no dataset."""
+    return load_test_split("mnist")
 
 
 # --------------------------------------------------------------------------- #
@@ -121,14 +137,18 @@ def load_mnist_test() -> Tuple[np.ndarray, np.ndarray]:
 # --------------------------------------------------------------------------- #
 
 
-def discover_runs() -> List[str]:
-    """Auto-discover the newest ``results/vae_vae_mnist_*`` dir per sampler.
+def discover_runs(label: str = "mnist") -> List[str]:
+    """Auto-discover the newest ``results/vae_vae_<label>_*`` dir per sampler.
+
+    Args:
+        label: The run's dataset label (``mnist``, ``emnist_byclass``, ...): the directory the
+            trainer names for that dataset.
 
     Returns:
         List of run-dir paths, one per distinct sampler, newest ``config.json``
         mtime first. May be fewer than 3 if a sampler has no run yet.
     """
-    candidates = glob.glob("results/vae_vae_mnist_*")
+    candidates = glob.glob(f"results/vae_vae_{label}_*")
     by_sampler: Dict[str, Tuple[float, str]] = {}
     for d in candidates:
         cfg_path = os.path.join(d, "config.json")
@@ -545,8 +565,8 @@ def evaluate_arm(
 
     Args:
         run_dir: The arm's run directory (holds ``best_model.keras``).
-        x_test: MNIST test images.
-        y_test: MNIST test labels.
+        x_test: The test split under evaluation.
+        y_test: Its class labels.
         real_pca: Real test images projected into the shared PCA-50 space.
         pca: The PCA fit ONCE on real test pixels (reused for the gen projection).
         n_gen: Number of prior samples to draw for the MMD estimate.
@@ -726,7 +746,8 @@ def print_verdict(rows: List[Dict[str, float]]) -> None:
 
 
 def run_evaluation(
-    run_dirs: List[str], out_dir: str, n_gen: int, seed: int
+    run_dirs: List[str], out_dir: str, n_gen: int, seed: int,
+    dataset: str = "mnist", emnist_variant: Optional[str] = None,
 ) -> List[Dict[str, float]]:
     """Evaluate all arms against a shared real-PCA reference and write artifacts.
 
@@ -735,12 +756,14 @@ def run_evaluation(
         out_dir: Combined output directory.
         n_gen: Prior samples per arm for MMD.
         seed: Base RNG seed.
+        dataset: The dataset every arm was trained on.
+        emnist_variant: The EMNIST split, when ``dataset`` is ``emnist``.
 
     Returns:
         List of per-arm metrics dicts.
     """
     os.makedirs(out_dir, exist_ok=True)
-    x_test, y_test = load_mnist_test()
+    x_test, y_test = load_test_split(dataset, emnist_variant, seed)
 
     # Fit PCA-50 ONCE on the FULL real test set; reuse for every arm so the MMD
     # is comparable across arms (same reference geometry).
@@ -771,8 +794,16 @@ def main():
         help="Run dirs (one per sampler). If omitted, auto-discover newest per sampler.",
     )
     parser.add_argument(
-        "--out", default="results/vae_sampler_compare_mnist",
-        help="Combined output directory.",
+        "--dataset", default="mnist", choices=("mnist", "cifar10", "cifar100", "emnist"),
+        help="Dataset every arm was trained on (the recorded config is not re-read for this).",
+    )
+    parser.add_argument(
+        "--emnist-variant", dest="emnist_variant", default=None, choices=list(EMNIST_VARIANTS),
+        help=f"EMNIST split (default {DEFAULT_EMNIST_VARIANT}); only read with --dataset emnist.",
+    )
+    parser.add_argument(
+        "--out", default=None,
+        help="Combined output directory; default results/vae_sampler_compare_<dataset label>.",
     )
     parser.add_argument("--n-gen", type=int, default=5000, dest="n_gen",
                         help="Prior samples per arm for the MMD estimate.")
@@ -781,14 +812,19 @@ def main():
 
     set_seeds(args.seed)
 
-    run_dirs = args.runs if args.runs else discover_runs()
+    label = "emnist" if args.dataset == "emnist" else args.dataset
+    if args.dataset == "emnist":
+        label = f"emnist_{args.emnist_variant or DEFAULT_EMNIST_VARIANT}"
+    run_dirs = args.runs if args.runs else discover_runs(label)
     if not run_dirs:
-        raise SystemExit("No run dirs given and none auto-discovered.")
+        raise SystemExit(f"No run dirs given and none auto-discovered for {label}.")
     logger.info("Evaluating arms:")
     for d in run_dirs:
         logger.info(f"  - {d}")
 
-    run_evaluation(run_dirs, args.out, args.n_gen, args.seed)
+    run_evaluation(
+        run_dirs, args.out or f"results/vae_sampler_compare_{label}",
+        args.n_gen, args.seed, args.dataset, args.emnist_variant)
 
 
 if __name__ == "__main__":

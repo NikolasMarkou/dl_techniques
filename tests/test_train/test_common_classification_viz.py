@@ -814,3 +814,71 @@ def test_a_resumed_fit_draws_on_the_absolute_epoch_and_a_fit_with_no_epoch_count
     plain.set_model(object())
     _run_epochs(plain, 4)
     assert plain.written == ["1", "2", "3", "4"]
+
+
+# ---------------------------------------------------------------------
+# A VAE history: the total under another name, and its two components
+# ---------------------------------------------------------------------
+
+def _vae_history(n=5, **extra):
+    """What a run of a model with its own ``train_step`` logs: ``total_loss``, not ``loss``."""
+    history = {key: value for key, value in _history(n).items() if key not in ("loss", "val_loss")}
+    history.update(
+        total_loss=[1.0, 0.8, 0.6, 0.55, 0.5][:n], val_total_loss=[1.1, 0.9, 0.7, 0.62, 0.58][:n],
+        reconstruction_loss=[0.6, 0.5, 0.42, 0.4, 0.38][:n],
+        val_reconstruction_loss=[0.65, 0.52, 0.45, 0.42, 0.4][:n],
+        kl_loss=[4.0, 3.0, 1.8, 1.5, 1.2][:n], val_kl_loss=[4.5, 3.8, 2.5, 2.0, 1.8][:n], **extra)
+    return history
+
+
+def test_a_vae_history_is_read_through_the_total_loss_alias(tmp_path, figures) -> None:
+    """Before the alias, a VAE history drew NO panel at all (no ``loss`` key, so ``n_epochs`` was 0)."""
+    assert viz.render_training_dashboard(_vae_history(), tmp_path / "vae.png", "t") == [
+        "Loss", "Loss components", "Accuracy", "Generalization gap"]
+    ax = _panel(_dashboard(tmp_path, figures, _vae_history()), "Loss")
+    curves = {line.get_label(): line for line in ax.get_lines()}
+    np.testing.assert_allclose(curves["train"].get_ydata(), [1.0, 0.8, 0.6, 0.55, 0.5])
+    np.testing.assert_allclose(curves["val"].get_ydata(), [1.1, 0.9, 0.7, 0.62, 0.58])
+
+
+def test_a_history_of_only_the_total_loss_still_draws_the_loss_and_gap_panels(tmp_path) -> None:
+    history = {"total_loss": [1.0, 0.5], "val_total_loss": [1.2, 0.6]}
+    assert viz.render_training_dashboard(history, tmp_path / "t.png", "t") == [
+        "Loss", "Generalization gap"]
+
+
+def test_the_components_panel_exists_only_when_the_history_holds_a_component(tmp_path) -> None:
+    """Classification, segmentation and denoising histories carry neither key: their panels are what they were."""
+    plain = viz.render_training_dashboard(_history(), tmp_path / "plain.png", "t")
+    assert plain == ["Loss", "Accuracy", "Generalization gap"]
+    assert "Loss components" not in plain
+    assert "Loss components" not in viz.render_training_dashboard(_psnr_history(), tmp_path / "den.png", "t")
+    assert "Loss components" in viz.render_training_dashboard(_vae_history(), tmp_path / "vae.png", "t")
+    only_kl = {**_history(), "kl_loss": [1.0, 0.8, 0.6, 0.5, 0.4]}
+    assert "Loss components" in viz.render_training_dashboard(only_kl, tmp_path / "kl.png", "t")
+
+
+def test_the_components_panel_draws_both_components_train_and_val_in_nats(tmp_path, figures) -> None:
+    ax = _panel(_dashboard(tmp_path, figures, _vae_history()), "Loss components")
+    curves = {line.get_label(): line for line in ax.get_lines()}
+    np.testing.assert_allclose(curves["reconstruction_loss (train)"].get_ydata(),
+                               [0.6, 0.5, 0.42, 0.4, 0.38])
+    np.testing.assert_allclose(curves["reconstruction_loss (val)"].get_ydata(),
+                               [0.65, 0.52, 0.45, 0.42, 0.4])
+    np.testing.assert_allclose(curves["kl_loss (val)"].get_ydata(), [4.5, 3.8, 2.5, 2.0, 1.8])
+    assert ax.get_ylabel() == "loss (nats)"
+    assert len(ax.get_legend().get_texts()) == 4
+
+
+def test_the_dashboard_callback_records_the_total_and_the_components(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(viz, "render_training_dashboard", lambda *args, **kwargs: [])
+    callback = viz.TrainingDashboardCallback(tmp_path / "d.png")
+    callback.on_epoch_begin(0)
+    callback.on_epoch_end(0, {"total_loss": 1.0, "val_total_loss": 1.1, "reconstruction_loss": 0.6,
+                              "val_reconstruction_loss": 0.65, "kl_loss": 4.0, "val_kl_loss": 4.5})
+    assert callback.history["total_loss"] == [1.0] and callback.history["kl_loss"] == [4.0]
+    assert callback.history["val_reconstruction_loss"] == [0.65]
+    plain = viz.TrainingDashboardCallback(tmp_path / "e.png")
+    plain.on_epoch_begin(0)
+    plain.on_epoch_end(0, {"loss": 1.0, "val_loss": 1.1})
+    assert "total_loss" not in plain.history and "reconstruction_loss" not in plain.history

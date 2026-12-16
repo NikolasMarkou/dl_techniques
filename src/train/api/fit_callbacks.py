@@ -164,6 +164,8 @@ def build_callbacks(
         analyzer_start_epoch=max(every, 1),
         atomic_best_checkpoint=True,
         selection_start_epoch=selection_start,
+        # The model graph is a figure: analysis_args.figures=false turns it off with the others.
+        include_model_graph=analysis_cfg.figures,
         **resumed,
     )
     if not checkpoint_cfg.save_best:

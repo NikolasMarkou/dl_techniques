@@ -40,6 +40,7 @@ dl_techniques.utils
 │   ├── keypoint_extraction.py  # Keypoint detection utilities
 │   ├── keypoint_matching.py  # Keypoint matching utilities
 │   ├── model_build.py      # Model building helpers
+│   ├── model_graph.py      # Layer tree + dataflow graph of any model (for a viewer)
 │   ├── multiplicative_miyasawa.py  # Miya-Sawa multiplicative regularizer
 │   ├── random.py           # Random utilities
 │   ├── sequence_ops.py     # Sequence operations
@@ -76,6 +77,7 @@ dl_techniques.utils
 - `tokenizer.py` - `TiktokenPreprocessor`: BERT-compatible tokenization with special tokens ([CLS], [SEP], [PAD], [MASK]), attention masks, truncation/padding.
 
 - `deep_supervision.py` - Helpers for auxiliary heads: `deep_supervision_outputs`, `deep_supervision_loss_weights`, `deep_supervision_weight_schedule`.
+- `model_graph.py` - Draw any model, subclassed or not: `layer_tree_rows`/`layer_tree_as_dot`/`layer_tree_as_mermaid`/`layer_tree_as_figure` (the layer tree, always; the figure is matplotlib, so a PNG needs no graphviz), `functional_twin` (a functional view over the model's own layers, weights shared) and `write_model_graph` (the PNG, dot, a Mermaid Markdown, the twin's `.keras`, a graphviz PNG/SVG when `pydot` and `dot` are present, a traced `saved_model/`), which returns what it wrote and what failed instead of raising.
 
 - `drop_path.py` - `linear_drop_path_rates(num_blocks, max_rate)`: computes per-block stochastic depth rates for transformer/ConvNeXt stacks. Actual layer is `StochasticDepth` in `layers/stochastic_depth.py`.
 

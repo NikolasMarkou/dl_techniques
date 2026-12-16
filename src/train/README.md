@@ -3200,6 +3200,17 @@ returns per-epoch figure callbacks (called only while `analysis_args.figures` is
 epoch log line and before the dashboard); `TaskTrainer.run_analysis(config, model, test_data, history, experiment_name, run_dir)`
 returns what the model analyzer returns, `None` when it raised; `TaskTrainer.evaluate_and_report(config, data, fit)`
 is the required end-of-run sequence that calls them. `src/train/AGENTS.md` has the rules.
+
+**Every run also ships a picture of its own model**, while `analysis_args.figures` is true: the shared
+`create_callbacks` attaches `ModelGraphCallback`, which writes into `visualizations/` a
+`model_graph.png` (the layer tree as boxes, drawn with matplotlib, so a picture needs NO graphviz),
+a `model_graph.md` (the same layers as a Mermaid block, which renders with nothing installed, and as a
+table), a `model_graph.dot` (graphviz source), a `model_graph.keras` (the model's dataflow graph as a
+functional twin of its own layers, the file a graph viewer reads) and a `model_graph.json` (what was
+written, what was not, and why); a `model_graph_graphviz.png`/`.svg` needs `pydot` and the graphviz
+`dot` binary and a `saved_model/` needs a model TensorFlow can export, so a machine without them gets
+the refusal in that JSON. A tensor output is refused nothing by this: an artifact that cannot be
+written is recorded, never raised, and never costs the run.
 <!-- knobs:end -->
 
 **Predict**: `python -m train predict model=<run dir or .keras> data=<image or directory> out=pred.json`

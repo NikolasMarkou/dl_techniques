@@ -72,6 +72,15 @@ DASHBOARD_TARGET_DRAWS = 20
 # 2/3 or 1 and must not read as evidence.
 CALIBRATION_MIN_BIN_SAMPLES = 20
 
+#: Loss keys that are a COMPONENT of the total rather than the total itself: the "Loss components"
+#: panel draws them, and a history without them draws exactly the panels it drew before. They are
+#: the VAE's two (its reconstruction term and its KL), so a generative run shows its rate and its
+#: distortion separately; no other trainer in the tree logs these keys.
+COMPONENT_LOSS_KEYS = ("reconstruction_loss", "kl_loss")
+#: History keys holding the TOTAL loss under another name. A model with its own ``train_step``
+#: (the VAE) logs ``total_loss``, and the panels are about the total: read either name.
+TOTAL_LOSS_ALIASES = ("loss", "total_loss")
+
 # The smoothed-loss panel is only informative once there are enough epochs.
 SMOOTHED_PANEL_MIN_EPOCHS = 6
 
@@ -249,6 +258,20 @@ def _moving_average(values: np.ndarray, window: int) -> np.ndarray:
     return np.convolve(np.asarray(values, dtype=np.float64), kernel, mode="valid")
 
 
+def _total_series(history: Dict[str, List[float]], key: str) -> Optional[np.ndarray]:
+    """The total-loss series of ``history``, under either of :data:`TOTAL_LOSS_ALIASES` names.
+
+    ``key`` is ``"loss"`` or ``"val_loss"``. A model with its own ``train_step`` logs the total as
+    ``total_loss``/``val_total_loss`` and must get the same panels as everyone else.
+    """
+    prefix = "val_" if key.startswith("val_") else ""   # the train series must not read the val key
+    for name in TOTAL_LOSS_ALIASES:
+        series = _series(history, f"{prefix}{name}")
+        if series is not None:
+            return series
+    return None
+
+
 def _series(history: Dict[str, List[float]], key: str) -> Optional[np.ndarray]:
     """Return ``history[key]`` as a float array, or ``None`` if absent/empty."""
     values = history.get(key)
@@ -325,7 +348,8 @@ def render_training_dashboard(
 ) -> List[str]:
     """Render the per-epoch training dashboard to a single PNG.
 
-    Panels, each drawn only when it has data: ``Loss``, ``Accuracy``, ``mIoU`` (only when the
+    Panels, each drawn only when it has data: ``Loss``, ``Loss components`` (only when the history
+    holds :data:`COMPONENT_LOSS_KEYS`, which is a VAE), ``Accuracy``, ``mIoU`` (only when the
     history has ``miou`` or ``val_miou``, i.e. a segmentation run), ``PSNR`` (only when the history has ``psnr`` or
     ``val_psnr``, i.e. a denoising run), ``Learning rate`` (log axis; needs ``lr``), ``Generalization gap``
     (``val_loss - loss`` and ``accuracy - val_accuracy``), ``Per-epoch time``
@@ -338,9 +362,11 @@ def render_training_dashboard(
     so it survives every panel layout.
 
     Args:
-        history: Per-epoch lists with any of the keys ``loss``, ``val_loss``,
-            ``accuracy``, ``val_accuracy``, ``miou``, ``val_miou``, ``psnr``, ``val_psnr``, ``lr``. Epoch ``i`` is plotted at
-            x = ``i + 1``.
+        history: Per-epoch lists with any of the keys ``loss``, ``val_loss`` (or their
+            ``total_loss``/``val_total_loss`` twins, which is what a model with its own ``train_step``
+            logs), ``accuracy``, ``val_accuracy``, ``miou``, ``val_miou``, ``psnr``, ``val_psnr``,
+            ``reconstruction_loss``, ``kl_loss`` and their ``val_`` twins (the ``Loss components``
+            panel), ``lr``. Epoch ``i`` is plotted at x = ``i + 1``.
         out_path: PNG destination (parent directories are created).
         title: Figure suptitle.
         epoch_times: Wall-clock seconds per epoch.
@@ -365,7 +391,9 @@ def render_training_dashboard(
     Raises:
         ValueError: If ``best_epoch`` is given and lies outside ``[1, number of epochs]``.
     """
-    loss, val_loss = _series(history, "loss"), _series(history, "val_loss")
+    loss, val_loss = _total_series(history, "loss"), _total_series(history, "val_loss")
+    components = {key: (_series(history, key), _series(history, f"val_{key}"))
+                  for key in COMPONENT_LOSS_KEYS if _series(history, key) is not None}
     acc, val_acc = _series(history, "accuracy"), _series(history, "val_accuracy")
     top5, val_top5 = _series(history, "top_5_accuracy"), _series(history, "val_top_5_accuracy")
     miou, val_miou = _series(history, "miou"), _series(history, "val_miou")
@@ -531,9 +559,23 @@ def render_training_dashboard(
         ax.set_ylabel("loss (log scale)")
         ax.legend(fontsize=8)
 
+    def _components(ax) -> None:
+        """The total's components (the VAE's reconstruction and KL), a line pair each."""
+        for key, (series, val_series) in components.items():
+            ax.plot(_x(series), series, color=TRAIN_COLOR, lw=1.6, marker="o", ms=3,
+                    label=f"{key} (train)")
+            if val_series is not None:
+                ax.plot(_x(val_series), val_series, color=VAL_COLOR, lw=1.6, marker="o", ms=3,
+                        linestyle="--", label=f"{key} (val)")
+        ax.set_xlabel("epoch")
+        ax.set_ylabel("loss (nats)")
+        ax.legend(fontsize=8)
+
     panels: List[Tuple[str, Any]] = []
     if loss is not None or val_loss is not None:
         panels.append(("Loss", _loss))
+    if components and (loss is not None or val_loss is not None):
+        panels.append(("Loss components", _components))
     if acc is not None or val_acc is not None:
         panels.append(("Accuracy", _accuracy))
     if miou is not None or val_miou is not None:  # only a segmentation history has these columns
@@ -726,8 +768,9 @@ class TrainingDashboardCallback(keras.callbacks.Callback):
         logs = logs or {}
         try:
             self.epoch_times.append(time.perf_counter() - self._epoch_start)
-            for key in ("loss", "val_loss", "accuracy", "val_accuracy",
-                        "top_5_accuracy", "val_top_5_accuracy", "miou", "val_miou", "psnr", "val_psnr"):
+            for key in ("loss", "val_loss", "total_loss", "val_total_loss", "accuracy", "val_accuracy",
+                        "top_5_accuracy", "val_top_5_accuracy", "miou", "val_miou", "psnr", "val_psnr",
+                        "reconstruction_loss", "val_reconstruction_loss", "kl_loss", "val_kl_loss"):
                 if key in logs:
                     self.history.setdefault(key, []).append(float(logs[key]))
             lr = self._current_lr(logs)
