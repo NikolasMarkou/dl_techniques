@@ -532,6 +532,34 @@ weakened, not gone, so this is documented (package README, L-10) with no runtime
 the shuffled gap against the data: the true model's own gap is only 0.13 here, and the plain
 HMM's 1.56 comes from a confidently wrong model.
 
+### Square-root coordinates against softmax on an aliased room
+
+`compare_parameterizations.py` repeats the small-room study of Lazaro-Gredilla et al. (2026):
+a 4 x 5 room with four headings (80 poses) seen through 9 symbols, and a clone-structured HMM
+with 32 clones per symbol and one `StaticTransition` per action. The two arms differ only in
+`parameterization`: same walks, support, starting probabilities, minibatches and Adam.
+
+```bash
+CUDA_VISIBLE_DEVICES="" MPLBACKEND=Agg .venv/bin/python -m train.neural_hmm.compare_parameterizations \
+    --output-dir results/neural_hmm_sqrt_simplex_ab
+```
+
+- **Grid**: 5 training walks of 20,000 steps, 3 learning rates per arm, 2,000 updates of 64
+  chunks of 32 steps, float32. One rate per arm is selected by the mean validation NLL over
+  the walks, among the rates whose fits are all finite.
+- **Consolidation**: from each walk's square-root fit at the selected rate, 1,000 updates at a
+  tenth of the rate with `0.1 * H(mean filtering belief)` added to the loss, and the same
+  updates without the term.
+- **Scores**: NLL in bits per predicted observation on 200-step segments of a fixed 4,000-step
+  test walk, next to the true model's NLL on the same segments. A clone is labelled with the
+  pose it most often represents under the filtering posterior on the test walk and is in use
+  above one unit of posterior mass. A transition is recovered if the most likely next clone
+  of a (clone in use, action) pair is labelled with the true successor pose.
+- **Output**: `config.json`, `fits/*.weights.h5`, one line per finished fit in `rows.jsonl`,
+  and `summary.json`, derived from the rows. The same command resumes a killed run and skips
+  the finished fits; another configuration in the same directory is refused.
+- `--pilot` times one fit per arm and a short consolidation fit, and records no score.
+
 ## 8. Tests
 
 `tests/test_train/test_neural_hmm/`:
@@ -543,6 +571,9 @@ HMM's 1.56 comes from a confidently wrong model.
   matrix fails); `unread_arguments` against what `make_true_hmm` actually reads;
 - `test_baselines.py`: Baum-Welch against brute-force enumeration and against the true
   model, its monotone likelihood and parameter recovery, and a tiny `compare_baselines` run;
+- `test_compare_parameterizations.py`: the room and its walks, the clone-block likelihood
+  against the full HMM's, the scores on the true model, rate selection, resuming, and a tiny
+  end-to-end run;
 - `test_cli_contract.py`: one contract row per flag, the `--gpu` sentinel, two real
   runs recording what the sampler, the model factory, the optimizer and `fit` received,
   every ignored-flag refusal of §4 and the `null` they leave in `config.json`;
