@@ -12,9 +12,11 @@ import tempfile
 import pytest
 import numpy as np
 import keras
+import tensorflow as tf
 from keras import ops
 from typing import Dict, Any, List, Tuple
 
+from dl_techniques.constraints.sphere_constraint import SphereConstraint
 from dl_techniques.layers.mixtures.gmm import GMMLayer
 from .cluster_axis_oracle import (
     build_cluster_axis_oracle,
@@ -165,11 +167,14 @@ class TestGMMLayerProperties:
     def test_reset_parameters(self, basic_config: Dict[str, Any], sample_data_2d) -> None:
         layer = GMMLayer(**basic_config)
         _ = layer(sample_data_2d)
+        layer.mixture_logits.assign([1.0, -1.0, 0.5, 2.0])
         layer.reset_parameters()
         # log_variances reset to zeros, mixture_logits to zeros (uniform)
         np.testing.assert_allclose(ops.convert_to_numpy(layer.log_variances),
                                    np.zeros_like(ops.convert_to_numpy(layer.log_variances)),
                                    atol=1e-7)
+        np.testing.assert_allclose(ops.convert_to_numpy(layer.mixture_weights),
+                                   np.full(4, 0.25), atol=1e-7, rtol=0)
 
 
 # ---------------------------------------------------------------- serialization
@@ -1902,3 +1907,196 @@ class TestAGMMShapeMismatchIsReportedByTheLayer:
         layer = GMMLayer(4)
         layer.build((None, 16))
         assert tuple(layer(ops.zeros((5, 16))).shape) == (5, 4)
+
+
+# ---------------------------------------------------------- square-root mixing weights
+
+class TestGMMSquareRootMixing:
+    """``mixture_parameterization='square_root'``: coordinates ``u``, ``pi = u**2 / sum(u**2)``."""
+
+    X = np.random.default_rng(3).normal(size=(6, 2)).astype("float32")
+
+    @staticmethod
+    def _built(mode: str, radius: float = 2.0, **kwargs: Any) -> GMMLayer:
+        layer = GMMLayer(
+            n_components=3, mean_initializer=keras.initializers.GlorotNormal(seed=7),
+            mixture_parameterization=mode, mixture_coordinate_radius=radius, **kwargs,
+        )
+        layer(TestGMMSquareRootMixing.X)
+        return layer
+
+    def test_the_variable_holds_coordinates_on_the_sphere(self) -> None:
+        layer = self._built("square_root", 1.5)
+        assert layer.mixture_logits.name == "mixture_coordinates"
+        assert isinstance(layer.mixture_logits.constraint, SphereConstraint)
+        u = ops.convert_to_numpy(layer.mixture_logits).astype("float64")
+        np.testing.assert_allclose(np.linalg.norm(u), 1.5, atol=1e-6, rtol=0)
+
+    def test_the_default_is_unconstrained_logits(self) -> None:
+        layer = GMMLayer(n_components=3)
+        layer(self.X)
+        assert layer.mixture_parameterization == "softmax"
+        assert layer.mixture_logits.name == "mixture_logits"
+        assert layer.mixture_logits.constraint is None
+
+    def test_both_modes_start_at_the_same_mixture(self) -> None:
+        soft, root = self._built("softmax"), self._built("square_root")
+        u = ops.convert_to_numpy(root.mixture_logits).astype("float64")
+        np.testing.assert_allclose(
+            u * u / np.sum(u * u), np.full(3, 1 / 3),
+            atol=2 * float(np.spacing(np.float32(1 / 3))), rtol=0,
+        )
+        np.testing.assert_allclose(
+            ops.convert_to_numpy(root(self.X)), ops.convert_to_numpy(soft(self.X)), atol=2e-6, rtol=0,
+        )
+
+    def test_both_reads_are_the_normalized_squares(self) -> None:
+        layer = self._built("square_root", temperature=1.0, log_variance_initializer="zeros")
+        u = np.array([-1.6, 0.4, 1.1], dtype="float32")
+        layer.mixture_logits.assign(u)
+        pi = u.astype("float64") ** 2 / np.sum(u.astype("float64") ** 2)
+        np.testing.assert_allclose(ops.convert_to_numpy(layer.mixture_weights), pi, atol=2e-6, rtol=0)
+        means = ops.convert_to_numpy(layer.means).astype("float64")
+        joint = np.log(pi) - 0.5 * np.sum((self.X[:, None, :] - means) ** 2, axis=-1)
+        expected = np.exp(joint - joint.max(axis=-1, keepdims=True))
+        expected /= expected.sum(axis=-1, keepdims=True)
+        np.testing.assert_allclose(ops.convert_to_numpy(layer(self.X)), expected, atol=2e-6, rtol=0)
+
+    def test_reset_gives_a_uniform_mixture_that_still_trains(self) -> None:
+        layer = self._built("square_root", 1.5)
+        layer.mixture_logits.assign([1.4, 0.3, -0.2])
+        layer.reset_parameters()
+        np.testing.assert_allclose(ops.convert_to_numpy(layer.mixture_weights), np.full(3, 1 / 3), atol=1e-6, rtol=0)
+        with tf.GradientTape() as tape:
+            loss = ops.sum(layer(self.X)[:, 0])
+        gradient = ops.convert_to_numpy(tape.gradient(loss, layer.mixture_logits.value))
+        assert np.all(np.isfinite(gradient)) and np.abs(gradient).max() > 1e-3
+        np.testing.assert_allclose(
+            ops.convert_to_numpy(layer.mixture_logits), np.full(3, 1.5 * np.sqrt(1 / 3)), atol=1e-6, rtol=0,
+        )
+
+    @staticmethod
+    def _revival_steps(mode: str, limit: int) -> int:
+        """SGD steps (lr 1) until a mixing weight that starts at 1e-4 exceeds 1/4.
+
+        Two frozen unit-variance components at ``+-m`` with ``(2m)**2 / 2 = ln 4``, so each
+        data point ``+-m`` is 4 times as likely under its own component; true mix 0.5/0.5.
+        """
+        m = float(np.sqrt(np.log(4.0) / 2.0))
+        points = np.array([[m], [-m]], dtype="float32")
+        layer = GMMLayer(n_components=2, mixture_parameterization=mode)
+        layer(points)
+        layer.means.assign(points)
+        weight = layer.mixture_logits
+        start = np.array([1.0 - 1e-4, 1e-4])
+        weight.assign(2.0 * np.sqrt(start) if mode == "square_root" else np.log(start))
+        log_density = layer._log_gaussian_density(ops.convert_to_tensor(points))
+        ratio = np.exp(ops.convert_to_numpy(log_density))
+        np.testing.assert_allclose(ratio[0, 0] / ratio[0, 1], 4.0, rtol=1e-5)
+        np.testing.assert_allclose(ratio[1, 1] / ratio[1, 0], 4.0, rtol=1e-5)
+        optimizer = keras.optimizers.SGD(learning_rate=1.0)
+        optimizer.build([weight])
+
+        @tf.function
+        def step() -> Any:
+            with tf.GradientTape() as tape:
+                joint = layer._log_mixing_weights()[None, :] + log_density
+                loss = -0.5 * ops.sum(ops.logsumexp(joint, axis=-1))
+            optimizer.apply([tape.gradient(loss, weight.value)], [weight])
+            return layer.mixture_weights[1]
+
+        for count in range(1, limit + 1):
+            if float(step()) > 0.25:
+                break
+        else:
+            raise AssertionError(f"{mode}: the rare component did not revive in {limit} steps")
+        if mode == "square_root":
+            # The optimizer applied the constraint: an unprojected row would have grown.
+            np.testing.assert_allclose(np.linalg.norm(ops.convert_to_numpy(weight)), 2.0, atol=1e-5, rtol=0)
+        return count
+
+    def test_a_rare_component_revives_in_at_most_fifteen_steps(self) -> None:
+        assert self._revival_steps("square_root", limit=100) <= 15
+
+    def test_the_same_component_needs_at_least_four_thousand_softmax_steps(self) -> None:
+        assert self._revival_steps("softmax", limit=20000) >= 4000
+
+    def test_keras_round_trip(self, tmp_path) -> None:
+        inputs = keras.Input(shape=(2,))
+        layer = GMMLayer(n_components=3, mixture_parameterization="square_root",
+                         mixture_coordinate_radius=1.5, name="gmm")
+        model = keras.Model(inputs, layer(inputs))
+        layer.mixture_logits.assign([1.2, -0.6, 0.6])
+        model.save(tmp_path / "gmm.keras")
+        loaded = keras.saving.load_model(tmp_path / "gmm.keras")
+        restored = loaded.get_layer("gmm")
+        assert restored.mixture_parameterization == "square_root"
+        assert restored.mixture_coordinate_radius == 1.5
+        assert restored.mixture_logits.name == "mixture_coordinates"
+        assert restored.mixture_logits.constraint.radius == 1.5
+        np.testing.assert_array_equal(
+            ops.convert_to_numpy(loaded(self.X)), ops.convert_to_numpy(model(self.X)),
+        )
+
+    @staticmethod
+    def _host(mode: str, subclassed: bool) -> keras.Model:
+        layer = GMMLayer(n_components=3, mixture_parameterization=mode)
+        if not subclassed:
+            inputs = keras.Input(shape=(2,))
+            return keras.Model(inputs, layer(inputs))
+
+        class Host(keras.Model):
+            def __init__(self) -> None:
+                super().__init__()
+                self.gmm = layer
+
+            def call(self, x: Any) -> Any:
+                return self.gmm(x)
+
+        model = Host()
+        model(TestGMMSquareRootMixing.X)
+        return model
+
+    @pytest.mark.parametrize("subclassed", [True, False], ids=["subclassed", "functional"])
+    @pytest.mark.parametrize(("saved", "into"), [("softmax", "square_root"), ("square_root", "softmax")])
+    def test_a_weights_file_of_the_other_parameterization_is_refused(
+        self, tmp_path, saved: str, into: str, subclassed: bool
+    ) -> None:
+        path = str(tmp_path / "source.weights.h5")
+        self._host(saved, subclassed).save_weights(path)
+        with pytest.raises(ValueError) as raised:
+            self._host(into, subclassed).load_weights(path)
+        assert f"mixture_parameterization='{saved}'" in str(raised.value)
+        assert f"mixture_parameterization='{into}'" in str(raised.value)
+
+    @pytest.mark.parametrize("subclassed", [True, False], ids=["subclassed", "functional"])
+    def test_a_weights_file_of_the_same_parameterization_loads(self, tmp_path, subclassed: bool) -> None:
+        source, target = self._host("square_root", subclassed), self._host("square_root", subclassed)
+        gmm = next(l for l in source.layers if isinstance(l, GMMLayer))
+        gmm.mixture_logits.assign([1.6, -0.8, 0.9])
+        source.save_weights(str(tmp_path / "same.weights.h5"))
+        target.load_weights(str(tmp_path / "same.weights.h5"))
+        loaded = next(l for l in target.layers if isinstance(l, GMMLayer))
+        np.testing.assert_array_equal(
+            ops.convert_to_numpy(loaded.mixture_logits), np.array([1.6, -0.8, 0.9], "float32"),
+        )
+
+    @pytest.mark.parametrize("mode", ["softmax", "square_root"])
+    def test_mixed_float16_responsibilities_keep_their_dtype(self, mode: str) -> None:
+        layer = self._built(mode, dtype="mixed_float16")
+        out = layer(self.X)
+        assert keras.backend.standardize_dtype(out.dtype) == "float16"
+        assert layer.mixture_logits.dtype == "float32"
+        assert layer.mixture_logits._autocast is False
+        assert keras.backend.standardize_dtype(layer._log_mixing_weights().dtype) == "float32"
+
+    @pytest.mark.parametrize(("kwargs", "message"), [
+        ({"mixture_parameterization": "sphere"}, "mixture_parameterization"),
+        ({"mixture_coordinate_radius": 1.5}, "not read under"),
+        ({"mixture_parameterization": "softmax", "mixture_coordinate_radius": 3.0}, "not read under"),
+        ({"mixture_parameterization": "square_root", "mixture_coordinate_radius": 0.0}, "must be positive"),
+        ({"mixture_parameterization": "square_root", "mixture_coordinate_radius": float("inf")}, "must be positive"),
+    ])
+    def test_refusals(self, kwargs: Dict[str, Any], message: str) -> None:
+        with pytest.raises(ValueError, match=message):
+            GMMLayer(n_components=3, **kwargs)

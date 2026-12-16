@@ -37,7 +37,7 @@ flowchart TD
 - `transformers.TransformerLayer` composes `create_attention_layer`, `create_ffn_from_config` (or `MixtureOfExperts` when `moe_config` is set) and the norm factory. `moe` builds experts through the FFN factory.
 - `fusion.MultiModalFusion` builds attention, FFN and norm sub-layers through their factories and is consumed by `heads/vision_language`.
 - `blt` builds its stacks through `transformers/causal_stack.py`. `reasoning` pieces are reused by `blt/blt_core.py`.
-- `sequence_pooling.ModePooling` imports the mean-shift functions from `mixtures/mean_shift_ops.py`, so importing `sequence_pooling` also imports `mixtures/__init__` (no cycle: `mixtures` imports only `utils` and `initializers`).
+- `sequence_pooling.ModePooling` imports the mean-shift functions from `mixtures/mean_shift_ops.py`, so importing `sequence_pooling` also imports `mixtures/__init__` (no cycle: `mixtures` imports `utils`, `initializers`, `constraints` and `activations`, none of which imports `sequence_pooling`).
 - Remaining families (`ssm`, `time_series`, `conv_blocks`, `geometric`, `graphs`, `memory`, `signal_processing`, and others) are mostly independent. Do not assume a cross-import between two of them without grepping.
 - Concrete layers register through `register_dl_technique("dl_techniques.layers.<dotted module path>")` from `dl_techniques.utils.keras_registration`. The key embeds the defining module, so two same-named classes in different modules do not collide. Not registered: the abstract bases in `memory/ntm_interface.py`, `moe/experts.py` (`BaseExpert`) and `mixtures/base.py`, and the private `_LikelihoodHead` in `heads/time_series/likelihood_heads.py`.
 

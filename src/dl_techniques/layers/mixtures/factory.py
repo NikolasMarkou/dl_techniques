@@ -208,6 +208,8 @@ MIXTURE_REGISTRY: Dict[str, Dict[str, Any]] = _freeze({
             'covariance_type': 'diagonal',
             'covariance_rank': 1,
             'factor_initializer': 'glorot_uniform',
+            'mixture_parameterization': 'softmax',
+            'mixture_coordinate_radius': 2.0,
         },
         'use_case': 'Soft probabilistic mixture assignments with learnable per-component variances',
     },

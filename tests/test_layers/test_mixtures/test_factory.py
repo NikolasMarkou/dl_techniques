@@ -47,6 +47,20 @@ class TestCreateMixtureLayer:
         layer = create_mixture_layer("gmm", n_components=4, temperature=0.5)
         assert layer.temperature == 0.5
 
+    def test_gmm_square_root_mixing_reaches_the_layer(self) -> None:
+        # The factory is non-strict: without the registry entries this builds softmax.
+        layer = create_mixture_layer(
+            "gmm", n_components=3, mixture_parameterization="square_root", mixture_coordinate_radius=1.5,
+        )
+        layer.build((None, 4))
+        assert layer.mixture_parameterization == "square_root"
+        assert layer.mixture_coordinate_radius == 1.5
+        assert layer.mixture_logits.name == "mixture_coordinates"
+
+    def test_gmm_radius_under_softmax_raises(self) -> None:
+        with pytest.raises(ValueError, match="not read under"):
+            create_mixture_layer("gmm", n_components=3, mixture_coordinate_radius=1.5)
+
     def test_unknown_type_raises(self) -> None:
         with pytest.raises(ValueError, match="Unknown mixture type|Failed to create"):
             create_mixture_layer("not_a_type", units=4)

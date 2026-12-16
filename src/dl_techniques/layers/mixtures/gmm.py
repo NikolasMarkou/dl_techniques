@@ -93,8 +93,12 @@ from typing import Optional, Union, Literal, Any, Tuple, Dict, ClassVar, FrozenS
 # local imports
 # ---------------------------------------------------------------------
 
+from ...constraints.sphere_constraint import SphereConstraint
+from ...initializers.square_root_simplex_initializer import SquareRootSimplexInitializer
 from ...utils.logger import logger
 from ...utils.tensors import resolve_training_factor
+from ...utils.weight_parameterization import WeightParameterizationTag
+from ..activations.square_root_simplex import log_square_root_simplex, square_root_simplex
 from ...utils.validation import (
     non_negative_float,
     one_of,
@@ -118,6 +122,7 @@ from dl_techniques.utils.keras_registration import register_dl_technique
 
 # ``CovarianceType`` is GMM-only; ``OutputMode`` / ``Axis`` come from ``base.py``.
 CovarianceType = Literal['diagonal', 'low_rank']
+MixtureParameterization = Literal['softmax', 'square_root']
 
 # DECISION plan-2026-07-21T083606-47dc4421/D-003: upper bound on effective variance
 # (R1). exp(log_variances) is otherwise unbounded above; a large log_variance
@@ -167,7 +172,7 @@ def _deterministic_initializer_value(initializer: Any) -> Optional[float]:
 
 
 @register_dl_technique("dl_techniques.layers.mixtures.gmm")
-class GMMLayer(BaseMixtureLayer):
+class GMMLayer(WeightParameterizationTag, BaseMixtureLayer):
     """Differentiable Gaussian Mixture Model layer with isometric-kernel regularization.
 
     This layer implements a fully differentiable soft-clustering mechanism based on
@@ -292,6 +297,18 @@ class GMMLayer(BaseMixtureLayer):
         the Woodbury correction is quadratic in ``U_k`` near zero, so its gradient
         vanishes identically at ``U_k = 0``.
     :type factor_initializer: Union[str, keras.initializers.Initializer]
+    :param mixture_parameterization: How the mixing weights ``pi`` are stored.
+        ``'softmax'`` (the default) stores logits. ``'square_root'`` stores square-root
+        simplex coordinates ``u`` with ``pi = u**2 / sum(u**2)``: the attribute is still
+        ``mixture_logits``, the variable is named ``mixture_coordinates``. Both start at
+        uniform ``pi``. A weights file saved under one value is refused by the other.
+    :type mixture_parameterization: str
+    :param mixture_coordinate_radius: L2 norm of the coordinates under ``'square_root'``,
+        restored after each optimizer step; finite and positive. It acts as the learning
+        rate of the mixing weights: under Adam, radius ``r`` at learning rate ``lr``
+        behaves as radius 2 at ``lr * 2 / r``. Not read under ``'softmax'``, where any
+        value but the default is refused. Defaults to 2.0.
+    :type mixture_coordinate_radius: float
     :param kwargs: Additional keyword arguments for the Layer base class.
 
     :raises ValueError: If n_components is not positive.
@@ -301,7 +318,12 @@ class GMMLayer(BaseMixtureLayer):
     :raises ValueError: If output_mode is not ``'assignments'`` or ``'mixture'``.
     :raises ValueError: If covariance_type is not ``'diagonal'`` or ``'low_rank'``.
     :raises ValueError: If covariance_rank is not a positive integer.
+    :raises ValueError: If mixture_parameterization is not ``'softmax'`` or
+        ``'square_root'``, if mixture_coordinate_radius is not finite and positive, or
+        if it is set to anything but 2.0 under ``'softmax'``.
     """
+
+    parameterization_attribute = "mixture_parameterization"
 
     #: Legal ``output_mode`` values, declared once on the owning class.
     #: ``factory.validate_mixture_config`` reads it off ``MIXTURE_REGISTRY[type]['class']``.
@@ -322,6 +344,8 @@ class GMMLayer(BaseMixtureLayer):
         covariance_type: CovarianceType = 'diagonal',
         covariance_rank: int = 1,
         factor_initializer: Union[str, keras.initializers.Initializer] = 'glorot_uniform',
+        mixture_parameterization: MixtureParameterization = 'softmax',
+        mixture_coordinate_radius: float = 2.0,
         **kwargs: Any
     ) -> None:
         super().__init__(**kwargs)
@@ -339,8 +363,12 @@ class GMMLayer(BaseMixtureLayer):
             covariance_type=covariance_type,
             covariance_rank=covariance_rank,
             cluster_axis=cluster_axis,
+            mixture_parameterization=mixture_parameterization,
+            mixture_coordinate_radius=mixture_coordinate_radius,
         )
 
+        self.mixture_parameterization = validated['mixture_parameterization']
+        self.mixture_coordinate_radius = validated['mixture_coordinate_radius']
         self.n_components = validated['n_components']
         self.temperature = validated['temperature']
         self.isometric_regularizer_strength = validated['isometric_regularizer_strength']
@@ -451,6 +479,24 @@ class GMMLayer(BaseMixtureLayer):
             )
         if "cluster_axis" in kwargs:
             validated["cluster_axis"] = _coerce_cluster_axis(kwargs["cluster_axis"])
+        if "mixture_parameterization" in kwargs:
+            validated["mixture_parameterization"] = one_of(
+                kwargs["mixture_parameterization"], "mixture_parameterization", owner,
+                legal=get_args(MixtureParameterization),
+            )
+        if "mixture_coordinate_radius" in kwargs:
+            radius = _check_with_core(
+                kwargs["mixture_coordinate_radius"], "mixture_coordinate_radius", owner,
+                positive_float, "must be positive",
+            )
+            # An absent key is the constructor default, so the factory refuses it too.
+            if kwargs.get("mixture_parameterization", "softmax") == "softmax" and radius != 2.0:
+                raise ValueError(
+                    f"{owner}: mixture_coordinate_radius={radius} is not read under "
+                    "mixture_parameterization='softmax'. Pass "
+                    "mixture_parameterization='square_root' or leave the radius at 2.0."
+                )
+            validated["mixture_coordinate_radius"] = radius
 
         return validated
 
@@ -521,11 +567,18 @@ class GMMLayer(BaseMixtureLayer):
                 f"log_variances above the floor or lower variance_floor."
             )
 
-        # Mixing logits; 'zeros' makes the initial mixture uniform.
+        # Zero logits, and the coordinates of zero logits: both start at a uniform mixture.
+        # The attribute is `mixture_logits` in both modes (D-006 of plan-2026-12-16T123229-904e59a9).
+        name, initializer, constraint = "mixture_logits", "zeros", None
+        if self.mixture_parameterization == 'square_root':
+            name = "mixture_coordinates"
+            initializer = SquareRootSimplexInitializer(radius=self.mixture_coordinate_radius)
+            constraint = SphereConstraint(self.mixture_coordinate_radius)
         self.mixture_logits = self.add_weight(
-            name="mixture_logits",
+            name=name,
             shape=(self.n_components,),
-            initializer="zeros",
+            initializer=initializer,
+            constraint=constraint,
             trainable=True,
             dtype=self.dtype,
             autocast=False  # mixed-precision: keep float32 for the density math
@@ -806,6 +859,16 @@ class GMMLayer(BaseMixtureLayer):
 
         return self._assemble_log_density(mahalanobis, log_det)
 
+    def _log_mixing_weights(self) -> keras.KerasTensor:
+        """Log mixing weights under the layer's parameterization.
+
+        :return: Log-probability tensor of shape ``(n_components,)``.
+        :rtype: keras.KerasTensor
+        """
+        if self.mixture_parameterization == 'square_root':
+            return log_square_root_simplex(self.mixture_logits)
+        return keras.ops.log_softmax(self.mixture_logits, axis=-1)
+
     def _responsibilities(self, log_density: keras.KerasTensor) -> keras.KerasTensor:
         """Compute temperature-scaled posterior responsibilities.
 
@@ -814,8 +877,7 @@ class GMMLayer(BaseMixtureLayer):
         :return: Responsibility probabilities of shape ``(batch, n_components)``.
         :rtype: keras.KerasTensor
         """
-        # Log mixing weights via stable log-softmax  ->  (n_components,)
-        log_mixing = keras.ops.log_softmax(self.mixture_logits, axis=-1)
+        log_mixing = self._log_mixing_weights()  # (n_components,)
 
         # Joint log-probability: log pi_k + log N(x | k)  ->  (batch, n_components)
         log_joint = keras.ops.expand_dims(log_mixing, axis=0) + log_density
@@ -972,6 +1034,8 @@ class GMMLayer(BaseMixtureLayer):
             "covariance_type": self.covariance_type,
             "covariance_rank": self.covariance_rank,
             "factor_initializer": keras.initializers.serialize(self.factor_initializer),
+            "mixture_parameterization": self.mixture_parameterization,
+            "mixture_coordinate_radius": self.mixture_coordinate_radius,
         })
         return config
 
@@ -1028,6 +1092,8 @@ class GMMLayer(BaseMixtureLayer):
         """
         if self.mixture_logits is None:
             return None
+        if self.mixture_parameterization == 'square_root':
+            return square_root_simplex(self.mixture_logits)
         return keras.ops.softmax(self.mixture_logits, axis=-1)
 
     def reset_parameters(
@@ -1047,8 +1113,9 @@ class GMMLayer(BaseMixtureLayer):
           that initializer's output, which is the layer's initial state (D-005 defines
           reset as "return to the layer's INITIAL state"). Pre-fix this weight was
           zeroed whatever the initializer said, so a ``Constant(-1.0)`` became 0.0.
-        - ``mixture_logits`` — zeroed, i.e. uniform mixing weights (the build-time
-          initializer is the literal ``'zeros'``).
+        - ``mixture_logits`` — uniform mixing weights, the build-time state: zeros under
+          ``mixture_parameterization='softmax'``, and every coordinate at
+          ``mixture_coordinate_radius * sqrt(1 / n_components)`` under ``'square_root'``.
         - ``covariance_factors`` — under ``covariance_type='low_rank'`` ONLY, re-drawn
           from ``factor_initializer``. Absent under ``'diagonal'``, where the weight
           does not exist.
@@ -1098,8 +1165,17 @@ class GMMLayer(BaseMixtureLayer):
                 dtype=self.log_variances.dtype,
             )
         )
-        # mixture_logits is built with the literal 'zeros', so zero IS its initial state.
-        self.mixture_logits.assign(keras.ops.zeros_like(self.mixture_logits))
+        # Uniform mixing is the initial state: zero logits, or equal coordinates on the sphere.
+        if self.mixture_parameterization == 'square_root':
+            # DECISION plan-2026-12-16T123229-904e59a9/D-016
+            # Do NOT assign zeros here as in the softmax branch. An all-zero row of
+            # coordinates still READS as uniform, but its gradient is exactly zero and the
+            # sphere constraint leaves it at zero: the mixing weights would never train
+            # again. See decisions.md D-016.
+            uniform = self.mixture_coordinate_radius * float(np.sqrt(1.0 / self.n_components))
+            self.mixture_logits.assign(keras.ops.ones_like(self.mixture_logits) * uniform)
+        else:
+            self.mixture_logits.assign(keras.ops.zeros_like(self.mixture_logits))
 
         # DECISION plan-2026-07-20T141712-e03557c8/D-005: re-RUN factor_initializer here.
         # Do NOT "simplify" this to zeros_like(self.covariance_factors) to match the two
