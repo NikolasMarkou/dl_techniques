@@ -144,6 +144,24 @@ its 10-epoch ramp, so the checkpoint its figures were drawn from is a full-beta 
 that run's best epoch would have been inside the ramp (as arm E's was at epoch 1) and the figures
 would have described a barely-trained model.
 
+### The 2-D run, and why its warmup buys almost nothing
+
+A `--latent-dim 2` run exists for ONE figure: `manifold_2d.png` decodes the whole latent plane. Same
+recipe otherwise, 100 epochs, `--viz-frequency 5`, 94 layers and 451,430 parameters, 8 figures and 0
+failures each:
+
+| run | best `val_reconstruction_loss` | test BCE | active dimensions | total KL |
+| --- | --- | --- | --- | --- |
+| no warmup | 0.2249 at epoch 100 | 0.2246 | 2/2 | 8.58 |
+| **warmup 10 of 100** | **0.2241 at epoch 100** | **0.2237** | 2/2 | 8.73 |
+
+Read against the 32-dimensional pair above, this is the interesting part: at a two-dimensional latent
+there is nothing to collapse, so both runs use both dimensions and the warmup moves the
+reconstruction by 0.0009 nats. The warmup's value appears only where a latent has dimensions the
+model can afford to abandon: at 32 dimensions it is the difference between 22 active dimensions and
+12. A 2-D latent has no such choice to make, and a 2-D VAE is therefore a poor way to compare recipes
+and a good way to draw a manifold.
+
 ## Measured: what the figures say on byclass
 
 Read from the runs of the recipe above:
