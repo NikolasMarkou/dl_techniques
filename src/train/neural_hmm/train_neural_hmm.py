@@ -31,8 +31,16 @@ Each run writes one directory under repo-root ``results/`` (or ``--output-dir``)
 ``--experiment-name`` is refused before anything is written; so is an argument the
 data or the model would refuse, and a flag the configuration would ignore
 (``--obs-dim``, ``--vocab-size`` or ``--separation`` where the data does not read it,
-``--encoder`` on a preset that builds no encoder). ``--n-states`` must be at least 2. A data flag that does
-not apply and was not given is recorded as ``null``.
+``--encoder`` on a preset that builds no encoder, ``--transition-coordinate-radius``
+without ``--transition-parameterization square_root``). ``--n-states`` must be at least 2.
+A data flag that does not apply and was not given is recorded as ``null``.
+
+``--transition-parameterization square_root`` stores the initial distribution and the
+transition rows as square-root simplex coordinates instead of logits (static-transition
+presets only), and ``--transition-coordinate-radius`` sets the norm of their rows, which
+acts as their learning rate. A radius other than 2 needs ``--gradient-clip-norm 0``
+(no clip). There is no resume: a reused run directory is refused whatever the flags say,
+so a run made under one parameterization is never continued under the other.
 
 ``train.common.create_callbacks()`` is not used: its analyzer callback and default
 monitor are built for classification, and this run needs ``restore_best_weights``.
@@ -48,6 +56,7 @@ Usage:
 
 import argparse
 import csv
+import inspect
 import time
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Set
@@ -64,6 +73,7 @@ from dl_techniques.utils.logger import logger
 from dl_techniques.models.probabilistic.neural_hmm import NeuralHMM, create_neural_hmm
 from dl_techniques.models.probabilistic.neural_hmm import diagnostics, inference
 from dl_techniques.models.probabilistic.neural_hmm.encoders import ENCODER_TYPES
+from dl_techniques.models.probabilistic.neural_hmm.transitions import PARAMETERIZATIONS
 from dl_techniques.optimization import optimizer_builder
 from train.common import (
     DEFAULT_SEED, default_experiment_name, prepare_run_dir, save_training_history_json, set_seeds,
@@ -86,6 +96,9 @@ EXPERIMENT_NAME = "neural_hmm"
 TRAINING_LOG_NAME = "training_log.csv"
 #: Test sequences drawn in the state strip figure.
 STRIP_SEQUENCES = 4
+#: The radius a square_root model has when ``--transition-coordinate-radius`` is not given.
+DEFAULT_COORDINATE_RADIUS: float = (
+    inspect.signature(NeuralHMM.__init__).parameters["transition_coordinate_radius"].default)
 
 # ---------------------------------------------------------------------
 
@@ -121,6 +134,16 @@ def _build_parser() -> argparse.ArgumentParser:
                              "Refused for a preset that builds no encoder.")
     parser.add_argument("--hidden-dim", type=int, default=32,
                         help="Width of the encoder, the observation embedding and the emission head.")
+    parser.add_argument("--transition-parameterization", choices=PARAMETERIZATIONS, default="softmax",
+                        help="How the initial distribution and the transition rows are stored: "
+                             "logits, or square-root simplex coordinates. square_root is refused "
+                             "for a preset with input-dependent transitions.")
+    parser.add_argument("--transition-coordinate-radius", type=float, default=None,
+                        help="Norm of every row of square-root coordinates; under Adam it acts as "
+                             "their learning rate (smaller is faster). Unset means "
+                             f"{DEFAULT_COORDINATE_RADIUS:g}. Read only with "
+                             "--transition-parameterization square_root; another radius needs "
+                             "--gradient-clip-norm 0.")
 
     parser.add_argument("--seq-len", type=int, default=50,
                         help="Padded sequence length; also the transformer's position table size.")
@@ -142,7 +165,7 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--batch-size", type=int, default=64, help="Sequences per batch.")
     parser.add_argument("--learning-rate", type=float, default=3e-3, help="Adam learning rate.")
     parser.add_argument("--gradient-clip-norm", type=float, default=1.0,
-                        help="Global gradient-norm clip of the optimizer.")
+                        help="Global gradient-norm clip of the optimizer; 0 means no clip.")
     parser.add_argument("--patience", type=int, default=10,
                         help="Epochs without a lower val_loss before training stops.")
     parser.add_argument("--seed", type=int, default=DEFAULT_SEED,
@@ -181,7 +204,10 @@ def parse_arguments(argv=None) -> argparse.Namespace:
     when it is given explicitly, even at its default value; when it is not given it is
     set to ``None``, so ``config.json`` and the summary record it as ``null``.
     ``--n-states`` below 2 is refused first, as the model refuses it (D-029), so the
-    data table's one-state rows are never reached from here.
+    data table's one-state rows are never reached from here. The transition flags are
+    checked here too: ``square_root`` on a preset with input-dependent transitions, a
+    radius without ``square_root``, and a non-default radius while the clip is on.
+    ``--gradient-clip-norm 0`` is accepted and means no clip.
 
     :param argv: Argument list to parse; ``None`` defers to ``sys.argv[1:]``.
     :return: Parsed arguments namespace.
@@ -218,9 +244,35 @@ def parse_arguments(argv=None) -> argparse.Namespace:
         parser.error(f"--separation must be finite and >= 0, got {args.separation}")
     if args.stay_prob is not None and not 0.0 < args.stay_prob < 1.0:
         parser.error(f"--stay-prob must lie in (0, 1), got {args.stay_prob}")
-    for flag in ("learning_rate", "gradient_clip_norm"):
-        if not (np.isfinite(getattr(args, flag)) and getattr(args, flag) > 0):
-            parser.error(f"--{flag.replace('_', '-')} must be finite and > 0, got {getattr(args, flag)}")
+    if not (np.isfinite(args.learning_rate) and args.learning_rate > 0):
+        parser.error(f"--learning-rate must be finite and > 0, got {args.learning_rate}")
+    # DECISION plan-2026-12-16T123229-904e59a9/D-005
+    # 0 is the off value of the clip (main() hands the builder None). Do NOT refuse it
+    # as "not > 0": --transition-coordinate-radius other than the default is refused
+    # while the clip is on, so without an off value that flag could never be used. Do
+    # NOT add a second --no-gradient-clip flag for the same setting. See decisions.md D-005.
+    if not (np.isfinite(args.gradient_clip_norm) and args.gradient_clip_norm >= 0):
+        parser.error(f"--gradient-clip-norm must be finite and >= 0 (0 means no clip), "
+                     f"got {args.gradient_clip_norm}")
+    radius = args.transition_coordinate_radius
+    if args.transition_parameterization == "square_root":
+        if NeuralHMM.MODEL_VARIANTS[args.variant]["transition"] == "input_dependent":
+            parser.error(f"--transition-parameterization square_root needs a preset with static "
+                         f"transitions: --variant {args.variant} computes its transition logits from "
+                         "a context, so there is no free weight to hold the coordinates. Drop the "
+                         "flag or pick a static preset.")
+    elif radius is not None:
+        parser.error(f"--transition-coordinate-radius would be ignored with "
+                     f"--transition-parameterization {args.transition_parameterization}: logits have "
+                     "no radius. Drop it, or pass --transition-parameterization square_root.")
+    if radius is not None:
+        if not (np.isfinite(radius) and radius > 0):
+            parser.error(f"--transition-coordinate-radius must be finite and > 0, got {radius}")
+        if radius != DEFAULT_COORDINATE_RADIUS and args.gradient_clip_norm != 0:
+            parser.error(f"--transition-coordinate-radius {radius:g} needs --gradient-clip-norm 0: the "
+                         "radius scales the coordinate gradients, and the clip is over the norm of all "
+                         "gradients together, so with it on the radius would also change the step "
+                         f"of every other weight (got --gradient-clip-norm {args.gradient_clip_norm:g})")
     if args.patience < 0:
         parser.error(f"--patience must be >= 0, got {args.patience}")
     if args.seed < 0:
@@ -270,7 +322,10 @@ def build_model(args: argparse.Namespace) -> NeuralHMM:
         "n_states": args.n_states,
         "obs_type": args.obs_type,
         "hidden_dim": args.hidden_dim,
+        "transition_parameterization": args.transition_parameterization,
     }
+    if args.transition_coordinate_radius is not None:
+        kwargs["transition_coordinate_radius"] = args.transition_coordinate_radius
     if args.obs_type == "categorical":
         kwargs["vocab_size"] = args.vocab_size
     else:
@@ -512,7 +567,8 @@ def main(argv=None) -> int:
         discriminative = model.mode == "discriminative"
 
         model.compile(optimizer=optimizer_builder(
-            {"type": "adam", "gradient_clipping_by_norm": args.gradient_clip_norm}, args.learning_rate))
+            {"type": "adam", "gradient_clipping_by_norm": args.gradient_clip_norm or None},
+            args.learning_rate))
         jit_compile = bool(model.jit_compile)
         logger.info(f"Model: {args.variant}, mode={model.mode}, encoder="
                     f"{model.encoder_type if model.encoder is not None else None}, "
@@ -590,6 +646,9 @@ def main(argv=None) -> int:
             "input_dim": args.input_dim,
             "encoder_type": model.encoder_type if model.encoder is not None else None,
             "hidden_dim": args.hidden_dim,
+            "transition_parameterization": model.transition_parameterization,
+            "transition_coordinate_radius": (model.transition_coordinate_radius
+                                             if model.transition_parameterization == "square_root" else None),
             "params": int(scored.count_params()),
             "seq_len": args.seq_len,
             "min_seq_len": args.min_seq_len,

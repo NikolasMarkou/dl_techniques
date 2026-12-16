@@ -7,7 +7,9 @@ configuration serves every assertion about it:
 
 - ``gaussian``: ``neural-hmm`` (unsupervised, no encoder);
 - ``categorical``: ``context-transition-hmm`` (unsupervised, input-dependent transitions, conv encoder);
-- ``supervised``: ``neural-crf-tagger`` (discriminative, transformer encoder).
+- ``supervised``: ``neural-crf-tagger`` (discriminative, transformer encoder);
+- ``exogenous``: ``io-hmm`` (unsupervised, transitions driven by an exogenous input);
+- ``square_root``: ``neural-hmm`` with ``--transition-parameterization square_root``.
 
 Mechanisms guarded:
 
@@ -22,8 +24,9 @@ Mechanisms guarded:
   run a direct one and a conditional NLL;
 - the epoch log, the history JSON and the epoch count agree; ``config.json`` holds the
   parsed arguments;
-- ``--help`` builds nothing; a reused experiment name, a bad argument and an
-  ``--encoder`` the preset would ignore are all refused BEFORE anything is written;
+- ``--help`` builds nothing; a reused experiment name (also under the other transition
+  parameterization), a bad argument and an ``--encoder`` the preset would ignore are all
+  refused BEFORE anything is written;
 - a failing figure does not cost the run its results;
 - the archive check counts a NaN facing a number as a difference (``inf``), never as 0.
 
@@ -61,9 +64,11 @@ RUN_ARGS = {
                    "--obs-dim", "2", "--separation", "2.0"),
     "exogenous": ("--variant", "io-hmm", "--input-dim", "2", "--obs-type", "gaussian", "--n-states", "3",
                   "--obs-dim", "2"),
+    "square_root": ("--variant", "neural-hmm", "--obs-type", "gaussian", "--n-states", "3",
+                    "--obs-dim", "2", "--transition-parameterization", "square_root"),
 }
 RUNS = sorted(RUN_ARGS)
-UNSUPERVISED = ("categorical", "exogenous", "gaussian")
+UNSUPERVISED = ("categorical", "exogenous", "gaussian", "square_root")
 
 EXPECTED_FILES = {
     "config.json", "run.log", "results_summary.json", "best_model.keras", "training_log.csv",
@@ -72,7 +77,7 @@ EXPECTED_FILES = {
 }
 SUMMARY_KEYS = {
     "model", "variant", "mode", "obs_type", "n_states", "obs_dim", "vocab_size", "input_dim", "encoder_type",
-    "hidden_dim", "params", "seq_len", "min_seq_len", "num_train", "num_val", "num_test",
+    "hidden_dim", "transition_parameterization", "transition_coordinate_radius", "params", "seq_len", "min_seq_len", "num_train", "num_val", "num_test",
     "test_valid_steps", "separation", "stay_prob", "seed", "jit_compile", "epochs_requested",
     "epochs_run", "best_checkpoint", "nll_kind", "test_nll_per_step", "true_nll_per_step",
     "nll_gap", "viterbi_acc", "viterbi_acc_matched", "state_mapping", "true_viterbi_acc",
@@ -210,6 +215,16 @@ def test_the_summary_is_strict_json_with_every_key_and_finite_numbers(runs, name
 
 
 @pytest.mark.parametrize("name", RUNS)
+def test_the_summary_records_the_transition_parameterization(runs, name) -> None:
+    """The radius is the one the model used (2.0 when the flag is unset), null under softmax."""
+    summary = runs[name].summary
+    expected = ("square_root", 2.0) if name == "square_root" else ("softmax", None)
+    assert (summary["transition_parameterization"], summary["transition_coordinate_radius"]) == expected
+    model = keras.models.load_model(runs[name].run_dir / "best_model.keras")
+    assert model.transition.parameterization == expected[0]
+
+
+@pytest.mark.parametrize("name", RUNS)
 def test_the_best_model_reloads_exactly_and_is_the_scored_model(runs, name) -> None:
     run = runs[name]
     best = run.summary["best_checkpoint"]
@@ -337,6 +352,22 @@ def test_a_reused_experiment_name_is_refused_and_the_first_run_is_untouched(runs
 
     assert _hashes(first.run_dir) == before
     assert {name: (first.run_dir / name).stat().st_mtime_ns for name in before} == mtimes
+
+
+@pytest.mark.parametrize("made_under,asked_for", [
+    ("gaussian", "square_root"), ("square_root", "softmax"),
+])
+def test_a_run_directory_is_not_reused_under_the_other_parameterization(runs, made_under, asked_for) -> None:
+    """There is no resume, and the reuse refusal does not look at the flags: the same
+    name under the other parameterization is refused and the first run is untouched."""
+    first = runs[made_under]
+    assert first.summary["transition_parameterization"] != asked_for
+    before = _hashes(first.run_dir)
+
+    with pytest.raises(FileExistsError, match="Nothing was written"):
+        train_nhmm.main([*first.argv, "--transition-parameterization", asked_for])
+
+    assert _hashes(first.run_dir) == before
 
 
 @pytest.mark.parametrize("artifact", RUN_ARTIFACT_NAMES)

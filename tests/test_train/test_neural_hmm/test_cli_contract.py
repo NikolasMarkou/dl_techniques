@@ -10,7 +10,9 @@ the second hop:
    dataclass: ``parse_arguments()`` returns the ``argparse.Namespace`` and every
    downstream function reads ``args.<field>``, the hkan shape. So ``build_config`` is
    ``parse_arguments`` and every row but ``--gpu`` is a ``field`` row. ``--vocab-size``
-   is driven in a categorical mode, because the default gaussian run refuses it.
+   is driven in a categorical mode, because the default gaussian run refuses it, and
+   ``--transition-coordinate-radius`` in a square_root mode, because the default softmax
+   run refuses it.
 2. **Namespace -> callee** (``wired``): two real tiny runs of ``main()`` with every flag
    off its default, recording what the data sampler, the model factory, the optimizer
    builder, ``fit`` and the early-stopping callback actually received. A flag that is
@@ -19,7 +21,10 @@ the second hop:
 3. **An ignored flag is refused, not dropped**: a data flag the configuration does not
    read (``train.neural_hmm.data.unread_arguments``) exits 2 before anything is
    written when it is given, even at its default value, and is recorded as ``null``
-   in the Namespace and in ``config.json`` when it is not.
+   in the Namespace and in ``config.json`` when it is not. The transition flags have
+   their own refusals (a radius under softmax, ``square_root`` on a preset with
+   input-dependent transitions, a non-default radius while the clip is on), held to the
+   same rule.
 
 ``--gpu`` is consumed once in ``main()`` by ``setup_gpu(gpu_id=args.gpu)``;
 ``test_gpu_flag_reaches_setup_gpu`` drives ``main()`` against a sentinel. Every run is
@@ -58,6 +63,8 @@ GAUSSIAN_ROWS: Tuple[Row, ...] = (
     Row(("--obs-dim",), ("--obs-dim", "7"), "obs_dim", 7),
     Row(("--encoder",), ("--encoder", "gru"), "encoder", "gru"),
     Row(("--hidden-dim",), ("--hidden-dim", "24"), "hidden_dim", 24),
+    Row(("--transition-parameterization",), ("--transition-parameterization", "square_root"),
+        "transition_parameterization", "square_root"),
     Row(("--seq-len",), ("--seq-len", "41"), "seq_len", 41),
     Row(("--min-seq-len",), ("--min-seq-len", "17"), "min_seq_len", 17),
     Row(("--num-train",), ("--num-train", "333"), "num_train", 333),
@@ -82,13 +89,19 @@ GAUSSIAN_ROWS: Tuple[Row, ...] = (
 CATEGORICAL_ROWS: Tuple[Row, ...] = (
     Row(("--vocab-size",), ("--vocab-size", "13"), "vocab_size", 13),
 )
+# 2.0 is the one radius the default clip allows; unset is None, so the probe still
+# differs from the default. The wired categorical run drives an off-default radius.
+SQUARE_ROOT_ROWS: Tuple[Row, ...] = (
+    Row(("--transition-coordinate-radius",), ("--transition-coordinate-radius", "2.0"),
+        "transition_coordinate_radius", 2.0),
+)
 IO_HMM_ROWS: Tuple[Row, ...] = (
     # Not a `field` row: parse_arguments() refuses --variant io-hmm without this flag, so
     # the row cannot be driven with its fragment removed. This row proves parsing only;
     # the "--input-dim" wired checks prove it reaches the data and the model.
     Row(("--input-dim",), ("--input-dim", "19"), namespace_dest="input_dim", expected=19),
 )
-NHMM_ROWS: Tuple[Row, ...] = GAUSSIAN_ROWS + CATEGORICAL_ROWS + IO_HMM_ROWS
+NHMM_ROWS: Tuple[Row, ...] = GAUSSIAN_ROWS + CATEGORICAL_ROWS + SQUARE_ROOT_ROWS + IO_HMM_ROWS
 
 NHMM_TRAINER = Contract(
     name="train.neural_hmm.train_neural_hmm",
@@ -97,6 +110,8 @@ NHMM_TRAINER = Contract(
     modes=(
         Mode(id="gaussian", required_argv=(), rows=GAUSSIAN_ROWS),
         Mode(id="categorical", required_argv=("--obs-type", "categorical"), rows=CATEGORICAL_ROWS),
+        Mode(id="square_root", required_argv=("--transition-parameterization", "square_root"),
+             rows=SQUARE_ROOT_ROWS),
         Mode(id="io_hmm", required_argv=("--variant", "io-hmm"), rows=IO_HMM_ROWS),
     ),
 )
@@ -235,6 +250,73 @@ def test_an_unread_data_flag_that_is_not_given_is_none(argv, nulls) -> None:
 
 
 # ---------------------------------------------------------------------
+# the transition flags: refused at parse time, before any run directory
+# ---------------------------------------------------------------------
+
+_SQUARE_ROOT = ("--transition-parameterization", "square_root")
+_INPUT_DEPENDENT = sorted(name for name, preset in train_nhmm.NeuralHMM.MODEL_VARIANTS.items()
+                          if preset["transition"] == "input_dependent")
+_STATIC = sorted(set(train_nhmm.NeuralHMM.MODEL_VARIANTS) - set(_INPUT_DEPENDENT))
+
+
+def _preset_argv(variant: str) -> Tuple[str, ...]:
+    return ("--variant", variant, *(("--input-dim", "2") if variant == "io-hmm" else ()))
+
+
+#: (argv, fragments the error message must hold). The radius 2.0 rows give the value the
+#: model would use anyway, so only "was it given" refuses them.
+TRANSITION_REFUSALS: Tuple[Tuple[Tuple[str, ...], Tuple[str, ...]], ...] = (
+    (("--transition-coordinate-radius", "2.0"),
+     ("--transition-coordinate-radius would be ignored", "--transition-parameterization square_root")),
+    (("--transition-parameterization", "softmax", "--transition-coordinate-radius", "1.5",
+      "--gradient-clip-norm", "0"),
+     ("--transition-coordinate-radius would be ignored", "--transition-parameterization softmax")),
+    *(((*_preset_argv(variant), *_SQUARE_ROOT),
+       ("--transition-parameterization square_root needs a preset with static", f"--variant {variant}"))
+      for variant in _INPUT_DEPENDENT),
+    ((*_SQUARE_ROOT, "--transition-coordinate-radius", "1.5"),
+     ("--transition-coordinate-radius 1.5 needs --gradient-clip-norm 0",)),
+    ((*_SQUARE_ROOT, "--transition-coordinate-radius", "3.0", "--gradient-clip-norm", "0.25"),
+     ("--transition-coordinate-radius 3 needs --gradient-clip-norm 0", "got --gradient-clip-norm 0.25")),
+    *(((*_SQUARE_ROOT, "--gradient-clip-norm", "0", "--transition-coordinate-radius", value),
+       ("--transition-coordinate-radius must be finite and > 0",))
+      for value in ("0", "-1", "nan", "inf")),
+    *((("--gradient-clip-norm", value), ("--gradient-clip-norm must be finite and >= 0 (0 means no clip)",))
+      for value in ("-0.5", "nan", "inf")),
+)
+
+
+def test_the_input_dependent_presets_are_the_two_the_refusal_is_about() -> None:
+    """The refusal rows are generated from the presets; an empty list would test nothing."""
+    assert _INPUT_DEPENDENT == ["context-transition-hmm", "io-hmm"]
+
+
+@pytest.mark.parametrize("argv,fragments", TRANSITION_REFUSALS,
+                         ids=[" ".join(a) for a, _ in TRANSITION_REFUSALS])
+def test_a_transition_flag_is_refused_before_anything_is_written(tmp_path, capsys, argv, fragments) -> None:
+    tiny = ("--num-train", "8", "--num-val", "4", "--num-test", "4", "--seq-len", "5",
+            "--min-seq-len", "2", "--epochs", "1")
+    with pytest.raises(SystemExit) as exit_info:
+        train_nhmm.main([*argv, *tiny, "--output-dir", str(tmp_path), "--experiment-name", "refused"])
+    assert exit_info.value.code == 2
+    err = capsys.readouterr().err
+    for fragment in fragments:
+        assert fragment in err, err
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize("argv", [
+    *((*_preset_argv(variant), *_SQUARE_ROOT) for variant in _STATIC),
+    (*_SQUARE_ROOT, "--transition-coordinate-radius", "2"),
+    (*_SQUARE_ROOT, "--transition-coordinate-radius", "1.5", "--gradient-clip-norm", "0"),
+    ("--gradient-clip-norm", "0"),
+], ids=" ".join)
+def test_a_valid_transition_or_clip_configuration_parses(argv) -> None:
+    """The other side of the refusals: they do not catch the configurations next to them."""
+    train_nhmm.parse_arguments(list(argv))
+
+
+# ---------------------------------------------------------------------
 # Namespace -> callee: two real runs with every flag off its default
 # ---------------------------------------------------------------------
 
@@ -255,7 +337,8 @@ WIRED_RUNS: Dict[str, Tuple[str, ...]] = {
         "--variant", "autoregressive-neural-hmm", "--encoder", "conv", "--obs-type", "categorical",
         "--n-states", "2", "--vocab-size", "11", "--hidden-dim", "8", "--seq-len", "6",
         "--min-seq-len", "2", "--num-train", "9", "--num-val", "3", "--num-test", "4",
-        "--epochs", "1", "--batch-size", "5",
+        "--epochs", "1", "--batch-size", "5", "--gradient-clip-norm", "0",
+        "--transition-parameterization", "square_root", "--transition-coordinate-radius", "1.5",
     ),
     "exogenous": (
         "--variant", "io-hmm", "--input-dim", "5", "--n-states", "2", "--hidden-dim", "8", "--seq-len", "6",
@@ -278,7 +361,8 @@ def wired(tmp_path_factory) -> Dict[str, Dict]:
         train_nhmm.optimizer_builder, train_nhmm.set_seeds, keras.Model.fit)
     seen: Dict[str, Dict] = {}
     for name, argv in WIRED_RUNS.items():
-        record: Dict[str, list] = {key: [] for key in ("splits", "create", "optimizer", "seeds", "fit")}
+        record: Dict[str, list] = {
+            key: [] for key in ("splits", "create", "built", "optimizer", "seeds", "fit")}
 
         def _splits(sizes, seed, **kwargs):
             record["splits"].append({"sizes": dict(sizes), "seed": seed, **kwargs})
@@ -286,7 +370,8 @@ def wired(tmp_path_factory) -> Dict[str, Dict]:
 
         def _create(variant, **kwargs):
             record["create"].append({"variant": variant, **kwargs})
-            return real_create(variant, **kwargs)
+            record["built"].append(real_create(variant, **kwargs))
+            return record["built"][-1]
 
         def _optimizer(config, learning_rate):
             record["optimizer"].append((dict(config), learning_rate))
@@ -355,6 +440,14 @@ WIRED_CHECKS = {
         _only(s["gaussian"]["optimizer"])[0]["gradient_clipping_by_norm"], 0.5),
     "--gradient-clip-norm (the optimizer fit uses)": lambda s: (
         _only(s["gaussian"]["fit"])["global_clipnorm"], 0.5),
+    "--gradient-clip-norm (0, builder)": lambda s: (
+        _only(s["categorical"]["optimizer"])[0]["gradient_clipping_by_norm"], None),
+    "--gradient-clip-norm (0, the optimizer fit uses)": lambda s: (
+        _only(s["categorical"]["fit"])["global_clipnorm"], None),
+    "--transition-parameterization (the built transition)": lambda s: (
+        _only(s["categorical"]["built"]).transition.parameterization, "square_root"),
+    "--transition-coordinate-radius (the built transition)": lambda s: (
+        _only(s["categorical"]["built"]).transition.coordinate_radius, 1.5),
     "--patience": lambda s: (_only(s["gaussian"]["fit"])["patience"], [4]),
     "--seed (data)": lambda s: (_only(s["gaussian"]["splits"]).get("seed", "<not passed>"), 7),
     "--seed (model init)": lambda s: (s["gaussian"]["seeds"], [7]),

@@ -23,7 +23,8 @@ trainer is at `src/train/neural_hmm/`.
 3. Trains with stock `compile()` + `fit()`. The loss is the model's own `compute_loss`:
    the negative log-likelihood per valid step. The generative presets get `y=None`; the
    supervised `neural-crf-tagger` gets the true state labels. Adam with a global
-   gradient-norm clip, built by `optimizer_builder`.
+   gradient-norm clip (`--gradient-clip-norm 0` turns it off), built by
+   `optimizer_builder`.
 4. Keeps the epoch with the lowest `val_loss` as `best_model.keras`. Early stopping
    uses the same monitor and restores those weights; the trainer reloads the archive,
    checks it reproduces the in-memory model exactly, and scores the reloaded model.
@@ -80,6 +81,8 @@ right-padded (mask 0, state `-1`, observation 0).
 | `--input-dim` | none | the data (features of the exogenous input that gates the true transitions) and the model; required by `io-hmm`, refused by every other preset (parse time, exit 2) |
 | `--encoder` | the preset's | the model (`mlp`, `transformer`, `lstm`, `gru`, `conv`); refused for a preset that builds no encoder (`neural-hmm`) |
 | `--hidden-dim` | 32 | the model (encoder, observation embedding, emission head); divisible by 4 for a transformer encoder |
+| `--transition-parameterization` | `softmax` | the model (`transition_parameterization`): how the initial distribution and the transition rows are stored, as logits (`softmax`) or as square-root simplex coordinates (`square_root`, `p = u^2 / sum(u^2)`). `square_root` is for the static-transition presets and is refused on `context-transition-hmm` and `io-hmm` |
+| `--transition-coordinate-radius` | none (2.0) | the model (`transition_coordinate_radius`), `square_root` only: the norm of every row of coordinates. Under Adam it acts as their learning rate (radius `r` at rate `lr` steps like radius 2 at rate `2 lr / r`). A value other than 2 needs `--gradient-clip-norm 0` |
 | `--seq-len` | 50 | the data (padded length) and, with a `transformer` encoder only, the model (its position table, `max_seq_len`) |
 | `--min-seq-len` | 25 | the data (shortest valid length) |
 | `--num-train`, `--num-val`, `--num-test` | 2000, 200, 500 | the data |
@@ -88,7 +91,7 @@ right-padded (mask 0, state `-1`, observation 0).
 | `--epochs` | 60 | `fit` (maximum; early stopping may end sooner) |
 | `--batch-size` | 64 | `fit` and the evaluation passes |
 | `--learning-rate` | 0.003 | the Adam optimizer |
-| `--gradient-clip-norm` | 1.0 | the optimizer's global-norm clip |
+| `--gradient-clip-norm` | 1.0 | the optimizer's global-norm clip; `0` means no clip (negative and non-finite values are refused) |
 | `--patience` | 10 | early stopping on `val_loss` |
 | `--seed` | 42 (`DEFAULT_SEED`) | the three data streams and the model initialization (`set_seeds`) |
 | `--gpu` | none | `setup_gpu`: counts within an exported `CUDA_VISIBLE_DEVICES`, names a physical GPU only when it is unset |
@@ -113,6 +116,18 @@ run is refused; `--vocab-size=8` and the abbreviation `--vocab 8` too).
 | `--vocab-size` | `--obs-type gaussian` (the default) | parse time, exit 2 |
 | `--separation` | `--obs-type categorical` | parse time, exit 2 |
 | `--encoder` | a preset that builds no encoder (`neural-hmm`) | `ValueError` from the model build, before the run directory exists |
+| `--transition-coordinate-radius` | `--transition-parameterization softmax` (the default) | parse time, exit 2 |
+
+Two combinations are refused at parse time (exit 2) although both flags are read:
+`--transition-parameterization square_root` on a preset with input-dependent transitions
+(`context-transition-hmm`, `io-hmm`: their transition logits are computed from a context,
+so there is no free weight to hold the coordinates), and a
+`--transition-coordinate-radius` other than 2 while the clip is on (pass
+`--gradient-clip-norm 0`: the clip is over the norm of all gradients together, so the
+radius would also change the step of every other weight).
+
+There is no resume. The reused-name refusal does not look at the flags, so a run
+directory made under one parameterization is refused under the other as well.
 
 The three data flags come from one table, `unread_arguments` in `data.py`, the same
 function that decides what `make_true_hmm` reads (its one-state rows, `separation` and
@@ -136,7 +151,7 @@ The model refuses a non-default value for an argument its configuration does not
 | `training_log.csv` | `epoch`, `loss`, `val_loss` per epoch (`CSVLogger`) |
 | `training_history.json` | the `fit` history |
 | `best_model.keras` | the epoch with the lowest `val_loss`; loads with `keras.models.load_model` and no `custom_objects` once `dl_techniques.models.probabilistic.neural_hmm` is imported (the import registers the classes) |
-| `results_summary.json` | strict JSON (a non-finite number is written as `null`): the keys of §3, the resolved arguments, `params`, `jit_compile` (the resolved value after `compile`), `epochs_run`, `best_checkpoint` (`file`, `epoch`, `val_loss`, `reload_max_abs_diff`, `reload_exact`; a NaN in one output facing a number in the other counts as an infinite difference, written `null`, with `reload_exact` false), `fit_seconds`, `total_seconds` and `visualizations` (`files`, `failed`) |
+| `results_summary.json` | strict JSON (a non-finite number is written as `null`): the keys of §3, the resolved arguments (among them `transition_parameterization`, and `transition_coordinate_radius` as the radius the model used, `null` under softmax), `params`, `jit_compile` (the resolved value after `compile`), `epochs_run`, `best_checkpoint` (`file`, `epoch`, `val_loss`, `reload_max_abs_diff`, `reload_exact`; a NaN in one output facing a number in the other counts as an infinite difference, written `null`, with `reload_exact` false), `fit_seconds`, `total_seconds` and `visualizations` (`files`, `failed`) |
 | `visualizations/loss_curve.png` | train and validation loss per epoch, with the true HMM's NLL per step on the test split as a dashed line |
 | `visualizations/transitions.png` | the learned transition matrix (mean of `exp(log_A)` over the valid test steps; for a static transition, the matrix itself) beside the true one, both in true-label order |
 | `visualizations/state_strip.png` | true and decoded states of the first 4 test sequences, in true-label order; padding blank |
