@@ -50,6 +50,11 @@ Available initializers:
     distinct AND non-degenerate. Used by the TabM batched-ensemble layers
     (``ScaleEnsemble``, ``LinearEfficientEnsemble``) under
     ``init_distribution='random-signs'``.
+-   ``SquareRootSimplexInitializer``: ``radius * sqrt(softmax(z))`` over the last
+    axis, with ``z`` drawn by an inner logits initializer and an optional ``keep``
+    mask. The starting value of a categorical weight stored as square-root simplex
+    coordinates, at the distribution its softmax twin starts at. Paired with
+    ``dl_techniques.constraints.sphere_constraint.SphereConstraint``.
 -   ``clone_initializer``: returns an independent copy of an initializer. A
     single seedless initializer instance reused across several weights emits the
     same tensor at every matching shape, which is Keras 3 behaviour: the
@@ -89,6 +94,7 @@ from .polar_initializer import PolarInitializer
 from .linear_up_initializer import LinearUpInitializer
 from .identity_plus_noise import IdentityPlusNoise
 from .random_signs import RandomSigns
+from .square_root_simplex_initializer import SquareRootSimplexInitializer
 from .clone import clone_initializer, seeded_initializer, seeded_initializers
 from .kan_initializer import (
     KANInitializer,
@@ -112,6 +118,7 @@ __all__ = [
     "LinearUpInitializer",
     "IdentityPlusNoise",
     "RandomSigns",
+    "SquareRootSimplexInitializer",
     "KANInitializer",
     "create_kan_initializers",
     "VALID_KAN_SCHEMES",

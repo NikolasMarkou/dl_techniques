@@ -4,7 +4,7 @@ The `dl_techniques.initializers` module provides a collection of advanced weight
 
 ## Overview
 
-This module offers ten specialized initializers that go beyond standard random distributions (the table below covers the seven with a dedicated section here; `LinearUpInitializer`, `IdentityPlusNoise` and `KANInitializer` are described in `AGENTS.md`, which lists the complete public surface). They leverage principles from linear algebra and signal processing—such as orthogonality, wavelet theory, and polar/hyperspherical geometry—to construct weight matrices with desirable mathematical properties from the start of training. All initializers are implemented as standard Keras `Initializer` subclasses, supporting full serialization and seamless integration into any Keras model.
+This module offers eleven specialized initializers that go beyond standard random distributions (the table below covers the eight with a dedicated section here; `LinearUpInitializer`, `IdentityPlusNoise` and `KANInitializer` are described in `AGENTS.md`, which lists the complete public surface). They leverage principles from linear algebra and signal processing—such as orthogonality, wavelet theory, and polar/hyperspherical geometry—to construct weight matrices with desirable mathematical properties from the start of training. All initializers are implemented as standard Keras `Initializer` subclasses, supporting full serialization and seamless integration into any Keras model.
 
 ## Available Initializers
 
@@ -16,6 +16,7 @@ This module offers ten specialized initializers that go beyond standard random d
 | `haar_wavelet` | `HaarWaveletInitializer` | Deterministically creates the fixed, orthonormal 2x2 filter bank of the 2D Haar wavelet decomposition (every tap +/- 0.5); output slot `j` is sub-band `j % 4` for every input channel. | Building non-trainable, engineered feature extractors for multi-resolution analysis in CNNs. |
 | `polar` | `PolarInitializer` | Sets each fan-in vector (every axis but the last by default, so He-correct for Dense AND Conv2D) to an exact L2 norm with a uniform-on-sphere direction. | Equinorm / magnitude-controlled, well-conditioned initialization where chi-distributed Gaussian norms are undesirable. |
 | `random_signs` | `RandomSigns` | Draws every element uniformly from `{-1, +1}` at any rank, via a stock `RandomUniform(-1, +1)` and a sign threshold. | Symmetry-breaking, unit-magnitude per-member scaling vectors for batched ensembles (the TabM `'random-signs'` option). |
+| `square_root_simplex` | `SquareRootSimplexInitializer` | Returns `radius * sqrt(softmax(z))` over the last axis, with `z` drawn by an inner initializer and an optional boolean `keep` mask. | Starting a categorical weight stored as square-root simplex coordinates at the same distribution as its softmax twin. |
 | `gabor_filters` | `GaborFiltersInitializer` | Deterministically fills a convolution kernel with a bank of Gabor filters over a factorized orientation x scale x phase sweep (Ozbulak-Ekenel), DC-removed and energy-normalized to a He-like scale. | Pre-training-free transfer learning by initializing the first convolutional layer with edge/texture-selective low-level features. |
 
 ## Orthonormal Initializer
@@ -505,6 +506,30 @@ r3 = RandomSigns(seed=0)((4, 8, 16))
 
 # In a layer, as the initializer of a multiplicative scaling weight:
 # self.r = self.add_weight(shape=(k, input_dim), initializer=RandomSigns())
+```
+
+## Square-Root Simplex Initializer
+
+A categorical weight can be stored as coordinates `u` and read as `p = u**2 / sum(u**2)` (`dl_techniques.layers.activations.square_root_simplex`) instead of as logits `z` read as `softmax(z)`. This initializer returns `u = radius * sqrt(softmax(z))`, so both parameterizations start at the same `p` and every row starts on the sphere of radius `radius`.
+
+- `logits_initializer`: draws `z`. `"zeros"` (the default) starts uniform.
+- `radius`: row norm. Use the radius of the weight's `SphereConstraint`.
+- `keep`: booleans broadcastable to the weight shape. A `False` entry starts at exactly 0 and, with a zero gradient, stays there. Every row needs one `True`.
+
+### Usage
+
+```python
+import keras
+import numpy as np
+
+from dl_techniques.initializers import SquareRootSimplexInitializer
+
+allowed = np.triu(np.ones((4, 4), dtype=bool))
+initializer = SquareRootSimplexInitializer(
+    keras.initializers.Identity(gain=2.0), radius=2.0, keep=allowed
+)
+u = initializer((4, 4))
+# every row has L2 norm 2.0, and u[i, j] == 0 wherever allowed[i, j] is False
 ```
 
 ## Integration with Keras Models
