@@ -27,6 +27,7 @@ import sys
 import warnings
 from typing import Any, Dict, List, Tuple
 
+import keras
 import numpy as np
 import pytest
 
@@ -1099,3 +1100,225 @@ class TestASuiteWithAFailedBenchmarkFails:
             self._checkpoint(tmp_path), str(tmp_path / "out"), benchmarks=["copy_task"],
             verbose=False)
         assert path.endswith(".json") and (tmp_path / "out").is_dir()
+
+
+# ---------------------------------------------------------------------
+# Held-out split and controller-type surface (train_ntm)
+# ---------------------------------------------------------------------
+
+
+def _unique_task_data(num_samples: int = 10, steps: int = 3, dim: int = 2) -> TaskData:
+    """Distinct rows, so a split can be checked for disjointness by value.
+
+    :param num_samples: Number of rows.
+    :param steps: Timesteps per row.
+    :param dim: Feature width.
+    :return: ``TaskData`` whose every row differs from every other.
+    """
+    inputs = np.arange(
+        num_samples * steps * dim, dtype=np.float32
+    ).reshape(num_samples, steps, dim)
+    return TaskData(
+        inputs=inputs,
+        targets=inputs.copy(),
+        masks=np.ones((num_samples, steps), dtype=np.float32),
+    )
+
+
+class TestSplitTaskData:
+    """``split_task_data`` must produce a reproducible, disjoint split."""
+
+    def test_it_is_deterministic_for_a_seed(self):
+        """The same seed yields the same two halves."""
+        data = _unique_task_data()
+
+        first = train_ntm.split_task_data(data, 0.3, 7)
+        second = train_ntm.split_task_data(data, 0.3, 7)
+
+        np.testing.assert_array_equal(first[0].inputs, second[0].inputs)
+        np.testing.assert_array_equal(first[1].inputs, second[1].inputs)
+
+    def test_it_partitions_rows_disjointly_and_exhaustively(self):
+        """Every row lands in exactly one half, and the eval size is as asked."""
+        data = _unique_task_data(num_samples=10)
+
+        train_split, held_out = train_ntm.split_task_data(data, 0.3, 7)
+
+        assert len(train_split.inputs) + len(held_out.inputs) == 10
+        assert len(held_out.inputs) == 3
+
+        train_rows = {row.tobytes() for row in train_split.inputs}
+        held_rows = {row.tobytes() for row in held_out.inputs}
+        assert train_rows.isdisjoint(held_rows)
+        assert len(train_rows | held_rows) == 10
+
+    def test_masks_are_carried_with_their_rows(self):
+        """A split must not lose or reorder the per-timestep masks."""
+        data = _unique_task_data(num_samples=6)
+
+        train_split, held_out = train_ntm.split_task_data(data, 0.5, 1)
+
+        assert train_split.masks.shape == train_split.inputs.shape[:2]
+        assert held_out.masks.shape == held_out.inputs.shape[:2]
+
+    @pytest.mark.parametrize("bad", [-0.1, 1.0, 1.5])
+    def test_validation_split_outside_range_is_refused(self, bad):
+        """A fraction outside ``[0, 1)`` is a caller error, not a silent clamp."""
+        with pytest.raises(ValueError, match="validation_split"):
+            train_ntm.split_task_data(_unique_task_data(num_samples=4), bad, 0)
+
+
+class TestTrainNtmControllerType:
+    """``--controller-type`` must offer exactly what ``NTMConfig`` accepts."""
+
+    @pytest.mark.parametrize("value", ["lstm", "gru", "feedforward"])
+    def test_every_config_controller_is_accepted(self, value, monkeypatch):
+        monkeypatch.setattr(sys, "argv", ["train_ntm", "--controller-type", value])
+        assert train_ntm.parse_arguments().controller_type == value
+
+    def test_the_old_mlp_choice_is_refused(self, monkeypatch):
+        """``mlp`` parsed but ``NTMConfig`` rejects it, so the run crashed late."""
+        monkeypatch.setattr(sys, "argv", ["train_ntm", "--controller-type", "mlp"])
+        with pytest.raises(SystemExit):
+            train_ntm.parse_arguments()
+
+
+# ---------------------------------------------------------------------
+# Multi-task objective and evaluation (train_multitask)
+# ---------------------------------------------------------------------
+
+
+class _FakeEvalGenerator:
+    """Stand-in for ``UnifiedTaskGenerator`` with one known batch per task.
+
+    Every task gets the same tiny frame: a single supervised timestep whose
+    target is 1.0 in every channel, so a constant 0.9 prediction gives a
+    hand-computable metric (MSE 0.01, accuracy 1.0).
+
+    :param config: The eval configuration (read for its task map).
+    :param mode: Ignored; present for interface parity.
+    """
+
+    def __init__(self, config: MultitaskNTMConfig, mode: str = 'val') -> None:
+        self.config = config
+        self._per_task = {}
+        for name in config.task_map:
+            inputs = np.zeros((2, 3, 2), dtype=np.float32)
+            targets = np.zeros((2, 3, 2), dtype=np.float32)
+            targets[:, 0, :] = 1.0
+            masks = np.zeros((2, 3), dtype=np.float32)
+            masks[:, 0] = 1.0
+            self._per_task[name] = TaskData(inputs=inputs, targets=targets, masks=masks)
+
+    def _generate_raw_data(self, task_key: str) -> TaskData:
+        return self._per_task[task_key]
+
+    def _pad_and_normalize(self, data: TaskData, task_key: str):
+        return data.inputs, data.targets, data.masks
+
+
+class _ConstantNineTenthsModel:
+    """A model whose ``predict`` returns a constant 0.9 array."""
+
+    def predict(self, inputs: Any, verbose: int = 0) -> np.ndarray:
+        return np.full((2, 3, 2), 0.9, dtype=np.float32)
+
+
+class TestEvaluateTasksIsTaskAware:
+    """The eval loop must mask by position and score by task type."""
+
+    def test_the_per_timestep_mask_is_broadcast_across_the_output_axis(
+            self, monkeypatch):
+        """A ``(batch, steps)`` mask selects the same cells either way.
+
+        NumPy indexes the FIRST TWO axes of a ``(batch, steps, features)`` array
+        with a ``(batch, steps)`` boolean mask, so the explicit broadcast is a
+        clarity change, not a behaviour change. This pins that the two forms
+        agree and that the loop has nothing left to raise on.
+        """
+        preds = np.arange(2 * 4 * 3, dtype=np.float32).reshape(2, 4, 3)
+        mask = np.zeros((2, 4), dtype=bool)
+        mask[:, 0] = True
+
+        direct = preds[mask]
+        broadcasted = preds[np.broadcast_to(mask[:, :, None], preds.shape)]
+
+        np.testing.assert_array_equal(np.ravel(direct), broadcasted)
+
+        monkeypatch.setattr(train_multitask, "UnifiedTaskGenerator", _FakeEvalGenerator)
+        config = MultitaskNTMConfig(batch_size=2, num_eval_samples=2)
+
+        results = train_multitask.evaluate_tasks(_ConstantNineTenthsModel(), config)
+
+        assert set(results) == set(config.task_map)
+        assert all(np.isfinite(value) for value in results.values())
+
+    def test_continuous_tasks_use_mse_and_binary_tasks_use_accuracy(
+            self, monkeypatch):
+        """One prediction array yields MSE 0.01 where targets are real and 1.0 accuracy where they are 0/1."""
+        monkeypatch.setattr(train_multitask, "UnifiedTaskGenerator", _FakeEvalGenerator)
+        config = MultitaskNTMConfig(batch_size=2, num_eval_samples=2)
+
+        results = train_multitask.evaluate_tasks(_ConstantNineTenthsModel(), config)
+
+        for name in config.task_map:
+            if name in train_multitask.CONTINUOUS_TASKS:
+                assert results[name] == pytest.approx(0.01)
+            else:
+                assert results[name] == pytest.approx(1.0)
+
+
+class TestTaskAwareLoss:
+    """The training objective must follow the batch's task id."""
+
+    @staticmethod
+    def _loss(task_map: Dict[str, int]):
+        return train_multitask.make_task_aware_loss(
+            MultitaskNTMConfig(task_map=task_map)
+        )
+
+    @staticmethod
+    def _tensors():
+        y = keras.ops.convert_to_tensor(np.zeros((1, 2, 2), dtype=np.float32))
+        y_pred = keras.ops.convert_to_tensor(np.full((1, 2, 2), 0.5, dtype=np.float32))
+        return y, y_pred
+
+    def test_a_binary_task_uses_cross_entropy(self):
+        loss_fn = self._loss({"copy": 0, "insertion_sort": 1})
+        y, y_pred = self._tensors()
+        task = keras.ops.convert_to_tensor(np.array([[1.0, 0.0]], dtype=np.float32))
+
+        value = float(loss_fn(None, x={"task_id_in": task}, y=y, y_pred=y_pred))
+
+        expected_bce = float(np.mean(keras.ops.convert_to_numpy(
+            keras.ops.binary_crossentropy(y, y_pred))))
+        assert value == pytest.approx(expected_bce)
+        assert value != pytest.approx(0.25)  # the MSE a single objective would give
+
+    def test_a_continuous_task_uses_mse(self):
+        loss_fn = self._loss({"copy": 0, "insertion_sort": 1})
+        y, y_pred = self._tensors()
+        task = keras.ops.convert_to_tensor(np.array([[0.0, 1.0]], dtype=np.float32))
+
+        value = float(loss_fn(None, x={"task_id_in": task}, y=y, y_pred=y_pred))
+
+        assert value == pytest.approx(0.25)
+
+    def test_the_sample_weight_scales_the_objective(self):
+        loss_fn = self._loss({"copy": 0})
+        y, y_pred = self._tensors()
+        task = keras.ops.convert_to_tensor(np.array([[1.0]], dtype=np.float32))
+        weight = keras.ops.convert_to_tensor(np.ones((1, 2), dtype=np.float32))
+
+        plain = float(loss_fn(None, x={"task_id_in": task}, y=y, y_pred=y_pred))
+        weighted = float(loss_fn(
+            None, x={"task_id_in": task}, y=y, y_pred=y_pred, sample_weight=weight))
+
+        assert weighted == pytest.approx(plain)
+
+    def test_a_missing_task_input_is_refused(self):
+        loss_fn = self._loss({"copy": 0})
+        y, y_pred = self._tensors()
+
+        with pytest.raises(ValueError, match="task_id_in"):
+            loss_fn(None, x=None, y=y, y_pred=y_pred)

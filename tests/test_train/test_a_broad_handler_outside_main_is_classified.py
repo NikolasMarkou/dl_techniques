@@ -59,6 +59,22 @@ _OPTIONAL_OUTPUT = {
         ('attempt', 'figure failed and was skipped', 'function(*args, **kwargs)',
          "one of the run's figures, logged and reported in the summary's failed list"),
     ],
+    'train/ntm/ntm_figures.py': [
+        ('attempt', 'copy-task', 'function(*args, **kwargs)',
+         "one of the copy-task figures, logged and reported in figures.json's failed list"),
+        ('attempt', 'multi-task', 'function(*args, **kwargs)',
+         "one of the multi-task figures, logged and reported in figures.json's failed list"),
+        ('masked_diagnostics', 'addressing diagnostics skipped', 'addressing = collect_addressing(',
+         'the addressing half of the diagnostics; the rest of the report is written without it'),
+    ],
+    'train/ntm/train_ntm.py': [
+        ('on_epoch_end', 'a per-epoch figure failed at epoch', 'plot_accuracy_by_position(',
+         'the per-epoch copy-task figures of one epoch'),
+    ],
+    'train/ntm/train_multitask.py': [
+        ('on_epoch_end', 'a per-epoch figure failed at epoch', 'metrics = task_metrics(',
+         'the per-epoch multi-task figures of one epoch'),
+    ],
     'train/bfunet/common.py': [
         ('build_dashboard_from_dir', 'Could not reconstruct sigma_max:', 'cur = NoiseSigmaCurriculumCallback(sigma_max_',
          "dashboard rebuilt from a finished run's CSV"),
@@ -591,6 +607,14 @@ def test_the_census_counts_are_pinned():
     census classified as ``raises`` by itself (a re-raise). No other deleted file of the step held a handler outside ``main``;
     no handler is unclassified. The detection task's own overlay (``EpochFigureCallback._draw``) is counted since step 6.
 
+    Optional 62 -> 67 with the NTM figure suite (2026-12-17): ``train/ntm/ntm_figures.py``'s
+    two ``attempt`` wrappers (the copy-task suite and the multi-task suite), its
+    ``masked_diagnostics`` addressing probe, and the two per-epoch callbacks
+    (``train/ntm/train_ntm.py`` and ``train/ntm/train_multitask.py``). Each wraps a figure or a
+    probe whose try body calls neither ``fit``, ``evaluate`` nor a save: the end-of-run suites
+    report a failure in ``figures.json``'s ``failed`` list, and the per-epoch callbacks drop a
+    picture they can redraw next epoch.
+
     Optional 60 -> 62 at the EMNIST VAE plan (2026-12-16): ``train/vae/train_vae.py``'s
     ``VisualizationCallback.on_epoch_end`` wraps the per-epoch figure round, and
     ``train/vae/vae_figures.py``'s ``attempt`` wraps each end-of-run figure. Both log the
@@ -608,8 +632,8 @@ def test_the_census_counts_are_pinned():
     counts = {kind: verdicts.count(kind)
               for kind in ("raises", "exits", "records", "optional", "exempt", None)}
     assert counts == {"raises": 7, "exits": 4, "records": 2,
-                      "optional": 62, "exempt": 47, None: 0}
-    assert sum(len(entries) for entries in _OPTIONAL_OUTPUT.values()) == 62
+                      "optional": 67, "exempt": 47, None: 0}
+    assert sum(len(entries) for entries in _OPTIONAL_OUTPUT.values()) == 67
     assert sum(len(entries) for entries in _EXEMPT.values()) == 47
 
 

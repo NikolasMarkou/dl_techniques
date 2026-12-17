@@ -357,6 +357,8 @@ class BenchmarkHarness:
         :param model: Keras model to evaluate.
         :param config: SCAN task configuration.
         :return: BenchmarkResults with compositional metrics.
+        :raises ValueError: If the model's output decodes to anything other than
+            one token per target position.
         """
         config = config or self.config.scan_config
         generator = ScanGenerator(config)
@@ -364,22 +366,51 @@ class BenchmarkHarness:
         train_samples, test_samples = generator.generate_split()
         
         # Encode test samples
-        test_inputs, test_targets, _, _ = generator.encode_samples(test_samples)
-        
+        test_inputs, test_targets, _, test_lengths = generator.encode_samples(test_samples)
+
         start_time = time.time()
-        predictions = model.predict(test_inputs, verbose=0)
+        predictions = np.asarray(model.predict(test_inputs, verbose=0))
         runtime = time.time() - start_time
-        
-        # Compute exact match accuracy
-        if len(predictions.shape) > 2:
+
+        # Decode. A rank-3 output is per-position token logits; a rank-2 output
+        # whose last axis is the target length is per-position token ids, and a
+        # rank-2 output whose last axis is a vocabulary is per-sequence logits.
+        if predictions.ndim == 3:
+            pred_tokens = np.argmax(predictions, axis=-1)
+        elif predictions.ndim == 2 and predictions.shape[1] == test_targets.shape[1]:
+            pred_tokens = np.round(predictions).astype(np.int64)
+        elif predictions.ndim == 2:
             pred_tokens = np.argmax(predictions, axis=-1)
         else:
-            pred_tokens = np.round(predictions).astype(int)
-        
-        # Mask padding
-        mask = test_targets != 0
-        matches = (pred_tokens == test_targets) | ~mask
-        seq_accuracy = np.mean(np.all(matches, axis=-1))
+            raise ValueError(
+                "run_scan_benchmark: expected a model output of rank 2 or 3, got "
+                f"shape {predictions.shape}."
+            )
+
+        if pred_tokens.shape != test_targets.shape:
+            raise ValueError(
+                "run_scan_benchmark: the model decodes to shape "
+                f"{pred_tokens.shape}, but one token is needed per target position "
+                f"{test_targets.shape}. The checkpoint is not SCAN-shaped."
+            )
+
+        # Score the ACTION span only. `<START>` (index 0) and `<END>` (index
+        # `target_lengths - 1`) are fixed protocol tokens carried by every row,
+        # so counting them inflates an exact match without measuring the command
+        # the task is about. Padding beyond the row's own length is excluded too;
+        # the span is read from `target_lengths`, not from token id 0, so it does
+        # not depend on the vocabulary's pad value.
+        position = np.arange(test_targets.shape[1])[None, :]
+        lengths = np.asarray(test_lengths)[:, None].astype(np.int64)
+        action_span = (position >= 1) & (position < lengths - 1)
+        # A degenerate encoding with no action token would leave a row with
+        # nothing to score; fall back to the full non-pad span for that row
+        # rather than letting it count as a match for free.
+        non_pad = position < lengths
+        valid = np.where(action_span.any(axis=1)[:, None], action_span, non_pad)
+
+        matches = (pred_tokens == test_targets) | ~valid
+        seq_accuracy = float(np.mean(np.all(matches, axis=-1)))
         
         results = BenchmarkResults(
             task_name=f"SCAN_{config.split_type}",

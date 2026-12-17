@@ -149,7 +149,8 @@ External: `keras` (>=3.8, TensorFlow 2.18 backend), `numpy` (`prod`, statistics 
 - `SOMLayer.build` raises `ValueError` unless input is rank 2 with last axis `input_dim`. `SoftSOMLayer.build` raises `ValueError` for rank other than 2, a `None` last axis, or a mismatch. `NeuroGrid.build` raises `ValueError` for rank outside 2..3 or a `None` last axis.
 - `SOM2dLayer.__init__` raises `ValueError` unless `map_size` is a list/tuple of exactly 2 positive `int`s.
 - `SOMLayer` and `SoftSOMLayer` validate `grid_shape` entries with `isinstance(d, int)`, so NumPy integer types are rejected with `ValueError`.
-- `cosine_similarity` squeezes the slot axis when `N == 1`, returning `(batch,)` whatever the query rank.
+- `cosine_similarity` always preserves the slot axis, returning `(batch, N)` whatever the query rank. It used to squeeze it when `N == 1`, which turned the weights rank-1 and broke the interpolation against `prev_weights`.
+- `NTMCell.get_initial_state` honors its `dtype` argument; `None` means the cell's compute dtype.
 - `NeuroGrid` analysis methods raise `ValueError` if the layer is unbuilt; `set_temperature` accepts any positive value even when `learnable_temperature=False`.
 - Memory cost: SOM distance and update steps materialize `(batch, num_neurons, input_dim)`; `SoftSOMLayer` topological loss materializes `num_neurons x num_neurons`.
 - `SOMLayer.get_config` stores the raw `decay_function` callable, so a custom schedule does not survive JSON serialization.

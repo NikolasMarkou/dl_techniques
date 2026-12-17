@@ -25,6 +25,7 @@ import collections
 import re
 from typing import Dict, List
 
+import numpy as np
 import pytest
 
 from train.ntm.compositional_generators import (
@@ -822,3 +823,151 @@ class TestBabiTask19WorldsAreGeometricallyPossible:
                 f"walking {sample.answer!r} from {origin} lands on {(x, y)}, "
                 f"not on {target} at {positions[target]}"
             )
+
+
+# ---------------------------------------------------------------------
+# bAbI answer alignment and SCAN action-span scoring
+# ---------------------------------------------------------------------
+
+
+class _PredictionStub:
+    """A model whose ``predict`` returns a preset array.
+
+    :param predictions: The array to return, already in the shape the metric
+        under test expects from ``predict``.
+    """
+
+    def __init__(self, predictions: np.ndarray) -> None:
+        self._predictions = predictions
+
+    def predict(self, inputs, verbose: int = 0) -> np.ndarray:
+        return self._predictions
+
+
+class TestBabiAnswerAlignment:
+    """``evaluate_babi_task`` must compare one prediction per sequence.
+
+    The old code flattened a ``(batch, steps)`` argmax to ``batch * steps``
+    labels and compared it against ``batch`` answers; the two arrays do not
+    broadcast, so a per-timestep model raised instead of scoring.
+    """
+
+    def _last_step_logits(self, answers, steps=3, vocab=8):
+        logits = np.zeros((len(answers), steps, vocab), dtype=np.float32)
+        for i, answer in enumerate(answers):
+            logits[i, -1, answer] = 5.0
+        return logits
+
+    def test_a_per_timestep_output_is_read_at_the_last_step(self):
+        from train.ntm.metrics import evaluate_babi_task
+
+        answers = np.array([[3], [5]], dtype=np.int32)
+        stub = _PredictionStub(self._last_step_logits(answers.reshape(-1)))
+
+        results = evaluate_babi_task(
+            stub, np.zeros((2, 3), np.int32), np.zeros((2, 3), np.int32),
+            answers, task_id=1,
+        )
+
+        # The old code flattened the (batch, steps) argmax and compared it with
+        # one answer per row; these two shapes cannot broadcast.
+        with pytest.raises(ValueError):
+            _ = np.zeros((2 * 3,)) == np.zeros((2,))
+
+        assert results.metrics["accuracy"].value == pytest.approx(1.0)
+        assert results.passed is True
+
+    def test_a_sequence_output_argmaxes_per_row(self):
+        from train.ntm.metrics import evaluate_babi_task
+
+        logits = np.zeros((2, 8), dtype=np.float32)
+        logits[0, 3] = 5.0
+        logits[1, 5] = 5.0
+        answers = np.array([[3], [5]], dtype=np.int32)
+
+        results = evaluate_babi_task(
+            _PredictionStub(logits), np.zeros((2, 3), np.int32),
+            np.zeros((2, 3), np.int32), answers, task_id=2,
+        )
+
+        assert results.metrics["accuracy"].value == pytest.approx(1.0)
+
+    def test_an_unalignable_output_is_refused(self):
+        from train.ntm.metrics import evaluate_babi_task
+
+        answers = np.array([[1], [2], [3]], dtype=np.int32)
+
+        with pytest.raises(ValueError, match="answers for"):
+            evaluate_babi_task(
+                _PredictionStub(np.zeros((2, 4), dtype=np.float32)),
+                np.zeros((3, 3), np.int32), np.zeros((3, 3), np.int32),
+                answers, task_id=3,
+            )
+
+    def test_no_answers_is_zero_accuracy_not_a_division_error(self):
+        from train.ntm.metrics import evaluate_babi_task
+
+        results = evaluate_babi_task(
+            _PredictionStub(np.zeros((0,), dtype=np.float32)),
+            np.zeros((0, 3), np.int32), np.zeros((0, 3), np.int32),
+            np.zeros((0, 1), dtype=np.int32), task_id=4,
+        )
+
+        assert results.metrics["accuracy"].value == pytest.approx(0.0)
+
+
+class TestScanBenchmarkScoring:
+    """SCAN scores the action span, and refuses a non-SCAN-shaped output."""
+
+    TARGETS = np.array([[1, 5, 2, 0], [1, 3, 2, 0]], dtype=np.int32)
+    LENGTHS = np.array([3, 3], dtype=np.int32)
+
+    def _patch_generator(self, monkeypatch, targets, lengths):
+        def fake_split(self):
+            return [], []
+
+        def fake_encode(self, samples):
+            return (
+                np.zeros(targets.shape, dtype=np.int32),
+                targets,
+                np.array([targets.shape[1]] * targets.shape[0], dtype=np.int32),
+                lengths,
+            )
+
+        monkeypatch.setattr(ScanGenerator, "generate_split", fake_split)
+        monkeypatch.setattr(ScanGenerator, "encode_samples", fake_encode)
+
+    def test_the_start_and_end_tokens_are_not_scored(self, monkeypatch):
+        """A wrong ``<END>`` must not move the score; a wrong action must.
+
+        Under the old ``targets != 0`` mask the ``<END>`` (id 2) was compared,
+        so corrupting it read as a failed row.
+        """
+        self._patch_generator(monkeypatch, self.TARGETS, self.LENGTHS)
+
+        wrong_end = np.array([[1, 5, 2, 0], [1, 3, 9, 0]], dtype=np.int32)
+        result = BenchmarkHarness().run_scan_benchmark(_PredictionStub(wrong_end.astype(np.float32)))
+        assert result.metrics["sequence_accuracy"].value == pytest.approx(1.0)
+
+        wrong_action = np.array([[1, 9, 2, 0], [1, 3, 2, 0]], dtype=np.int32)
+        result = BenchmarkHarness().run_scan_benchmark(
+            _PredictionStub(wrong_action.astype(np.float32)))
+        assert result.metrics["sequence_accuracy"].value == pytest.approx(0.5)
+
+    def test_padding_never_matters(self, monkeypatch):
+        """Garbage beyond each row's length is ignored."""
+        self._patch_generator(monkeypatch, self.TARGETS, self.LENGTHS)
+
+        padded_garbage = np.array([[1, 5, 2, 7], [1, 3, 2, 7]], dtype=np.int32)
+        result = BenchmarkHarness().run_scan_benchmark(
+            _PredictionStub(padded_garbage.astype(np.float32)))
+
+        assert result.metrics["sequence_accuracy"].value == pytest.approx(1.0)
+
+    def test_a_non_scan_shaped_output_is_refused(self, monkeypatch):
+        """A wider vocabulary must raise, not silently mismatch."""
+        self._patch_generator(monkeypatch, self.TARGETS, self.LENGTHS)
+
+        with pytest.raises(ValueError, match="SCAN-shaped"):
+            BenchmarkHarness().run_scan_benchmark(
+                _PredictionStub(np.zeros((2, 5), dtype=np.float32)))

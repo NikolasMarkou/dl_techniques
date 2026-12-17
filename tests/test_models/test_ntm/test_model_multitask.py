@@ -50,6 +50,36 @@ class TestNTMMultiTask:
         with pytest.raises(ValueError):
             model.build((None, SEQ, FEAT))  # single shape, not a list of 2
 
+    def test_from_config_does_not_mutate_its_argument(self):
+        """``from_config`` rebuilds ``ntm_config`` on a COPY of its input.
+
+        Keras hands ``from_config`` the very dict it re-emits and re-hashes, so
+        replacing the nested entry in place corrupted the caller's config.
+        """
+        config = _model().get_config()
+        nested = config["ntm_config"]
+        assert isinstance(nested, dict)
+
+        NTMMultiTask.from_config(config)
+
+        assert config["ntm_config"] is nested
+        assert isinstance(config["ntm_config"], dict)
+
+    @pytest.mark.parametrize("bad", [0, -1, 2.5, True])
+    def test_num_tasks_must_be_a_positive_integer(self, bad):
+        with pytest.raises(ValueError, match="num_tasks"):
+            NTMMultiTask(ntm_config=_config(), output_dim=OUT_DIM, num_tasks=bad)
+
+    def test_task_width_must_match_num_tasks(self):
+        model = _model()
+        with pytest.raises(ValueError, match="num_tasks"):
+            model.build([(None, SEQ, FEAT), (None, NUM_TASKS + 1)])
+
+    def test_task_input_must_be_rank_two(self):
+        model = _model()
+        with pytest.raises(ValueError, match="rank 2"):
+            model.build([(None, SEQ, FEAT), (None, NUM_TASKS, 1)])
+
     def test_keras_round_trip(self, tmp_path):
         model = _model()
         x = _inputs()

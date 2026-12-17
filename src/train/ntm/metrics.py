@@ -543,38 +543,57 @@ def evaluate_babi_task(
     task_id: int
 ) -> BenchmarkResults:
     """Evaluate model on a bAbI task.
-    
+
     Standard bAbI success criterion: <5% error per task.
-    
-    :param model: Trained model.
+
+    The model may answer either per sequence (rank-1 or rank-2 output) or per
+    timestep (rank-3 output); a rank-3 output is read at its LAST timestep,
+    where the answer sits. Answers arrive as ``(batch, 1)`` and are flattened
+    to ``(batch,)`` so the comparison is elementwise against one prediction per
+    sequence -- the previous version flattened a ``(batch, steps)`` argmax and
+    compared ``batch * steps`` labels against ``batch`` answers.
+
+    :param model: Trained model taking ``[stories, questions]``.
     :param stories: Encoded story arrays.
     :param questions: Encoded question arrays.
-    :param answers: Ground truth answer indices.
+    :param answers: Ground truth answer indices, shape ``(batch, 1)`` or ``(batch,)``.
     :param task_id: bAbI task ID for reporting.
     :return: BenchmarkResults with pass/fail status.
+    :raises ValueError: If the model output or the answers cannot be aligned to
+        one prediction per sequence.
     """
-    # Assume model takes (stories, questions) as input
-    predictions = model.predict([stories, questions], verbose=0)
-    
-    # Get predicted answer indices
-    if len(predictions.shape) > 1:
+    predictions = np.asarray(model.predict([stories, questions], verbose=0))
+
+    if predictions.ndim == 3:
+        pred_indices = np.argmax(predictions[:, -1, :], axis=-1)
+    elif predictions.ndim == 2:
         pred_indices = np.argmax(predictions, axis=-1)
+    elif predictions.ndim == 1:
+        pred_indices = (predictions > 0.5).astype(np.int64)
     else:
-        pred_indices = np.round(predictions).astype(int)
-    
-    # Flatten if needed
-    true_indices = answers.flatten()
-    pred_indices = pred_indices.flatten()
-    
-    # Compute accuracy and error rate
-    correct = np.sum(pred_indices == true_indices)
-    total = len(true_indices)
-    accuracy = correct / total
+        raise ValueError(
+            "evaluate_babi_task: expected a model output of rank 1 to 3, got "
+            f"shape {predictions.shape}."
+        )
+
+    pred_indices = np.asarray(pred_indices).reshape(-1)
+    true_indices = np.asarray(answers).reshape(-1)
+
+    if pred_indices.shape != true_indices.shape:
+        raise ValueError(
+            "evaluate_babi_task: the model produced "
+            f"{pred_indices.shape[0]} answers for {true_indices.shape[0]} questions. "
+            "A per-timestep output must name the answer at the last step."
+        )
+
+    total = int(true_indices.size)
+    correct = int(np.sum(pred_indices == true_indices)) if total else 0
+    accuracy = correct / total if total else 0.0
     error_rate = 1.0 - accuracy
-    
+
     # bAbI pass criterion: <5% error
     passed = error_rate < 0.05
-    
+
     return BenchmarkResults(
         task_name=f"bAbI_task_{task_id}",
         metrics={

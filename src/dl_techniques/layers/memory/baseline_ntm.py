@@ -1816,8 +1816,10 @@ class NTMCell(keras.layers.Layer):
         :param batch_size: Number of sequences in the batch.
             Defaults to None.
         :type batch_size: int | None
-        :param dtype: Accepted for the `keras.layers.RNN`
-            interface and not used. Defaults to None.
+        :param dtype: Dtype of the returned state tensors. When
+            None the cell's compute dtype is used, which is what
+            `keras.layers.RNN` casts the states to anyway.
+            Defaults to None.
         :type dtype: str | None
         :return: The state tensors, in the order
             `_calculate_state_size` lists them.
@@ -1826,21 +1828,28 @@ class NTMCell(keras.layers.Layer):
         if batch_size is None and inputs is not None:
             batch_size = keras.ops.shape(inputs)[0]
 
+        # Honor the requested dtype. Ignoring it made a caller asking for float64
+        # state silently receive float32, and `keras.layers.RNN` relies on this
+        # parameter to seed a state in the dtype it will step in.
+        state_dtype = dtype or self.compute_dtype
+
         states = []
 
         # Controller states
         if self.config.controller_type == "lstm":
             states.extend([
-                keras.ops.zeros((batch_size, self.config.controller_dim)),
-                keras.ops.zeros((batch_size, self.config.controller_dim)),
+                keras.ops.zeros((batch_size, self.config.controller_dim), dtype=state_dtype),
+                keras.ops.zeros((batch_size, self.config.controller_dim), dtype=state_dtype),
             ])
         elif self.config.controller_type == "gru":
-            states.append(keras.ops.zeros((batch_size, self.config.controller_dim)))
+            states.append(
+                keras.ops.zeros((batch_size, self.config.controller_dim), dtype=state_dtype)
+            )
 
         # Memory — use learnable initial memory if available, else random
         if self._initial_memory is not None:
             memory = keras.ops.broadcast_to(
-                self._initial_memory,
+                keras.ops.cast(self._initial_memory, state_dtype),
                 (batch_size, self.config.memory_size, self.config.memory_dim),
             )
         else:
@@ -1853,16 +1862,22 @@ class NTMCell(keras.layers.Layer):
                 (batch_size, self.config.memory_size, self.config.memory_dim),
                 mean=0.0,
                 stddev=1e-3,
+                dtype=state_dtype,
                 seed=self.config.memory_init_seed,
             )
         states.append(memory)
 
         # Read Vectors
         for _ in range(self.config.num_read_heads):
-            states.append(keras.ops.zeros((batch_size, self.config.memory_dim)))
+            states.append(
+                keras.ops.zeros((batch_size, self.config.memory_dim), dtype=state_dtype)
+            )
 
         # Read Weights (uniform)
-        uniform_weight = keras.ops.ones((1, self.config.memory_size)) / self.config.memory_size
+        uniform_weight = (
+            keras.ops.ones((1, self.config.memory_size), dtype=state_dtype)
+            / self.config.memory_size
+        )
         for _ in range(self.config.num_read_heads):
             states.append(keras.ops.broadcast_to(uniform_weight, (batch_size, self.config.memory_size)))
 

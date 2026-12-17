@@ -452,6 +452,38 @@ class TestNTMModelSerialization:
         assert model_restored.config_obj.memory_size == model.config_obj.memory_size
         assert model_restored.config_obj.num_read_heads == model.config_obj.num_read_heads
 
+    def test_dict_config_is_canonicalized(self):
+        """A dict config is stored in its canonical form, not verbatim.
+
+        ``config_dict`` used to be the caller's dict object. That re-emitted a
+        removed legacy key (``clip_value``) from ``get_config`` and let a later
+        mutation of the caller's dict change every saved artifact.
+        """
+        caller_dict = {
+            "memory_size": 32,
+            "memory_dim": 16,
+            "controller_dim": 64,
+            "clip_value": 10.0,
+        }
+        model = NTMModel(input_shape=(10, 8), output_dim=4, config=caller_dict)
+
+        emitted = model.get_config()["config"]
+        assert "clip_value" not in emitted
+        assert emitted == NTMConfig.from_dict(caller_dict).to_dict()
+
+    def test_dict_config_is_not_aliased(self):
+        """``get_config`` must not reflect later edits to the caller's dict."""
+        caller_dict = {
+            "memory_size": 32,
+            "memory_dim": 16,
+            "controller_dim": 64,
+        }
+        model = NTMModel(input_shape=(10, 8), output_dim=4, config=caller_dict)
+
+        caller_dict["memory_size"] = 4096
+
+        assert model.get_config()["config"]["memory_size"] == 32
+
     def test_save_and_load(self):
         """Test model saving and loading."""
         model = NTMModel.from_variant(

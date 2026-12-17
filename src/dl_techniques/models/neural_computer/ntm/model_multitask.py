@@ -98,9 +98,12 @@ class NTMMultiTask(keras.Model):
     :type num_tasks: int
     :param kwargs: Additional keyword arguments for the ``keras.Model`` base class.
 
-    :raises ValueError: From :meth:`build` if ``input_shape`` is not a pair, or if
-        the sequence's feature dimension is undefined; from :meth:`call` if
-        ``inputs`` is not a ``[sequence, task_id]`` pair.
+    :raises ValueError: From ``__init__`` if ``num_tasks`` is not a positive
+        integer; from :meth:`build` if ``input_shape`` is not a pair, if the
+        sequence's feature dimension is undefined, or if the task-id width
+        disagrees with ``num_tasks``; from :meth:`call` if ``inputs`` is not a
+        ``[sequence, task_id]`` pair, if either input has the wrong rank, or if
+        the two inputs disagree on the batch size.
 
     Input shape:
         A list of two tensors:
@@ -153,6 +156,11 @@ class NTMMultiTask(keras.Model):
         else:
             self.ntm_config = ntm_config
 
+        if not isinstance(num_tasks, int) or isinstance(num_tasks, bool) or num_tasks < 1:
+            raise ValueError(
+                f"num_tasks must be a positive integer, got {num_tasks!r}"
+            )
+
         self.output_dim = output_dim
         self.num_tasks = num_tasks
 
@@ -175,8 +183,9 @@ class NTMMultiTask(keras.Model):
         :param input_shape: A pair of shapes,
             ``[(batch, seq_len, feature_dim), (batch, num_tasks)]``.
         :type input_shape: Union[List[Tuple], Tuple]
-        :raises ValueError: If ``input_shape`` is not a length-2 sequence, or if
-            the sequence's last dimension is ``None``.
+        :raises ValueError: If ``input_shape`` is not a length-2 sequence, if
+            the sequence's last dimension is ``None``, if the task-id shape is
+            not rank 2, or if its width disagrees with ``num_tasks``.
         """
         if not isinstance(input_shape, (list, tuple)) or len(input_shape) != 2:
             raise ValueError(f"Expected input_shape to be a list of length 2, got {input_shape}")
@@ -185,6 +194,17 @@ class NTMMultiTask(keras.Model):
 
         if sequence_shape[-1] is None:
             raise ValueError("Last dimension of input sequence must be defined.")
+
+        if len(task_shape) != 2:
+            raise ValueError(
+                "Task-id input must be rank 2 (batch, num_tasks), got shape "
+                f"{tuple(task_shape)}."
+            )
+        if task_shape[-1] is not None and task_shape[-1] != self.num_tasks:
+            raise ValueError(
+                f"Task-id input has width {task_shape[-1]} but this model was "
+                f"built for num_tasks={self.num_tasks}."
+            )
 
         combined_feature_dim = sequence_shape[-1] + self.num_tasks
 
@@ -215,12 +235,40 @@ class NTMMultiTask(keras.Model):
         :type training: Optional[bool]
         :return: Output tensor of shape ``(batch, seq_len, output_dim)``.
         :rtype: keras.KerasTensor
-        :raises ValueError: If ``inputs`` is not a ``[sequence, task_id]`` pair.
+        :raises ValueError: If ``inputs`` is not a ``[sequence, task_id]`` pair,
+            if the task-id tensor is not rank 2, if its width disagrees with
+            ``num_tasks``, or if the two inputs disagree on the batch size.
         """
         if not isinstance(inputs, (list, tuple)) or len(inputs) != 2:
             raise ValueError("NTMMultiTask expects inputs=[sequence, task_id]")
 
         x, task_one_hot = inputs
+
+        sequence_shape = tuple(x.shape)
+        task_shape = tuple(task_one_hot.shape)
+
+        if len(sequence_shape) != 3:
+            raise ValueError(
+                "Sequence input must be rank 3 (batch, seq_len, feature_dim), "
+                f"got shape {sequence_shape}."
+            )
+        if len(task_shape) != 2:
+            raise ValueError(
+                "Task-id input must be rank 2 (batch, num_tasks), got shape "
+                f"{task_shape}."
+            )
+        if task_shape[-1] is not None and task_shape[-1] != self.num_tasks:
+            raise ValueError(
+                f"Task-id input has width {task_shape[-1]} but this model "
+                f"expects num_tasks={self.num_tasks}."
+            )
+        if (sequence_shape[0] is not None
+                and task_shape[0] is not None
+                and sequence_shape[0] != task_shape[0]):
+            raise ValueError(
+                "Sequence and task-id inputs disagree on the batch size: "
+                f"{sequence_shape[0]} vs {task_shape[0]}."
+            )
 
         # keras.ops.shape keeps a dynamic seq_len valid under graph tracing.
         input_shape = keras.ops.shape(x)
@@ -272,12 +320,17 @@ class NTMMultiTask(keras.Model):
     def from_config(cls, config: Dict[str, Any]) -> "NTMMultiTask":
         """Create a model from configuration, rebuilding the :class:`NTMConfig`.
 
+        The incoming dict is copied before the nested ``ntm_config`` entry is
+        rebuilt, so ``from_config`` never mutates the caller's configuration
+        (Keras passes the very dict it will re-emit and re-hash).
+
         :param config: Configuration dictionary.
         :type config: Dict[str, Any]
         :return: An ``NTMMultiTask`` instance.
         :rtype: NTMMultiTask
         """
-        if "ntm_config" in config and isinstance(config["ntm_config"], dict):
+        config = config.copy()
+        if isinstance(config.get("ntm_config"), dict):
             config["ntm_config"] = NTMConfig.from_dict(config["ntm_config"])
         return cls(**config)
 

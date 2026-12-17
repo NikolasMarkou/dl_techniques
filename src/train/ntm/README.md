@@ -27,6 +27,7 @@ not installable under any other name.
 | `harness.py` | `BenchmarkHarness`, `create_benchmark_callbacks` | `BenchmarkHarness`: yes, by `run_benchmark_suite.py`; `create_benchmark_callbacks`: **no** |
 | `compositional_generators.py` | SCAN / COGS / CFQ generators | `ScanGenerator`: yes, via the `scan` benchmark; COGS/CFQ: **no** |
 | `babi_generator.py` | bAbI QA story generator | yes, via the `babi` benchmark |
+| `ntm_figures.py` | Copy and multi-task figure suite: addressing, memory usage, accuracy curves | yes, by both trainers |
 
 The authoritative list of public names is `__all__` in `src/train/ntm/__init__.py`.
 
@@ -48,9 +49,11 @@ them reads.
 ### 1. Copy task — `train_ntm.py`
 
 Builds `create_ntm(...)` (from `dl_techniques.layers.memory`) inside a functional
-Keras model with a sigmoid output, trains on `CopyTaskGenerator` data with the
-task mask supplied as `sample_weight`, then calls `evaluate_model` on a random
-sample of training sequences.
+Keras model with a sigmoid output, holds out `--validation-split` of the
+`CopyTaskGenerator` data as a deterministic evaluation split, trains on the rest
+with the task mask supplied as `sample_weight`, saves
+`<results_dir>/final_model.keras`, then calls `evaluate_model` on the held-out
+sequences.
 
 ```bash
 MPLBACKEND=Agg python -m train.ntm.train_ntm --help
@@ -74,15 +77,19 @@ Flags (verbatim from `--help`):
 | `--memory-size` | `128` | memory locations |
 | `--memory-dim` | `20` | width of one memory slot |
 | `--controller-dim` | `100` | controller hidden size |
-| `--controller-type` | `lstm` | `lstm` or `mlp` |
+| `--controller-type` | `lstm` | `lstm`, `gru` or `feedforward` (the three `NTMConfig` accepts) |
 | `--num-read-heads` / `--num-write-heads` | `1` / `1` | |
 | `--sequence-length` | `20` | copied payload length (total timeline is `2*L + delay + 2`) |
 | `--vector-size` | `8` | bits per timestep; the input carries `vector_size + 2` channels (start + delimiter) |
 | `--num-samples` | `100000` | generated up front, in memory |
 | `--clip-norm` | `1.0` | optimizer `clipnorm` |
-| `--validation-split` | `0.1` | passed to `model.fit` |
-| `--num-eval-samples` | `20` | sequences drawn for the post-training report |
+| `--validation-split` | `0.1` | fraction of the generated rows held out for evaluation |
+| `--num-eval-samples` | `20` | sequences drawn from the held-out split for the post-training report |
 | `--success-threshold` | `0.9` | sequence accuracy above which the log says SUCCESS |
+| `--viz-frequency` | `5` | per-epoch figure cadence; epoch 1 is always drawn |
+| `--num-viz-samples` | `64` | rows per length in the length-generalization figure |
+| `--no-figures` | off | skip every figure, per-epoch and end-of-run |
+| `--no-epoch-analyzer` | off | skip the per-epoch WeightWatcher/ModelAnalyzer pass |
 
 Both NTM trainers use **local** parsers, so this table is the whole surface:
 there is no inherited vision-oriented tail (`--dataset`, `--image-size`,
@@ -118,6 +125,10 @@ the whole surface — there is no inherited base-parser tail):
 | `--validation-steps` | `100` | batches per validation pass |
 | `--clip-norm` | `1.0` | optimizer `clipnorm` |
 | `--num-eval-samples` | `1000` | rows per task in the final evaluation |
+| `--viz-frequency` | `5` | per-epoch figure cadence; epoch 1 is always drawn |
+| `--viz-task` | `copy` | which task the addressing and memory figures are drawn for |
+| `--num-viz-samples` | `16` | rows per task in the figures |
+| `--no-figures` | off | skip every figure, per-epoch and end-of-run |
 | `--memory-size` | `128` | memory slots (N) |
 | `--memory-dim` | `20` | width of one memory slot (M) |
 | `--controller-dim` | `256` | controller hidden width |
@@ -137,6 +148,14 @@ parser and are refused.
 
 Ctrl-C during `fit` saves the partially trained model to
 `<results_dir>/multitask_ntm_interrupted.keras` before returning.
+
+The six tasks do not share a target type, so training uses a **task-aware
+objective**: `binary_crossentropy` for the four 0/1 tasks (`copy`, `repeat_copy`,
+`priority_access`, `dynamic_ngram`) and mean squared error for the two
+real-valued ones (`associative_recall`, `insertion_sort`). The choice is made
+per batch from the `task_id_in` input inside the model's `compute_loss`, since
+one Keras output cannot carry two objectives. `evaluate_tasks` scores each task
+with the matching metric (binary accuracy, or MSE).
 
 Both trainers write to a repo-root `results/` directory created by
 `train.common.create_callbacks`.
@@ -189,6 +208,121 @@ nor this CLI can reach it.
 
 ---
 
+### Figures
+
+Every run writes a figure suite into `<run>/visualizations/`, drawn on the BEST
+checkpoint (`best_model.keras`) over the held-out split, with
+`figures.json` beside them recording `written`, `failed` and the numbers the run
+quotes. A figure that raises is logged and collected, never fatal: read
+`failed` before reading a figure set. A per-epoch half is redrawn on the
+`--viz-frequency` cadence into `visualizations/per_epoch/`; a failing per-epoch
+figure is dropped and logged.
+
+Shared code lives in `src/train/ntm/ntm_figures.py`.
+
+| File | What it answers |
+|------|-----------------|
+| `copy_predictions.png` | input, target and prediction bit grids for a few sequences, the output phase outlined, plus the WORST rows (copy trainer) |
+| `accuracy_by_position.png` | masked bit accuracy at each position inside the copied sequence: a model that copies the head and drops the tail is visible here (copy trainer) |
+| `accuracy_by_timestep.png` | masked bit accuracy over the whole timeline, phases marked (copy trainer) |
+| `addressing_heatmap.png` | the read and write weightings over time, `T x N`: the NTM paper's figure. A model that has learned the copy task scans its read head monotonically through the output phase |
+| `memory_usage.png` | total read and write mass per memory slot, with the never-addressed slots marked |
+| `length_generalization.png` | masked bit and sequence accuracy against sequence length, the trained length shaded (copy trainer; needs the dynamic time axis) |
+| `per_task_metrics.png` | the six tasks' metrics side by side: binary accuracy and MSE are not comparable, so they are two panels (multi-task trainer) |
+| `task_predictions.png` | one target/prediction example per task, the supervised timestep outlined (multi-task trainer) |
+| `training_dashboard.png` | the house dashboard, with the epoch-0 baseline measured on the held-out split |
+| `model_graph.*` | every trainer's shared picture of its own model (`train.common.ModelGraphCallback`) |
+
+**What makes the addressing figures possible.** `keras.layers.RNN` reports only
+the FINAL state, so the per-timestep read/write weighting is recovered by
+stepping `NTMCell` the way the RNN does (`ntm_figures.collect_addressing`). A
+weighting is a distribution over the slots (each step's mass sums to ~1), so
+"dead slot" is a total-mass threshold (`DEAD_SLOT_THRESHOLD`), not an equality.
+
+### Measured
+
+Four runs, 2026-12-17, on an RTX 4090 (headline copy on an RTX 4070). "bit" and
+"seq" are the held-out masked bit and exact-match sequence accuracy from
+`evaluate_model` / the `figures.json` diagnostics; numbers are reproducible from
+the commands above with `--seed 42`.
+
+| run | dir | epochs | best val_loss | bit | seq | figures |
+|-----|-----|-------:|--------------:|----:|----:|--------:|
+| quick copy | `results/ntm_copy_task_20261217_120501` | 60 | 0.0275 | 0.975 | 0.348 | 6 |
+| headline copy | `results/ntm_copy_task_20261217_121144` | 60 | 0.00001 | **1.000** | **1.000** | 6 |
+| quick multi-task | `results/ntm_multitask_20261217_120501` | 27 | 0.0296 | - | - | 4 |
+| headline multi-task | `results/ntm_multitask_20261217_121144` | 32 | 0.0276 | - | - | 4 |
+
+Headline copy: 64x16 memory, 100-wide controller, seq 16, 20,000 rows, batch 64.
+
+| task | headline multi-task | quick multi-task |
+|------|--------------------:|-----------------:|
+| `copy` (acc) | 0.825 | 0.792 |
+| `repeat_copy` (acc) | 0.825 | 0.794 |
+| `dynamic_ngram` (acc) | 0.940 | 0.938 |
+| `priority_access` (acc) | 0.500 | 0.500 |
+| `associative_recall` (MSE) | 0.0416 | 0.0439 |
+| `insertion_sort` (MSE) | 0.0120 | 0.0263 |
+
+What the figures and diagnostics say:
+
+- **The headline copy model is exact, and its addressing is the paper's.** The
+  write head scans one slot per input step, the read head points at a fixed slot
+  while the input is presented and then scans the written slots during the output
+  phase (`addressing_heatmap.png`). 64 slots, 0 dead write slots, mean write
+  entropy 0.43 (near one-hot) against read entropy 0.69.
+- **The quick copy model fails at ONE position.** Bit accuracy is 0.975 and only
+  position 3 of the 8 copied bits is weak (0.838); every other position is
+  ~1.0. Exact-match sequence accuracy is therefore 0.348 even though the model
+  nearly copies every bit, which is exactly the distinction
+  `accuracy_by_position.png` exists to show.
+- **Length generalization is where the copy model is weakest.** The headline run
+  is exact at its trained length; the quick run is 0.976 at length 8 but ~0.5
+  bits at lengths 16 and 32 (`length_generalization.png`), i.e. it learned the
+  training length rather than the algorithm.
+- **`priority_access` is the multi-task ceiling.** It sits at 0.500 in both runs
+  while the other five tasks learn; the task asks for a priority-ordered recall
+  that one shared controller has not picked up at this scale.
+- **The metric must be weighted.** The trainer compiles
+  `weighted_metrics=[BinaryAccuracy]`, not `metrics`, so `val_acc` is the masked
+  number. Measured on the same quick-copy run before the change: the plain metric
+  read a best `val_acc` of 0.694 against a masked bit accuracy of 0.976, a
+  number ~28 points low, because the unsupervised input-phase timesteps
+  (target 0, trivially predicted) were scored.
+
+### Reproduce
+
+```bash
+# Quick copy run (minutes on a 4090/4070): the tiny shape the learnability test
+# uses, so the figures describe a model that actually copies.
+CUDA_VISIBLE_DEVICES=1 MPLBACKEND=Agg .venv/bin/python -m train.ntm.train_ntm \
+    --epochs 60 --batch-size 32 --learning-rate 1e-3 --patience 20 \
+    --memory-size 16 --memory-dim 8 --controller-dim 32 \
+    --sequence-length 8 --vector-size 6 --num-samples 4000 \
+    --num-eval-samples 256 --no-epoch-analyzer --gpu 0
+
+# Quick multi-task run (minutes): a small six-task frame.
+CUDA_VISIBLE_DEVICES=0 MPLBACKEND=Agg .venv/bin/python -m train.ntm.train_multitask \
+    --epochs 60 --batch-size 32 --steps-per-epoch 100 --validation-steps 20 \
+    --memory-size 32 --memory-dim 16 --controller-dim 64 \
+    --max-seq-length 48 --max-vector-size 16 --learning-rate 1e-3 --patience 15 \
+    --num-eval-samples 64 --num-viz-samples 8 --no-epoch-analyzer --gpu 0
+
+# Headline copy run
+CUDA_VISIBLE_DEVICES=1 MPLBACKEND=Agg .venv/bin/python -m train.ntm.train_ntm \
+    --epochs 60 --batch-size 64 --learning-rate 1e-3 --patience 25 \
+    --memory-size 64 --memory-dim 16 --controller-dim 100 \
+    --sequence-length 16 --vector-size 8 --num-samples 20000 \
+    --num-eval-samples 256 --gpu 0
+
+# Headline multi-task run
+CUDA_VISIBLE_DEVICES=0 MPLBACKEND=Agg .venv/bin/python -m train.ntm.train_multitask \
+    --epochs 60 --batch-size 32 --steps-per-epoch 200 --validation-steps 20 \
+    --memory-size 64 --memory-dim 16 --controller-dim 64 \
+    --max-seq-length 48 --max-vector-size 16 --learning-rate 1e-3 --patience 20 \
+    --num-eval-samples 128 --num-viz-samples 16 --gpu 0
+```
+
 ## Library surface without a caller
 
 `run_benchmark_suite.py` (above) now drives `BenchmarkHarness.run_full_suite`,
@@ -203,8 +337,10 @@ end to end. What is genuinely caller-less:
   by `harness.py` but never used there; no benchmark consumes them.
 - The stateful `keras.metrics.Metric` classes in `metrics.py` —
   `SequenceAccuracy`, `PerStepAccuracy`, `BitErrorRate`, `ExactMatchAccuracy`,
-  plus `MemoryUtilizationMetric`. No trainer passes them to `compile()`;
-  they compile with `keras.metrics.BinaryAccuracy` (and `MeanSquaredError`).
+  plus `MemoryUtilizationMetric`. No trainer passes them to `compile()`:
+  `train_ntm.py` compiles with `keras.metrics.BinaryAccuracy` and
+  `train_multitask.py` with `keras.metrics.MeanSquaredError` plus the
+  task-aware objective described above.
 
 Note also that `train_ntm.py` keeps its own local `evaluate_model` rather than
 calling `evaluate_copy_task` — two implementations of nearly the same
@@ -351,18 +487,26 @@ batch in memory.
 
 ```bash
 CUDA_VISIBLE_DEVICES=1 MPLBACKEND=Agg python -m pytest tests/test_train/test_ntm/ -q
-# 77 passed, 1 skipped
+# 143 passed, 1 skipped
 ```
 
 Three files:
 
 - `test_ntm_trainers.py` — the trainers' pure helpers, the argparse contract for
   all three entry points (`--help` exits 0 rather than starting a run, with a
-  `setup_gpu` tripwire), and one args→config assertion per `train_multitask.py`
-  flag.
+  `setup_gpu` tripwire), one args→config assertion per `train_multitask.py`
+  flag, the deterministic held-out split (`split_task_data`), the
+  `--controller-type` values `NTMConfig` accepts, the task-aware objective
+  (BCE vs MSE by task id) and the shape-safe, task-aware `evaluate_tasks`.
 - `test_generators_scan_babi.py` — the SCAN and bAbI generators: per-split
   partition guards, the corpus-derived length threshold, the unknown-split
-  raise, the bAbI construction refusal, and task 19's non-degeneracy.
+  raise, the bAbI construction refusal, task 19's non-degeneracy, the bAbI
+  answer alignment in `evaluate_babi_task` (one prediction per sequence) and the
+  SCAN action-span scoring in `run_scan_benchmark` (`<START>`/`<END>` excluded).
+- `test_ntm_figures.py` — the figure suite on a tiny untrained model: every
+  figure file, the addressing extractor's shapes and that each weighting sums to
+  1, the masked metrics against a hand-computed case, and that a raising figure
+  is collected in `failed` rather than fatal.
 - `test_ntm_learnability.py` — the **one** convergence test. It is the `1 skipped`
   above: double-gated by `pytest.mark.slow` **and** an explicit
   `NTM_RUN_LEARNABILITY` opt-in, because this repo has no

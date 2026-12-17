@@ -18,16 +18,36 @@ Usage:
 """
 
 import argparse
+import json
+import os
 
 import keras
 import numpy as np
+from types import MethodType
 from typing import Dict, Optional, Tuple
 from dataclasses import dataclass, field, replace
 
 from dl_techniques.utils.logger import logger
 from dl_techniques.layers.memory.ntm_interface import NTMConfig
 from dl_techniques.models.neural_computer.ntm.model_multitask import NTMMultiTask
-from train.common import setup_gpu, set_seeds, create_callbacks
+from train.common import (
+    setup_gpu,
+    set_seeds,
+    create_callbacks,
+    save_training_history_json,
+    TrainingDashboardCallback,
+)
+from train.common.callbacks import LearningRateLogger, best_checkpoint_path
+from .ntm_figures import (
+    fuse_task_input,
+    mask_region,
+    plot_addressing_heatmap,
+    plot_memory_usage,
+    plot_per_task_metrics,
+    plot_task_predictions,
+    render_multitask_figures,
+    task_metrics,
+)
 
 from .data_generators import (
     CopyTaskGenerator, CopyTaskConfig,
@@ -211,34 +231,236 @@ def create_multitask_ntm_model(config: MultitaskNTMConfig) -> keras.Model:
 
 
 def compile_model(model: keras.Model, config: MultitaskNTMConfig) -> None:
+    """Compile the model with an objective that depends on the batch's task.
+
+    The six tasks do not share a target type: ``copy``, ``repeat_copy``,
+    ``priority_access`` and ``dynamic_ngram`` emit 0/1 arrays and want a
+    cross-entropy, while ``associative_recall`` and ``insertion_sort`` emit real
+    values and want a regression loss. A single `binary_crossentropy` (what this
+    used to pass) trained the continuous tasks to threshold their outputs.
+
+    Keras has no per-example loss function for one output whose objective is a
+    function of the input, so the objective is dispatched inside
+    :meth:`keras.Model.compute_loss`, reading the one-hot ``task_id_in`` that
+    every batch carries. ``loss=None`` keeps the dispatch out of the saved
+    compile config; a reloaded checkpoint is scored through :func:`evaluate_tasks`,
+    which is task-aware, not through ``fit``.
+
+    :param model: The multi-task NTM to compile.
+    :param config: Training configuration (optimizer knobs and task map).
+    """
     optimizer = keras.optimizers.Adam(learning_rate=config.learning_rate, clipnorm=config.clip_norm)
     model.compile(
-        optimizer=optimizer, loss="binary_crossentropy",
-        metrics=[keras.metrics.BinaryAccuracy(name="acc"), keras.metrics.MeanSquaredError(name="mse")]
+        optimizer=optimizer,
+        loss=None,
+        # WEIGHTED: `masks` arrives as `sample_weight`, and only a weighted metric
+        # is gated by it. A plain one dilutes itself with the zero-padding.
+        weighted_metrics=[keras.metrics.MeanSquaredError(name="mse")],
     )
+    model.compute_loss = MethodType(make_task_aware_loss(config), model)
+
+
+#: Tasks whose targets are real values rather than 0/1 labels. These must be
+#: trained with a regression objective and scored with MSE, not BCE/accuracy.
+CONTINUOUS_TASKS = frozenset({"associative_recall", "insertion_sort"})
+
+
+def _continuous_task_row(config: MultitaskNTMConfig) -> np.ndarray:
+    """Return a ``(num_tasks,)`` 0/1 row flagging the continuous tasks.
+
+    :param config: Configuration whose ``task_map`` names the tasks.
+    :return: Ones at the ids of the continuous tasks, zeros elsewhere.
+    """
+    row = np.zeros(config.num_tasks, dtype=np.float32)
+    for name, task_id in config.task_map.items():
+        if name in CONTINUOUS_TASKS:
+            row[task_id] = 1.0
+    return row
+
+
+def make_task_aware_loss(config: MultitaskNTMConfig):
+    """Build a ``compute_loss`` that selects BCE or MSE per batch's task id.
+
+    :param config: Configuration whose ``task_map`` names the tasks.
+    :return: A function with :meth:`keras.Model.compute_loss`'s signature.
+    """
+    continuous_row = keras.ops.convert_to_tensor(_continuous_task_row(config))
+
+    def compute_loss(self, x=None, y=None, y_pred=None, sample_weight=None, training=True):
+        if isinstance(x, dict):
+            task_one_hot = x["task_id_in"]
+        elif isinstance(x, (list, tuple)) and len(x) == 2:
+            task_one_hot = x[1]
+        else:
+            raise ValueError(
+                "The task-aware objective needs the `task_id_in` input to choose "
+                "between BCE and MSE; pass inputs=[sequence_in, task_id_in]."
+            )
+
+        target_rank = len(y.shape)
+
+        # Soft one-hot times the 0/1 row: 1.0 exactly for a continuous task.
+        is_continuous = keras.ops.sum(task_one_hot * continuous_row, axis=-1)
+        for _ in range(target_rank - 1):
+            is_continuous = keras.ops.expand_dims(is_continuous, axis=-1)
+
+        bce = keras.ops.binary_crossentropy(y, y_pred)
+        mse = keras.ops.square(y - y_pred)
+        per_element = is_continuous * mse + (1.0 - is_continuous) * bce
+
+        if sample_weight is not None:
+            for _ in range(target_rank - len(sample_weight.shape)):
+                sample_weight = keras.ops.expand_dims(sample_weight, axis=-1)
+            per_element = per_element * sample_weight
+
+        return keras.ops.mean(per_element)
+
+    return compute_loss
+
+
+def build_eval_batches(config: MultitaskNTMConfig, batch_size: int):
+    """One held-out batch per task, in the task-map order, for the figures.
+
+    Drawn from a fresh ``mode='val'`` generator, whose seed is fixed at 42, so
+    the rows are the same on every call and the per-epoch and end-of-run
+    figures are comparable. This does NOT reuse the trainer's validation
+    generator: drawing from that one would perturb the batches ``fit`` sees.
+
+    :param config: Training configuration.
+    :param batch_size: Rows per task.
+    :return: ``[(task_name, inputs, task_id, targets, masks), ...]``.
+    """
+    eval_config = replace(config, batch_size=batch_size)
+    generator = UnifiedTaskGenerator(eval_config, mode='val')
+    batches = []
+    for task_name, task_id in eval_config.task_map.items():
+        raw_data = generator._generate_raw_data(task_name)
+        inputs, targets, masks = generator._pad_and_normalize(raw_data, task_name)
+        batches.append((task_name, inputs, task_id, targets, masks))
+    return batches
+
+
+class MultitaskVisualizationCallback(keras.callbacks.Callback):
+    """Redraw the cheap multi-task figures on a cadence while training runs.
+
+    Epoch 1 (index 0) is always drawn, then every ``frequency`` epochs. The
+    expensive end-of-run set (drawn once, on the best weights) belongs to
+    :func:`render_multitask_figures`.
+
+    :param batches: Held-out batches from :func:`build_eval_batches`.
+    :param num_tasks: Width of the one-hot task vector.
+    :param results_dir: The run directory; figures go to ``visualizations/per_epoch``.
+    :param viz_task: Which task's addressing is drawn.
+    :param frequency: Draw every N epochs.
+    :param seed: Seed kept for parity with the single-task suite.
+    """
+
+    def __init__(self, batches, num_tasks, results_dir, viz_task="copy", frequency=5, seed=0):
+        super().__init__()
+        self.batches = list(batches)
+        self.num_tasks = num_tasks
+        self.continuous = set(CONTINUOUS_TASKS)
+        self.viz_task = viz_task
+        self.frequency = max(1, int(frequency))
+        self.seed = seed
+        self.vis_dir = os.path.join(results_dir, "visualizations", "per_epoch")
+        os.makedirs(self.vis_dir, exist_ok=True)
+
+    def on_epoch_end(self, epoch, logs=None):
+        """Draw the per-epoch set on the cadence; a failure is logged, never raised."""
+        if (epoch + 1) % self.frequency != 0 and epoch != 0:
+            return
+        stem = os.path.join(self.vis_dir, f"epoch_{epoch + 1:03d}")
+        try:
+            metrics = task_metrics(self.model, self.batches, self.continuous, self.num_tasks)
+            plot_per_task_metrics(metrics, self.continuous, f"{stem}_per_task_metrics.png")
+            plot_task_predictions(self.model, self.batches, f"{stem}_task_predictions.png",
+                                  self.num_tasks, self.continuous)
+            by_name = {row[0]: row for row in self.batches}
+            if self.viz_task in by_name:
+                _, sequence, task_id, _, masks = by_name[self.viz_task]
+                features = fuse_task_input(sequence[:2], self.num_tasks, task_id)
+                plot_addressing_heatmap(self.model, features, f"{stem}_addressing.png",
+                                        window=mask_region(masks[:2]), title=self.viz_task)
+        except Exception as exc:  # a per-epoch figure is optional and must not stop training
+            logger.warning(f"a per-epoch figure failed at epoch {epoch + 1}: {type(exc).__name__}: {exc}")
 
 
 def train_multitask_ntm(
-    config: MultitaskNTMConfig
+    config: MultitaskNTMConfig,
+    *,
+    figures: bool = True,
+    viz_frequency: int = 5,
+    viz_task: str = "copy",
+    viz_batch: int = 16,
+    analyzer: bool = True,
 ) -> Tuple[keras.Model, Optional[keras.callbacks.History]]:
     """Execute the full training pipeline.
 
-    Returns:
-        tuple: (model, history). On Ctrl-C the partially trained model is saved
-        and returned so the caller can still evaluate it; `history` is then
-        whatever `fit` had accumulated, or None if the interrupt arrived before
-        the History callback was attached.
+    Trains, saves the final weights, writes the history JSON, then scores and
+    draws the figures on the BEST checkpoint.
+
+    :param config: Training configuration.
+    :param figures: Whether to draw the per-epoch and end-of-run figures.
+    :param viz_frequency: Per-epoch figure cadence.
+    :param viz_task: Which task's addressing/memory figures to draw.
+    :param viz_batch: Rows per task for the figures.
+    :param analyzer: Whether to attach the per-epoch WeightWatcher/ModelAnalyzer pass.
+    :return: ``(model, history)``. On Ctrl-C the partially trained model is saved
+        and the interrupt propagates (no evaluation).
     """
     train_gen, val_gen = create_generators(config)
     model = create_multitask_ntm_model(config)
     compile_model(model, config)
+
+    batches = build_eval_batches(config, viz_batch) if figures else []
+    if batches:
+        sample_sequence, sample_task = batches[0][1][:2], batches[0][2]
+        graph_sample = {
+            "sequence_in": sample_sequence,
+            "task_id_in": np.eye(config.num_tasks, dtype=np.float32)[
+                np.full(len(sample_sequence), sample_task)
+            ],
+        }
+    else:
+        graph_sample = None
+
     callbacks, results_dir = create_callbacks(
         model_name="multitask",
         results_dir_prefix="ntm",
         monitor="val_loss",
         patience=config.patience,
         use_lr_schedule=False,
+        include_analyzer=analyzer,
+        model_graph_sample=graph_sample,
     )
+
+    # `lr` must be in `logs` before the CSV logger and the dashboard read it.
+    callbacks.insert(0, LearningRateLogger(at_epoch_start=True))
+
+    if figures:
+        callbacks.append(
+            MultitaskVisualizationCallback(
+                batches, config.num_tasks, results_dir, viz_task, viz_frequency
+            )
+        )
+
+    # A dedicated validation generator for the epoch-0 baseline: evaluating the
+    # trainer's own `val_gen` here would advance the batches `fit` then sees.
+    baseline_gen = UnifiedTaskGenerator(config, mode='val')
+
+    def untrained_metrics(probe_model):
+        """The epoch-0 validation loss, on the same fixed stream the run validates on."""
+        metrics = probe_model.evaluate(
+            baseline_gen, steps=config.validation_steps, verbose=0, return_dict=True
+        )
+        return {"loss": float(metrics["loss"])}
+
+    callbacks.append(TrainingDashboardCallback(
+        out_path=os.path.join(results_dir, 'visualizations', 'training_dashboard.png'),
+        baseline_fn=untrained_metrics,
+        title=f"multi-task NTM ({config.num_tasks} tasks, seed {config.seed})",
+    ))
 
     logger.info("Starting training...")
     try:
@@ -255,11 +477,56 @@ def train_multitask_ntm(
     final_path = f"{results_dir}/multitask_ntm_final.keras"
     model.save(final_path)
     logger.info(f"Final model saved to {final_path}")
+
+    # The per-epoch history as JSON, after the save (the ordering census). A
+    # caller whose `fit` returned no History (a stub) has nothing to record.
+    if history is not None:
+        save_training_history_json(history, results_dir)
+
+    # Score and draw on the BEST weights: the last epoch is not the selected model.
+    best_model = model
+    best_path = best_checkpoint_path(results_dir)
+    if os.path.exists(best_path):
+        best_model = keras.models.load_model(best_path)
+        logger.info("Loaded best checkpoint for evaluation and figures")
+
+    results = evaluate_tasks(best_model, config)
+
+    if figures:
+        vis_dir = os.path.join(results_dir, "visualizations")
+        os.makedirs(vis_dir, exist_ok=True)
+        rendered = render_multitask_figures(
+            best_model, results, batches, CONTINUOUS_TASKS, config.num_tasks, vis_dir,
+            viz_task=viz_task, seed=config.seed,
+        )
+        with open(os.path.join(vis_dir, "figures.json"), "w") as handle:
+            json.dump(
+                {
+                    "written": [os.path.basename(path) for path in rendered["written"]],
+                    "failed": rendered["failed"],
+                    "diagnostics": rendered["diagnostics"],
+                },
+                handle, indent=1, default=float,
+            )
+        if rendered["failed"]:
+            logger.warning(f"{len(rendered['failed'])} figure(s) failed: {sorted(rendered['failed'])}")
+
     return model, history
 
 
-def evaluate_tasks(model: keras.Model, config: MultitaskNTMConfig) -> None:
-    """Evaluate the model on all tasks."""
+def evaluate_tasks(model: keras.Model, config: MultitaskNTMConfig) -> Dict[str, float]:
+    """Evaluate the model on every task, with the metric that task needs.
+
+    ``associative_recall`` and ``insertion_sort`` carry real-valued targets, so
+    they are scored with MSE; the four 0/1 tasks are scored with binary
+    accuracy. The per-timestep mask is broadcast across the output axis so it
+    selects whole ``(timestep, feature)`` cells from the
+    ``(batch, steps, features)`` predictions.
+
+    :param model: Trained model exposing ``predict(inputs, verbose=...)``.
+    :param config: Training configuration; ``num_eval_samples`` sizes the batch.
+    :return: A ``{task_name: metric}`` mapping.
+    """
     logger.info(f"Evaluating on {config.num_eval_samples} samples per task...")
     # DECISION plan-2026-08-03T130803-4c570ee4/D-007
     # The evaluation generator draws `num_eval_samples` rows, not `batch_size`
@@ -273,7 +540,7 @@ def evaluate_tasks(model: keras.Model, config: MultitaskNTMConfig) -> None:
     # sample count the code never used. See decisions.md D-007.
     eval_config = replace(config, batch_size=config.num_eval_samples)
     eval_gen = UnifiedTaskGenerator(eval_config, mode='val')
-    results = {}
+    results: Dict[str, float] = {}
 
     for task_name, task_id in eval_config.task_map.items():
         raw_data = eval_gen._generate_raw_data(task_name)
@@ -282,19 +549,33 @@ def evaluate_tasks(model: keras.Model, config: MultitaskNTMConfig) -> None:
         task_one_hot = np.zeros((eval_config.batch_size, eval_config.num_tasks), dtype=np.float32)
         task_one_hot[:, task_id] = 1.0
 
-        preds = model.predict({"sequence_in": inputs, "task_id_in": task_one_hot}, verbose=0)
-        mask_bool = masks.astype(bool)
-        preds_flat = preds[mask_bool]
-        targets_flat = targets[mask_bool]
+        preds = np.asarray(
+            model.predict({"sequence_in": inputs, "task_id_in": task_one_hot}, verbose=0)
+        )
 
-        if task_name == "insertion_sort":
-            mse = np.mean((preds_flat - targets_flat) ** 2)
+        # Broadcast the per-timestep mask to the prediction's (batch, steps,
+        # features) shape before using it as an element mask.
+        element_mask = np.broadcast_to(
+            masks.astype(bool)[:, :, None], preds.shape
+        )
+        preds_flat = preds[element_mask]
+        targets_flat = targets[element_mask]
+
+        if preds_flat.size == 0:
+            logger.warning(f"Task: {task_name:<20} | no supervised elements")
+            results[task_name] = float("nan")
+            continue
+
+        if task_name in CONTINUOUS_TASKS:
+            mse = float(np.mean((preds_flat - targets_flat) ** 2))
             logger.info(f"Task: {task_name:<20} | MSE: {mse:.6f}")
             results[task_name] = mse
         else:
-            accuracy = np.mean((preds_flat > 0.5).astype(float) == targets_flat)
+            accuracy = float(np.mean((preds_flat > 0.5).astype(float) == targets_flat))
             logger.info(f"Task: {task_name:<20} | Acc: {accuracy:.4f} | Error: {1.0 - accuracy:.4f}")
             results[task_name] = accuracy
+
+    return results
 
 
 def parse_arguments() -> argparse.Namespace:
@@ -336,6 +617,17 @@ def parse_arguments() -> argparse.Namespace:
                         help='Global gradient-norm clip.')
     parser.add_argument('--num-eval-samples', type=int, default=1000,
                         help='Rows drawn per task for the final evaluation.')
+    parser.add_argument('--viz-frequency', type=int, default=5, dest='viz_frequency',
+                        help='Draw the per-epoch figures every N epochs (epoch 1 is always drawn).')
+    parser.add_argument('--viz-task', type=str, default='copy', dest='viz_task',
+                        choices=list(MultitaskNTMConfig().task_map.keys()),
+                        help='Which task the addressing and memory figures are drawn for.')
+    parser.add_argument('--num-viz-samples', type=int, default=16, dest='num_viz_samples',
+                        help='Rows per task in the figures.')
+    parser.add_argument('--no-figures', action='store_true', dest='no_figures',
+                        help='Skip every figure, per-epoch and end-of-run.')
+    parser.add_argument('--no-epoch-analyzer', action='store_true', dest='no_epoch_analyzer',
+                        help='Skip the per-epoch WeightWatcher/ModelAnalyzer pass (speeds up sweeps).')
     # NTM architecture
     parser.add_argument('--memory-size', type=int, default=128,
                         help='Number of memory slots (N).')
@@ -396,8 +688,14 @@ def main() -> None:
                 f"Batch: {config.batch_size}, Epochs: {config.num_epochs}")
 
     try:
-        model, history = train_multitask_ntm(config)
-        evaluate_tasks(model, config)
+        train_multitask_ntm(
+            config,
+            figures=not args.no_figures,
+            viz_frequency=args.viz_frequency,
+            viz_task=args.viz_task,
+            viz_batch=args.num_viz_samples,
+            analyzer=not args.no_epoch_analyzer,
+        )
     except Exception as e:
         logger.error(f"An error occurred: {e}", exc_info=True)
         raise

@@ -1300,17 +1300,13 @@ def cosine_similarity(
         └────────────────────────────────────────────────┘
                  │  (batch, N)
                  ▼
-        ┌────────────────────────────────────────────────┐
-        │ squeeze(axis=1) when N == 1         (optional) │
-        └────────────────────────────────────────────────┘
-                 │
-                 ▼
-        similarity (batch, N); (batch,) when N == 1
+        similarity (batch, N)
 
     Note:
-        The trailing squeeze fires when the result has shape (batch, 1), which
-        means N == 1. It does NOT undo the rank-2 query expansion. With a
-        single memory slot the return is (batch,) whatever rank the query had.
+        The slot axis is always preserved, including when ``N == 1``. Callers
+        interpolate these weights against a previous-weight tensor whose shape
+        is likewise ``(batch, N)``; squeezing a single slot would turn that
+        into a rank mismatch.
 
     :param query: Query tensor of shape (batch, dim) or (batch, 1, dim). A
         rank-2 query is expanded to rank 3 before use.
@@ -1320,7 +1316,7 @@ def cosine_similarity(
     :param epsilon: Small constant added inside each L2 norm. Defaults to
         1e-6.
     :type epsilon: float
-    :return: Similarity of shape (batch, N), or (batch,) when N == 1.
+    :return: Similarity of shape (batch, N).
     :rtype: Any
     """
     # Ensure query has 3 dimensions for broadcasting
@@ -1336,10 +1332,6 @@ def cosine_similarity(
 
     # Compute similarity
     similarity = keras.ops.sum(query_normalized * keys_normalized, axis=-1)
-
-    # Squeeze the slot axis when there is exactly one memory slot.
-    if len(keras.ops.shape(similarity)) == 2 and keras.ops.shape(similarity)[1] == 1:
-        similarity = keras.ops.squeeze(similarity, axis=1)
 
     return similarity
 

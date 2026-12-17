@@ -22,6 +22,7 @@ from dl_techniques.layers.memory.ntm_interface import (
     HeadState,
     NTMConfig,
     circular_convolution,
+    cosine_similarity,
 )
 from dl_techniques.layers.memory.baseline_ntm import (
     NTMMemory,
@@ -1707,6 +1708,70 @@ class TestHeadConfigRoundTrip:
         original = NTMReadHead(memory_size=8, memory_dim=4)
         original.build((2, 6))
         assert len(clone.weights) == len(original.weights)
+
+
+# ---------------------------------------------------------------------
+# Single-slot addressing and initial-state dtype
+# ---------------------------------------------------------------------
+
+
+class TestSingleSlotAddressing:
+    """A one-slot memory must keep its weights at rank two.
+
+    ``cosine_similarity`` used to squeeze the slot axis when ``N == 1``,
+    returning ``(batch,)``. That rank-1 weight was then interpolated against a
+    ``(batch, N)`` previous weight, which is a broadcast, not a match: the head
+    kept a silently wrong weighting instead of raising.
+    """
+
+    def test_single_slot_similarity_stays_rank_two(self):
+        query = keras.ops.convert_to_tensor(np.ones((3, 4), dtype="float32"))
+        keys = keras.ops.convert_to_tensor(np.ones((3, 1, 4), dtype="float32"))
+
+        similarity = cosine_similarity(query, keys)
+
+        assert keras.ops.shape(similarity) == (3, 1)
+
+    def test_single_slot_head_weights_match_the_previous_state_rank(self):
+        head = NTMReadHead(memory_size=1, memory_dim=4)
+        head.build((2, 6))
+
+        memory = MemoryState(memory=keras.ops.ones((2, 1, 4)))
+        prev_weights = keras.ops.ones((2, 1)) / 1.0
+
+        # A one-slot memory makes the content softmax a no-op over a width-1
+        # axis, which this repo turns into an error-class UserWarning; the point
+        # here is the resulting rank, not the warning.
+        with pytest.warns(UserWarning, match="softmax over axis"):
+            weights, _ = head.compute_addressing(
+                keras.ops.ones((2, 6)), memory, prev_weights
+            )
+
+        assert keras.ops.shape(weights) == (2, 1)
+
+
+class TestInitialStateDtype:
+    """``get_initial_state`` must build its tensors in the dtype it is asked for."""
+
+    def test_requested_dtype_is_honored(self):
+        config = NTMConfig(memory_size=4, memory_dim=2, controller_dim=8)
+        cell = NTMCell(config)
+
+        states = cell.get_initial_state(batch_size=3, dtype="float64")
+
+        for state in states:
+            assert keras.backend.standardize_dtype(state.dtype) == "float64", (
+                "get_initial_state ignored the requested dtype"
+            )
+
+    def test_default_dtype_is_the_cell_compute_dtype(self):
+        config = NTMConfig(memory_size=4, memory_dim=2, controller_dim=8)
+        cell = NTMCell(config)
+
+        states = cell.get_initial_state(batch_size=3)
+
+        for state in states:
+            assert keras.backend.standardize_dtype(state.dtype) == cell.compute_dtype
 
 
 # ---------------------------------------------------------------------

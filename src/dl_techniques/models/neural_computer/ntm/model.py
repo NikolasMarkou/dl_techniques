@@ -233,11 +233,18 @@ class NTMModel(keras.Model):
         self.use_projection = use_projection
 
         if isinstance(config, dict):
+            # Canonicalize through `from_dict` rather than storing the caller's
+            # dict: that drops a legacy `clip_value`, converts a string
+            # `addressing_mode` back to the enum, and (most importantly) stops
+            # `get_config` aliasing a dict the caller can mutate after the fact.
             self.config_obj = NTMConfig.from_dict(config)
-            self.config_dict = config
         else:
             self.config_obj = config
-            self.config_dict = config.to_dict()
+
+        # Snapshot the serialized form ONCE. Re-deriving it in `get_config`
+        # would let a later mutation of a caller-owned NTMConfig leak into every
+        # saved artifact.
+        self.config_dict = self.config_obj.to_dict()
 
         self.cell = NTMCell(self.config_obj, name="ntm_cell")
 
