@@ -6,7 +6,8 @@ previously carried as verbatim duplicates. Both layers share the exact same
 notion of a *cluster axis*: one or more input axes whose dimensions are flattened
 into a single feature vector, over which prototypes (mixture components or
 centroids) are defined, and which are collapsed to a single prototype axis in the
-layer's output.
+layer's output. ``EMeansLayer`` subclasses the same base and adds a third output
+mode, ``'indices'``, which it handles in its own overrides.
 
 Two classes are provided:
 
@@ -56,9 +57,10 @@ from ...initializers.orthonormal_initializer import OrthonormalInitializer
 # ---------------------------------------------------------------------
 
 # Type aliases shared by ``GMMLayer`` and ``KMeansLayer``, which import them from here.
+# ``EMeansLayer`` imports ``Axis`` and declares its own three-value mode literal.
 # ``RBFLayer`` deliberately does NOT use ``OutputMode``: it is outside this hierarchy and
 # its legal set is the disjoint ``{'basis', 'normalized'}``. See the D-003 amendment in
-# ``factory.py`` -- the two vocabularies must stay two.
+# ``factory.py`` -- the vocabularies are per class and must stay separate.
 OutputMode = Literal['assignments', 'mixture']
 Axis = Union[int, Sequence[int]]
 
@@ -407,7 +409,9 @@ class _ClusterAxisMixin:
     **Interface contract.** Every method here reads attributes it does not set.
     A host class MUST provide:
 
-    :ivar output_mode: ``'assignments'`` or ``'mixture'``; set in ``__init__``.
+    :ivar output_mode: ``'assignments'`` or ``'mixture'``; set in ``__init__``. A
+        subclass with a further mode (``EMeansLayer``: ``'indices'``) must handle
+        that mode in its own shape and reshape code.
     :ivar _cluster_axis_arg: ``List[int]``, the as-passed constructor axes with
         negative values preserved; set in ``__init__``, never mutated.
     :ivar cluster_axis: ``List[int]``, normalized to positive and sorted by
@@ -719,7 +723,7 @@ class BaseMixtureLayer(_ClusterAxisMixin, keras.layers.Layer, ABC):
 
     # DECISION plan-2026-07-20T141712-e03557c8/D-007: this property is a pure NAMING seam and
     # nothing more. GMMLayer calls its prototype count `n_components`, KMeansLayer calls
-    # it `n_clusters`; that is the ONLY way the two copies of compute_output_shape and
+    # it `n_clusters` (as does EMeansLayer); that was the ONLY way the two copies of compute_output_shape and
     # _reshape_output ever differed (4 code lines). Do NOT "simplify" this by renaming
     # either public attribute to a shared name -- both appear in get_config() keys and in
     # MIXTURE_REGISTRY params, so a rename is a breaking public-API and serialization

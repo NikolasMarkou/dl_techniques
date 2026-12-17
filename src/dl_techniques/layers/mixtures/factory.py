@@ -1,7 +1,7 @@
 """
 A Factory Method design pattern providing a single, centralized entry point for
-creating the differentiable clustering / mixture layers in this sub-package
-(`RBFLayer`, `KMeansLayer`, `GMMLayer`, `MeanShiftLayer`). By abstracting the instantiation logic,
+creating the clustering / mixture layers in this sub-package
+(`RBFLayer`, `KMeansLayer`, `GMMLayer`, `MeanShiftLayer`, `EMeansLayer`). By abstracting the instantiation logic,
 it decouples client code from the concrete layer implementations and enables
 configuration-driven model construction, mirroring the `attention/`, `norms/`,
 and `ffn/` factories.
@@ -28,6 +28,8 @@ Supported layers:
     producing soft component responsibilities with an isometric regularizer.
 -   ``mean_shift`` — :class:`MeanShiftLayer`, a differentiable mean-shift layer
     that moves every point of a set toward its mode (no required parameters).
+-   ``emeans``: :class:`EMeansLayer`, hard-assignment mini-batch k-means with
+    exponential moving averages of the cluster statistics and cluster revival.
 
 References:
 -   Gamma, E., Helm, R., Johnson, R., & Vlissides, J. (1994). Design
@@ -48,6 +50,7 @@ from .radial_basis_function import RBFLayer
 from .kmeans import KMeansLayer
 from .gmm import GMMLayer
 from .mean_shift import MeanShiftLayer
+from .emeans import EMeansLayer
 
 # ---------------------------------------------------------------------
 # Type definition for mixture types
@@ -58,6 +61,7 @@ MixtureType = Literal[
     'kmeans',
     'gmm',
     'mean_shift',
+    'emeans',
 ]
 
 # DECISION plan-2026-07-21T080009-845927c7/D-005: generic keras.layers.Layer constructor
@@ -229,6 +233,21 @@ MIXTURE_REGISTRY: Dict[str, Dict[str, Any]] = _freeze({
             'return_affinity': False,
         },
         'use_case': 'Mode seeking and soft clustering of a point set inside a network; read labels out with assign_clusters',
+    },
+    'emeans': {
+        'class': EMeansLayer,
+        'description': 'Mini-batch k-means with exponential moving averages of the cluster statistics and cluster revival',
+        'required_params': ['n_clusters', 'alpha0', 'total_steps'],
+        'optional_params': {
+            'unused_threshold': None,
+            'spherical': False,
+            'assignment_block': 4096,
+            'output_mode': 'assignments',
+            'cluster_axis': -1,
+            'centroid_initializer': 'orthonormal',
+            'random_seed': None,
+        },
+        'use_case': 'Hard cluster labels, one-hot assignments or nearest centroids from codebooks fitted online; no gradient to the input',
     },
 })
 
@@ -403,7 +422,7 @@ def create_mixture_layer(
     filtering, and consistent error handling.
 
     :param mixture_type: Type of mixture layer to create. See ``MixtureType``
-        for all supported types ('rbf', 'kmeans', 'gmm', 'mean_shift').
+        for all supported types ('rbf', 'kmeans', 'gmm', 'mean_shift', 'emeans').
     :type mixture_type: MixtureType
     :param name: Optional name for the layer.
     :type name: Optional[str]

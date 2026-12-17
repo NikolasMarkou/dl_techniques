@@ -1,4 +1,4 @@
-"""Single-claim guard: the four mixture layers share ONE argument-validation contract.
+"""Single-claim guard: the five mixture layers share ONE argument-validation contract.
 
 Before the fix each layer validated its own way, and the factory validated a fourth
 way on top (B-12):
@@ -26,6 +26,15 @@ from dl_techniques.layers.mixtures import (
     MeanShiftLayer,
     RBFLayer,
 )
+from dl_techniques.layers.mixtures.emeans import EMeansLayer
+
+# The three arguments EMeansLayer requires.
+EMEANS_REQUIRED = {"n_clusters": 4, "alpha0": 0.5, "total_steps": 10}
+
+
+def _emeans_base(param):
+    """The required EMeansLayer kwargs, without ``param`` itself."""
+    return {key: value for key, value in EMEANS_REQUIRED.items() if key != param}
 
 
 # (layer class, minimal required kwargs, {param: bad value})
@@ -52,6 +61,23 @@ NUMERIC_REFUSALS = [
     (MeanShiftLayer, {}, "step_size", float("nan")),
     (MeanShiftLayer, {}, "step_size", float("inf")),
     (MeanShiftLayer, {}, "num_steps", 2.5),
+] + [
+    (EMeansLayer, _emeans_base(param), param, value)
+    for param, value in (
+        ("alpha0", float("nan")),
+        ("alpha0", float("inf")),
+        ("alpha0", True),
+        ("unused_threshold", float("nan")),
+        ("unused_threshold", float("inf")),
+        ("unused_threshold", True),
+        ("n_clusters", 2.5),
+        ("total_steps", 2.5),
+        ("total_steps", True),
+        ("assignment_block", 2.5),
+        ("assignment_block", True),
+        ("random_seed", 2.5),
+        ("random_seed", True),
+    )
 ]
 
 
@@ -76,6 +102,16 @@ NUMPY_ACCEPTED = [
     (RBFLayer, {"units": 4}, "repulsion_strength", np.float32(0.2), float),
     (MeanShiftLayer, {}, "num_steps", np.int64(3), int),
     (MeanShiftLayer, {}, "bandwidth", np.float32(2.0), float),
+] + [
+    (EMeansLayer, _emeans_base(param), param, value, expected_type)
+    for param, value, expected_type in (
+        ("n_clusters", np.int64(4), int),
+        ("alpha0", np.float32(0.25), float),
+        ("total_steps", np.int32(7), int),
+        ("unused_threshold", np.float32(0.2), float),
+        ("assignment_block", np.int64(8), int),
+        ("random_seed", np.int64(3), int),
+    )
 ]
 
 
@@ -99,6 +135,7 @@ def test_a_float_count_is_refused_everywhere():
         (GMMLayer, {"n_components": 2.5}),
         (RBFLayer, {"units": 2.5}),
         (MeanShiftLayer, {"num_steps": 2.5}),
+        (EMeansLayer, {**EMEANS_REQUIRED, "n_clusters": 2.5}),
     ):
         with pytest.raises(ValueError):
             cls(**kwargs)
@@ -110,6 +147,7 @@ def test_a_bool_count_is_refused_everywhere():
         (GMMLayer, {"n_components": True}),
         (RBFLayer, {"units": True}),
         (MeanShiftLayer, {"num_steps": True}),
+        (EMeansLayer, {**EMEANS_REQUIRED, "n_clusters": True}),
     ):
         with pytest.raises(ValueError):
             cls(**kwargs)
@@ -124,13 +162,18 @@ def test_the_coerced_config_is_json_safe():
         GMMLayer(n_components=np.int32(4), variance_floor=np.float32(1e-3)),
         RBFLayer(units=np.int64(4), repulsion_strength=np.float32(0.2)),
         MeanShiftLayer(num_steps=np.int64(3), bandwidth=np.float32(2.0)),
+        EMeansLayer(
+            n_clusters=np.int64(4), alpha0=np.float32(0.25), total_steps=np.int32(7),
+            unused_threshold=np.float32(0.2), assignment_block=np.int64(8),
+            random_seed=np.int64(3),
+        ),
     ):
         json.dumps(layer.get_config())
 
 
 def test_every_layer_exposes_the_same_validator():
-    """The factory calls this; it must exist on all four and validate only what it gets."""
-    for cls in (KMeansLayer, GMMLayer, RBFLayer, MeanShiftLayer):
+    """The factory calls this; it must exist on all five and validate only what it gets."""
+    for cls in (KMeansLayer, GMMLayer, RBFLayer, MeanShiftLayer, EMeansLayer):
         assert callable(cls.validate_config), f"{cls.__name__} has no validate_config"
         # No keys -> no checks -> no raise.
         assert cls.validate_config() == {}

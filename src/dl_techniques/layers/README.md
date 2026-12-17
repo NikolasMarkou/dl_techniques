@@ -46,7 +46,7 @@ Factory column: Y means the package has a `factory.py`.
 | `heads/` | Y | 29 registered task-head classes in `nlp/`, `vision/`, `vision_language/`, `time_series/`, with `create_head(domain, ...)` for all four |
 | `logic/` | Y | Learnable fuzzy logic gates, arithmetic operators and circuits |
 | `memory/` | Y | Neural Turing Machine, self-organizing maps, NeuroGrid |
-| `mixtures/` | Y | `RBFLayer`, `KMeansLayer`, `GMMLayer`, `MeanShiftLayer` |
+| `mixtures/` | Y | `RBFLayer`, `KMeansLayer`, `GMMLayer`, `MeanShiftLayer`, `EMeansLayer` |
 | `norms/` | Y | RMS family, logit norms, dynamic tanh, GRN, LRN, bias-free batch norm, energy layer norm, `PolarWeightNorm`, `GeoNorm`. 20 factory keys |
 | `sequence_pooling/` | Y | `(batch, seq, dim)` to `(batch, dim)` pooling with 18 strategies, plus attention, weighted and mode pooling |
 | `ssm/` | Y | Selective state space layers: Mamba v1, Mamba-2, a temporal context mixer, and residual wrappers (exported, but not factory keys). 4 factory keys |

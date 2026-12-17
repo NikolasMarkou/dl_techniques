@@ -9,11 +9,13 @@ bug surfaced precisely via create_mixture_layer('gmm', n_components=4).
 import pytest
 import keras
 
+import dl_techniques.layers.mixtures as mixtures
 from dl_techniques.layers.mixtures import (
     RBFLayer,
     KMeansLayer,
     GMMLayer,
     MeanShiftLayer,
+    EMeansLayer,
     MIXTURE_REGISTRY,
     create_mixture_layer,
     create_mixture_from_config,
@@ -28,9 +30,10 @@ class TestCreateMixtureLayer:
         ("rbf", {"units": 8}, RBFLayer),
         ("kmeans", {"n_clusters": 4}, KMeansLayer),
         ("gmm", {"n_components": 4}, GMMLayer),
+        ("emeans", {"n_clusters": 4, "alpha0": 0.5, "total_steps": 10}, EMeansLayer),
     ])
     def test_create_each_type_with_defaults(self, mtype, kwargs, cls) -> None:
-        """All three build with their DEFAULT 'orthonormal' initializer (D-001 regression)."""
+        """Each prototype layer with an initializer alias builds with its DEFAULT 'orthonormal' initializer (D-001 regression)."""
         layer = create_mixture_layer(mtype, **kwargs)
         assert isinstance(layer, cls)
 
@@ -112,8 +115,8 @@ class TestCreateFromConfigAndInfo:
 
     def test_get_mixture_info_keys(self) -> None:
         info = get_mixture_info()
-        assert set(info.keys()) == {"rbf", "kmeans", "gmm", "mean_shift"}
-        for key in ("rbf", "kmeans", "gmm", "mean_shift"):
+        assert set(info.keys()) == {"rbf", "kmeans", "gmm", "mean_shift", "emeans"}
+        for key in ("rbf", "kmeans", "gmm", "mean_shift", "emeans"):
             assert "class" in info[key]
             assert "required_params" in info[key]
 
@@ -122,6 +125,29 @@ class TestCreateFromConfigAndInfo:
         assert MIXTURE_REGISTRY["kmeans"]["class"] is KMeansLayer
         assert MIXTURE_REGISTRY["gmm"]["class"] is GMMLayer
         assert MIXTURE_REGISTRY["mean_shift"]["class"] is MeanShiftLayer
+        assert MIXTURE_REGISTRY["emeans"]["class"] is EMeansLayer
+
+    def test_the_package_exports_exactly_these_names(self) -> None:
+        """Nothing else in the tree pins ``mixtures.__all__``: an added, dropped or
+        duplicated name is caught here."""
+        assert sorted(mixtures.__all__) == sorted([
+            "RBFLayer",
+            "KMeansLayer",
+            "GMMLayer",
+            "MeanShiftLayer",
+            "EMeansLayer",
+            "assign_clusters",
+            "fit_emeans",
+            "resolve_emeans_recipe",
+            "MixtureType",
+            "MIXTURE_REGISTRY",
+            "create_mixture_layer",
+            "create_mixture_from_config",
+            "get_mixture_info",
+            "validate_mixture_config",
+        ])
+        for name in mixtures.__all__:
+            assert hasattr(mixtures, name), name
 
 
 # ------------------------------------------------------- diagnostics (step 5)
@@ -163,6 +189,7 @@ class TestFactoryDiagnostics:
         assert info["rbf"]["class"] is RBFLayer
         assert info["kmeans"]["class"] is KMeansLayer
         assert info["gmm"]["class"] is GMMLayer
+        assert info["emeans"]["class"] is EMeansLayer
 
     def test_unknown_kwarg_warns_but_still_returns_a_layer(self, caplog) -> None:
         """B1 + H-2: the drop is ANNOUNCED, never rejected.
@@ -252,6 +279,7 @@ class TestValidOutputModesIsDeclaredOnce:
         (GMMLayer, {'assignments', 'mixture'}),
         (KMeansLayer, {'assignments', 'mixture'}),
         (RBFLayer, {'basis', 'normalized'}),
+        (EMeansLayer, {'assignments', 'mixture', 'indices'}),
     ])
     def test_each_class_declares_its_own_legal_set(self, cls, expected) -> None:
         assert isinstance(cls.VALID_OUTPUT_MODES, frozenset)
@@ -281,13 +309,14 @@ class TestValidOutputModesIsDeclaredOnce:
         """
         cls = MIXTURE_REGISTRY[mtype]['class']
         base = {"rbf": {"units": 8}, "kmeans": {"n_clusters": 4},
-                "gmm": {"n_components": 4}, "mean_shift": {}}[mtype]
+                "gmm": {"n_components": 4}, "mean_shift": {},
+                "emeans": {"n_clusters": 4, "alpha0": 0.5, "total_steps": 10}}[mtype]
 
         for mode in sorted(cls.VALID_OUTPUT_MODES):
             validate_mixture_config(mtype, output_mode=mode, **base)
 
         foreign = (
-            {'assignments', 'mixture', 'basis', 'normalized'}
+            {'assignments', 'mixture', 'basis', 'normalized', 'indices'}
             - set(cls.VALID_OUTPUT_MODES)
         )
         for mode in sorted(foreign):
@@ -298,6 +327,7 @@ class TestValidOutputModesIsDeclaredOnce:
         ("rbf", {"units": 8}),
         ("kmeans", {"n_clusters": 4}),
         ("gmm", {"n_components": 4}),
+        ("emeans", {"n_clusters": 4, "alpha0": 0.5, "total_steps": 10}),
     ])
     def test_an_illegal_mode_raises_through_both_entry_points(self, mtype, base) -> None:
         """Direct constructor AND ``create_mixture_layer``, offending value named."""
@@ -378,6 +408,23 @@ class TestTheFactoryAndTheConstructorsAgree:
         ("mean_shift", {"bandwidth": 0.005}, "bandwidth must lie in"),
         ("mean_shift", {"step_size": 3.0}, "step_size must be a number in (0, 2)"),
         ("mean_shift", {"kernel": "laplace"}, "kernel must be one of"),
+        ("emeans", {"n_clusters": 0, "alpha0": 0.5, "total_steps": 10},
+         "n_clusters must be a positive integer"),
+        ("emeans", {"n_clusters": 4, "alpha0": 1.5, "total_steps": 10}, "alpha0 must be in (0, 1]"),
+        ("emeans", {"n_clusters": 4, "alpha0": 0.5, "total_steps": 0},
+         "total_steps must be a positive integer"),
+        ("emeans", {"n_clusters": 4, "alpha0": 0.5, "total_steps": 10, "unused_threshold": -1.0},
+         "unused_threshold must be None or non-negative"),
+        ("emeans", {"n_clusters": 4, "alpha0": 0.5, "total_steps": 10, "spherical": 1},
+         "spherical must be a bool"),
+        ("emeans", {"n_clusters": 4, "alpha0": 0.5, "total_steps": 10, "assignment_block": 0},
+         "assignment_block must be a positive integer"),
+        ("emeans", {"n_clusters": 4, "alpha0": 0.5, "total_steps": 10, "output_mode": "bogus"},
+         "output_mode must be one of"),
+        ("emeans", {"n_clusters": 4, "alpha0": 0.5, "total_steps": 10, "cluster_axis": [1.0]},
+         "cluster_axis entries must be integers"),
+        ("emeans", {"n_clusters": 4, "alpha0": 0.5, "total_steps": 10, "random_seed": 1.5},
+         "random_seed must be None or an integer"),
     ]
 
     @pytest.mark.parametrize(
@@ -418,6 +465,7 @@ class TestTheFactoryDropsWhatTheTypeDoesNotTake:
         ("gmm", {"n_components": 4, "units": -1}),
         ("rbf", {"units": 4, "n_clusters": -1}),
         ("mean_shift", {"n_clusters": 4, "momentum": 5.0}),
+        ("emeans", {"n_clusters": 4, "alpha0": 0.5, "total_steps": 10, "temperature": -1.0}),
     ])
     def test_a_kwarg_of_another_type_warns_and_is_dropped(self, mixture_type, kwargs, caplog):
         import logging
@@ -512,7 +560,7 @@ class TestTheRegistryCannotBeMutated:
         assert isinstance(MIXTURE_REGISTRY["gmm"], dict)
         assert isinstance(MIXTURE_REGISTRY["gmm"]["optional_params"], dict)
         assert isinstance(MIXTURE_REGISTRY["rbf"]["required_params"], list)
-        assert set(MIXTURE_REGISTRY) == {"rbf", "kmeans", "gmm", "mean_shift"}
+        assert set(MIXTURE_REGISTRY) == {"rbf", "kmeans", "gmm", "mean_shift", "emeans"}
         assert MIXTURE_REGISTRY["rbf"]["class"] is RBFLayer
         assert dict(MIXTURE_REGISTRY["gmm"]["optional_params"])["temperature"] == 1.0
 

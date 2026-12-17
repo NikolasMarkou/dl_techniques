@@ -11,9 +11,9 @@ and ``layers/heads/validation.py``; plan-2026-10-14T062616-81938e81 D-061,
 D-088). ``positive_float`` replaced three missing checks in
 ``layers/sequence_pooling`` (D-203). ``non_negative_float`` replaced the private
 ``_check_real`` of ``losses/confidence_penalty_loss.py``. ``float_in_range`` and
-``one_of`` replaced the hand-written range and vocabulary checks of the four
+``one_of`` replaced the hand-written range and vocabulary checks of the
 ``layers/mixtures`` layers, which each validated their own way and disagreed with
-their own factory.
+their own factory; all five layers of that package validate through this module.
 
 All five share ONE contract, so a caller never has to remember which helper is
 strict about what:
@@ -217,8 +217,8 @@ def float_in_range(
     factor in ``(0, 2)``. The message spells the interval with the same bracket
     notation the caller declared, so ``closed="left"`` reads ``[0, 1)``.
 
-    Interface contract (callers: the four ``layers/mixtures`` layers, for
-    ``momentum``, ``centroid_lr`` and ``step_size``):
+    Interface contract (callers: the ``layers/mixtures`` layers, for
+    ``momentum``, ``centroid_lr``, ``step_size`` and ``alpha0``):
 
     * An ``int``, ``float`` or numpy real number that is finite and inside the
       interval is returned as a plain Python ``float``.
@@ -283,7 +283,7 @@ def one_of(
     set is printed SORTED so the message is stable across runs and across the order
     in which a caller happened to declare the set.
 
-    Interface contract (callers: the four ``layers/mixtures`` layers):
+    Interface contract (callers: the ``layers/mixtures`` layers):
 
     * A value in ``legal`` is returned unchanged (it is a string, never coerced).
     * Anything else raises ``ValueError`` naming ``owner`` (when given), ``name``,

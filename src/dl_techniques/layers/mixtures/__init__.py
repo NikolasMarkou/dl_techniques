@@ -1,6 +1,6 @@
-"""Differentiable clustering / mixture layers.
+"""Clustering / mixture layers.
 
-This sub-package groups the soft, end-to-end differentiable clustering and
+This sub-package groups the clustering and
 mixture layers behind a single import surface, mirroring the `attention/`,
 `norms/`, and `ffn/` sub-packages (flat re-exports + a config-driven
 `factory.py`).
@@ -16,6 +16,10 @@ Layers
 - :class:`MeanShiftLayer` — Differentiable mean shift that moves every point of a
   set toward its density mode; :func:`assign_clusters` reads hard labels off the
   converged points (eval-only, NumPy).
+- :class:`EMeansLayer`: hard-assignment mini-batch k-means with exponential moving
+  averages of the cluster statistics and cluster revival; :func:`fit_emeans` fits
+  one on an array and :func:`resolve_emeans_recipe` returns the batch size and
+  schedule it would use.
 
 Factory
 -------
@@ -36,6 +40,8 @@ from .radial_basis_function import RBFLayer
 from .kmeans import KMeansLayer
 from .gmm import GMMLayer
 from .mean_shift import MeanShiftLayer, assign_clusters
+from .emeans import EMeansLayer, fit_emeans
+from .emeans_ops import resolve_emeans_recipe
 from .factory import (
     MixtureType,
     MIXTURE_REGISTRY,
@@ -50,7 +56,10 @@ __all__ = [
     "KMeansLayer",
     "GMMLayer",
     "MeanShiftLayer",
+    "EMeansLayer",
     "assign_clusters",
+    "fit_emeans",
+    "resolve_emeans_recipe",
     "MixtureType",
     "MIXTURE_REGISTRY",
     "create_mixture_layer",

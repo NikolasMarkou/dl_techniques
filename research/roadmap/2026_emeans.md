@@ -1,6 +1,6 @@
 # e-means: Integration Research & Plan
 
-Date: 2026-11-11. Status: plan, no code.
+Date: 2026-11-11. Status: implemented 2026-12-17 (phases 0 to 5), see [Implementation status and deviations](#implementation-status-and-deviations). Sections 0 to 8 are the plan as written before the code.
 Sources: arXiv 2611.09501 (Bessa, Mazare, Szilvasy, Touvron, Picard, Douze, Jegou); faiss `contrib/e_means/{README.md,base.py,e_means.py,e_means_torch.py,e_means_spherical.py}` (CuTe/Triton/quantizer/distributed/IVF files read for scope only).
 Normative guides: `research/2026_keras_custom_models_instructions_v2.md`, `AGENTS.md`, `src/dl_techniques/AGENTS.md`, `src/dl_techniques/layers/AGENTS.md`, `src/dl_techniques/layers/mixtures/AGENTS.md`.
 License note: reference code is MIT (Meta). Ported files keep a "Portions Copyright (c) Meta Platforms, Inc. and affiliates" MIT notice. No Claude attribution anywhere.
@@ -177,6 +177,83 @@ Test scope for every phase: only `tests/test_layers/test_mixtures/` plus the dri
 - Round trip: build, train a few steps, save `.keras`, load, compare outputs and all non-trainable variables at `atol=1e-6, rtol=0`.
 - Oracle parity: one batch update, one revival event, one closing mean match the NumPy oracle to float32 tolerance, measured.
 - Integration: `fit_emeans(x, k, nepochs=3)` test loss at or below Lloyd (25 iterations) on the synthetic mixture; tolerance taken from a measured seed spread.
+
+## Implementation status and deviations
+
+Implemented 2026-12-17 in `src/dl_techniques/layers/mixtures/{emeans.py,emeans_ops.py}`, factory key `emeans`, tests in `tests/test_layers/test_mixtures/` (`test_emeans_ops.py`, `test_emeans.py`, `test_fit_emeans.py`, oracle `emeans_oracle.py`). Phases 0 to 4 are done. Phase 5 was run at a reduced scope and is reported under "Measured validation" below. The package docs are `layers/mixtures/README.md` and `layers/mixtures/AGENTS.md`.
+
+Port target: faiss `contrib/e_means` at commit `fc1095a9314f` and paper v1, as one unmixed revision. faiss main has changed the laws, the revival rule and the closing pass since; none of that is ported.
+
+Where the code differs from sections 0 to 8 of this document:
+
+| Plan text | Shipped | Why |
+|---|---|---|
+| `num_clusters`, `seed` (4.2) | `n_clusters`, `random_seed`, plus `cluster_axis=-1` | names and axis handling of the sibling mixture layers |
+| `check_unused_every`, `split_epsilon`, `init_usage` as constructor arguments (4.2) | module constants of `emeans_ops` | they are constants in the reference |
+| `closing_mean` flag, `from_recipe`, `initialize_from_data`, `assign` (4.2, 4.3) | none of the four | initial rows go in through `reset_centroids(rows)`; labels for new rows come from `layer(x)` in `indices` mode; no distances are returned |
+| float32 `step` variable, in-graph `ops.cos` (2) | int64 `step`, schedule gathered from a float64 table computed on the host with `math.cos` | a float32 counter stops at 2^24; in-graph float64 `cos` under XLA changed `float32(1 - alpha)` at 2 steps of the (alpha0, M) = (1, 100003) schedule |
+| assignment may run in `compute_dtype` (2) | all math in the variable dtype (float32 or float64); the layer does not autocast its input | under `mixed_float16` an autocast input of 70000 arrives as `inf`; pure 16-bit policies are refused at build |
+| reuse `pairwise_squared_distance` (2, 3) | own `assign_blockwise` | the direct form builds a `(B, block, d)` tensor, and the matmul helper in `mean_shift_ops` re-centres per block and clamps before the argmin |
+| `SeedGenerator` state as layer state (4.2) | saved by the layer under `revival_rng` | Keras 3.8 does not save `SeedGenerator` state; `get_weights()`, `clone_model` and legacy `.h5` still do not carry it |
+| `fit_emeans` returns `(centroids, labels)` (4.3) | `(layer, labels, info)` | centroids are `layer.cluster_centers`; `info` holds the recipe and the per-epoch objective |
+| revival scatter via `segment_sum` (2) | `top_k` plus `take` and `where`, no scatter | fixed shapes throughout |
+| revival computed every step, selected with `where` (2) | revival computed inside `ops.cond` on cadence steps only; the uniform draw and the stream restore stay outside | computing it every step cost 78% of a step on CPU at k=262144, d=256, B=256 |
+
+Deviations from the reference revision itself (each also in the `emeans_ops.py` module docstring):
+
+- A child bit-identical to its donor has coordinate 0 moved by the smallest normal float32, not to `nextafter`, which from 0 is a subnormal and can be flushed back to 0.
+- Ties go to the lowest index only up to float rounding. Measured on CPU: k bit-identical centroids do not always get bit-identical float32 scores, across blocks and also inside one matmul with block = k (42 of 225 shapes in eager), so no block size restores it.
+- Revival uniforms come from a Keras `SeedGenerator`. Initial rows and epoch shuffles are the reference's `np.random.RandomState` draws, so a fit with revival off is checked end to end against the oracle and a fit with revival on matches algorithmically, not draw for draw. XLA draws differently from eager.
+- The revival donor key takes `log N` in float64; the reference takes it in float32. Only keys equal up to float32 rounding can order differently.
+- `n < k`, an epoch budget that rounds to no update, and a given `alpha0` outside `(0, 1]` are refused.
+- Non-finite training rows are refused by `fit_emeans`; in the layer they are labelled 0 and left out of the update.
+
+Also measured during the port, not deviations of the algorithm:
+
+- `utils.tensors.l2_normalize` is not bit-identical to the reference's `normalize_into` (8 of 57 corpus rows differ in eager, 52 in graph), so `emeans_ops.normalize_rows` exists. It is bitwise in eager and graph and within one ulp (5.96e-08) under XLA.
+- On Keras 3.8, `keras.ops.convert_to_tensor(variable)` returns the Variable itself. The pre-update snapshot is taken with `keras.ops.copy`.
+
+### Measured validation (phase 5)
+
+Final-centroid loss of `fit_emeans` divided by the loss of Lloyd@25 from the same initial rows. Mean ± sample standard deviation of the per-seed ratio over 3 seeds (0, 1, 2). Below 1 is better than Lloyd@25, above 1 is worse. n = 200000 rows in every dataset. Each dataset is reported on its own; there is no pooled mean.
+
+| Dataset | k | d | Lloyd@25 loss | T=1 | T=3 | T=5 | revival off, T=1 | revival off, T=3 | revival off, T=5 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Gaussian mixture, 100 components, centre std 4 | 100 | 8 | 12.07 ± 0.46 | 0.960 ± 0.026 | 0.973 ± 0.033 | 0.960 ± 0.023 | 0.987 ± 0.043 | 0.976 ± 0.010 | 0.976 ± 0.010 |
+| Gaussian mixture, 256 components, centre std 1 | 256 | 64 | 68.75 ± 0.22 | 1.007 ± 0.005 | 0.976 ± 0.008 | 0.981 ± 0.006 | 1.016 ± 0.010 | 0.994 ± 0.008 | 0.993 ± 0.009 |
+| Gaussian mixture, 64 components, centre std 10 | 64 | 2 | 2.145 ± 0.23 | 1.004 ± 0.008 | 0.964 ± 0.041 | 0.951 ± 0.052 | as default | as default | as default |
+| DINOv2 ViT-S/14 patch tokens of imagenette (learned embedding) | 256 | 384 | 1318 ± 1.7 | 1.007 ± 0.000 | 0.999 ± 0.001 | 0.998 ± 0.000 | 1.009 ± 0.001 | 1.000 ± 0.002 | 0.999 ± 0.000 |
+
+Per-seed ratios of the default runs, since a mean of three hides the spread:
+
+| Dataset (k, d) | T=1, seeds 0, 1, 2 | T=3, seeds 0, 1, 2 | T=5, seeds 0, 1, 2 |
+|---|---|---|---|
+| gmm-d8 (100, 8) | 0.974, 0.930, 0.975 | 0.996, 0.987, 0.935 | 0.965, 0.979, 0.935 |
+| gmm-d64 (256, 64) | 1.004, 1.013, 1.005 | 0.970, 0.985, 0.973 | 0.974, 0.986, 0.983 |
+| gmm-d2 (64, 2) | 0.997, 1.012, 1.004 | 0.994, 0.917, 0.981 | 0.994, 0.894, 0.966 |
+| dinov2-d384 (256, 384) | 1.007, 1.007, 1.007 | 0.997, 1.000, 0.999 | 0.998, 0.998, 0.998 |
+
+Resolved recipe of the default runs, and how many updates committed a revival split (min to max over seeds):
+
+| Dataset | batch law | B, T=1 | B, T=3 | B, T=5 | updates with a split, T=1 | updates with a split, T=3 | updates with a split, T=5 |
+|---|---|---:|---:|---:|---:|---:|---:|
+| gmm-d8 | quality | 256 | 1024 | 1024 | 2 to 5 of 782 | 2 of 588 | 1 to 2 of 980 |
+| gmm-d64 | throughput | 4096 | 8192 | 16384 | 4 to 7 of 49 | 7 to 9 of 75 | 5 of 65 |
+| gmm-d2 | quality | 256 | 1024 | 1024 | off | off | off |
+| dinov2-d384 | throughput | 4096 | 8192 | 16384 | 2 to 3 of 49 | 2 to 4 of 75 | 1 to 2 of 65 |
+
+Cells where e-means is worse than Lloyd@25 on average: gmm-d64 T=1 (1.007); gmm-d64 T=1, revival off (1.016); gmm-d2 T=1 (1.004); dinov2-d384 T=1 (1.007); dinov2-d384 T=1, revival off (1.009).
+
+How this was measured:
+
+- Loss, for both methods: the float64 mean over all rows of the squared distance to the nearest final centroid, computed by one function on the same rows. It is not the per-epoch objective that `fit_emeans` reports.
+- Both methods start from `x[RandomState(seed).permutation(n)[:k]]`; the run asserts that the rows are identical. `fit_emeans` is called with its defaults apart from `nepochs`, `seed` and, in the ablation, `unused_threshold=0`. At d <= 2 the default already has revival off, so that row has no separate ablation.
+- Lloyd@25: scikit-learn 1.6.1 on the CPU, `n_init=1, max_iter=25, tol=0, algorithm='lloyd'` (iterations run: min 25, max 25).
+- e-means: NVIDIA GeForce RTX 4090, TensorFlow 2.18.0, Keras 3.8.0, float32, TF32 disabled. The fitter compiles its update with `tf.function` without XLA; revival was separately checked to fire on this GPU in eager, graph and XLA.
+- Synthetic data: `k` equally sized components, centres drawn from N(0, centre std^2 I), unit Gaussian noise, data seed 0. The real set is the patch tokens (after the final LayerNorm, not L2-normalized) of the official DINOv2 ViT-S/14 weights on the first 2000 imagenette train images at 224 px, 100 random tokens per image.
+- GPU runs are not bitwise repeatable. Seed 0 at T=5 was run twice per dataset; relative difference of the two losses: gmm-d8 1.7e-11; gmm-d64 9.3e-07; gmm-d2 3.7e-10; dinov2-d384 1.4e-04. Three seeds is a small sample, and the standard deviations above are correspondingly rough.
+- Not measured: wall-clock time, epochs-to-Lloyd@25 at a finer resolution than the three budgets, and the no-cosine and no-closing-mean ablations of section 7 (the layer has no switch for either).
+- Code: HEAD `f30d4936c53eb30b0370a2ee0634eec1e0d73d57`, run script sha256 `4d1d632e3d10a2b1e9435ee3d1e3cc640897185d580a2e134ded4bf020251735`. Scripts and `runs.jsonl` are in `plans/plan-2026-12-17T141331-7421668a/scratch_validation/` (not tracked); this section is generated by `record.py` there, and `record.py --check` re-derives it.
 
 ## References
 
