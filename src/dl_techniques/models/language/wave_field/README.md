@@ -453,7 +453,12 @@ MPLBACKEND=Agg .venv/bin/python -m train.wave_field.pretrain \
 - **`--coupling-probability-type square_root_simplex`** trains the head coupling as square-root
   coordinates (§7). The trainer's AdamW decays every variable; on these coordinates the decay
   shrinks a row uniformly and the sphere projection undoes it, so it does not act on the coupling
-  probabilities. With `--resume` the checkpoint's own model is used and the flag is not read.
+  probabilities.
+- **`--resume` trains the checkpoint's own model.** `--num-layers`, `--num-heads`, `--field-size`
+  and `--coupling-probability-type` are refused, before any data is loaded, if they differ from the
+  checkpoint's; leave them out or repeat the checkpoint's values. A resumed run's `config.json`
+  records the checkpoint's coupling type, which is `softmax` for a checkpoint saved before the
+  argument existed.
 - **Runs write to repo-root `results/`**, with `config.json` and `training_history.json`.
 - **Do not generate autoregressively** without first measuring the leak for your configuration.
 

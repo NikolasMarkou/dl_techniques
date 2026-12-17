@@ -22,7 +22,7 @@ Usage::
 import os
 import glob
 import argparse
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Callable, Optional, Tuple, Union
 
 import keras
@@ -67,6 +67,7 @@ from dl_techniques.initializers.identity_plus_noise import (
 )
 from dl_techniques.models.common.lm_pretraining.clm import CausalLanguageModel
 from dl_techniques.utils.logger import logger
+from dl_techniques.utils.weight_transfer import read_checkpoint_config
 from dl_techniques.losses import MaskedCausalLMLoss, FocalCausalLMLoss
 
 # DECISION plan-2026-08-12T123743-e798a9e1/D-011
@@ -124,7 +125,8 @@ class TrainingConfig(ClmPretrainConfig):
     save_dir: str = "results/wave_field_llm_pretrain"
 
     # Model (WaveField-specific). `field_size` stays the last field.
-    coupling_probability_type: str = "softmax"
+    # None is softmax on a fresh run and the checkpoint's own type on a resume.
+    coupling_probability_type: Optional[str] = None
     field_size: Optional[int] = None  # None -> 2 * max_seq_length per variant
 
 
@@ -175,6 +177,60 @@ def load_model_from_checkpoint(
     return model, step
 
 
+def _resolve_model_flags(config: TrainingConfig) -> TrainingConfig:
+    """Resolve the coupling type and refuse model flags a resume cannot honour.
+
+    A resumed run trains the checkpoint's model, so each field checked here must
+    be unset or equal to the checkpoint's value. Only the archive's
+    ``config.json`` is read: no model is loaded and nothing is written.
+
+    :param config: The run config, from the command line or built in Python.
+    :return: ``config`` with ``coupling_probability_type`` set to that of the
+        model the run will train (left unset if the checkpoint is unreadable).
+    :raises ValueError: If a checked field differs from the checkpoint's value, or
+        is set while no ``WaveFieldLLM`` config can be read from the checkpoint.
+    """
+    default_type = "softmax"
+    if not config.resume_from:
+        if config.coupling_probability_type is None:
+            return replace(config, coupling_probability_type=default_type)
+        return config
+
+    archive = read_checkpoint_config(config.resume_from)
+    if archive.get("class_name") == "CausalLanguageModel":
+        archive = archive.get("config", {}).get("backbone", {})
+    saved = {}
+    if archive.get("class_name") == "WaveFieldLLM":
+        # A checkpoint saved before the argument existed has no key: it is softmax.
+        saved = {"coupling_probability_type": default_type, **archive["config"]}
+
+    refused = []
+    for flag, asked, key in (
+        ("--coupling-probability-type", config.coupling_probability_type,
+         "coupling_probability_type"),
+        ("--num-layers", config.num_layers, "depth"),
+        ("--num-heads", config.num_heads, "num_heads"),
+        ("--field-size", config.field_size, "field_size"),
+    ):
+        if asked is None:
+            continue
+        if not saved:
+            refused.append(f"{flag}: no WaveFieldLLM config could be read to check it")
+        elif asked != saved.get(key):
+            refused.append(
+                f"{flag}: asked for {asked!r}, the checkpoint has {saved.get(key)!r}"
+            )
+    if refused:
+        raise ValueError(
+            f"--resume {config.resume_from} trains the checkpoint's own model:\n  "
+            + "\n  ".join(refused)
+            + "\nLeave these flags out to resume, or drop --resume to train a new model."
+        )
+    return replace(
+        config, coupling_probability_type=saved.get("coupling_probability_type"),
+    )
+
+
 def create_wave_field_llm_model(config: TrainingConfig) -> CausalLanguageModel:
     """Create and build a WaveFieldLLM model, wrapped in ``CausalLanguageModel``.
 
@@ -195,8 +251,9 @@ def create_wave_field_llm_model(config: TrainingConfig) -> CausalLanguageModel:
         dropout_rate=config.dropout_rate,
         attention_dropout_rate=config.attention_dropout_rate,
         tie_word_embeddings=config.tie_word_embeddings,
-        coupling_probability_type=config.coupling_probability_type,
     )
+    if config.coupling_probability_type is not None:
+        variant_kwargs["coupling_probability_type"] = config.coupling_probability_type
     if config.num_layers is not None:
         variant_kwargs["depth"] = config.num_layers
     if config.num_heads is not None:
@@ -297,6 +354,11 @@ def train_wave_field_llm(
     model_factory: Callable[[TrainingConfig], CausalLanguageModel] = create_wave_field_llm_model,
 ) -> Tuple[CausalLanguageModel, keras.callbacks.History]:
     """Run WaveFieldLLM CLM pre-training."""
+    # DECISION plan-2026-12-17T064646-e42d5256/D-001: a refused resume must leave nothing
+    # behind, so this runs first, on the checkpoint's config.json. Do NOT move it down to
+    # compare against the loaded model: by then save_dir exists and the datasets are loaded.
+    config = _resolve_model_flags(config)
+
     logger.info("=" * 60)
     logger.info("WaveFieldLLM Causal LM Pre-training")
     logger.info("=" * 60)
@@ -446,10 +508,11 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Tie LM head to token embeddings",
     )
     p.add_argument(
-        "--coupling-probability-type", type=str, default="softmax",
+        "--coupling-probability-type", type=str, default=None,
         choices=list(FREE_WEIGHT_PROBABILITY_TYPES),
         help="How each block reads its head-coupling weight as probabilities: "
              "a softmax of logits, or square-root coordinates held on a sphere. "
+             "Unset is softmax on a fresh run and the checkpoint's own on --resume. "
              "With square_root_simplex, AdamW weight decay shrinks the "
              "coordinates uniformly and the sphere projection undoes it, so "
              "decay does not act on the coupling probabilities.",
@@ -506,8 +569,12 @@ def _build_parser() -> argparse.ArgumentParser:
     )
 
     # Resume
-    p.add_argument("--resume", type=str, default=None,
-                    help="Path to .keras checkpoint to resume from")
+    p.add_argument(
+        "--resume", type=str, default=None,
+        help="Path to .keras checkpoint to resume from. The checkpoint's model is "
+             "trained: --num-layers, --num-heads, --field-size and "
+             "--coupling-probability-type are refused if they differ from it.",
+    )
 
     # Output
     p.add_argument("--save-dir", type=str,
