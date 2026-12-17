@@ -36,7 +36,7 @@ References:
       Named Entity Recognition. NAACL-HLT. arXiv:1603.01360.
 """
 
-from typing import Any, Optional, Tuple
+from typing import Any, Dict, Optional, Tuple
 
 import keras
 import numpy as np
@@ -205,19 +205,10 @@ class GenerativeEmission(LogSpaceOutputSpec, keras.layers.Layer):
         :param training: Forwarded to the head.
         :return: ``(B, T, K)`` log-densities in the accumulation dtype.
         """
-        params = self.head(self._head_features(context), training=training)
-        # DECISION plan-2026-10-13T192257-1bb3bf1f/D-010: the head runs in the compute
-        # dtype, the density math in the accumulation dtype (float32 under mixed_float16).
-        # Do NOT move this cast below the density: ((x - mu) / sd) ** 2 overflows float16
-        # (max 65504) once |x - mu| / sd > 362, which sd = min_scale = 1e-3 reaches at
-        # |x - mu| > 0.362, and the forward recursion then sums an inf.
-        accum = accumulation_dtype(self.compute_dtype)
-        params = keras.ops.cast(params, accum)
-        if not self.context_dim:
-            params = params[None, None]  # (1, 1, K, P): broadcasts over batch and time
+        params = self._head_output(context, training)
 
         if self.obs_type == "categorical":
-            log_probs = keras.ops.log_softmax(params, axis=-1)  # (.., K, V)
+            log_probs = self._named_parameters(params)["log_probs"]  # (.., K, V)
             symbols = keras.ops.cast(obs, "int32")
             chosen = keras.ops.one_hot(symbols, self.vocab_size)[:, :, None, :] > 0
             # Select, never multiply by the one-hot: 0 * -inf is NaN.
@@ -231,16 +222,64 @@ class GenerativeEmission(LogSpaceOutputSpec, keras.layers.Layer):
             # the forward pass instead, so the loss stays loud and inference stays exact.
             return keras.ops.sum(keras.ops.where(chosen, log_probs, keras.ops.zeros_like(log_probs)), axis=-1)
 
-        x = keras.ops.cast(obs, accum)[:, :, None, :]  # (B, T, 1, D)
+        x = keras.ops.cast(obs, accumulation_dtype(self.compute_dtype))[:, :, None, :]  # (B, T, 1, D)
+        named = self._named_parameters(params)
         if self.obs_type == "gaussian":
-            mean, raw_scale = keras.ops.split(params, 2, axis=-1)
-            scale = keras.ops.softplus(raw_scale) + self.min_scale
+            mean, scale = named["mean"], named["scale"]
             z = (x - mean) / scale
             log_density = -0.5 * keras.ops.square(z) - keras.ops.log(scale) - _HALF_LOG_TWO_PI
         else:
-            rate = keras.ops.softplus(params) + self.min_scale
+            rate = named["rate"]
             log_density = x * keras.ops.log(rate) - rate - log_gamma(x + 1.0)
         return keras.ops.sum(log_density, axis=-1)
+
+    def _head_output(
+        self, context: Optional[keras.KerasTensor], training: Optional[bool]
+    ) -> keras.KerasTensor:
+        """Run the head and return its output in the accumulation dtype.
+
+        Shared by :meth:`call` and :meth:`~.model.NeuralHMM.emission_parameters`.
+
+        :param context: ``(B, T, H)`` context, or ``None`` when ``context_dim == 0``.
+        :param training: Forwarded to the head.
+        :return: ``(B, T, K, P)`` with a context, ``(1, 1, K, P)`` without one.
+        :raises ValueError: If a context is required but missing.
+        """
+        params = self.head(self._head_features(context), training=training)
+        # DECISION plan-2026-10-13T192257-1bb3bf1f/D-010: the head runs in the compute
+        # dtype, the density math in the accumulation dtype (float32 under mixed_float16).
+        # Do NOT move this cast below the density: ((x - mu) / sd) ** 2 overflows float16
+        # (max 65504) once |x - mu| / sd > 362, which sd = min_scale = 1e-3 reaches at
+        # |x - mu| > 0.362, and the forward recursion then sums an inf.
+        accum = accumulation_dtype(self.compute_dtype)
+        params = keras.ops.cast(params, accum)
+        if not self.context_dim:
+            params = params[None, None]  # (1, 1, K, P): broadcasts over batch and time
+        return params
+
+    def _named_parameters(self, params: keras.KerasTensor) -> Dict[str, keras.KerasTensor]:
+        """Map a head output to the named parameters of the state distributions.
+
+        The one definition of that mapping, shared by the density in :meth:`call` and by
+        :meth:`~.model.NeuralHMM.emission_parameters`.
+
+        :param params: ``(..., K, P)`` output of :meth:`_head_output`, already in the
+            accumulation dtype.
+        :return: ``{"log_probs"}`` of ``(..., K, V)`` for ``categorical``, ``{"mean", "scale"}``
+            of ``(..., K, D)`` each for ``gaussian``, ``{"rate"}`` of ``(..., K, D)`` for
+            ``poisson``. ``scale`` and ``rate`` include ``min_scale``.
+        """
+        # DECISION plan-2026-12-16T123229-904e59a9/D-022
+        # Do NOT reorder these link functions or inline a second copy into call: the
+        # density and emission_parameters share them, and call is bit-identical to what it
+        # computed before the mapping moved here only with this order of operations. See
+        # decisions.md D-022.
+        if self.obs_type == "categorical":
+            return {"log_probs": keras.ops.log_softmax(params, axis=-1)}
+        if self.obs_type == "gaussian":
+            mean, raw_scale = keras.ops.split(params, 2, axis=-1)
+            return {"mean": mean, "scale": keras.ops.softplus(raw_scale) + self.min_scale}
+        return {"rate": keras.ops.softplus(params) + self.min_scale}
 
     def compute_output_shape(
         self,

@@ -520,6 +520,41 @@ class NeuralHMM(LogSpaceOutputSpec, keras.Model):
             ``"log_end": (B, K)`` with ``allowed_ends`` or ``end_potential`` set.
         """
         obs, valid = self._observations(inputs)
+        context = self._context(inputs, obs, valid, training)
+
+        transition_input = context if self.transition_type == "input_dependent" else obs
+        transition_outputs = self.transition(transition_input, training=training)
+        if self.mode == "generative":
+            emission_context = context if self.emission_context == "autoregressive" else None
+            log_emit = self.emission(obs, emission_context, training=training)
+        else:
+            log_emit = self.emission(context, training=training)
+        outputs = {"log_pi": transition_outputs[0], "log_A": transition_outputs[1], "log_emit": log_emit}
+        if self.transition.returns_log_end:
+            outputs["log_end"] = transition_outputs[2]
+        return outputs
+
+    def _context(
+        self,
+        inputs: Dict[str, keras.KerasTensor],
+        obs: keras.KerasTensor,
+        valid: keras.KerasTensor,
+        training: Optional[bool],
+    ) -> Optional[keras.KerasTensor]:
+        """Return the encoder context ``h``, shared by :meth:`call` and :meth:`emission_parameters`.
+
+        :param inputs: The :meth:`call` inputs, read for ``"inputs"`` when ``input_dim`` is set.
+        :param obs: Neutralized observations from :meth:`_observations`.
+        :param valid: ``(B, T)`` boolean mask from :meth:`_observations`.
+        :param training: Forwarded to the encoder.
+        :return: ``(B, T, hidden_dim)``, or ``None`` when no encoder is built.
+        """
+        # DECISION plan-2026-12-16T123229-904e59a9/D-022
+        # Do NOT reorder, split or "simplify" the operations below, and do NOT give
+        # emission_parameters its own copy: call runs this path too, and the move out of
+        # call kept its outputs bit-identical only because no operation changed places.
+        # A reordering changes float rounding in every trained model's log-potentials; the
+        # same holds for GenerativeEmission._head_output and _named_parameters. See decisions.md D-022.
         context = None
         if self.input_dim is not None and self.encoder is not None:
             # DECISION plan-2026-10-30T000000-neuralhmm/D-002: an exogenous input is NOT
@@ -543,18 +578,7 @@ class NeuralHMM(LogSpaceOutputSpec, keras.Model):
                 # vector is not the embedding of a real symbol (token 0 is one).
                 features = keras.ops.concatenate([keras.ops.zeros_like(features[:, :1]), features[:, :-1]], axis=1)
             context = self.encoder(features, mask=valid, training=training)
-
-        transition_input = context if self.transition_type == "input_dependent" else obs
-        transition_outputs = self.transition(transition_input, training=training)
-        if self.mode == "generative":
-            emission_context = context if self.emission_context == "autoregressive" else None
-            log_emit = self.emission(obs, emission_context, training=training)
-        else:
-            log_emit = self.emission(context, training=training)
-        outputs = {"log_pi": transition_outputs[0], "log_A": transition_outputs[1], "log_emit": log_emit}
-        if self.transition.returns_log_end:
-            outputs["log_end"] = transition_outputs[2]
-        return outputs
+        return context
 
     def _observations(self, inputs: Dict[str, keras.KerasTensor]) -> Tuple[keras.KerasTensor, keras.KerasTensor]:
         """Return the observations with padded steps neutralized, and the boolean mask.
@@ -762,6 +786,45 @@ class NeuralHMM(LogSpaceOutputSpec, keras.Model):
         return inference.state_posteriors(
             outputs["log_pi"], outputs["log_A"], outputs["log_emit"], mask, outputs.get("log_end")
         )
+
+    def emission_parameters(self, inputs: Dict[str, Any]) -> Dict[str, keras.KerasTensor]:
+        """Return the parameters of ``p(x_t | z_t = k, x_{<t})`` for every step and state.
+
+        These are the parameters ``log_emit`` is computed from, after the same link
+        functions, at inference (``training=False``). Under ``emission_context='none'``
+        they depend on the state only and are repeated over batch and time; under
+        ``autoregressive`` those at step ``t`` are a function of ``x_{<t}`` (and of the
+        exogenous input, when there is one). Values at padded steps carry no meaning.
+
+        :param inputs: The :meth:`call` inputs, ``{"obs", "mask"}`` (plus ``"inputs"`` with
+            ``input_dim`` set). An unbuilt model is built from them.
+        :return: In the accumulation dtype: ``{"probs": (B, T, K, vocab_size)}`` for
+            ``categorical``, ``{"mean": (B, T, K, obs_dim), "scale": (B, T, K, obs_dim)}`` for
+            ``gaussian`` (``scale`` is the standard deviation) or
+            ``{"rate": (B, T, K, obs_dim)}`` for ``poisson``. ``scale`` and ``rate`` include
+            ``min_scale``.
+        :raises ValueError: If the model is discriminative, which has no emission density.
+        """
+        if self.mode != "generative":
+            raise ValueError(
+                f"emission_parameters needs mode='generative': a mode='{self.mode}' model scores "
+                f"states with unnormalized potentials and has no emission distribution."
+            )
+        if not self.built:
+            self(inputs, training=False)
+        obs, valid = self._observations(inputs)
+        context = None
+        if self.emission_context == "autoregressive":
+            context = self._context(inputs, obs, valid, training=False)
+        named = self.emission._named_parameters(self.emission._head_output(context, training=False))
+        if "log_probs" in named:
+            named = {"probs": keras.ops.exp(named["log_probs"])}
+        per_step = valid[:, :, None, None]
+        # Adding a (B, T, 1, 1) zero broadcasts the (1, 1, K, P) parameters of a context-free
+        # emission to the full shape and leaves per-step parameters as they are.
+        return {
+            name: value + keras.ops.zeros_like(per_step, dtype=value.dtype) for name, value in named.items()
+        }
 
     # -----------------------------------------------------------------
     # Shapes, config and factories

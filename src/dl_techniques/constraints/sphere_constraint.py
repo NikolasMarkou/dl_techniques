@@ -14,6 +14,15 @@ Adam, radius ``r`` with learning rate ``lr`` behaves as radius 2 with
 ``lr * 2 / r`` (up to Adam's epsilon), and under SGD as radius 2 with
 ``lr * 4 / r**2``. Both equivalences are asserted in
 ``tests/test_constraints/test_sphere_constraint.py``.
+
+"Never changes the distribution" and "rescales" hold for an entry of magnitude at
+least ``tiny * max(1, max|w|)`` over its row, with ``tiny`` the smallest normal
+number of the work dtype (1.18e-38 in float32). The exception is a smaller nonzero
+entry: it, or its ratio to the row's largest, is subnormal and is flushed to 0, so
+the projection writes exactly 0 (measured in float32 on the CPU: next to a largest
+entry of 2, an entry of 2.12e-38 comes back as 0 and one of 2.59e-38 does not). For
+square-root coordinates that is permanent, because a coordinate of 0 has a gradient
+of 0.
 """
 
 import keras
@@ -66,7 +75,9 @@ class SphereConstraint(keras.constraints.Constraint):
 
     The map is a positive rescaling of each row. Signs are kept, and an entry
     that is exactly 0 (a masked destination) stays exactly 0. A row holding a
-    ``nan`` or an ``inf`` comes back non-finite.
+    ``nan`` or an ``inf`` comes back non-finite. The exception to the rescaling is
+    an entry below ``tiny * max(1, max|w|)``, which comes back as 0 (see the
+    module docstring).
 
     :param radius: L2 norm of every nonzero row after the projection. Finite
         and positive. Defaults to 2.0.

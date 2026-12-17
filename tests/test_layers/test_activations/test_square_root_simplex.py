@@ -299,6 +299,21 @@ class TestGradients:
         grad = _grad(lambda x: log_square_root_simplex(x)[:, 0], u)
         assert np.isfinite(grad[0, 0]) and grad[0, 0] > 1.0
 
+    @pytest.mark.parametrize("factor, alive", [(0.9, False), (1.1, True)])
+    def test_a_coordinate_below_tiny_times_the_row_maximum_has_zero_gradient(self, factor, alive):
+        """Both coordinates are normal float32 numbers; only the ratio to the peak differs."""
+        tiny = float(np.finfo("float32").tiny)
+        peak = 2.0
+        u = np.array([[peak, factor * peak * tiny, 0.0]], "float32")
+        assert u[0, 1] >= tiny
+        with tf.device("/CPU:0"):
+            grad = _grad(lambda x: log_square_root_simplex(x)[:, 1], u)
+        if alive:
+            # 2 v / tiny / peak, with v = u / peak = factor * tiny.
+            np.testing.assert_allclose(grad[0, 1], 2.0 * factor / peak, rtol=1e-3, atol=0)
+        else:
+            assert grad[0, 1] == 0.0
+
     def test_a_dead_row_has_zero_gradient(self):
         u = np.zeros((1, 4))
         weights = np.array([[0.3, -1.0, 0.7, 2.0]])

@@ -26,8 +26,14 @@ streams of ``--seed``; the test split is used for nothing but the final scores.
 Each run writes one directory under repo-root ``results/`` (or ``--output-dir``):
 ``config.json``, ``run.log``, ``training_log.csv``, ``training_history.json``,
 ``best_model.keras`` (the epoch with the lowest ``val_loss``), ``results_summary.json``
-(strict JSON; a non-finite number is written as ``null``) and ``visualizations/``
-(``loss_curve.png``, ``transitions.png``, ``state_strip.png``). A reused
+(strict JSON; a non-finite number is written as ``null``) and ``visualizations/``:
+``loss_curve.png``, ``transitions.png``, ``state_strip.png``, the figures of
+``train.neural_hmm.hmm_figures`` (``state_graph.png``, ``state_cards.png``, ``beliefs.png``,
+``state_usage.png``, ``generated.png``, ``surprise.png``, ``training_dashboard.png``),
+with ``--viz-frequency`` above 0 also ``per_epoch/epoch_NNN.png`` and, from two recorded
+epochs on, ``state_graph.gif``, and ``figures.json``, which lists the files, the numbers
+in the figure titles, the figures that failed and the ones that do not apply to the run.
+A reused
 ``--experiment-name`` is refused before anything is written; so is an argument the
 data or the model would refuse, and a flag the configuration would ignore
 (``--obs-dim``, ``--vocab-size`` or ``--separation`` where the data does not read it,
@@ -81,6 +87,8 @@ from train.common import (
 )
 from train.common.callbacks import EpochCSVLogger, best_checkpoint_path
 from train.common.run_artifacts import attach_run_log, refuse_existing_run, write_summary_json
+from train.neural_hmm import hmm_figures
+from train.neural_hmm.hmm_figures import _matrix_by_label as _relabel_matrix
 from train.neural_hmm.data import (
     OBS_TYPES, HMMDataset, accuracy, hungarian_mapping, majority_rate, matched_accuracy,
     mean_true_transition, sample_splits, true_conditional_nll_per_step, true_log_potentials, true_nll_per_step,
@@ -96,6 +104,9 @@ EXPERIMENT_NAME = "neural_hmm"
 TRAINING_LOG_NAME = "training_log.csv"
 #: Test sequences drawn in the state strip figure.
 STRIP_SEQUENCES = 4
+# The smallest f at which one hmm_figures.epoch_snapshot, spread over f epochs, costs at
+# most a quarter of a fit epoch, both measured on CPU at this parser's defaults.
+DEFAULT_VIZ_FREQUENCY: int = 6
 #: The radius a square_root model has when ``--transition-coordinate-radius`` is not given.
 DEFAULT_COORDINATE_RADIUS: float = (
     inspect.signature(NeuralHMM.__init__).parameters["transition_coordinate_radius"].default)
@@ -171,6 +182,13 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--seed", type=int, default=DEFAULT_SEED,
                         help="Seed of the data splits and of the model initialization.")
 
+    parser.add_argument("--viz-frequency", type=int, default=DEFAULT_VIZ_FREQUENCY,
+                        help="Record the state graph on validation sequences after epoch 1 and after "
+                             "every N-th epoch, for visualizations/per_epoch/ and state_graph.gif; 0 "
+                             "records nothing. Training is the same at every value. The default is the "
+                             "smallest N at which one snapshot, spread over N epochs, cost at most a "
+                             "quarter of an epoch when both were measured on CPU at the default settings.")
+
     parser.add_argument("--gpu", type=int, default=None,
                         help="GPU index; counts within CUDA_VISIBLE_DEVICES when it "
                              "is set, else names a physical GPU.")
@@ -187,6 +205,15 @@ def _explicitly_set(parser: argparse.ArgumentParser, argv: Optional[Sequence[str
     Parses again into a namespace pre-filled with a sentinel: argparse writes a default
     only into a missing attribute, so every attribute still holding the sentinel was not
     on the command line. Abbreviations and ``--flag=value`` resolve as in the real parse.
+
+    Interface contract (shared by this trainer and ``compare_parameterizations --figures``):
+
+    :param parser: The parser of the command line. It is not modified.
+    :param argv: What the real parse was given; ``None`` means ``sys.argv[1:]``.
+    :return: The destinations set on the command line.
+    :raises SystemExit: As ``parser.parse_args``. That includes a parser with a required
+        option, whatever ``argv`` holds, because the destinations are read from
+        ``parser.parse_args([])``: pass a parser built without required options.
     """
     unset = object()
     dests = vars(parser.parse_args([]))
@@ -269,7 +296,7 @@ def parse_arguments(argv=None) -> argparse.Namespace:
         if not (np.isfinite(radius) and radius > 0):
             parser.error(f"--transition-coordinate-radius must be finite and > 0, got {radius}")
         if radius != DEFAULT_COORDINATE_RADIUS and args.gradient_clip_norm != 0:
-            parser.error(f"--transition-coordinate-radius {radius:g} needs --gradient-clip-norm 0: the "
+            parser.error(f"--transition-coordinate-radius {radius!r} needs --gradient-clip-norm 0: the "
                          "radius scales the coordinate gradients, and the clip is over the norm of all "
                          "gradients together, so with it on the radius would also change the step "
                          f"of every other weight (got --gradient-clip-norm {args.gradient_clip_norm:g})")
@@ -277,6 +304,8 @@ def parse_arguments(argv=None) -> argparse.Namespace:
         parser.error(f"--patience must be >= 0, got {args.patience}")
     if args.seed < 0:
         parser.error(f"--seed must be >= 0, got {args.seed}")
+    if args.viz_frequency < 0:
+        parser.error(f"--viz-frequency must be >= 0 (0 records no snapshots), got {args.viz_frequency}")
     return args
 
 # ---------------------------------------------------------------------
@@ -381,10 +410,10 @@ def evaluate(model: NeuralHMM, split: HMMDataset, batch_size: int) -> Dict[str, 
     for start in range(0, len(split.obs), batch_size):
         stop = start + batch_size
         inputs = _inputs(split, start, stop)
-        log_a = keras.ops.convert_to_numpy(model(inputs, training=False)["log_A"]).astype(np.float64)
-        moves = (split.mask[start:stop, 1:] > 0)
-        transition_sum += np.exp(log_a[:, 1:])[moves].sum(axis=0)
-        transition_count += int(moves.sum())
+        batch_sum, moves = hmm_figures.transition_sum(
+            model(inputs, training=False)["log_A"], split.mask[start:stop] > 0)
+        transition_sum += batch_sum
+        transition_count += moves
     return {
         "log_likelihood": diagnostics.score(
             model, _inputs(split), split.states if model.mode == "discriminative" else None, batch_size,
@@ -438,13 +467,6 @@ def _max_abs_output_diff(a: keras.Model, b: keras.Model, split: HMMDataset, batc
 # ---------------------------------------------------------------------
 
 
-def _relabel_matrix(matrix: np.ndarray, mapping: np.ndarray) -> np.ndarray:
-    """Move a ``(K, K)`` matrix from predicted-label space to true-label space."""
-    out = np.empty_like(matrix)
-    out[np.ix_(mapping, mapping)] = matrix
-    return out
-
-
 def render_loss_curve(log_path: Path, reference: float, nll_kind: str, out_path: Path) -> None:
     """Training and validation loss per epoch from ``training_log.csv``.
 
@@ -470,18 +492,45 @@ def render_loss_curve(log_path: Path, reference: float, nll_kind: str, out_path:
     plt.close(fig)
 
 
-def render_transitions(learned: np.ndarray, true: np.ndarray, title: str, out_path: Path) -> None:
-    """Learned and true transition matrices side by side, both in true-label order."""
+def render_transitions(
+        learned: np.ndarray, true: np.ndarray, title: str, out_path: Path, occupancy: np.ndarray,
+) -> None:
+    """Learned and true transition matrices side by side, both in true-label order.
+
+    Up to ``hmm_figures.GRAPH_TOP_N`` states every cell is drawn with its value. Above
+    that, only the states with the largest ``occupancy`` are drawn, without cell values,
+    and the title says so.
+
+    :param learned: ``(K, K)`` learned matrix, in true-label order.
+    :param true: ``(K, K)`` true matrix.
+    :param title: Figure title.
+    :param out_path: PNG to write.
+    :param occupancy: ``(K,)`` posterior share of each state, in true-label order; read
+        only above ``hmm_figures.GRAPH_TOP_N`` states.
+    """
     k = true.shape[0]
-    fig, axes = plt.subplots(1, 2, figsize=(3.0 + 1.6 * k, 1.2 + 0.8 * k))
+    states = np.arange(k)
+    # DECISION plan-2026-12-16T123229-904e59a9/D-023
+    # Do NOT extend this branch to K <= GRAPH_TOP_N or restyle the figure below it: up to
+    # 16 states this PNG is required to stay pixel-for-pixel what it was, and a test
+    # compares it with a verbatim copy of the earlier renderer. See decisions.md D-023.
+    large = k > hmm_figures.GRAPH_TOP_N
+    if large:
+        states = np.sort(hmm_figures.top_states(occupancy, hmm_figures.GRAPH_TOP_N))
+        learned, true = learned[np.ix_(states, states)], true[np.ix_(states, states)]
+        title = f"{title}\ntop {len(states)} of {k} states by occupancy"
+        k = len(states)
+    fig, axes = plt.subplots(1, 2, figsize=(15.0, 6.6) if large else (3.0 + 1.6 * k, 1.2 + 0.8 * k))
     for ax, matrix, name in ((axes[0], learned, "learned"), (axes[1], true, "true")):
         image = ax.imshow(matrix, vmin=0.0, vmax=1.0, cmap="viridis")
-        for i in range(k):
-            for j in range(k):
-                ax.text(j, i, f"{matrix[i, j]:.2f}", ha="center", va="center",
-                        color="white" if matrix[i, j] < 0.6 else "black", fontsize=8)
+        for i, j in [] if large else np.ndindex(k, k):
+            ax.text(j, i, f"{matrix[i, j]:.2f}", ha="center", va="center",
+                    color="white" if matrix[i, j] < 0.6 else "black", fontsize=8)
         ax.set_xticks(range(k))
         ax.set_yticks(range(k))
+        if large:
+            ax.set_xticklabels(states)
+            ax.set_yticklabels(states)
         ax.set_xlabel("to state")
         ax.set_ylabel("from state")
         ax.set_title(name)
@@ -496,7 +545,9 @@ def render_state_strip(
         true_states: np.ndarray, decoded: np.ndarray, n_states: int, title: str, out_path: Path,
 ) -> None:
     """True and decoded states of a few test sequences; padding is left blank."""
-    cmap = matplotlib.colors.ListedColormap(plt.get_cmap("tab10").colors[:max(n_states, 1)])
+    # tab10 has ten colors and would draw every state from 9 on alike.
+    colors = plt.get_cmap("tab10").colors[:n_states] if n_states <= 10 else hmm_figures.state_colors(n_states)
+    cmap = matplotlib.colors.ListedColormap(colors)
     cmap.set_bad("white")
     rows = len(true_states)
     fig, axes = plt.subplots(rows, 1, figsize=(10.0, 1.0 + 0.9 * rows), squeeze=False)
@@ -516,12 +567,17 @@ def render_state_strip(
     plt.close(fig)
 
 
-def render_figures(figures: Dict[str, Callable[[], None]], viz_dir: Path) -> Dict[str, List[str]]:
+def render_figures(
+        figures: Dict[str, Callable[[], None]], viz_dir: Path, reasons: Optional[Dict[str, str]] = None,
+) -> Dict[str, List[str]]:
     """Draw every figure; a failing figure is logged and skipped.
 
-    :param figures: Figure name to a zero-argument renderer.
+    :param figures: Figure name to a zero-argument renderer, called in order.
     :param viz_dir: Existing figure directory.
-    :return: ``files`` (PNG names written) and ``failed`` (figure names that were not).
+    :param reasons: If given, receives ``"<ExceptionType>: <message>"`` under the name of
+        every figure that failed, as it fails.
+    :return: ``files`` (PNG names directly in ``viz_dir``) and ``failed`` (the names of the
+        renderers that raised).
     """
     failed = []
     for name, render in figures.items():
@@ -530,6 +586,8 @@ def render_figures(figures: Dict[str, Callable[[], None]], viz_dir: Path) -> Dic
         except Exception as error:  # a figure must never cost the run its results
             logger.warning(f"Figure '{name}' was not written: {error!r}")
             failed.append(name)
+            if reasons is not None:
+                reasons[name] = f"{type(error).__name__}: {error}"
     return {"files": sorted(p.name for p in viz_dir.glob("*.png")), "failed": failed}
 
 # ---------------------------------------------------------------------
@@ -594,6 +652,14 @@ def main(argv=None) -> int:
                 f"epoch {epoch + 1}: loss {logs.get('loss', float('nan')):.5f}, "
                 f"val_loss {logs.get('val_loss', float('nan')):.5f}")),
         ]
+        viz_dir = run_dir / "visualizations"
+        snapshots: List[Dict[str, Any]] = []
+        failures: Dict[str, str] = {}
+        if args.viz_frequency:
+            snapshot_hook, snapshots, failures = hmm_figures.snapshot_callback(
+                model, _inputs(val, 0, hmm_figures.SNAPSHOT_SEQUENCES), args.viz_frequency,
+                render_figures, viz_dir)
+            callbacks.append(snapshot_hook)
         for split in (train, val, test):
             diagnostics.validate_inputs(model, _inputs(split), split.states if discriminative else None)
         fit_start = time.perf_counter()
@@ -676,24 +742,47 @@ def main(argv=None) -> int:
             "fit_seconds": fit_seconds,
         }
 
-        viz_dir = run_dir / "visualizations"
         viz_dir.mkdir(exist_ok=True)
+        snapshot_failures = list(failures)
         # Supervised labels are the true labels; only unsupervised ones are relabelled.
         shown = np.arange(args.n_states) if discriminative else mapping
         order = "true labels" if discriminative else "model labels matched to the true ones"
         decoded = np.where(test.states >= 0, shown[np.maximum(scores["path"], 0)], -1)
+        shown_occupancy = np.empty(args.n_states)
+        shown_occupancy[shown] = state_report["occupancy"]
+        figures, not_applicable, numbers, titles = hmm_figures.trainer_figures(
+            scored, test, viz_dir, path=scores["path"], log_likelihood=scores["log_likelihood"],
+            labels=shown, history=history, learning_rate=args.learning_rate, nll_kind=nll_kind,
+            true_nll=true_nll, final_weights=best_checkpoint["file"] is None,
+            batch_size=args.batch_size, seed=args.seed,
+            validation=val, snapshots=snapshots, viz_frequency=args.viz_frequency)
+
+        def write_figures_json() -> None:
+            hmm_figures.write_figures_json(viz_dir / "figures.json", {
+                "written": sorted(p.relative_to(viz_dir).as_posix() for p in viz_dir.rglob("*")
+                                  if p.is_file() and p.name != "figures.json"),
+                "failed": failures, "not_applicable": not_applicable, "numbers": numbers,
+                "titles": titles, "settings": {**hmm_figures.settings(), "viz_frequency": args.viz_frequency},
+            })
+
         summary["visualizations"] = render_figures({
             "loss_curve": lambda: render_loss_curve(
                 run_dir / TRAINING_LOG_NAME, true_nll, nll_kind, viz_dir / "loss_curve.png"),
             "transitions": lambda: render_transitions(
                 _relabel_matrix(scores["transition"], shown), mean_true_transition(hmm, test.inputs, test.mask),
                 f"Transition matrix ({order}; learned: mean over valid test steps)",
-                viz_dir / "transitions.png"),
+                viz_dir / "transitions.png", shown_occupancy),
             "state_strip": lambda: render_state_strip(
                 test.states[:STRIP_SEQUENCES], decoded[:STRIP_SEQUENCES], args.n_states,
                 f"Viterbi decoding of {min(STRIP_SEQUENCES, len(test.states))} test sequences "
                 f"({order})", viz_dir / "state_strip.png"),
-        }, viz_dir)
+            **figures,
+            # Last: it records what the renderers above wrote, and why any of them failed.
+            "figures.json": write_figures_json,
+        }, viz_dir, failures)
+        # A snapshot that raised during fit is a failed figure of the run too.
+        failed = summary["visualizations"]["failed"]
+        failed[:0] = [name for name in snapshot_failures if name not in failed]
         summary["total_seconds"] = time.perf_counter() - start
         write_summary_json(run_dir, summary)
         logger.info(

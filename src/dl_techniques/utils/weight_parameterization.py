@@ -54,6 +54,12 @@ class WeightParameterizationTag:
     Not covered, because these paths never call the two methods: ``set_weights``,
     direct ``variable.assign`` and the legacy ``.h5`` (non ``.weights.h5``) format.
 
+    Not compared: the coordinate radius of a ``square_root`` layer. The tag names the
+    parameterization only, so a file saved at one radius loads into a layer of
+    another. The probabilities load unchanged, because they do not depend on the row
+    norm. The rows keep the saved norm until the loading layer's constraint runs
+    after the first optimizer step, so only the size of that step differs.
+
     A class needs nothing else: no registration, no ``get_config`` entry and no
     extra variable.
     """

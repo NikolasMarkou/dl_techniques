@@ -30,9 +30,14 @@ Usage::
 
     python -m train.neural_hmm.compare_parameterizations --output-dir <directory>
     python -m train.neural_hmm.compare_parameterizations --pilot --output-dir <directory>
+    python -m train.neural_hmm.compare_parameterizations --figures --output-dir <directory>
 
 ``--pilot`` runs one fit per arm at the middle rate of walk 0 plus a short consolidation fit,
 and records timing and finiteness only, no score.
+
+``--figures`` draws a finished run from its saved fits (:mod:`train.neural_hmm.room_figures`):
+``room_maps.png``, ``room_errors.png``, ``per_walk.png`` and ``figures.json``, all in
+``<directory>/visualizations/``. It trains nothing and changes no other file of the run.
 """
 
 import argparse
@@ -553,15 +558,20 @@ def floor_bits(room: Room, walk: Walk) -> float:
     return float(-log_prob.sum() / (batch * length * np.log(2.0)))
 
 
-def recovery_metrics(p: np.ndarray, supported: np.ndarray, room: Room, walk: Walk) -> Dict[str, Any]:
-    """Count the clones in use on a walk and the transitions they have right.
+def clone_diagnostics(p: np.ndarray, supported: np.ndarray, room: Room, walk: Walk) -> Dict[str, np.ndarray]:
+    """Label the clones of a fitted model with poses, and mark the transitions they have right.
+
+    Shared by :func:`recovery_metrics` and the figures of a finished run, so both read one definition.
 
     :param p: ``(actions, K, K)`` transition probabilities, finite.
     :param supported: ``(actions, K)``, from :func:`clone_masks`.
     :param room: The room, for the true successor of a pose.
     :param walk: The test walk; it is filtered as one sequence, and its poses label the clones.
-    :return: ``active_clones``, ``pairs``, ``pairs_recovered``, ``pairs_without_support``,
-        ``recovered`` (the fraction, 0 with no pair) and ``exact``.
+    :return: ``label`` ``(K,)``, the pose of each clone (-1 for a clone with no mass);
+        ``occupancy`` ``(K,)``, its filtering mass summed over the walk; ``in_use`` ``(n,)``, the
+        ids of the clones in use; ``status`` ``(actions, n)``, per action and clone in use: 1 if
+        the most likely next clone is labelled with the true successor, 0 if not, -1 if the
+        clone has no support for the action.
     """
     n_total = p.shape[1]
     clones = n_total // N_SYMBOLS
@@ -577,14 +587,30 @@ def recovery_metrics(p: np.ndarray, supported: np.ndarray, room: Room, walk: Wal
     # first fit. See decisions.md D-014.
     label = np.where(total > 0, mass.argmax(axis=1), -1)
     in_use = np.flatnonzero(total > IN_USE_MASS)
-    recovered = unsupported = 0
-    for clone in in_use:
+    status = np.zeros((len(ACTIONS), len(in_use)), dtype=np.int8)
+    for i, clone in enumerate(in_use):
         for action in range(len(ACTIONS)):
             # A row without support has no most likely next clone; argmax would invent one.
             if not supported[action, clone]:
-                unsupported += 1
-            elif label[p[action, clone].argmax()] == room.successor[action, label[clone]]:
-                recovered += 1
+                status[action, i] = -1
+            else:
+                status[action, i] = label[p[action, clone].argmax()] == room.successor[action, label[clone]]
+    return {"label": label, "occupancy": total, "in_use": in_use, "status": status}
+
+
+def recovery_metrics(p: np.ndarray, supported: np.ndarray, room: Room, walk: Walk) -> Dict[str, Any]:
+    """Count the clones in use on a walk and the transitions they have right.
+
+    :param p: ``(actions, K, K)`` transition probabilities, finite.
+    :param supported: ``(actions, K)``, from :func:`clone_masks`.
+    :param room: The room, for the true successor of a pose.
+    :param walk: The test walk; it is filtered as one sequence, and its poses label the clones.
+    :return: ``active_clones``, ``pairs``, ``pairs_recovered``, ``pairs_without_support``,
+        ``recovered`` (the fraction, 0 with no pair) and ``exact``.
+    """
+    diagnostics = clone_diagnostics(p, supported, room, walk)
+    in_use, status = diagnostics["in_use"], diagnostics["status"]
+    recovered, unsupported = int((status == 1).sum()), int((status == -1).sum())
     pairs = len(in_use) * len(ACTIONS)
     return {
         "active_clones": int(len(in_use)),
@@ -647,7 +673,7 @@ def run_fit(spec: FitSpec, walks: Walks, args: argparse.Namespace, weights_path:
     :return: The row, not yet written. A pilot row holds timing and finiteness only.
     """
     started = time.perf_counter()
-    keras.backend.clear_session()
+    keras.utils.clear_session()
     gc.collect()
     set_seeds(args.seed + 1009 * spec.walk)
     clones = args.clones_per_symbol
@@ -955,9 +981,13 @@ def pilot_specs(args: argparse.Namespace) -> List[FitSpec]:
     return fits
 
 
-def _build_parser() -> argparse.ArgumentParser:
+#: The settings of a run that ``--figures`` reads from its config.json instead of the command line.
+_RUN_FLAGS = ("seed", "clones_per_symbol", "updates", "walks", "pilot")
+
+
+def _build_parser(output_required: bool = True) -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    parser.add_argument("--output-dir", type=Path, required=True,
+    parser.add_argument("--output-dir", type=Path, required=output_required,
                         help="Directory of the run: config.json, fits/, rows.jsonl, summary.json. Resumed if it exists.")
     parser.add_argument("--seed", type=int, default=DEFAULT_SEED, help="Seed of the walks, starts and minibatches.")
     parser.add_argument("--gpu", type=int, default=None, help="GPU index within the visible devices.")
@@ -967,14 +997,59 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--walks", type=int, default=BAR_WALKS, help="Training walks.")
     parser.add_argument("--pilot", action="store_true",
                         help="Time one fit per arm and a short consolidation fit; record no score.")
+    parser.add_argument("--figures", action="store_true",
+                        help="Draw the figures of the finished run in --output-dir from its saved fits, into its "
+                             "visualizations/ directory. Trains nothing and writes nothing else.")
     return parser
 
 
+def figures_from_run(
+        args: argparse.Namespace, parser: argparse.ArgumentParser, argv: Optional[Sequence[str]],
+) -> Dict[str, Any]:
+    """Draw the figures of a finished run.
+
+    The run's settings come from its ``config.json``. Nothing is trained and nothing outside
+    ``<output-dir>/visualizations/`` is written.
+
+    :param args: Parsed arguments; the ``_RUN_FLAGS`` are replaced by the stored ones.
+    :param parser: The parser, for the refusals (exit 2, before anything is written).
+    :param argv: What ``parser`` parsed, to tell a flag that was given from a default.
+    :return: The ``figures.json`` payload that was written.
+    """
+    # Imported here: only this branch draws, and the trainer owns the one handler for a failing figure.
+    from train.neural_hmm.train_neural_hmm import _explicitly_set, render_figures
+
+    given = sorted(_explicitly_set(_build_parser(output_required=False), argv) & set(_RUN_FLAGS))
+    if given:
+        flags = ", ".join("--" + dest.replace("_", "-") for dest in given)
+        parser.error(f"--figures takes the run's settings from its config.json; drop {flags}")
+    stored: Dict[str, Any] = {}
+    for name in ("config.json", "summary.json"):
+        path = args.output_dir / name
+        if not path.is_file():
+            parser.error(f"--figures draws a finished run, and {path} does not exist")
+        stored[name] = json.loads(path.read_text())
+    config = stored["config.json"]
+    for dest in _RUN_FLAGS:
+        setattr(args, dest, config.get(dest))
+    current = run_config(args)
+    differing = sorted(k for k in config.keys() | current.keys() if config.get(k) != current.get(k))
+    if differing:
+        details = "; ".join(f"{k}: stored {config.get(k)!r}, this code {current.get(k)!r}" for k in differing)
+        parser.error(f"{args.output_dir} holds a run of another protocol ({details}); its fits cannot be drawn")
+    if args.pilot:
+        parser.error(f"{args.output_dir} holds a pilot run, which records no score; there is nothing to draw")
+
+    from train.neural_hmm import room_figures
+
+    return room_figures.write_room_figures(args.output_dir, config, stored["summary.json"], render_figures)
+
+
 def main(argv: Optional[Sequence[str]] = None) -> Dict[str, Any]:
-    """Run or resume the experiment and write ``summary.json``.
+    """Run or resume the experiment and write ``summary.json``, or draw a finished run's figures.
 
     :param argv: Arguments, or ``None`` for ``sys.argv``.
-    :return: The summary that was written.
+    :return: The summary that was written; with ``--figures``, the ``figures.json`` payload.
     """
     parser = _build_parser()
     args = parser.parse_args(argv)
@@ -983,6 +1058,8 @@ def main(argv: Optional[Sequence[str]] = None) -> Dict[str, Any]:
         if value < least:
             parser.error(f"{flag} must be at least {least}, got {value}")
     setup_gpu(args.gpu)
+    if args.figures:
+        return figures_from_run(args, parser, argv)
     set_seeds(args.seed)
 
     walks = prepare_walks(args.seed, 1 if args.pilot else args.walks)

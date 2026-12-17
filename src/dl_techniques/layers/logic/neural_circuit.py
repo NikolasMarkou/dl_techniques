@@ -644,7 +644,7 @@ class CircuitDepthLayer(WeightParameterizationTag, keras.layers.Layer):
 
         super().build(input_shape)
 
-    def _combination_probs(self, weights: keras.Variable) -> keras.KerasTensor:
+    def _selection_probs(self, weights: keras.Variable) -> keras.KerasTensor:
         """
         Read one of the stage's selection weights as probabilities.
 
@@ -839,7 +839,7 @@ class CircuitDepthLayer(WeightParameterizationTag, keras.layers.Layer):
         # before any loss is registered.
         self._assert_call_shape_contract(inputs)
 
-        combination_probs = self._combination_probs(self.combination_weights)
+        combination_probs = self._selection_probs(self.combination_weights)
         # Both aux losses are no-ops when their coefficients are 0.
         self._maybe_load_balance_loss(combination_probs)
         self._maybe_diversity_loss()
@@ -852,7 +852,7 @@ class CircuitDepthLayer(WeightParameterizationTag, keras.layers.Layer):
         if self.circuit_routing == "classic":
             # Legacy path: each expert's input is scaled by its own
             # softmax(routing_weights) entry before it runs.
-            routing_probs = self._combination_probs(self.routing_weights)
+            routing_probs = self._selection_probs(self.routing_weights)
             if self.selection_parameterization == "square_root":
                 routing_probs = keras.ops.cast(routing_probs, self.compute_dtype)
 
@@ -934,7 +934,7 @@ class CircuitDepthLayer(WeightParameterizationTag, keras.layers.Layer):
             lines.append(f"logic_op_{i}: {op.to_symbolic(top_k=top_k)}")
         for j, op in enumerate(self.arithmetic_operators):
             lines.append(f"arithmetic_op_{j}: {op.to_symbolic(top_k=top_k)}")
-        cw = keras.ops.convert_to_numpy(self._combination_probs(self.combination_weights))
+        cw = keras.ops.convert_to_numpy(self._selection_probs(self.combination_weights))
         if cw.ndim > 1:
             cw = cw.mean(axis=0)
         names = (

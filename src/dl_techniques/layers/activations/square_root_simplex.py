@@ -15,6 +15,14 @@ comes back in a handful of steps (``test_square_root_simplex.py``: a mixing
 weight of 1e-4 passes 1/4 in at most 15 steps, against at least 4000 for
 softmax on the same problem).
 
+That holds for a coordinate of magnitude at least ``tiny * max(1, max|u|)`` over
+its row, with ``tiny`` the smallest normal number of the work dtype (1.18e-38 in
+float32, so 2.35e-38 in a row whose largest coordinate is 2). The exception is a
+coordinate below that: it, or its ratio to the row's largest, is subnormal and is
+flushed to 0 (measured in float32 on the CPU), so its gradient is exactly 0 and
+``SphereConstraint`` writes it back as exactly 0. No gradient step brings it
+back, and a long float32 fit can put many entries there.
+
 What the formula implies, each reproduced by a test in
 ``test_square_root_simplex.py``:
 
@@ -137,8 +145,14 @@ def log_square_root_simplex(
     magnitude is 1, the logarithm is taken of ``v**2 + tiny``, with ``tiny`` the
     smallest normal number of the work dtype. A coordinate of exactly 0 therefore
     has a log-probability of about -87.3 in float32 (-708 in float64) instead of
-    ``-inf``, and the gradient there is 0. The gradient at a small nonzero
-    coordinate is large and finite.
+    ``-inf``, and the gradient there is 0.
+
+    For a nonzero coordinate ``u_k`` that is small next to the largest of its row,
+    the gradient of its log-probability holds as large and finite: about
+    ``2 / u_k`` down to ``sqrt(tiny)`` of the largest (1.1e-19 in float32), and
+    below that it shrinks in proportion to ``u_k``. The exception is a coordinate
+    below ``tiny * max(1, max|u|)`` (2.35e-38 in float32 for a largest coordinate
+    of 2, measured on the CPU): it is read as 0 and its gradient is exactly 0.
 
     The argument is the coordinates of a free weight, not logits; see the module
     docstring.

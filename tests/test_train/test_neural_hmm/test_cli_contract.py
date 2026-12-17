@@ -78,6 +78,7 @@ GAUSSIAN_ROWS: Tuple[Row, ...] = (
     Row(("--gradient-clip-norm",), ("--gradient-clip-norm", "0.625"), "gradient_clip_norm", 0.625),
     Row(("--patience",), ("--patience", "6"), "patience", 6),
     Row(("--seed",), ("--seed", "1234"), "seed", 1234),
+    Row(("--viz-frequency",), ("--viz-frequency", "23"), "viz_frequency", 23),
     Row(("--output-dir",), ("--output-dir", "/probe/nhmm-output-dir"), "output_dir",
         "/probe/nhmm-output-dir"),
     Row(("--experiment-name",), ("--experiment-name", "probe-experiment-name"),
@@ -277,7 +278,11 @@ TRANSITION_REFUSALS: Tuple[Tuple[Tuple[str, ...], Tuple[str, ...]], ...] = (
     ((*_SQUARE_ROOT, "--transition-coordinate-radius", "1.5"),
      ("--transition-coordinate-radius 1.5 needs --gradient-clip-norm 0",)),
     ((*_SQUARE_ROOT, "--transition-coordinate-radius", "3.0", "--gradient-clip-norm", "0.25"),
-     ("--transition-coordinate-radius 3 needs --gradient-clip-norm 0", "got --gradient-clip-norm 0.25")),
+     ("--transition-coordinate-radius 3.0 needs --gradient-clip-norm 0", "got --gradient-clip-norm 0.25")),
+    # One ulp above the default: rounded to fewer digits the message would name radius 2,
+    # the one value that is allowed with the clip on.
+    ((*_SQUARE_ROOT, "--transition-coordinate-radius", "2.0000000000000004"),
+     ("--transition-coordinate-radius 2.0000000000000004 needs --gradient-clip-norm 0",)),
     *(((*_SQUARE_ROOT, "--gradient-clip-norm", "0", "--transition-coordinate-radius", value),
        ("--transition-coordinate-radius must be finite and > 0",))
       for value in ("0", "-1", "nan", "inf")),
@@ -331,7 +336,7 @@ WIRED_RUNS: Dict[str, Tuple[str, ...]] = {
         "--hidden-dim", "12", "--seq-len", "7", "--min-seq-len", "3", "--num-train", "13",
         "--num-val", "5", "--num-test", "6", "--separation", "2.5", "--stay-prob", "0.75",
         "--epochs", "2", "--batch-size", "7", "--learning-rate", "0.004",
-        "--gradient-clip-norm", "0.5", "--patience", "4", "--seed", "7",
+        "--gradient-clip-norm", "0.5", "--patience", "4", "--seed", "7", "--viz-frequency", "1",
     ),
     "categorical": (
         "--variant", "autoregressive-neural-hmm", "--encoder", "conv", "--obs-type", "categorical",
@@ -409,6 +414,13 @@ def _only(calls: list):
     return calls[0]
 
 
+def _snapshot_record(run: Dict):
+    """The frequency ``figures.json`` records and the epochs it holds frames of."""
+    record = json.loads((run["run_dir"] / "visualizations" / "figures.json").read_text())
+    epochs = sorted(value["epoch"] for name, value in record["numbers"].items() if name.startswith("per_epoch/"))
+    return record["settings"]["viz_frequency"], epochs
+
+
 #: check -> (what the callee received, what the CLI asked for).
 WIRED_CHECKS = {
     "--variant": lambda s: (_only(s["gaussian"]["create"]).get("variant", "<not passed>"), "context-transition-hmm"),
@@ -449,6 +461,7 @@ WIRED_CHECKS = {
     "--transition-coordinate-radius (the built transition)": lambda s: (
         _only(s["categorical"]["built"]).transition.coordinate_radius, 1.5),
     "--patience": lambda s: (_only(s["gaussian"]["fit"])["patience"], [4]),
+    "--viz-frequency": lambda s: (_snapshot_record(s["gaussian"]), (1, [1, 2])),
     "--seed (data)": lambda s: (_only(s["gaussian"]["splits"]).get("seed", "<not passed>"), 7),
     "--seed (model init)": lambda s: (s["gaussian"]["seeds"], [7]),
     "--obs-type (data)": lambda s: (_only(s["categorical"]["splits"]).get("obs_type", "<not passed>"), "categorical"),

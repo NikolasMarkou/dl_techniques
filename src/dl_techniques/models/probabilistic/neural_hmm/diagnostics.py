@@ -46,11 +46,15 @@ class _CompiledInference(keras.Model):
         return self.compute(self.wrapped, inputs)
 
 
-def _run(model: NeuralHMM, compute: Callable, inputs: Mapping[str, Any], batch_size: int) -> Any:
+def run_compiled(model: NeuralHMM, compute: Callable, inputs: Mapping[str, Any], batch_size: int) -> Any:
     """Run ``compute`` over ``inputs`` in compiled batches and concatenate the results.
 
-    :param model: The model.
-    :param compute: See :class:`_CompiledInference`.
+    The runner behind every helper here, and the one to use for another per-sequence
+    quantity of a whole split. One call traces ``compute`` once.
+
+    :param model: A built model; its weights are read and nothing is changed.
+    :param compute: ``compute(model, batch)``, traceable, returning tensors (or a dict or
+        tuple of them) whose first axis is the batch's sequence axis.
     :param inputs: Arrays with a sequence axis first.
     :param batch_size: Sequences per batch.
     :return: ``compute``'s structure, of NumPy arrays over every sequence.
@@ -69,7 +73,7 @@ def decode(model: NeuralHMM, inputs: Mapping[str, Any], batch_size: int = 32) ->
     :param batch_size: Sequences per batch.
     :return: ``(path (N, T) int32 with -1 at padding, score (N,))``.
     """
-    return tuple(_run(model, lambda m, batch: m.viterbi(batch), inputs, batch_size))
+    return tuple(run_compiled(model, lambda m, batch: m.viterbi(batch), inputs, batch_size))
 
 
 def score(
@@ -87,12 +91,12 @@ def score(
     if (states is not None) != (model.mode == "discriminative"):
         raise ValueError(f"mode={model.mode!r} takes states only in discriminative mode, where it needs them.")
     if states is None:
-        return _run(model, lambda m, batch: m.log_likelihood(batch), inputs, batch_size)
+        return run_compiled(model, lambda m, batch: m.log_likelihood(batch), inputs, batch_size)
 
     def compute(m: NeuralHMM, batch: Dict[str, Any]) -> keras.KerasTensor:
         return m.log_likelihood({k: v for k, v in batch.items() if k != "states"}, batch["states"])
 
-    return _run(model, compute, {**inputs, "states": np.asarray(states)}, batch_size)
+    return run_compiled(model, compute, {**inputs, "states": np.asarray(states)}, batch_size)
 
 
 def state_diagnostics(
@@ -144,7 +148,7 @@ def state_diagnostics(
             result["shuffled_log_z"] = inference.forward_log_likelihood(log_pi, log_A, shuffled, mask, log_end)
         return result
 
-    raw = _run(model, compute, arrays, batch_size)
+    raw = run_compiled(model, compute, arrays, batch_size)
     steps = float(raw["steps"].astype(np.float64).sum())
     if steps == 0:
         raise ValueError("state_diagnostics needs at least one valid step.")

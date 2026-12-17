@@ -94,6 +94,7 @@ right-padded (mask 0, state `-1`, observation 0).
 | `--gradient-clip-norm` | 1.0 | the optimizer's global-norm clip; `0` means no clip (negative and non-finite values are refused) |
 | `--patience` | 10 | early stopping on `val_loss` |
 | `--seed` | 42 (`DEFAULT_SEED`) | the three data streams and the model initialization (`set_seeds`) |
+| `--viz-frequency` | 6 | the per-epoch snapshots of §5 "Figures": epoch 1 and every epoch that is a multiple of it; `0` takes none. A negative value is refused at parse time (exit 2) |
 | `--gpu` | none | `setup_gpu`: counts within an exported `CUDA_VISIBLE_DEVICES`, names a physical GPU only when it is unset |
 | `--output-dir` | `<repo>/results` | the run directory's parent |
 | `--experiment-name` | `neural_hmm_<variant>_<timestamp>` | the run directory's name |
@@ -155,9 +156,75 @@ The model refuses a non-default value for an argument its configuration does not
 | `visualizations/loss_curve.png` | train and validation loss per epoch, with the true HMM's NLL per step on the test split as a dashed line |
 | `visualizations/transitions.png` | the learned transition matrix (mean of `exp(log_A)` over the valid test steps; for a static transition, the matrix itself) beside the true one, both in true-label order |
 | `visualizations/state_strip.png` | true and decoded states of the first 4 test sequences, in true-label order; padding blank |
+| `visualizations/state_graph.png`, `state_cards.png`, `beliefs.png`, `state_usage.png`, `generated.png`, `surprise.png`, `training_dashboard.png` | the model's figures, described under "Figures" below |
+| `visualizations/per_epoch/epoch_NNN.png`, `visualizations/state_graph.gif` | the transition graph at the recorded epochs, and the same frames animated (`--viz-frequency` above 0) |
+| `visualizations/figures.json` | what was drawn, what failed, what does not apply, and every number in a figure title |
 
 A figure that fails to render is logged, listed under `visualizations.failed`, and does
 not stop the run.
+
+### Figures
+
+Every run draws them, on the scored model (`best_model.keras`, or the final weights when
+`val_loss` was never finite, which every title then says) and the test split. States carry
+the label of the true state they are matched to, so one state has one number and one color
+in every figure; the exception is `state_strip.png`, which up to 10 states colors with
+`tab10` as it is, so there states 7 to 9 have other colors.
+
+| File | What it answers | What is drawn | The number in the title |
+|---|---|---|---|
+| `state_graph.png` | What chain did the model learn? | Learned and true transition graphs. Nodes are states, sized by occupancy, with the self-loop printed; a solid arrow is a transition of probability at least 0.05. With up to 8 nodes the smaller non-zero ones are all drawn dotted; with more nodes, only the 2 largest out of a state that has no solid arrow (of equal ones, those to the next states in order) | States in use: states whose share of the test steps (posterior mass) is at least `0.1 / K` |
+| `state_cards.png` | What is each state? | One card per state: its emission (bars for categorical, mean +/- standard deviation for gaussian, rates for poisson; the mean over the test steps, each weighted by the state's posterior there) beside the true one, its share, mean dwell time `1 / (1 - self_loop)` and top 3 successors. Without an emission density, the state's transition row | The largest emission error over the states in use: total variation (categorical), feature-mean error in true standard deviations (gaussian), rate error (poisson) |
+| `beliefs.png` | How sure is the model, and where is it wrong? | For the best, median and worst test sequence: observations, true state, filtering belief, smoothed belief and Viterbi path on one time axis | NLL per valid step of those three sequences |
+| `state_usage.png` | Are all states used, and for how long at a time? | Occupancy shares against the in-use line, and for the 4 largest states the run lengths of the Viterbi path, of the true states and of the learned chain simulated over the same sequence lengths | States in use, and the `0.1 / K` threshold |
+| `generated.png` | Does the model generate its data? | 4 sequences sampled from the model beside 4 real test sequences, and the marginal of the observations | 128 samples against the 128 real sequences of the same lengths: total variation of the symbol frequencies (categorical), or the largest feature-mean difference and the standard-deviation ratio farthest from 1 (gaussian) |
+| `surprise.png` | When is the model surprised? | `-log p(x_t \| x_<t)` (for `io-hmm` conditioned on the exogenous input as well: `-log p(x_t \| x_<t, u_<=t)`) along the median test sequence, with the true and the Viterbi state switches marked | The mean of that NLL at the true state switches of the test split, and at its other steps (first steps count as neither) |
+| `training_dashboard.png` | How did the fit go? | Train and validation NLL against the true model's, and their gap; with an inset for the later epochs when the first one sets the scale; with snapshots, also the states in use and the mean transition-row entropy | The best validation NLL and its epoch, the true model's NLL on the test split, and the (constant) learning rate |
+| `per_epoch/epoch_NNN.png` | How did the chain form? | The transition graph and matrix at one recorded epoch, with that epoch's validation NLL as a bar against the true model's, both over the whole validation split. The graph, the matrix and the states in use are measured on the first 32 validation sequences | States in use, the validation NLL and the true model's on the validation split |
+| `state_graph.gif` | The same, in motion | The `per_epoch` frames as a loop; the nodes stay where `state_graph.png` puts them | The frames' own titles |
+
+Above 16 states the graphs (and `transitions.png`) show the 16 states with the largest
+share, and above 8 states the cards show 8; the title says so. A gaussian figure draws the
+first 6 features.
+
+A figure, or a part of one, that would say something false about a variant is not drawn.
+`figures.json` lists it under `not_applicable` with the reason:
+
+| Variant | Not drawn |
+|---|---|
+| `neural-hmm`, `autoregressive-neural-hmm`, `left-to-right-segmenter` | nothing; an absorbing state has no mean dwell time, and `autoregressive-neural-hmm` and `left-to-right-segmenter` show posterior-weighted means of their emission parameters over the test steps, since those read `x_<t` |
+| `context-transition-hmm`, `io-hmm` | `state_usage.dwell_law`: the self-loop varies per step, so no one geometric law holds. Their graphs and cards show the mean transition matrix over the valid test moves |
+| `neural-crf-tagger` | `generated`, `surprise`, `state_cards.emission`, `beliefs.filtering`, `state_usage.dwell_law`: it models `p(states \| x)`, so it has no emission density, no `p(x)` and no transition probabilities. Its graph and cards show the row softmax of the transition potentials |
+
+`--viz-frequency` sets the snapshots: epoch 1 and every f-th epoch are recorded during
+`fit` and drawn after it. The default, 6, is the smallest f at which one snapshot, spread
+over f epochs, cost at most a quarter of a fit epoch when both were measured on the CPU at
+the default flags. Snapshots do not change training: the history and the weights are the
+same as with `--viz-frequency 0`, which a test pins. At 0 there is no `per_epoch/` and no
+GIF; with fewer than two recorded epochs there is no GIF.
+
+`visualizations/figures.json` is strict JSON (a non-finite number is `null`) with six keys:
+
+| Key | Content |
+|---|---|
+| `written` | every file under `visualizations/` except `figures.json` itself, as relative paths |
+| `failed` | figure name to `"<ExceptionType>: <message>"`; empty when every figure was drawn |
+| `not_applicable` | figure, or `figure.part`, to the reason it was not drawn for this run |
+| `numbers` | figure name (`per_epoch/epoch_NNN` for a frame) to the measurements behind it; state-indexed values are in true-label order |
+| `titles` | figure name to the title as drawn, built from `numbers` |
+| `settings` | the thresholds and sizes used (`in_use_fraction`, `edge_min`, `graph_top_n`, `card_top_n`, `dwell_top_n`, `max_features`, `generated_sequences`) and `viz_frequency` |
+
+`loss_curve.png`, `transitions.png` and `state_strip.png` have no entry under `numbers` or
+`titles`. To see the set, from the repository root, with and without the snapshots:
+
+```bash
+OUT=$(mktemp -d)
+CUDA_VISIBLE_DEVICES='' MPLBACKEND=Agg .venv/bin/python -m train.neural_hmm.train_neural_hmm \
+    --variant neural-hmm --obs-type gaussian --output-dir "$OUT" --experiment-name figures
+CUDA_VISIBLE_DEVICES='' MPLBACKEND=Agg .venv/bin/python -m train.neural_hmm.train_neural_hmm \
+    --variant neural-hmm --obs-type gaussian --viz-frequency 0 --output-dir "$OUT" --experiment-name no_snapshots
+ls "$OUT"/figures/visualizations "$OUT"/no_snapshots/visualizations
+```
 
 ## 6. XLA
 
@@ -575,6 +642,154 @@ CUDA_VISIBLE_DEVICES="" MPLBACKEND=Agg .venv/bin/python -m train.neural_hmm.comp
   the finished fits; another configuration in the same directory is refused.
 - `--pilot` times one fit per arm and a short consolidation fit, and records no score.
 
+#### Figures of a finished run
+
+`--figures` reads a finished run directory, reloads its saved fits and writes three figures
+and their `figures.json` into `<output-dir>/visualizations/`. It does not train and it
+writes nothing else. For the run of the results below:
+
+```bash
+CUDA_VISIBLE_DEVICES='' MPLBACKEND=Agg .venv/bin/python -m train.neural_hmm.compare_parameterizations \
+    --output-dir results/neural_hmm_sqrt_simplex_ab_20261216 --figures
+```
+
+| File | What it answers | What is drawn | The number in the title |
+|---|---|---|---|
+| `room_maps.png` | What graph did each arm learn? | The clones in use on walk 0 and their most likely transitions, for softmax, square root and square root plus consolidation, colored by symbol and again by true cell. The layout comes from the transitions; the clones' pose labels only rotate, reflect and scale it onto the room | Recovered transitions of the pairs of clones in use and actions (the percentage is rounded down), and clones in use |
+| `room_errors.png` | Where in the room are the wrong transitions? | The 4 x 5 room per arm, each cell cut into 4 headings x 3 actions, colored by the number of walks in which that pose and action is fully recovered (every clone in use with that pose label has it right); hatched where no walk has a clone in use | How many of the 240 poses and actions are fully recovered in all walks |
+| `per_walk.png` | Does the difference hold on every walk? | Each walk as one line from its softmax fit to its square-root fit: recovered transitions, test NLL (with the true model's) and clones in use | The outcome of the pre-registered bar, and each score's mean for both arms, from `summary.json` |
+
+The flags that define a run (`--seed`, `--clones-per-symbol`, `--updates`, `--walks`,
+`--pilot`) are read from the run's `config.json` and are refused beside `--figures`, as are
+a directory without `config.json` or `summary.json`, a pilot run, and a run whose stored
+protocol is not this code's (each exits 2). A fit that does not reload to the counts its
+row in `rows.jsonl` records is not drawn; the figure is listed under `failed`.
+
+#### Results, 2026-12-16
+
+The run behind the tables below, from the repository root, on the CPU:
+
+```bash
+CUDA_VISIBLE_DEVICES='' MPLBACKEND=Agg .venv/bin/python -m train.neural_hmm.compare_parameterizations --output-dir /media/arxwn/data_fast/repositories/dl_techniques/results/neural_hmm_sqrt_simplex_ab_20261216
+```
+
+The code is that of commit `e5bf807de`. An unrelated commit landed while the grid ran, so some rows
+record a later `head`; the comparison script and the HMM code are the same in both. All 30 grid
+fits and 10 consolidation fits finished finite. The numbers are from `summary.json` in
+`results/neural_hmm_sqrt_simplex_ab_20261216/` (git does not track `results/`), with NLL rounded to
+4 decimals and recovered transitions to 0.01%. NLL is in bits per predicted observation throughout.
+
+**The bar**, fixed before the first fit, as `summary.json` states it:
+
+> square_root recovers more transitions than softmax on at least 4 of 5 walks, each arm at its validation-selected rate; a tie is not more
+
+Outcome: **MET**. Square root recovered more transitions than softmax on 5 of 5 walks.
+
+**Rate selection**, by the mean validation NLL over the 5 walks:
+
+| Arm | Rate | Mean validation NLL | Selected |
+|---|---|---|---|
+| square root | 0.2 | 0.0383 | no |
+| square root | 0.6 | 0.0228 | no |
+| square root | 2 | 0.0161 | yes |
+| softmax | 0.03 | 0.1291 | no |
+| softmax | 0.1 | 0.1152 | yes |
+| softmax | 0.3 | 0.1256 | no |
+
+**Each arm at its selected rate**, means over the 5 walks. The three paper columns are copied from
+Table 1 of Lazaro-Gredilla et al. (2026), measured on their walks in float64. They are for reference
+and were not measured here.
+
+| Quantity | Square root | Softmax | True model | Paper: square root | Paper: softmax | Paper: true model |
+|---|---|---|---|---|---|---|
+| Rate | 2 | 0.1 | n/a | 0.6 | 0.1 | n/a |
+| Test NLL | 0.0140 | 0.1164 | 0.0141 | 0.0154 | 0.1220 | 0.0154 |
+| Transitions recovered | 99.91% | 77.34% | n/a | 100.00% | 77.52% | 100% |
+| Exact fits, of 5 | 4 | 0 | n/a | 5 | 0 | n/a |
+| Clones in use | 133.4 | 197.2 | n/a | 122 | 197 | 80 |
+
+The true model's NLL on the same segments is the floor: 0.0141 on the test walk and 0.0161 on the
+validation walk. Square root's mean test NLL is slightly below the test floor, which a fitted model
+can be on one finite walk; it is not evidence of a better model than the true one. The floor starts
+each segment from a uniform belief over poses, as in the paper, while the walk does not visit poses
+uniformly (a forward move into a wall stays put), so the true model itself can score lower than the
+stated floor.
+
+**Per walk**, each arm at its selected rate:
+
+| Walk | Arm | Validation NLL | Test NLL | Pairs recovered | Recovered | Exact | Clones in use |
+|---|---|---|---|---|---|---|---|
+| 0 | square root | 0.0163 | 0.0134 | 384 / 384 | 100.00% | yes | 128 |
+| 0 | softmax | 0.1174 | 0.1234 | 446 / 603 | 73.96% | no | 201 |
+| 1 | square root | 0.0154 | 0.0137 | 396 / 396 | 100.00% | yes | 132 |
+| 1 | softmax | 0.1126 | 0.1261 | 448 / 588 | 76.19% | no | 196 |
+| 2 | square root | 0.0163 | 0.0146 | 430 / 432 | 99.54% | no | 144 |
+| 2 | softmax | 0.1100 | 0.1124 | 498 / 630 | 79.05% | no | 210 |
+| 3 | square root | 0.0162 | 0.0141 | 393 / 393 | 100.00% | yes | 131 |
+| 3 | softmax | 0.1122 | 0.1141 | 473 / 591 | 80.03% | no | 197 |
+| 4 | square root | 0.0162 | 0.0141 | 396 / 396 | 100.00% | yes | 132 |
+| 4 | softmax | 0.1238 | 0.1062 | 423 / 546 | 77.47% | no | 182 |
+
+**Consolidation.** Each walk's square-root fit at rate 2, continued for 1,000 updates at rate 0.2,
+once with the entropy term at lambda 0.1 and once without it (lambda 0, the control). Means over
+the 5 walks:
+
+| Fit | Test NLL | Transitions recovered | Exact fits, of 5 | Clones in use |
+|---|---|---|---|---|
+| before | 0.0140 | 99.91% | 4 | 133.4 |
+| lambda 0.1 | 0.0137 | 100.00% | 5 | 80.8 |
+| lambda 0 | 0.0137 | 100.00% | 5 | 111.4 |
+
+| Walk | Fit | Validation NLL | Test NLL | Pairs recovered | Recovered | Exact | Clones in use |
+|---|---|---|---|---|---|---|---|
+| 0 | before | 0.0163 | 0.0134 | 384 / 384 | 100.00% | yes | 128 |
+| 0 | lambda 0.1 | 0.0156 | 0.0136 | 246 / 246 | 100.00% | yes | 82 |
+| 0 | lambda 0 | 0.0158 | 0.0135 | 342 / 342 | 100.00% | yes | 114 |
+| 1 | before | 0.0154 | 0.0137 | 396 / 396 | 100.00% | yes | 132 |
+| 1 | lambda 0.1 | 0.0160 | 0.0138 | 240 / 240 | 100.00% | yes | 80 |
+| 1 | lambda 0 | 0.0158 | 0.0138 | 360 / 360 | 100.00% | yes | 120 |
+| 2 | before | 0.0163 | 0.0146 | 430 / 432 | 99.54% | no | 144 |
+| 2 | lambda 0.1 | 0.0166 | 0.0140 | 243 / 243 | 100.00% | yes | 81 |
+| 2 | lambda 0 | 0.0165 | 0.0138 | 336 / 336 | 100.00% | yes | 112 |
+| 3 | before | 0.0162 | 0.0141 | 393 / 393 | 100.00% | yes | 131 |
+| 3 | lambda 0.1 | 0.0165 | 0.0132 | 240 / 240 | 100.00% | yes | 80 |
+| 3 | lambda 0 | 0.0170 | 0.0130 | 315 / 315 | 100.00% | yes | 105 |
+| 4 | before | 0.0162 | 0.0141 | 396 / 396 | 100.00% | yes | 132 |
+| 4 | lambda 0.1 | 0.0154 | 0.0137 | 243 / 243 | 100.00% | yes | 81 |
+| 4 | lambda 0 | 0.0157 | 0.0144 | 318 / 318 | 100.00% | yes | 106 |
+
+The control already reaches 100.00% of transitions recovered and 5 of 5 exact fits, so the extra
+updates account for that. What lambda 0.1 adds here is fewer clones in use (80.8 against 111.4, in
+a room of 80 poses), not accuracy.
+
+The two continued fits do not hold the same number of live transitions. After the 1,000 updates,
+17.47% to 18.50% of the allowed transition coordinates are exactly 0 in the lambda 0 fits and 2.21%
+to 2.77% in the lambda 0.1 fits (see the float32 note below). Whether the comparison above would
+change without those dead coordinates was not measured.
+
+**What differs from the paper, and what these rows do not show:**
+
+- The fits ran in float32; the paper's ran in float64.
+- In float32 a square-root coordinate can die. A coordinate whose magnitude falls below 1.18e-38
+  times the larger of 1 and the largest magnitude in its row is flushed to 0 (measured on the CPU),
+  its gradient is then exactly 0 and the sphere constraint writes it back as 0, so it does not come
+  back. Share of the 52,224 allowed transition coordinates (allowed by the support, in supported
+  rows) that are exactly 0 in the saved square-root fits: 0.00% in each of the 15 grid fits, 2.21%
+  to 2.77% over the 5 lambda 0.1 fits, 17.47% to 18.50% over the 5 lambda 0 fits.
+- The shared Dirichlet starting rows are floored at 1e-30 and renormalized, the same
+  probabilities for both arms. Without the floor, the smallest draws have a float32 square root
+  of exactly 0, a coordinate that gets no gradient.
+- The training loss is computed on the 32 clones of each observed symbol instead of all clones.
+  With one symbol per clone this is exact in real arithmetic, and a float64 test pins it against
+  the full HMM.
+- Everything ran on the CPU.
+- Each arm had a three-point rate grid; the paper swept wider. Square root's selected rate, 2, is
+  the top of its grid, so its optimum is not bracketed from above and no larger rate was tried.
+  Softmax's selected rate, 0.1, is the middle of its grid.
+- The paper runs the consolidation phase on its larger rooms. Running it on this room is our
+  choice, and the paper has no number for it here.
+- 5 walks, one seed set (seed 42), one room. Variation over other seeds was not measured.
+
 ## 8. Tests
 
 `tests/test_train/test_neural_hmm/`:
@@ -587,15 +802,21 @@ CUDA_VISIBLE_DEVICES="" MPLBACKEND=Agg .venv/bin/python -m train.neural_hmm.comp
 - `test_baselines.py`: Baum-Welch against brute-force enumeration and against the true
   model, its monotone likelihood and parameter recovery, and a tiny `compare_baselines` run;
 - `test_compare_parameterizations.py`: the room and its walks, the clone-block likelihood
-  against the full HMM's, the scores on the true model, rate selection, resuming, and a tiny
-  end-to-end run;
-- `test_cli_contract.py`: one contract row per flag, the `--gpu` sentinel, two real
-  runs recording what the sampler, the model factory, the optimizer and `fit` received,
-  every ignored-flag refusal of §4 and the `null` they leave in `config.json`;
+  against the full HMM's, the scores on the true model, rate selection, resuming, a tiny
+  end-to-end run, and `--figures`: its numbers against the recorded rows, the run's files
+  unchanged, no training, and its refusals;
+- `test_hmm_figures.py`: the numbers behind the trainer's figures (the per-step NLL against
+  `log_likelihood`, the sampler against the model's probabilities, the dwell law, the graph
+  layout, the applicability table), strict `figures.json`, and what the renderers draw;
+- `test_cli_contract.py`: one contract row per flag (`--viz-frequency` among them), the
+  `--gpu` sentinel, real runs recording what the sampler, the model factory, the optimizer
+  and `fit` received, every ignored-flag refusal of §4 and the `null` they leave in
+  `config.json`;
 - `test_train_neural_hmm.py`: real tiny runs of `main()` for gaussian `neural-hmm`,
   categorical `context-transition-hmm`, gaussian `io-hmm` and gaussian `neural-crf-tagger`, every artifact, the archive
   reload (including a run whose best epoch is not its last, so that the exact reload
-  depends on `restore_best_weights=True`), the refusals and a failing figure.
+  depends on `restore_best_weights=True`), the refusals, the figures of those runs with
+  their title numbers recomputed, training unchanged by the snapshots, and a failing figure.
 
 ```bash
 CUDA_VISIBLE_DEVICES=1 MPLBACKEND=Agg .venv/bin/python -m pytest tests/test_train/test_neural_hmm/ -q

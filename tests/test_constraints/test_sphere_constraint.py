@@ -91,6 +91,19 @@ class TestProjection:
             _project(w), [[2.0 / 3, -4.0 / 3, 4.0 / 3]], rtol=1e-6, atol=0
         )
 
+    @pytest.mark.parametrize("factor, kept", [(0.9, False), (1.1, True)])
+    def test_an_entry_below_tiny_times_the_row_maximum_is_written_as_zero(self, factor, kept):
+        """Both entries are normal float32 numbers, and the row is already at the radius."""
+        tiny = float(np.finfo("float32").tiny)
+        w = np.array([[2.0, factor * 2.0 * tiny, 0.0]], dtype="float32")
+        assert w[0, 1] >= tiny
+        with tf.device("/CPU:0"):
+            out = _project(w)
+        if kept:
+            np.testing.assert_allclose(out[0, 1], w[0, 1], rtol=1e-6, atol=0)
+        else:
+            assert out[0, 1] == 0.0
+
     @pytest.mark.parametrize("bad", [np.nan, np.inf])
     def test_a_non_finite_row_stays_non_finite(self, bad):
         w = np.array([[1.0, bad, 2.0]], dtype="float32")

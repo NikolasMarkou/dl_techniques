@@ -62,7 +62,7 @@ half of every Python file under `src/`. The other eleven combined are smaller th
 | `initializers/` | Structured initializers (Gabor, Haar, orthonormal, KAN, polar). |
 | `regularizers/` | Orthogonality (SRIP, soft-orthogonal), entropy, preference regularizers. |
 | `visualization/` | Plotting helpers for training curves, classification, regression, time series. |
-| `constraints/` | Weight constraints; just `constraints/value_range_constraint.py`. The smallest package. |
+| `constraints/` | Weight constraints: the hard and soft interval bounds `constraints/value_range_constraint.py` and `constraints/soft_value_range_constraint.py`, and the fixed row norm `constraints/sphere_constraint.py`. The smallest package. |
 
 Every one of the 13 has its own `AGENTS.md` — start there, not here.
 

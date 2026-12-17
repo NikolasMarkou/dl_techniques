@@ -15,6 +15,7 @@ import keras
 import numpy as np
 import pytest
 
+from dl_techniques.models.probabilistic.neural_hmm.transitions import StaticTransition
 from dl_techniques.utils.weight_parameterization import (
     PARAMETERIZATION_TAG_KEY,
     WeightParameterizationTag,
@@ -249,3 +250,34 @@ def test_a_child_is_refused_even_when_its_parent_matches(saved, loading, tmp_pat
     target = _model(SelectionLayer("square_root", child_parameterization=loading), seed=2)
     with pytest.raises(ValueError, match=_message(saved, loading)):
         target.load_weights(path)
+
+
+def test_a_file_saved_at_another_coordinate_radius_loads_with_the_same_probabilities(tmp_path):
+    def build(radius):
+        layer = StaticTransition(4, parameterization="square_root", coordinate_radius=radius)
+        inputs = keras.Input((3,))
+        return keras.Model(inputs, layer(inputs)), layer
+
+    def probabilities(model):
+        return [np.exp(keras.ops.convert_to_numpy(out)) for out in model(np.zeros((1, 3), "float32"))]
+
+    def row_norms(layer):
+        return np.linalg.norm(keras.ops.convert_to_numpy(layer.transition_logits), axis=-1)
+
+    source, source_layer = build(2.0)
+    coordinates = np.random.default_rng(1).uniform(0.2, 1.0, size=(4, 4))
+    source_layer.transition_logits.assign(2.0 * coordinates / np.linalg.norm(coordinates, axis=-1, keepdims=True))
+    path = _save(source, tmp_path / "saved.weights.h5")
+
+    target, target_layer = build(1.5)
+    target.load_weights(path)
+    _assert_same_weights(target.get_weights(), source.get_weights())
+    _assert_same_weights(probabilities(target), probabilities(source))
+    np.testing.assert_allclose(row_norms(target_layer), 2.0, rtol=1e-6, atol=0)
+
+    # A zero gradient moves nothing, so what changes is the loading layer's constraint alone.
+    variables = [target_layer.pi_logits, target_layer.transition_logits]
+    keras.optimizers.SGD(1.0).apply_gradients([(keras.ops.zeros(v.shape), v) for v in variables])
+    np.testing.assert_allclose(row_norms(target_layer), 1.5, rtol=1e-6, atol=0)
+    for got, want in zip(probabilities(target), probabilities(source)):
+        np.testing.assert_allclose(got, want, atol=1e-6, rtol=0)

@@ -176,6 +176,29 @@ def test_float32_log_densities_match_scipy_within_the_rounding_bound(obs_type):
     np.testing.assert_allclose(got, expected, rtol=0, atol=atol)
 
 
+@pytest.mark.parametrize("context_dim", [0, H])
+@pytest.mark.parametrize("obs_type", list(OBS_KWARGS))
+def test_the_named_parameters_are_the_link_functions_of_the_head_output(obs_type, context_dim):
+    """``_named_parameters`` against numpy, with a ``min_scale`` far from 0."""
+    kwargs = {} if obs_type == "categorical" else {"min_scale": 0.5}
+    layer = _emission(obs_type, context_dim, policy="float64", **kwargs)
+    raw = _head_params(layer, "float64")
+    named = {
+        name: _np(value)
+        for name, value in layer._named_parameters(keras.ops.convert_to_tensor(raw, dtype="float64")).items()
+    }
+    if obs_type == "categorical":
+        shifted = raw - raw.max(-1, keepdims=True)
+        expected = {"log_probs": shifted - np.log(np.exp(shifted).sum(-1, keepdims=True))}
+    elif obs_type == "gaussian":
+        expected = {"mean": raw[..., :D], "scale": _softplus(raw[..., D:]) + 0.5}
+    else:
+        expected = {"rate": _softplus(raw) + 0.5}
+    assert set(named) == set(expected)
+    for name, value in expected.items():
+        np.testing.assert_allclose(named[name], value, rtol=0, atol=ATOL_F64, err_msg=name)
+
+
 def test_categorical_rows_normalize_over_the_vocabulary():
     layer = _emission("categorical", policy="float64")
     every_symbol = np.arange(V, dtype="int32")[None]  # one sequence that visits each symbol

@@ -49,6 +49,7 @@ Run on the CPU and with ``CUDA_VISIBLE_DEVICES=1``: the ``lstm`` paths take cuDN
 
 import inspect
 import itertools
+import math
 import os
 import re
 
@@ -1160,6 +1161,136 @@ def test_the_generative_potentials_read_the_previous_step(variant, encoder_type)
             assert (change > 1e-4).all(), (
                 f"T={steps}: {key}[:, {s}] did not read x_{s - 1}: max change per row {change}"
             )
+
+
+# ---------------------------------------------------------------------
+# public emission parameters
+# ---------------------------------------------------------------------
+
+GENERATIVE_PRESETS = sorted(
+    name for name, preset in NeuralHMM.MODEL_VARIANTS.items() if preset["mode"] == "generative"
+)
+AUTOREGRESSIVE_PRESETS = sorted(
+    name for name, preset in NeuralHMM.MODEL_VARIANTS.items() if preset["emission_context"] == "autoregressive"
+)
+OBS_TYPE_NAMES = ("gaussian", "categorical", "poisson")
+#: Width of io-hmm's exogenous input, different from T, D, K and V.
+U_DIM = 9
+
+
+def _emission_case(variant, obs_type, seed=11):
+    """A built preset with every trainable weight redrawn from N(0, 0.3), and ragged inputs.
+
+    The redraw gives biases and zero-initialized projections non-zero values; 0.3 keeps the
+    log-densities small enough for a float32 ``atol`` of 1e-5. ``min_scale`` is far from 0,
+    so an accessor that lost it cannot pass.
+    """
+    overrides = {} if obs_type == "categorical" else {"min_scale": 0.05}
+    inputs = _inputs(obs_type)
+    if variant == "io-hmm":
+        overrides["input_dim"] = U_DIM
+        inputs["inputs"] = np.random.default_rng(3).normal(size=(B, T, U_DIM)).astype("float32")
+    model = _model(variant, obs_type, **overrides)
+    model(inputs, training=False)
+    rng = np.random.default_rng(seed)
+    for weight in model.trainable_weights:
+        weight.assign(rng.normal(0.0, 0.3, size=weight.shape).astype(weight.dtype))
+    return model, inputs
+
+
+def _float64_log_emit(params, obs, obs_type):
+    """The ``(B, T, K)`` log-density of ``obs`` under accessor parameters, in float64 numpy."""
+    p = {name: _np(value).astype("float64") for name, value in params.items()}
+    if obs_type == "categorical":
+        chosen = np.take_along_axis(p["probs"], obs[:, :, None, None].astype(int).repeat(K, axis=2), axis=-1)
+        return np.log(chosen[..., 0])
+    x = obs.astype("float64")[:, :, None, :]
+    if obs_type == "gaussian":
+        z = (x - p["mean"]) / p["scale"]
+        density = -0.5 * z ** 2 - np.log(p["scale"]) - 0.5 * np.log(2.0 * np.pi)
+    else:
+        log_factorial = np.vectorize(math.lgamma)(x + 1.0)
+        density = x * np.log(p["rate"]) - p["rate"] - log_factorial
+    return density.sum(axis=-1)
+
+
+@pytest.mark.parametrize("obs_type", OBS_TYPE_NAMES)
+@pytest.mark.parametrize("variant", GENERATIVE_PRESETS)
+def test_the_emission_parameters_reproduce_log_emit(variant, obs_type):
+    model, inputs = _emission_case(variant, obs_type)
+    params = model.emission_parameters(inputs)
+    width = V if obs_type == "categorical" else D
+    expected_keys = {"categorical": {"probs"}, "gaussian": {"mean", "scale"}, "poisson": {"rate"}}[obs_type]
+    assert set(params) == expected_keys
+    for name, value in params.items():
+        assert tuple(value.shape) == (B, T, K, width), name
+        assert _np(value).dtype == np.float32, name
+    valid = inputs["mask"] > 0
+    assert 0 < valid.sum() < valid.size  # ragged: both valid and padded steps exist
+    log_emit = _np(model(inputs, training=False)["log_emit"])
+    expected = _float64_log_emit(params, inputs["obs"], obs_type)
+    np.testing.assert_allclose(expected[valid], log_emit[valid], rtol=0, atol=1e-5)
+
+
+@pytest.mark.parametrize("obs_type", OBS_TYPE_NAMES)
+@pytest.mark.parametrize("variant", sorted(set(GENERATIVE_PRESETS) - set(AUTOREGRESSIVE_PRESETS)))
+def test_the_emission_parameters_without_a_context_depend_on_the_state_only(variant, obs_type):
+    model, inputs = _emission_case(variant, obs_type)
+    for name, value in model.emission_parameters(inputs).items():
+        array = _np(value)
+        assert np.array_equal(array, np.broadcast_to(array[:1, :1], array.shape)), name
+        assert not np.array_equal(array[:, :, 0], array[:, :, 1]), name  # the states differ
+
+
+@pytest.mark.parametrize("obs_type", OBS_TYPE_NAMES)
+@pytest.mark.parametrize("variant", AUTOREGRESSIVE_PRESETS)
+def test_the_autoregressive_emission_parameters_read_only_the_past(variant, obs_type):
+    """Replacing x_{>=t} changes the parameters at steps 0..t by exactly 0.0, and those at
+    step t + 1 by something (the control: the parameters do read the observations)."""
+    model, inputs = _emission_case(variant, obs_type)
+    obs = inputs["obs"]
+    mask = np.ones((B, T), dtype="float32")
+    clean = {name: _np(v) for name, v in model.emission_parameters({"obs": obs, "mask": mask}).items()}
+    for t in range(T):
+        replaced = obs.copy()
+        if obs_type == "categorical":
+            replaced[:, t:] = (replaced[:, t:] + 1) % V
+        else:
+            replaced[:, t:] += 3.0
+        moved = model.emission_parameters({"obs": replaced, "mask": mask})
+        for name, value in moved.items():
+            array = _np(value)
+            assert np.array_equal(array[:, :t + 1], clean[name][:, :t + 1]), f"{name}, t={t}"
+            if t + 1 < T:
+                assert not np.array_equal(array[:, t + 1], clean[name][:, t + 1]), f"{name}, t={t}: control"
+
+
+@pytest.mark.parametrize("variant", ["neural-hmm", "autoregressive-neural-hmm"])
+def test_the_emission_parameters_are_float32_under_mixed_float16(variant):
+    with precision_policy("mixed_float16"):
+        model = _model(variant)
+        inputs = _inputs()
+        params = model.emission_parameters(inputs)
+        assert {_np(v).dtype for v in params.values()} == {np.dtype("float32")}
+        valid = inputs["mask"] > 0
+        log_emit = _np(model(inputs, training=False)["log_emit"])
+        # ``Model.__call__`` casts float inputs to the compute dtype, so ``log_emit`` scores
+        # the float16-rounded observations.
+        expected = _float64_log_emit(params, inputs["obs"].astype("float16"), "gaussian")
+    np.testing.assert_allclose(expected[valid], log_emit[valid], rtol=0, atol=1e-5)
+
+
+def test_the_emission_parameters_build_an_unbuilt_model():
+    model = _model()
+    assert not model.built
+    params = model.emission_parameters(_inputs())
+    assert model.built
+    assert tuple(params["mean"].shape) == (B, T, K, D)
+
+
+def test_a_discriminative_model_refuses_emission_parameters():
+    with pytest.raises(ValueError, match="mode='discriminative'"):
+        _model("neural-crf-tagger").emission_parameters(_inputs())
 
 
 # ---------------------------------------------------------------------

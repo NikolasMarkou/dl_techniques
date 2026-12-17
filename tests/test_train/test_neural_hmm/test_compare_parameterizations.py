@@ -1,5 +1,6 @@
 """
-``train.neural_hmm.compare_parameterizations``: the square-root against softmax experiment.
+``train.neural_hmm.compare_parameterizations``: the square-root against softmax experiment,
+and ``train.neural_hmm.room_figures``, which its ``--figures`` flag calls.
 
 * the room and its walks are the paper's, and each data stream is reproducible;
 * a held-out walk with a triple unseen in training is refused before any fit;
@@ -8,20 +9,28 @@
 * the metrics read 100% on the true model and less on a model with two poses merged;
 * the rate selection and the pre-registered bar follow their written rules;
 * a run resumes fit by fit and refuses another configuration;
-* a tiny run goes end to end, writing only under its ``--output-dir``.
+* a tiny run goes end to end, writing only under its ``--output-dir``;
+* ``--figures`` draws that run into ``visualizations/`` without training and without changing any
+  other file, the numbers in its titles equal an independent scoring of the saved fits, and a
+  directory it cannot draw is refused before anything is written.
 """
 
+import hashlib
 import json
 import pathlib
+import shutil
 from typing import Any, Dict, List
 
 import keras
 import numpy as np
 import pytest
+from scipy.spatial import procrustes
 
 from dl_techniques.models.probabilistic.neural_hmm import inference
 from dl_techniques.utils.dtype_policy import mask_sentinel
 from train.neural_hmm import compare_parameterizations as cp
+from train.neural_hmm import hmm_figures as hf
+from train.neural_hmm import room_figures as rf
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[3]
 
@@ -657,3 +666,372 @@ def test_a_count_out_of_range_exits_2(flag, value, tmp_path, capsys):
     assert exit_info.value.code == 2
     assert flag in capsys.readouterr().err
     assert not (tmp_path / "run").exists()
+
+
+# ---------------------------------------------------------------------
+# The figures of a finished run
+# ---------------------------------------------------------------------
+
+
+def test_every_symbol_of_the_room_maps_has_its_own_color_and_none_is_grey():
+    colors = rf.SYMBOL_COLORS
+    assert len({tuple(c) for c in colors}) == len(colors) == len(rf.SYMBOL_NAMES)
+    assert (np.ptp(colors, axis=1) > 0.1).all(), colors
+
+
+class TestCloneDiagnostics:
+    @pytest.fixture(scope="class")
+    def walks(self):
+        return cp.prepare_walks(42, 1)
+
+    def test_on_the_true_model_a_clone_is_labelled_with_its_pose(self, walks):
+        clones_of = _even_clones(walks.room)
+        p = _pose_model(walks.room, 24, clones_of)
+        found = cp.clone_diagnostics(p, np.ones((3, 216), bool), walks.room, walks.test)
+        pose_of = np.empty(216, dtype=np.int64)
+        for pose, clones in clones_of.items():
+            pose_of[clones] = pose
+        assert (found["in_use"] == np.arange(216)).all()
+        assert (found["label"] == pose_of).all()
+        assert found["status"].shape == (3, 216) and (found["status"] == 1).all()
+        # One unit of filtering mass per observation.
+        assert found["occupancy"].shape == (216,)
+        assert found["occupancy"].sum() == pytest.approx(len(walks.test.symbols), abs=1e-6)
+
+    def test_on_a_merged_model_the_statuses_are_what_recovery_metrics_counts(self, walks):
+        clones_of = _even_clones(walks.room)
+        p = _pose_model(walks.room, 24, clones_of)
+        first, second = np.flatnonzero(walks.room.symbol_of == 8)[:2]
+        merged, dropped = clones_of[int(first)][0], clones_of[int(second)][0]
+        p[:, :, merged] += p[:, :, dropped]
+        p[:, :, dropped] = 0.0
+        p[:, merged] = 0.5 * (p[:, merged] + p[:, dropped])
+        p[:, dropped] = 0.0
+        p[:, dropped, merged] = 1.0
+        supported = np.ones((3, 216), bool)
+        supported[2, 0] = False
+        found = cp.clone_diagnostics(p, supported, walks.room, walks.test)
+        metrics = cp.recovery_metrics(p, supported, walks.room, walks.test)
+        status = found["status"]
+        assert status[2, list(found["in_use"]).index(0)] == -1
+        assert {-1, 0, 1} == set(np.unique(status).tolist())
+        assert int((status == 1).sum()) == metrics["pairs_recovered"]
+        assert int((status == -1).sum()) == metrics["pairs_without_support"] == 1
+        assert status.size == metrics["pairs"] and len(found["in_use"]) == metrics["active_clones"]
+
+
+#: 5 times the cell-centroid Procrustes disparity of the true 80-pose graph, measured when the
+#: test was written (9.185e-4).
+ROOM_DISPARITY_BOUND = 5 * 9.185e-4
+
+
+def _room_disparity(successor: np.ndarray) -> float:
+    """Return how far the layout of a deterministic 80-clone model is from the 4 x 5 room."""
+    p = np.zeros((3, 80, 80))
+    for action in range(3):
+        p[action, np.arange(80), successor[action]] = 1.0
+    points = hf.kamada_kawai_layout(rf.clone_graph(p, np.ones((3, 80), bool), np.arange(80)))
+    centroids = points.reshape(20, 4, 2).mean(axis=1)
+    truth = np.array([(cell % 5, -(cell // 5)) for cell in range(20)], dtype=float)
+    return procrustes(truth, centroids)[2]
+
+
+class TestTheRoomLayout:
+    def test_the_true_transitions_lay_out_as_the_room(self):
+        assert _room_disparity(cp.Room().successor) < ROOM_DISPARITY_BOUND
+
+    def test_shuffled_transitions_do_not(self):
+        permutation = np.random.default_rng(0).permutation(80)
+        assert _room_disparity(cp.Room().successor[:, permutation]) > ROOM_DISPARITY_BOUND
+
+
+class TestTheCloneGraph:
+    def test_edges_are_the_most_likely_moves_between_nodes(self):
+        p = np.zeros((3, 5, 5))
+        p[:, :, 4] = 0.1
+        p[0, 0, 1] = 0.9  # a turn 0 -> 1
+        p[2, 1, 2] = 0.9  # forward 1 -> 2
+        p[2, 2, 2] = 0.9  # a self-loop
+        p[2, 0, 1] = 0.9  # forward 0 -> 1: the shorter turn keeps the edge
+        p[1, 2, 3] = 0.9  # towards clone 3, which is not a node
+        p[1, 0, 2] = 0.9  # a turn 0 -> 2 that the support excludes
+        supported = np.ones((3, 5), bool)
+        supported[1, 0] = False
+        inf = np.inf
+        np.testing.assert_array_equal(
+            rf.clone_graph(p, supported, np.array([0, 1, 2])),
+            [[inf, rf.TURN_LENGTH, inf], [rf.TURN_LENGTH, inf, 1.0], [inf, 1.0, inf]])
+
+
+class TestRoomFigureParts:
+    @pytest.mark.parametrize("part,whole,text", (
+        (430, 432, "99.5%"), (9999, 10000, "99.9%"), (446, 603, "73.9%"), (2, 3, "66.6%"),
+        (384, 384, "100.0%"), (0, 0, "0.0%"),
+    ))
+    def test_a_percentage_is_rounded_down(self, part, whole, text):
+        assert rf.percent(part, whole) == text
+
+    def test_a_pose_is_fully_recovered_only_if_every_clone_of_it_is(self):
+        fit = {
+            "label": np.array([7, 7, 3, 9, 5]), "in_use": np.array([0, 1, 2, 4]),  # clone 3 is not in use
+            "status": np.array([[1, 1, 1, 1], [1, 0, 1, 1], [1, 1, -1, 1]], dtype=np.int8),
+        }
+        full, covered = rf.fully_recovered(fit, 12)
+        assert np.flatnonzero(covered).tolist() == [3, 5, 7]
+        assert [np.flatnonzero(row).tolist() for row in full] == [[3, 5, 7], [3, 5], [5, 7]]
+
+    def test_the_wedges_tile_the_room_on_the_side_the_agent_faces(self):
+        area = 0.0
+        for pose in range(80):
+            cell, heading = divmod(pose, 4)
+            centre = np.array([cell % 5 + 0.5, 3 - cell // 5 + 0.5])
+            down, right = cp.HEADINGS[heading]
+            ahead, to_the_right = np.array([right, -down]), np.array([-down, -right])
+            sideways = {}
+            for action, name in enumerate(cp.ACTIONS):
+                triangle = rf.wedge(pose, action)
+                np.testing.assert_allclose(triangle[0], centre, atol=1e-12)
+                np.testing.assert_allclose((triangle[1:] - centre) @ ahead, 0.5, atol=1e-12)
+                sideways[name] = float(((triangle[1:] - centre) @ to_the_right).mean())
+                (ax, ay), (bx, by) = triangle[1] - centre, triangle[2] - centre
+                area += abs(ax * by - ay * bx) / 2
+            assert sideways["left"] < -0.3 < sideways["forward"] + 1e-9 < 0.3 < sideways["right"], (pose, sideways)
+        assert area == pytest.approx(20.0, abs=1e-9)
+
+    def test_the_bar_of_a_five_walk_run_is_in_the_suptitle(self):
+        summary = cp.summarize(_grid({"square_root": [1, 1, 1, 1, 0.2], "softmax": [0.8] * 5}), 5)
+        titles = rf.per_walk_titles(rf.per_walk_numbers(summary))
+        assert "pre-registered bar MET" in titles["suptitle"] and "on 4 of 5 walks" in titles["suptitle"]
+        assert titles["recovered"].endswith("mean 80.0% to 84.0%")
+
+    def test_an_arm_with_a_non_finite_fit_has_no_mean_in_its_title(self):
+        summary = cp.summarize(_grid({arm: [0.5] * 5 for arm in cp.ARMS}), 5)
+        summary["arms"]["softmax"]["mean"] = {"all_finite": False}
+        titles = rf.per_walk_titles(rf.per_walk_numbers(summary))
+        assert titles["test_nll_bits"].endswith("mean not finite to 0.1100")
+
+    def test_a_summary_without_a_selected_rate_is_refused_by_name(self):
+        summary = cp.summarize(_grid({arm: [0.5] * 5 for arm in cp.ARMS})[1:], 5)
+        with pytest.raises(ValueError, match="selects the rates.*'square_root': None"):
+            rf.columns(summary)
+
+
+def _hashes(run: pathlib.Path) -> Dict[str, str]:
+    """Return the sha256 of every file of a run outside its ``visualizations/``."""
+    return {
+        path.relative_to(run).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
+        for path in run.rglob("*") if path.is_file() and path.relative_to(run).parts[0] != "visualizations"
+    }
+
+
+def _strict_json(path: pathlib.Path) -> Any:
+    return json.loads(path.read_text(), parse_constant=lambda name: pytest.fail(f"non-JSON constant {name}"))
+
+
+@pytest.fixture(scope="module")
+def finished_run(tmp_path_factory) -> pathlib.Path:
+    """A tiny finished run of two walks, not yet drawn. Tests that write copy it first."""
+    out = tmp_path_factory.mktemp("figures") / "run"
+    cp.main(["--output-dir", str(out), "--clones-per-symbol", "2", "--updates", "20", "--walks", "2"])
+    return out
+
+
+@pytest.fixture(scope="module")
+def drawn_run(finished_run):
+    """``(run, hashes before --figures, payload)`` of one ``--figures`` call that may not train."""
+    run = finished_run.parent / "drawn"
+    shutil.copytree(finished_run, run)
+    before = _hashes(run)
+    with pytest.MonkeyPatch.context() as patch:
+        for name in ("run_fit", "read_rows", "open_run", "_run_missing", "_write_json"):
+            def forbidden(*args, _name=name, **kwargs):
+                raise AssertionError(f"--figures called {_name}")
+            patch.setattr(cp, name, forbidden)
+        payload = cp.main(["--output-dir", str(run), "--figures"])
+    return run, before, payload
+
+
+class TestFigures:
+    KEYS = ("softmax", "square_root", "consolidated")
+
+    @pytest.fixture(scope="class")
+    def scored(self, drawn_run):
+        """Per column and walk: ``(row, recovery_metrics of the reloaded fit, p, supported)``."""
+        run = drawn_run[0]
+        summary = json.loads((run / "summary.json").read_text())
+        sq, soft = summary["selection"]["square_root"]["rate"], summary["selection"]["softmax"]["rate"]
+        fits = {"softmax": ("grid", "softmax", soft, 0.0), "square_root": ("grid", "square_root", sq, 0.0),
+                "consolidated": ("consolidation", "square_root", sq * 0.1, 0.1)}
+        rows = {cp.row_key(row): row for row in map(json.loads, (run / "rows.jsonl").read_text().splitlines())}
+        walks = cp.prepare_walks(42, 2)
+        out = {}
+        for key, (phase, arm, rate, lam) in fits.items():
+            out[key] = []
+            for w in range(2):
+                keep, supported = cp.clone_masks(walks.support[w], 2)
+                model = cp.CloneHMM(keep, 2, arm)
+                model.build((None, 33))
+                model.load_weights(run / "fits" / f"{phase}_w{w}_{arm}_{rate:g}_lam{lam:g}.weights.h5")
+                p = cp.probabilities_of(model, keep)
+                row = rows[(phase, w, arm, rate, lam)]
+                out[key].append((row, cp.recovery_metrics(p, supported, walks.room, walks.test), p, supported))
+        return walks, out
+
+    def test_it_writes_the_three_figures_and_their_json(self, drawn_run):
+        run, _, payload = drawn_run
+        names = {"room_maps.png", "room_errors.png", "per_walk.png"}
+        assert {p.name for p in (run / "visualizations").iterdir()} == names | {"figures.json"}
+        for name in names:
+            assert (run / "visualizations" / name).read_bytes().startswith(b"\x89PNG")
+        stored = _strict_json(run / "visualizations" / "figures.json")
+        assert stored == payload
+        assert stored["written"] == sorted(names) and stored["failed"] == {} and stored["not_applicable"] == {}
+        assert set(stored["numbers"]) == set(stored["titles"]) == {"room_maps", "room_errors", "per_walk"}
+
+    def test_it_changes_nothing_else_in_the_run(self, drawn_run):
+        run, before, _ = drawn_run
+        assert len(before) == 3 + 16
+        assert _hashes(run) == before
+        assert {p.name for p in run.iterdir()} == {"config.json", "fits", "rows.jsonl", "summary.json", "visualizations"}
+
+    @pytest.mark.parametrize("key", KEYS)
+    def test_the_map_numbers_are_the_rows_and_the_scorer(self, drawn_run, scored, key):
+        _, _, payload = drawn_run
+        row, metrics, _, _ = scored[1][key][0]
+        numbers = payload["numbers"]["room_maps"]["columns"][key]
+        for source in (row, metrics):
+            assert numbers["pairs_recovered"] == source["pairs_recovered"]
+            assert numbers["pairs"] == source["pairs"]
+            assert numbers["clones_in_use"] == source["active_clones"]
+        tenths = 1000 * row["pairs_recovered"] // row["pairs"]
+        assert (f"{row['pairs_recovered']} of {row['pairs']} transitions recovered ({tenths // 10}.{tenths % 10}%)\n"
+                f"{row['active_clones']} clones in use") in payload["titles"]["room_maps"]
+
+    @pytest.mark.parametrize("key", KEYS)
+    def test_the_error_numbers_are_an_independent_count_over_the_walks(self, drawn_run, scored, key):
+        _, _, payload = drawn_run
+        walks, fits = scored
+        expected = np.zeros((3, 80), dtype=int)
+        ever = set()
+        for _, _, p, supported in fits[key]:
+            beliefs = cp.filter_clones(p, walks.test.actions[None], walks.test.symbols[None])[0][0]
+            mass = np.zeros((18, 80))
+            for t, (symbol, pose) in enumerate(zip(walks.test.symbols, walks.test.poses)):
+                mass[symbol * 2:symbol * 2 + 2, pose] += beliefs[t]
+            in_use = [k for k in range(18) if mass[k].sum() > 1.0]
+            label = mass.argmax(axis=1)
+            for pose in {int(label[k]) for k in in_use}:
+                ever.add(pose)
+                for a in range(3):
+                    expected[a, pose] += all(
+                        supported[a, k] and label[p[a, k].argmax()] == walks.room.successor[a, pose]
+                        for k in in_use if label[k] == pose)
+        numbers = payload["numbers"]["room_errors"]
+        assert numbers["walks"] == 2
+        column = numbers["columns"][key]
+        assert column["walks_recovered"] == expected.tolist()
+        assert column["poses_never_in_use"] == sorted(set(range(80)) - ever)
+        count = int((expected == 2).sum())
+        assert column["cells_recovered_in_all_walks"] == count
+        assert f"fully recovered in all 2 walks: {count} of 240" in payload["titles"]["room_errors"]
+
+    def test_the_per_walk_numbers_are_the_summarys(self, drawn_run):
+        run, _, payload = drawn_run
+        summary = json.loads((run / "summary.json").read_text())
+        numbers = payload["numbers"]["per_walk"]
+        assert numbers["test_floor_bits"] == summary["floor"]["test_bits"]
+        assert numbers["bar"]["outcome"] == summary["bar"]["outcome"] == "NOT_EVALUATED"
+        for key in ("recovered", "test_nll_bits", "active_clones"):
+            for arm in cp.ARMS:
+                assert numbers["values"][key][arm] == [fit[key] for fit in summary["arms"][arm]["walks"]]
+                assert numbers["means"][key][arm] == summary["arms"][arm]["mean"][key]
+        title = payload["titles"]["per_walk"]
+        assert f"pre-registered bar NOT_EVALUATED: {summary['bar']['reason']}" in title
+        nll = [summary["arms"][arm]["mean"]["test_nll_bits"] for arm in ("softmax", "square_root")]
+        assert f"mean {nll[0]:.4f} to {nll[1]:.4f}" in title
+
+    def test_an_unfinished_last_row_is_ignored_and_left_in_the_file(self, finished_run, tmp_path):
+        run = tmp_path / "run"
+        shutil.copytree(finished_run, run)
+        with (run / "rows.jsonl").open("a") as out:
+            out.write('{"phase": "grid", "walk": 0, "ar')
+        before = _hashes(run)
+        payload = cp.main(["--output-dir", str(run), "--figures"])
+        assert payload["failed"] == {}
+        assert _hashes(run) == before
+
+    def test_a_missing_fit_fails_the_two_figures_that_read_fits_and_no_other(self, finished_run, tmp_path):
+        run = tmp_path / "run"
+        shutil.copytree(finished_run, run)
+        rate = json.loads((run / "summary.json").read_text())["selection"]["softmax"]["rate"]
+        (run / "fits" / f"grid_w1_softmax_{rate:g}_lam0.weights.h5").unlink()
+        payload = cp.main(["--output-dir", str(run), "--figures"])
+        assert set(payload["failed"]) == {"room_maps", "room_errors"}
+        assert all(f"grid_w1_softmax_{rate:g}_lam0.weights.h5" in reason for reason in payload["failed"].values())
+        assert payload["written"] == ["per_walk.png"] and set(payload["numbers"]) == {"per_walk"}
+        assert _strict_json(run / "visualizations" / "figures.json") == payload
+
+    def test_a_figure_that_fails_on_a_rerun_is_not_listed_as_written(self, drawn_run, tmp_path):
+        run = tmp_path / "run"
+        shutil.copytree(drawn_run[0], run)
+        rate = json.loads((run / "summary.json").read_text())["selection"]["softmax"]["rate"]
+        (run / "fits" / f"grid_w1_softmax_{rate:g}_lam0.weights.h5").unlink()
+        payload = cp.main(["--output-dir", str(run), "--figures"])
+        assert set(payload["failed"]) == {"room_maps", "room_errors"}
+        stale = {"room_maps.png", "room_errors.png"}
+        assert stale <= {p.name for p in (run / "visualizations").iterdir()}  # nothing is deleted
+        assert payload["written"] == ["per_walk.png"]
+        assert _strict_json(run / "visualizations" / "figures.json") == payload
+
+    def test_a_fit_that_does_not_count_what_its_row_says_is_not_drawn(self, finished_run, tmp_path):
+        run = tmp_path / "run"
+        shutil.copytree(finished_run, run)
+        rows = [json.loads(line) for line in (run / "rows.jsonl").read_text().splitlines()]
+        rate = json.loads((run / "summary.json").read_text())["selection"]["softmax"]["rate"]
+        row = next(r for r in rows if (r["walk"], r["arm"], r["rate"]) == (0, "softmax", rate))
+        row["pairs_recovered"] += 1
+        (run / "rows.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+        payload = cp.main(["--output-dir", str(run), "--figures"])
+        assert set(payload["failed"]) == {"room_maps", "room_errors"}
+        assert f"records {row['pairs_recovered']} and {row['active_clones']}" in payload["failed"]["room_maps"]
+
+
+class TestFiguresRefusals:
+    def _refused(self, run: pathlib.Path, capsys, message: str, *extra: str) -> None:
+        before = _hashes(run)
+        with pytest.raises(SystemExit) as exit_info:
+            cp.main(["--output-dir", str(run), "--figures", *extra])
+        assert exit_info.value.code == 2
+        assert message in capsys.readouterr().err
+        assert _hashes(run) == before and not (run / "visualizations").exists()
+
+    @pytest.fixture
+    def run(self, finished_run, tmp_path) -> pathlib.Path:
+        shutil.copytree(finished_run, tmp_path / "run")
+        return tmp_path / "run"
+
+    def test_a_directory_that_does_not_exist(self, tmp_path, capsys):
+        self._refused(tmp_path / "absent", capsys, "config.json does not exist")
+        assert not (tmp_path / "absent").exists()
+
+    @pytest.mark.parametrize("name", ("config.json", "summary.json"))
+    def test_a_run_without_its_config_or_summary(self, run, capsys, name):
+        (run / name).unlink()
+        self._refused(run, capsys, f"{name} does not exist")
+
+    @pytest.mark.parametrize("key,value", (("train_steps", 19_999), ("in_use_mass", 2.0), ("radius", 1.0)))
+    def test_a_run_of_another_protocol(self, run, capsys, key, value):
+        config = json.loads((run / "config.json").read_text())
+        (run / "config.json").write_text(json.dumps({**config, key: value}))
+        self._refused(run, capsys, f"another protocol ({key}: stored {value!r}")
+
+    def test_a_pilot_run(self, run, capsys):
+        config = json.loads((run / "config.json").read_text())
+        (run / "config.json").write_text(json.dumps({**config, "pilot": True}))
+        self._refused(run, capsys, "holds a pilot run")
+
+    @pytest.mark.parametrize("extra", (
+        ("--seed", "42"), ("--clones-per-symbol", "2"), ("--updates=2000",), ("--walks", "2"), ("--pilot",),
+    ), ids=lambda extra: extra[0].split("=")[0])
+    def test_a_run_setting_given_on_the_command_line(self, run, capsys, extra):
+        self._refused(run, capsys, f"drop {extra[0].split('=')[0]}", *extra)
