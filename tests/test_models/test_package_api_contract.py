@@ -3456,6 +3456,11 @@ _PACKAGES_WITHOUT_MAIN_MODULE = {
         "__init__.py, not by the leaf. Pre-existing; exposed 2026-08-25 by the "
         "leaf-package walk."
     ),
+    "tabicl": (
+        "ZERO-BYTE __init__.py and no other Python -- a placeholder for a TabICL "
+        "port that has not been written. There is no main module to resolve. "
+        "Delete this entry in the commit that adds the model."
+    ),
     # Doc-only packages, exempt by exact name; TestDocOnlyPackagesHoldNoCode
     # fails the entry the day the directory gains model code.
     **DOC_ONLY_PACKAGES,

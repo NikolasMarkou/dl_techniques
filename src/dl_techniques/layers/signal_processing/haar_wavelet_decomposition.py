@@ -28,6 +28,7 @@ from typing import Any, Dict, List, Optional, Tuple, Union
 # local imports
 # ---------------------------------------------------------------------
 
+from dl_techniques.layers.activations.common import dtype_name
 from dl_techniques.utils.keras_registration import register_dl_technique
 
 from ._args import as_positive_int
@@ -292,7 +293,7 @@ class HaarWaveletDecomposition(keras.layers.Layer):
             are tensors; for 2D/3D they are tuples of detail coefficients.
         :rtype: List[Union[keras.KerasTensor, Tuple[keras.KerasTensor, ...]]]
         """
-        if not keras.backend.is_float_dtype(inputs.dtype):
+        if "float" not in dtype_name(inputs.dtype):
             inputs = keras.ops.cast(inputs, self.compute_dtype)
         return _decompose(inputs, self.num_levels)
 

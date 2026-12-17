@@ -12,6 +12,7 @@ setuptools~=65.5.1
 pylint
 pre-commit
 pandas~=2.2.3
+networkx~=3.0 # model graph figures: utils/model_graph.py
 psutil
 tensorflow-datasets
 tiktoken

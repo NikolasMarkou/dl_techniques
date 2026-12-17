@@ -206,7 +206,7 @@ _ALIVE_EXPECTED = np.array(
             0.9934678673744202,
         ],
         [
-            -0.00208844942972064,
+            -0.002088448964059353,
             -1.0019891262054443,
             1.5016597509384155,
             0.7402184009552002,
@@ -215,10 +215,11 @@ _ALIVE_EXPECTED = np.array(
     ],
     dtype="float32",
 )
-"""Post-step centroids captured from the PRE-FIX module (commit 4c043ef6b's
-``kmeans.py``) before the mass mask was written, on GPU 1, and reproduced
-bit-identically across two independent processes. Transcribed rather than
-recomputed so the fix can never be graded against itself."""
+"""Post-step centroids produced by the PRE-FIX module (commit 4c043ef6b's
+``kmeans.py``, from before the mass mask) on CPU. Transcribed rather than
+recomputed so the fix can never be graded against itself. The bits are
+device-specific (a GPU differs in the last digits of one element), so the test
+runs on ``golden_reference_device``."""
 
 
 def _all_alive_case() -> Tuple[np.ndarray, np.ndarray]:
@@ -242,24 +243,27 @@ def _all_alive_case() -> Tuple[np.ndarray, np.ndarray]:
     return centroids, data
 
 
-def test_the_mass_mask_is_a_strict_no_op_when_every_cluster_is_alive() -> None:
+def test_the_mass_mask_is_a_strict_no_op_when_every_cluster_is_alive(
+    golden_reference_device: str,
+) -> None:
     """With every cluster carrying real mass, centroids must be bit-identical to pre-fix."""
     initial, data = _all_alive_case()
 
-    layer = KMeansLayer(n_clusters=3, cluster_axis=-1, random_seed=0)
-    layer.build((None, 5))
-    layer.centroids.assign(initial)
+    with keras.device(golden_reference_device):
+        layer = KMeansLayer(n_clusters=3, cluster_axis=-1, random_seed=0)
+        layer.build((None, 5))
+        layer.centroids.assign(initial)
 
-    x = keras.ops.convert_to_tensor(data)
+        x = keras.ops.convert_to_tensor(data)
 
-    # Precondition: every cluster is alive by a wide margin (measured 8.0 each,
-    # against a threshold of 1e-3). If this ever stops holding, the bit-identity
-    # assertion below would be exercising the masked branch instead.
-    masses = np.array(layer(x, training=False)).sum(axis=0)
-    assert float(masses.min()) > 1.0, f"fixture has a near-dead cluster: masses={masses}"
+        # Precondition: every cluster is alive by a wide margin (measured 8.0 each,
+        # against a threshold of 1e-3). If this ever stops holding, the bit-identity
+        # assertion below would be exercising the masked branch instead.
+        masses = np.array(layer(x, training=False)).sum(axis=0)
+        assert float(masses.min()) > 1.0, f"fixture has a near-dead cluster: masses={masses}"
 
-    for _ in range(3):
-        layer(x, training=True)
+        for _ in range(3):
+            layer(x, training=True)
 
     max_abs_diff = float(np.max(np.abs(np.array(layer.centroids) - _ALIVE_EXPECTED)))
     assert max_abs_diff == 0.0, (

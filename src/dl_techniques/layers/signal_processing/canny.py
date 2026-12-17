@@ -33,6 +33,7 @@ from typing import Optional, Tuple, Dict, Any
 # ---------------------------------------------------------------------
 
 from ._padding import symmetric_same_pad
+from dl_techniques.layers.activations.common import dtype_name
 from dl_techniques.utils.keras_registration import register_dl_technique
 
 # ---------------------------------------------------------------------
@@ -269,7 +270,7 @@ class Canny(keras.layers.Layer):
         :rtype: keras.KerasTensor
         """
         original_dtype = inputs.dtype
-        if not keras.backend.is_float_dtype(original_dtype):
+        if "float" not in dtype_name(original_dtype):
             # A uint8 image is the natural type for a 0-255 scale; the first
             # convolution has no integer kernel. The output keeps the input
             # dtype, so the caller sees the map in its own type.
