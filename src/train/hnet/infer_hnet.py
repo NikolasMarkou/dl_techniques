@@ -219,7 +219,8 @@ def generate_bytes(
 
     :param model: A built H-Net (or anything mapping ``(1, L)`` ids to
         ``(1, L, vocab)`` logits).
-    :param prompt_ids: The conditioning bytes. May be empty.
+    :param prompt_ids: The conditioning bytes. Must be non-empty; an empty
+        prompt has no first input to condition on.
     :type prompt_ids: Sequence[int]
     :param max_new_bytes: How many bytes to draw.
     :type max_new_bytes: int
@@ -227,17 +228,24 @@ def generate_bytes(
     :type temperature: float
     :param top_p: See :func:`sample_next_id`.
     :type top_p: float
-    :param context_bytes: Trailing-context cap. ``None`` keeps everything.
+    :param context_bytes: Trailing-context cap. ``None`` keeps everything; a
+        positive integer keeps only that many trailing bytes. Zero is refused
+        because ``context[-0:]`` selects the whole context rather than nothing.
     :type context_bytes: Optional[int]
     :param rng: Source of randomness.
     :type rng: Optional[np.random.Generator]
     :return: ``max_new_bytes`` freshly sampled ids.
     :rtype: List[int]
-    :raises ValueError: if ``max_new_bytes`` is negative, or the prompt is empty
-        (a model conditioned on nothing has no first input to be given).
+    :raises ValueError: if ``max_new_bytes`` is negative, if ``context_bytes`` is
+        not positive when given, or the prompt is empty (a model conditioned on
+        nothing has no first input to be given).
     """
     if max_new_bytes < 0:
         raise ValueError(f"max_new_bytes must be >= 0, got {max_new_bytes}")
+    if context_bytes is not None and context_bytes <= 0:
+        raise ValueError(
+            f"context_bytes must be positive or None, got {context_bytes}"
+        )
     context = [int(i) for i in prompt_ids]
     if not context:
         raise ValueError("prompt_ids is empty; there is nothing to condition on")

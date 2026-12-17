@@ -297,6 +297,19 @@ class DeChunkLayer(keras.layers.Layer):
             )
 
         compute_dtype = inner_hidden_states.dtype
+        compute_dtype_name = getattr(compute_dtype, "name", None) or str(compute_dtype)
+        # The EMA, the clamp and the gather run in at least float32: under
+        # mixed_float16 the default upper bound `1 - 1e-4` rounds to `1.0` as a
+        # float16 value, so clamping and scanning in float16 loses the upper clamp
+        # entirely. The result is cast back to the compute dtype at the end.
+        acc_dtype = (
+            "float32" if compute_dtype_name in ("float16", "bfloat16")
+            else compute_dtype_name
+        )
+        inner_acc = (
+            inner_hidden_states if acc_dtype == compute_dtype_name
+            else keras.ops.cast(inner_hidden_states, acc_dtype)
+        )
 
         # Clamp the full-resolution probabilities before the gather (dc.py:256).
         # [..., -1] is the boundary channel, and the identity for a (B, L) input.
@@ -305,7 +318,7 @@ class DeChunkLayer(keras.layers.Layer):
         else:
             p_full = boundary_prob
         p_full = keras.ops.clip(
-            keras.ops.cast(p_full, compute_dtype), self.clamp_min, self.clamp_max
+            keras.ops.cast(p_full, acc_dtype), self.clamp_min, self.clamp_max
         )
 
         keep = keras.ops.cast(boundary_mask, "bool")
@@ -335,7 +348,7 @@ class DeChunkLayer(keras.layers.Layer):
         p = batched_gather(p_full, gather_idx)
 
         # The kernel-free recurrence (dc.py:333); see _ema_scan's D-014 anchor.
-        out = self._ema_scan(inner_hidden_states, p)
+        out = self._ema_scan(inner_acc, p)
 
         # Every non-boundary position repeats the most recent chunk value
         # (dc.py:302-308). M is fixed here, so the index needs clipping.
@@ -349,7 +362,10 @@ class DeChunkLayer(keras.layers.Layer):
 
         # Per-row gather through the same helper ChunkLayer uses; take_along_axis
         # and numpy fancy indexing both fail here (D-029 in indexing).
-        return batched_gather(out, plug_back_idx)
+        result = batched_gather(out, plug_back_idx)
+        if acc_dtype != compute_dtype_name:
+            result = keras.ops.cast(result, compute_dtype)
+        return result
 
     def compute_output_shape(
         self,

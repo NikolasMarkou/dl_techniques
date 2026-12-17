@@ -759,6 +759,36 @@ class TestGuardTwoIdentityInitIsRawCosine:
         prob, _, _ = _run(RoutingModule(d_model=4), hidden)
         assert abs(float(prob[0, 2, 1]) - 0.5) > 0.4
 
+    def test_an_all_zero_row_stays_finite_under_mixed_float16(self):
+        """The same guarantee under the policy the port actually trains with.
+
+        Under ``mixed_float16`` the normalisation epsilon ``1e-12`` rounds to
+        ``0.0`` in float16, so clamping in the compute dtype turns an all-zero row
+        into ``0 / 0 = NaN``. The guard widens the reduction to float32 first.
+        """
+        previous = keras.config.dtype_policy()
+        keras.config.set_dtype_policy("mixed_float16")
+        try:
+            layer = RoutingModule(d_model=4)
+            hidden = keras.ops.convert_to_tensor(
+                np.zeros((1, 3, 4), dtype="float16")
+            )
+            prob, mask, selected = layer(hidden)
+            prob = keras.ops.convert_to_numpy(prob)
+            mask = keras.ops.convert_to_numpy(mask)
+            selected = keras.ops.convert_to_numpy(selected)
+
+            assert np.all(np.isfinite(prob)), prob
+            assert np.all(np.isfinite(selected)), selected
+            assert bool(mask[0, 0]), "position 0 must stay a boundary"
+            assert not mask[0, 1] and not mask[0, 2]
+            np.testing.assert_allclose(prob[0, 1:, 1], 0.5, rtol=0, atol=1e-3)
+            np.testing.assert_allclose(
+                selected[0, :, 0], [1.0, 0.5, 0.5], rtol=0, atol=1e-3
+            )
+        finally:
+            keras.config.set_dtype_policy(previous)
+
 
 # =====================================================================
 # Guard (iii): the shift direction, WITH a non-identity arm

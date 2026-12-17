@@ -103,6 +103,11 @@ def ratio_loss(
 ) -> Any:
     """The load-balancing loss for ONE chunking level.
 
+    The reference this ports is undefined on an all-masked batch (``sum / 0``
+    -> NaN). This port returns ``0`` for that degenerate case instead of
+    propagating a non-finite loss into the optimizer; any batch with at least
+    one valid position is the reference expression unchanged.
+
     :param boundary_prob: The routing distribution, either ``(B, L, 2)`` as
         :class:`~dl_techniques.layers.dynamic_chunking.routing_module.RoutingModule`
         emits it (``[..., -1]`` is ``p``) or ``(B, L)`` holding ``p`` directly.
@@ -116,7 +121,7 @@ def ratio_loss(
     :type mask: Optional[Any]
     :param target_ratio: ``N``, the target downsampling factor. Must be ``> 1``.
     :type target_ratio: float
-    :returns: A scalar tensor.
+    :returns: A scalar tensor, finite even when ``mask`` is all-false.
     :rtype: Any
     :raises ValueError: if ``target_ratio <= 1``. Upstream instead divides by zero
         (``train.py:39-40``); this port refuses the input rather than propagating a
@@ -148,8 +153,12 @@ def ratio_loss(
     # unmasked paths are ONE expression: with an all-true mask `count` is the element
     # count and this IS the mean.
     denominator = keras.ops.sum(valid)
-    true_ratio = keras.ops.sum(selected * valid) / denominator
-    average_prob = keras.ops.sum(prob * valid) / denominator
+    has_valid = denominator > 0.0
+    safe_denominator = keras.ops.where(
+        has_valid, denominator, keras.ops.cast(1.0, dtype)
+    )
+    true_ratio = keras.ops.sum(selected * valid) / safe_denominator
+    average_prob = keras.ops.sum(prob * valid) / safe_denominator
 
     # DECISION plan-2026-09-09T042752-6d66ac56/D-021: the three constants below stay
     # PYTHON floats. Do NOT "tidy" them into `keras.ops.cast(1.0, dtype)` or
@@ -167,10 +176,13 @@ def ratio_loss(
     # and N = 6 failed the float64 parity arm; N = 2 and N = 9 passed only because 2.0
     # and 1.125 are exact in float32). A Python scalar multiplied against a tensor adopts
     # the tensor's dtype with no float32 way-station.
-    return (
+    loss = (
         (1.0 - true_ratio) * (1.0 - average_prob)
         + true_ratio * average_prob * (n - 1.0)
     ) * (n / (n - 1.0))
+    # An all-masked batch has no valid position to average; return a finite zero
+    # instead of the reference's 0/0 NaN (see the docstring above).
+    return keras.ops.where(has_valid, loss, keras.ops.cast(0.0, dtype))
 
 
 def total_ratio_loss(

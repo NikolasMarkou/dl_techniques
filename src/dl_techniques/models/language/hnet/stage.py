@@ -81,6 +81,7 @@ from dl_techniques.layers.dynamic_chunking.dechunk_layer import DeChunkLayer
 from dl_techniques.layers.dynamic_chunking.routing_module import RoutingModule
 from dl_techniques.models.language.hnet.components import HNetIsotropic
 from dl_techniques.models.language.hnet.config import (
+    MIXER_ATTENTION,
     HNetArchConfig,
     IsotropicSpec,
     StageSpec,
@@ -211,8 +212,11 @@ class HNetStage(keras.layers.Layer):
 
     :raises TypeError: if ``arch_config`` is not an :class:`HNetArchConfig`, or
         ``stage_idx`` / ``headdim`` are not ints.
-    :raises ValueError: if ``stage_idx`` is out of range, if ``max_chunks`` does not
-        have one entry per non-innermost stage, or if the hierarchy NARROWS inward
+    :raises ValueError: if ``stage_idx`` is out of range, if ``max_seq_len`` or
+        ``headdim`` is not positive, if ``max_chunks`` does not have one entry per
+        non-innermost stage or has an entry below 1, if an attention-bearing inner
+        stage can receive more than ``max_seq_len`` positions through ``max_chunks``,
+        or if the hierarchy NARROWS inward
         (``d_model[stage_idx] < d_model[stage_idx - 1]``), which has no defined
         ``pad_dimension``.
 
@@ -257,6 +261,10 @@ class HNetStage(keras.layers.Layer):
             raise ValueError(
                 f"stage_idx must lie in [0, {arch_config.num_stages}), got {stage_idx}"
             )
+        if max_seq_len <= 0:
+            raise ValueError(f"max_seq_len must be positive, got {max_seq_len}")
+        if headdim <= 0:
+            raise ValueError(f"headdim must be positive, got {headdim}")
 
         max_chunks = tuple(int(value) for value in max_chunks)
         expected = arch_config.num_stages - 1
@@ -266,11 +274,39 @@ class HNetStage(keras.layers.Layer):
                 f"{expected} for a {arch_config.num_stages}-stage layout, got "
                 f"{len(max_chunks)} ({max_chunks})"
             )
+        if any(value < 1 for value in max_chunks):
+            raise ValueError(
+                f"every max_chunks entry must be >= 1, got {max_chunks}"
+            )
 
         spec: Union[StageSpec, IsotropicSpec] = arch_config.stage_spec
         for _ in range(stage_idx):
             spec = spec.main
         assert isinstance(spec, StageSpec)  # stage_count() bounds the descent
+
+        # A stage below the outermost receives at most max_chunks[stage_idx - 1]
+        # positions because its parent's chunk layer caps the sequence there. If this
+        # stage runs attention, those positions must fit the RoPE tables sized by
+        # max_seq_len. Stage 0 attention has its own runtime length guard in HNet; inner
+        # stages have no such guard, so an oversized cap is refused here.
+        own_stacks = (
+            (spec.main,) if spec.is_innermost else (spec.encoder, spec.decoder)
+        )
+        if stage_idx > 0 and max_chunks[stage_idx - 1] > max_seq_len:
+            has_attention = any(
+                block.mixer == MIXER_ATTENTION
+                for stack in own_stacks
+                if stack is not None
+                for block in stack.blocks
+            )
+            if has_attention:
+                raise ValueError(
+                    f"stage {stage_idx} has attention, whose RoPE tables cover "
+                    f"max_seq_len={max_seq_len} positions, but its input can reach "
+                    f"max_chunks[{stage_idx - 1}]={max_chunks[stage_idx - 1]} "
+                    f"positions. Lower max_chunks[{stage_idx - 1}] to <= "
+                    f"max_seq_len or raise max_seq_len."
+                )
 
         self.arch_config = arch_config
         self.stage_idx = stage_idx

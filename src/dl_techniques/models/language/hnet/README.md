@@ -141,12 +141,17 @@ layout) holds an attention block, its RoPE tables cover `max_seq_len` positions 
 input is refused with `ValueError: seq_len=... exceeds max_seq_len=...` on every path (eager,
 `predict`/`fit` retraces, XLA), the model staying usable afterwards. A layout whose attention is
 only in inner stages, or none, has no input-length limit: the inner stages see at most
-`max_chunks` positions and chunks beyond that cap are truncated silently (§5.3).
+`max_chunks` positions and chunks beyond that cap are truncated silently (§5.3). Because inner
+stages have no runtime length guard, construction refuses a `max_chunks` cap above `max_seq_len`
+whenever the stage it feeds contains attention, instead of handing a RoPE table-slicing block a
+longer sequence.
 
 The **ratio (load-balancing) loss** is contributed through `self.add_loss` with coefficient
-`RATIO_LOSS_ALPHA = 0.03`, so stock `model.fit()` picks it up. There is no custom `train_step`
-anywhere in this package, deliberately: a hand-written one silently discards Keras' own
-`scale_loss` under `mixed_float16`.
+`RATIO_LOSS_ALPHA = 0.03` while `call` is in training mode (`training=True`), so stock
+`model.fit()` picks it up. It is not added under `evaluate` or `predict`, so validation loss is
+the compiled loss alone and `model.losses` is empty outside training. There is no custom
+`train_step` anywhere in this package, deliberately: a hand-written one silently discards Keras'
+own `scale_loss` under `mixed_float16`.
 
 ## 3. The six shipped variants
 

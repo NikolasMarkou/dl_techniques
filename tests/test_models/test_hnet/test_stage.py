@@ -855,6 +855,31 @@ class TestConstructorContract:
         with pytest.raises(TypeError, match="arch_config must be an HNetArchConfig"):
             HNetStage({"arch_layout": ["m1"]}, stage_idx=0)
 
+    @pytest.mark.parametrize(
+        "kwargs, match",
+        [
+            (dict(max_seq_len=0), "max_seq_len must be positive"),
+            (dict(max_seq_len=-4), "max_seq_len must be positive"),
+            (dict(headdim=0), "headdim must be positive"),
+            (dict(headdim=-8), "headdim must be positive"),
+            (dict(max_chunks=(0,)), "max_chunks entry must be >= 1"),
+            (dict(max_chunks=(-1,)), "max_chunks entry must be >= 1"),
+        ],
+    )
+    def test_invalid_knobs_are_refused(self, kwargs, match):
+        params = dict(stage_idx=0, max_chunks=(4,), max_seq_len=64, headdim=8)
+        params.update(kwargs)
+        with pytest.raises(ValueError, match=match):
+            HNetStage(one_stage_config(), **params)
+
+    def test_a_chunk_cap_above_max_seq_len_is_refused_with_inner_attention(self):
+        """The inner stage has no runtime length guard, so its cap must fit RoPE."""
+        with pytest.raises(ValueError, match=r"max_chunks\[0\]=32"):
+            HNetStage(
+                one_stage_config(), stage_idx=0, max_chunks=(32,),
+                max_seq_len=16, headdim=8,
+            )
+
     def test_the_inner_stage_inherits_the_shared_knobs(self):
         stage = make_stage(two_stage_config(), max_chunks=(6, 3))
         assert stage.main_network.headdim == stage.headdim == 8

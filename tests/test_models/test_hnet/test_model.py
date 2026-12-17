@@ -1613,6 +1613,45 @@ class TestConstructorContract:
         with pytest.raises(ValueError, match="initializer_range must be positive"):
             HNet(one_stage_config(), max_chunks=(6,), initializer_range=value)
 
+    @pytest.mark.parametrize("value", [0, -4])
+    def test_a_non_positive_max_seq_len_raises(self, value):
+        with pytest.raises(ValueError, match="max_seq_len must be positive"):
+            HNet(one_stage_config(), max_chunks=(6,), max_seq_len=value)
+
+    @pytest.mark.parametrize("value", [0, -8])
+    def test_a_non_positive_headdim_raises(self, value):
+        with pytest.raises(ValueError, match="headdim must be positive"):
+            HNet(one_stage_config(), max_chunks=(6,), headdim=value)
+
+    @pytest.mark.parametrize("caps", [(0,), (-1,)])
+    def test_a_non_positive_max_chunks_entry_raises(self, caps):
+        with pytest.raises(ValueError, match="max_chunks entry must be >= 1"):
+            HNet(one_stage_config(), max_chunks=caps)
+
+    @pytest.mark.parametrize("ratios", [(1.0,), (0.5,), (-6.0,), (float("nan"),)])
+    def test_a_target_ratio_at_or_below_one_raises_at_construction(self, ratios):
+        with pytest.raises(ValueError, match="target_ratios entry must be > 1"):
+            HNet(one_stage_config(), max_chunks=(6,), target_ratios=ratios)
+
+    def test_a_chunk_cap_beyond_max_seq_len_is_refused_with_inner_attention(self):
+        """Inner attention has no runtime length guard, so its cap must fit RoPE."""
+        with pytest.raises(ValueError, match=r"max_chunks\[0\]=32"):
+            HNet(one_stage_config(), max_chunks=(32,), max_seq_len=16, headdim=8)
+
+    def test_the_same_chunk_cap_is_allowed_without_any_attention(self):
+        """DIFFER twin: only attention-bearing inner stages need the cap checked."""
+        config = HNetArchConfig(
+            arch_layout=["m1", ["m1"], "m1"],
+            d_model=[16, 16],
+            d_intermediate=[0, 0],
+            ssm_cfg=SSM,
+            attn_cfg=AttnSpec(
+                num_heads=(2, 2), rotary_emb_dim=(4, 4), window_size=(-1, -1)
+            ),
+        )
+        model = HNet(config, max_chunks=(32,), max_seq_len=16, headdim=8)
+        assert model.max_chunks == (32,)
+
     def test_the_vocabulary_comes_from_the_architecture(self):
         """`vocab_size` is not a second knob on the model; the config owns it."""
         config = one_stage_config(vocab_size=37)
@@ -1731,6 +1770,35 @@ class TestDefaultCompileEntryPoints:
         loss = model.evaluate(x, x, batch_size=2, verbose=0)
 
         assert np.isfinite(float(np.asarray(loss).ravel()[0]))
+
+    def test_evaluate_reports_only_the_compiled_loss(self):
+        """The ratio term is a training regularizer; it must not inflate val loss."""
+        model = self._compiled()
+        x = byte_ids(batch=5, length=12)
+
+        loss = float(
+            np.asarray(model.evaluate(x, x, batch_size=5, verbose=0)).ravel()[0]
+        )
+        logits = np.asarray(model(x, training=False))
+        expected = float(
+            keras.losses.SparseCategoricalCrossentropy(from_logits=True)(
+                x, logits
+            )
+        )
+
+        np.testing.assert_allclose(loss, expected, rtol=0, atol=1e-5)
+        assert [float(v) for v in model.losses] == []
+
+    def test_predict_and_evaluate_add_no_ratio_loss(self):
+        model = self._compiled()
+        x = byte_ids(batch=4, length=10)
+
+        model(x, training=True)
+        assert len(model.losses) == 1
+        model.predict(x, batch_size=2, verbose=0)
+        assert [float(v) for v in model.losses] == []
+        model.evaluate(x, x, batch_size=2, verbose=0)
+        assert [float(v) for v in model.losses] == []
 
     def test_fit_works_on_a_plain_numpy_array_with_a_ragged_last_batch(self):
         """``5 % 2 == 1``: the last batch is short, so the batch dim is dynamic.

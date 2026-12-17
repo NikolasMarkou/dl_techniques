@@ -320,6 +320,17 @@ class TestGenerateBytes:
         with pytest.raises(ValueError, match="max_new_bytes"):
             generate_bytes(CountingModel(), list(b"hi"), max_new_bytes=-1)
 
+    @pytest.mark.parametrize("context_bytes", [0, -3])
+    def test_a_non_positive_context_cap_is_refused(self, context_bytes):
+        """``context[-0:]`` would select the whole context, not an empty one."""
+        model = CountingModel()
+        with pytest.raises(ValueError, match="context_bytes must be positive"):
+            generate_bytes(
+                model, list(b"hi"), max_new_bytes=1, temperature=0.0,
+                context_bytes=context_bytes,
+            )
+        assert model.calls == []
+
     def test_it_runs_on_a_REAL_HNet_at_a_prompt_shorter_than_max_chunks(
         self, tiny_model
     ):

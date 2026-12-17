@@ -192,16 +192,28 @@ class RoutingModule(keras.layers.Layer):
         zero instead of to NaN, and padded positions do produce all-zero rows
         once an upstream layer masks them.
 
+        Widen float16/bfloat16 to float32 before squaring and clamping: the
+        constant ``1e-12`` underflows to ``0`` in those dtypes, so
+        ``max(norm, eps)`` becomes ``0`` and every all-zero row evaluates
+        ``0 / 0 = NaN``. The computation returns to the input dtype at the end,
+        so the layer's output contract is unchanged.
+
         :param x: Tensor whose last axis is normalized.
         :type x: keras.KerasTensor
         :return: Tensor of the same shape and dtype.
         :rtype: keras.KerasTensor
         """
+        dtype = getattr(x.dtype, "name", None) or str(x.dtype)
+        acc_dtype = "float32" if dtype in ("float16", "bfloat16") else dtype
+        x_acc = x if acc_dtype == dtype else keras.ops.cast(x, acc_dtype)
         norm = keras.ops.sqrt(
-            keras.ops.sum(keras.ops.square(x), axis=-1, keepdims=True)
+            keras.ops.sum(keras.ops.square(x_acc), axis=-1, keepdims=True)
         )
-        eps = keras.ops.cast(NORMALIZE_EPS, x.dtype)
-        return x / keras.ops.maximum(norm, eps)
+        eps = keras.ops.cast(NORMALIZE_EPS, acc_dtype)
+        out = x_acc / keras.ops.maximum(norm, eps)
+        if acc_dtype != dtype:
+            out = keras.ops.cast(out, x.dtype)
+        return out
 
     def call(
         self,

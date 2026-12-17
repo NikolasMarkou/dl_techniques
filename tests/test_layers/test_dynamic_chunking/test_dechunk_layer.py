@@ -491,6 +491,36 @@ class TestForwardPass:
         assert float(top[0, 0, 0]) == pytest.approx(DEFAULT_CLAMP_MAX, abs=1e-6)
         assert float(top[0, 0, 0]) < 1.0
 
+    def test_the_upper_clamp_survives_mixed_float16(self):
+        """The EMA runs in float32 so `1 - 1e-4` is not rounded to `1.0` in fp16.
+
+        An alternating large/small input makes the clamped carry visible after the
+        output is cast back to float16: with a lost upper clamp (p = 1) position 1
+        would copy its input 0.01 exactly, while the clamped recurrence carries
+        ~1e-4 of position 0's 1.0 into it.
+        """
+        previous = keras.config.dtype_policy()
+        keras.config.set_dtype_policy("mixed_float16")
+        try:
+            inner = np.array(
+                [[[1.0, 0.0], [0.01, 0.0], [1.0, 0.0], [0.01, 0.0]]],
+                dtype="float16",
+            )
+            boundary = np.ones((1, 4), dtype=bool)
+            prob = np.ones((1, 4), dtype="float16")
+
+            out = _run(
+                DeChunkLayer(), inner, prob, boundary, dtype="float16"
+            )
+
+            assert np.all(np.isfinite(out)), out
+            # Un-clamped p = 1 would copy x_1 = 0.01 exactly; the carried value
+            # is ~0.9999 * 0.01 + 0.0001 * 0.9999 ~= 0.0101.
+            assert float(out[0, 1, 0]) > 0.01005, out[0, 1, 0]
+            assert float(out[0, 1, 0]) < 0.0102, out[0, 1, 0]
+        finally:
+            keras.config.set_dtype_policy(previous)
+
 
 # =====================================================================
 # Guard (i): parity with the step-3 float64 oracle

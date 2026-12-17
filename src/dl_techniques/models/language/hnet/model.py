@@ -141,12 +141,14 @@ class HNet(RecordedBuildShapeMixin, keras.Model):
 
     An embedding feeds the recursive backbone, which returns the hidden states and
     one routing record per chunking level. The records become the ratio loss, which
-    is contributed with ``add_loss`` rather than in a custom training step. The head
+    is contributed with ``add_loss`` during training (``training=True``) rather than
+    in a custom training step; ``evaluate`` and ``predict`` do not add it. The head
     is a Dense, or, when tied, a matmul against the embedding table. With
     ``include_top=True`` and a ``task_config`` the model owns ONE task head from
     ``layers/heads/nlp``, named ``task_head``, instead: it pools ``hidden`` under a
     padding mask and ``call`` returns its finalized output; the logits (and an untied
-    ``lm_head``) do not exist then, while the ratio loss is contributed all the same.
+    ``lm_head``) do not exist then, while the ratio loss is contributed during
+    training all the same.
 
     Architecture:
 
@@ -167,7 +169,7 @@ class HNet(RecordedBuildShapeMixin, keras.Model):
                  ├──────────► routing records, one per level
                  │                        │
                  │                        ▼
-                 │            ratio_loss * alpha ──► add_loss
+                 │            ratio_loss * alpha ──► add_loss (training only)
                  ▼
            ┌─────┴─────┐
            ▼           ▼
@@ -249,12 +251,16 @@ class HNet(RecordedBuildShapeMixin, keras.Model):
 
     :raises TypeError: if ``arch_config`` is not an :class:`HNetArchConfig`.
     :raises ValueError: if ``max_chunks`` or ``target_ratios`` has the wrong length, if
-        ``ratio_loss_alpha`` or ``initializer_range`` is negative, if a stack contains
-        no residual-writing projection to depth-scale (which would mean a sub-layer was
-        renamed out from under :data:`RESIDUAL_WRITING_PROJECTIONS`), if a Dense in a
-        stack is already built when the depth-scaled init runs, if ``include_top=True``
-        comes without a ``task_config``, or if a ``task_config`` or
-        ``head_config_overrides`` comes with ``include_top=False``.
+        ``max_seq_len`` or ``headdim`` is not positive, if any ``max_chunks`` entry is
+        below 1, if any ``target_ratios`` entry is not above 1, if a chunk cap feeding
+        an attention-bearing inner stage exceeds ``max_seq_len`` (its RoPE tables would
+        be shorter than the sequence it can receive), if ``ratio_loss_alpha`` or
+        ``initializer_range`` is negative, if a stack contains no residual-writing
+        projection to depth-scale (which would mean a sub-layer was renamed out from
+        under :data:`RESIDUAL_WRITING_PROJECTIONS`), if a Dense in a stack is already
+        built when the depth-scaled init runs, if ``include_top=True`` comes without a
+        ``task_config``, or if a ``task_config`` or ``head_config_overrides`` comes with
+        ``include_top=False``.
 
     Input:
         ``(batch, seq_len)`` integer byte ids, or a dict holding them under
@@ -326,6 +332,10 @@ class HNet(RecordedBuildShapeMixin, keras.Model):
             raise ValueError(
                 f"initializer_range must be positive, got {initializer_range}"
             )
+        if max_seq_len <= 0:
+            raise ValueError(f"max_seq_len must be positive, got {max_seq_len}")
+        if headdim <= 0:
+            raise ValueError(f"headdim must be positive, got {headdim}")
 
         validate_task_head_knobs(include_top, task_config, head_config_overrides)
 
@@ -339,6 +349,10 @@ class HNet(RecordedBuildShapeMixin, keras.Model):
                 f"for a {arch_config.num_stages}-stage layout, got {len(max_chunks)} "
                 f"({max_chunks})"
             )
+        if any(value < 1 for value in max_chunks):
+            raise ValueError(
+                f"every max_chunks entry must be >= 1, got {max_chunks}"
+            )
 
         if target_ratios is None:
             target_ratios = (DEFAULT_TARGET_RATIO,) * n_levels
@@ -348,6 +362,11 @@ class HNet(RecordedBuildShapeMixin, keras.Model):
                 f"target_ratios needs one entry per chunking level: expected "
                 f"{n_levels} for a {arch_config.num_stages}-stage layout, got "
                 f"{len(target_ratios)} ({target_ratios})"
+            )
+        if any(not value > 1.0 for value in target_ratios):
+            raise ValueError(
+                f"every target_ratios entry must be > 1 (a downsampling factor), got "
+                f"{target_ratios}"
             )
 
         self.arch_config = arch_config
@@ -556,7 +575,7 @@ class HNet(RecordedBuildShapeMixin, keras.Model):
             training: Optional[bool] = None,
     ) -> Any:
         """Map byte ids to next-token logits, or pool them through the task head,
-        contributing the ratio loss on the way either way.
+        contributing the ratio loss only when ``training`` is true.
 
         :param inputs: ``(B, L)`` integer byte ids in ``[0, vocab_size)``, or a dict
             holding them under ``'input_ids'`` with an optional ``'attention_mask'``.
@@ -592,9 +611,12 @@ class HNet(RecordedBuildShapeMixin, keras.Model):
             hidden, padding_mask=padding_mask, training=training
         )
 
-        if routing_records:
+        if routing_records and training:
             # add_loss, not a custom train_step: stock fit() already sums model.losses and
-            # applies scale_loss under mixed_float16.
+            # applies scale_loss under mixed_float16. Gated on training: the term is a
+            # training regularizer, and adding it under evaluate/predict would make the
+            # reported loss architecture-dependent and leave model.losses populated
+            # outside training.
             ratio = total_ratio_loss(routing_records, self.target_ratios)
             alpha = keras.ops.cast(self.ratio_loss_alpha, ratio.dtype)
             self.add_loss(keras.ops.cast(alpha * ratio, "float32"))

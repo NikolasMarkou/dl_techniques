@@ -235,6 +235,20 @@ class TestPaddingMask:
         atol = parity_atol(6, "float64", 3.0)
         np.testing.assert_allclose(padded, short, rtol=0, atol=atol)
 
+    def test_an_all_masked_batch_returns_finite_zero(self):
+        """No valid positions is upstream's 0/0; this port returns 0 instead of NaN.
+
+        Covers both the 2-class and 1-class input spellings.
+        """
+        p, two_class, mask = routing_draw(seed=3)
+        all_false = np.zeros_like(mask)
+
+        got = float(ratio_loss(two_class, mask, mask=all_false, target_ratio=6.0))
+        got_one_class = float(ratio_loss(p, mask, mask=all_false, target_ratio=6.0))
+
+        assert np.isfinite(got) and got == 0.0
+        assert np.isfinite(got_one_class) and got_one_class == 0.0
+
 
 # ---------------------------------------------------------------------
 # 3. The N > 1 precondition
