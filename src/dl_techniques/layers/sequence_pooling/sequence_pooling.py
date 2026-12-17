@@ -56,7 +56,8 @@ Foundational Mathematics and Concepts:
     3.  **Weighted Pooling (`weighted`):** This provides a simpler, content-
         agnostic learnable pooling. It assigns a learnable scalar weight `p_i`
         to each *position* `i` in the sequence, up to a maximum length. These
-        weights are normalized via softmax and used to compute a weighted
+        weights are normalized via softmax (or a square-root simplex, see
+        `weighted_probability_type`) and used to compute a weighted
         average. Unlike attention, these weights are fixed after training and
         do not depend on the input content, making this method a middle ground
         between simple mean pooling and complex attention pooling.
@@ -85,6 +86,9 @@ from typing import Optional, Union, Tuple, Dict, Any, Literal, List
 # local imports
 # ---------------------------------------------------------------------
 
+from dl_techniques.layers.activations.probability_output import (
+    _check_free_weight_type,
+)
 from dl_techniques.utils.dtype_policy import (
     accumulation_dtype,
     mask_sentinel,
@@ -92,7 +96,7 @@ from dl_techniques.utils.dtype_policy import (
 )
 from dl_techniques.utils.validation import positive_float, positive_int
 from .attention_pooling import AttentionPooling
-from .weighted_pooling import WeightedPooling
+from .weighted_pooling import WeightedPooling, check_square_root_settings
 from dl_techniques.utils.keras_registration import register_dl_technique
 
 # ---------------------------------------------------------------------
@@ -367,6 +371,12 @@ class SequencePooling(keras.layers.Layer):
             latter two, so they take the kernel regularizer).
         bias_regularizer: Optional regularizer for each attention pooler's
             projection bias.
+        weighted_probability_type: How the ``weighted`` strategy turns its
+            position weights into probabilities: ``'softmax'`` (default) or
+            ``'square_root_simplex'``, see ``WeightedPooling``. Any other value
+            is refused. With ``weighted`` among the strategies, the second
+            also refuses a ``temperature`` other than 1.0 and a
+            ``kernel_regularizer``, because both reach the position weights.
     """
 
     def __init__(
@@ -385,6 +395,7 @@ class SequencePooling(keras.layers.Layer):
         bias_initializer: Union[str,keras.initializers.Initializer] = 'zeros',
         kernel_regularizer: Optional[keras.regularizers.Regularizer] = None,
         bias_regularizer: Optional[keras.regularizers.Regularizer] = None,
+        weighted_probability_type: str = 'softmax',
         **kwargs: Any
     ) -> None:
         """Initialise the sequence pooling layer."""
@@ -427,6 +438,23 @@ class SequencePooling(keras.layers.Layer):
         self.kernel_regularizer = keras.regularizers.get(kernel_regularizer) if kernel_regularizer else None
         self.bias_regularizer = keras.regularizers.get(bias_regularizer) if bias_regularizer else None
 
+        # Both refusals run here, before the WeightedPooling below is created,
+        # so that they name the arguments this class's caller typed. The type
+        # is checked for any strategy; the two settings only matter to a
+        # `weighted` pooler.
+        _check_free_weight_type(
+            self, 'weighted_probability_type', weighted_probability_type)
+        self.weighted_probability_type = weighted_probability_type
+        if ('weighted' in self.strategy
+                and weighted_probability_type == 'square_root_simplex'):
+            check_square_root_settings(
+                owner,
+                type_argument='weighted_probability_type',
+                temperature=self.temperature,
+                regularizer=self.kernel_regularizer,
+                regularizer_argument='kernel_regularizer',
+            )
+
         # Create learnable components in __init__ (Golden Rule)
         self.learnable_components: Dict[str, keras.layers.Layer] = {}
 
@@ -455,6 +483,7 @@ class SequencePooling(keras.layers.Layer):
                     temperature=self.temperature,
                     initializer='ones',
                     regularizer=self.kernel_regularizer,
+                    probability_type=self.weighted_probability_type,
                     name='weighted_pooling'
                 )
 
@@ -1086,6 +1115,7 @@ class SequencePooling(keras.layers.Layer):
                 else self.bias_initializer),
             'kernel_regularizer':keras.regularizers.serialize(self.kernel_regularizer),
             'bias_regularizer':keras.regularizers.serialize(self.bias_regularizer),
+            'weighted_probability_type': self.weighted_probability_type,
         })
         return config
 

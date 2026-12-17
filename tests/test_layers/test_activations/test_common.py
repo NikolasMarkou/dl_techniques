@@ -646,6 +646,10 @@ class TestNoImportCycle:
             "dl_techniques.layers.activations",
             "dl_techniques.layers.attention",
             "dl_techniques.layers.activations.common",
+            # Both import this package, so `probability_output` may import them only inside
+            # `add_free_weight` (plan-2026-12-17T024929-19412a61 D-007).
+            "dl_techniques.constraints.sphere_constraint",
+            "dl_techniques.initializers.square_root_simplex_initializer",
         ],
     )
     def test_fresh_process_import_order(self, first):

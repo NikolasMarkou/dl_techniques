@@ -7,8 +7,13 @@ top_k=0)`` returned all NaN; ``exclude_positions=[-1]`` was a silent no-op
 (``arange(seq_len) != -1`` is always true) and ``[1, 1]``, ``['a']`` and
 ``[1.5]`` were stored as given; a negative ``dropout_rate`` silently disabled
 dropout. Negative indexing is refused, not widened (D-123).
+
+The last section does the same for the probability type of the weighted pooler
+(plan-2026-12-17T024929-19412a61, step 2), including the name a refusal uses:
+``SequencePooling`` refuses under its own argument names.
 """
 
+import keras
 import numpy as np
 import pytest
 
@@ -16,6 +21,7 @@ from dl_techniques.layers.sequence_pooling import (
     AttentionPooling,
     SequencePooling,
     WeightedPooling,
+    validate_sequence_pooling_config,
 )
 
 BAD_COUNTS = [0, -1, 2.0, True, None, "4", 2 ** 31]
@@ -87,3 +93,187 @@ def test_top_k_one_is_the_smallest_accepted_and_is_finite():
     x = np.random.default_rng(0).normal(size=(2, 5, 4)).astype("float32")
     out = np.asarray(SequencePooling(strategy="top_k_mean", top_k=1)(x))
     assert np.isfinite(out).all()
+
+
+# ---------------------------------------------------------------------
+# The probability type of the weighted pooler
+# ---------------------------------------------------------------------
+
+SQUARE_ROOT = "square_root_simplex"
+ACCEPTED_TYPES = "must be 'softmax' or 'square_root_simplex'"
+
+
+def _weighted_pooler(**kwargs):
+    return lambda: WeightedPooling(max_seq_len=8, **kwargs)
+
+
+def _sequence_pooler(strategy="weighted", **kwargs):
+    return lambda: SequencePooling(strategy=strategy, attention_hidden_dim=4, **kwargs)
+
+
+PROBABILITY_REFUSALS = {
+    "weighted.sparsemax": (
+        _weighted_pooler(probability_type="sparsemax"),
+        f"^WeightedPooling: probability_type {ACCEPTED_TYPES}, got 'sparsemax'",
+    ),
+    "weighted.other_case": (
+        _weighted_pooler(probability_type="Softmax"),
+        f"^WeightedPooling: probability_type {ACCEPTED_TYPES}, got 'Softmax'",
+    ),
+    "weighted.not_a_string": (
+        _weighted_pooler(probability_type=None),
+        f"^WeightedPooling: probability_type {ACCEPTED_TYPES}, got None",
+    ),
+    "weighted.zero_radius": (
+        _weighted_pooler(probability_type=SQUARE_ROOT, coordinate_radius=0.0),
+        "^WeightedPooling: coordinate_radius must be positive",
+    ),
+    "weighted.nan_radius": (
+        _weighted_pooler(probability_type=SQUARE_ROOT, coordinate_radius=float("nan")),
+        "^WeightedPooling: coordinate_radius must be finite",
+    ),
+    "weighted.inf_radius": (
+        _weighted_pooler(probability_type=SQUARE_ROOT, coordinate_radius=float("inf")),
+        "^WeightedPooling: coordinate_radius must be finite",
+    ),
+    "weighted.radius_under_softmax": (
+        _weighted_pooler(coordinate_radius=3.0),
+        "^WeightedPooling: coordinate_radius=3.0 is not read under probability_type='softmax'",
+    ),
+    "weighted.temperature_below_one": (
+        _weighted_pooler(probability_type=SQUARE_ROOT, temperature=0.7),
+        "^WeightedPooling: temperature=0.7 is not supported with "
+        "probability_type='square_root_simplex'",
+    ),
+    "weighted.temperature_above_one": (
+        _weighted_pooler(probability_type=SQUARE_ROOT, temperature=2.0),
+        "^WeightedPooling: temperature=2.0 is not supported with "
+        "probability_type='square_root_simplex'",
+    ),
+    "weighted.regularizer": (
+        _weighted_pooler(probability_type=SQUARE_ROOT, regularizer=keras.regularizers.L2(1e-3)),
+        "^WeightedPooling: regularizer is not supported with "
+        "probability_type='square_root_simplex'",
+    ),
+    "weighted.regularizer_by_name": (
+        _weighted_pooler(probability_type=SQUARE_ROOT, regularizer="l1"),
+        "^WeightedPooling: regularizer is not supported with "
+        "probability_type='square_root_simplex'",
+    ),
+    "sequence.sparsemax": (
+        _sequence_pooler(weighted_probability_type="sparsemax"),
+        f"^SequencePooling: weighted_probability_type {ACCEPTED_TYPES}, got 'sparsemax'",
+    ),
+    "sequence.not_a_string": (
+        _sequence_pooler(weighted_probability_type=7),
+        f"^SequencePooling: weighted_probability_type {ACCEPTED_TYPES}, got 7",
+    ),
+    "sequence.sparsemax_without_a_weighted_strategy": (
+        _sequence_pooler("mean", weighted_probability_type="sparsemax"),
+        f"^SequencePooling: weighted_probability_type {ACCEPTED_TYPES}, got 'sparsemax'",
+    ),
+    "sequence.temperature": (
+        _sequence_pooler(weighted_probability_type=SQUARE_ROOT, temperature=0.7),
+        "^SequencePooling: temperature=0.7 is not supported with "
+        "weighted_probability_type='square_root_simplex'",
+    ),
+    "sequence.temperature_beside_attention": (
+        _sequence_pooler(
+            ["attention", "weighted"], weighted_probability_type=SQUARE_ROOT, temperature=0.7
+        ),
+        "^SequencePooling: temperature=0.7 is not supported with "
+        "weighted_probability_type='square_root_simplex'",
+    ),
+    "sequence.kernel_regularizer": (
+        _sequence_pooler(
+            weighted_probability_type=SQUARE_ROOT, kernel_regularizer=keras.regularizers.L2(1e-3)
+        ),
+        "^SequencePooling: kernel_regularizer is not supported with "
+        "weighted_probability_type='square_root_simplex'",
+    ),
+}
+
+
+@pytest.mark.parametrize("entry", sorted(PROBABILITY_REFUSALS))
+def test_a_bad_probability_argument_is_refused_by_name(entry):
+    build, match = PROBABILITY_REFUSALS[entry]
+    with pytest.raises(ValueError, match=match):
+        build()
+
+
+PROBABILITY_ACCEPTED = {
+    "weighted.square_root_at_temperature_one": _weighted_pooler(
+        probability_type=SQUARE_ROOT, temperature=1.0, regularizer=None
+    ),
+    "weighted.square_root_other_radius": _weighted_pooler(
+        probability_type=SQUARE_ROOT, coordinate_radius=0.5
+    ),
+    "weighted.softmax_with_temperature_and_regularizer": _weighted_pooler(
+        temperature=0.7, regularizer=keras.regularizers.L2(1e-3)
+    ),
+    "sequence.softmax_with_temperature_and_regularizer": _sequence_pooler(
+        temperature=0.7, kernel_regularizer=keras.regularizers.L2(1e-3)
+    ),
+    "sequence.no_weighted_strategy_to_read_it": _sequence_pooler(
+        "attention",
+        weighted_probability_type=SQUARE_ROOT,
+        temperature=0.7,
+        kernel_regularizer=keras.regularizers.L2(1e-3),
+    ),
+    "validator.weighted_square_root_other_radius": lambda: validate_sequence_pooling_config(
+        "weighted", probability_type=SQUARE_ROOT, coordinate_radius=0.5
+    ),
+    "validator.weighted_softmax_with_temperature_and_regularizer": (
+        lambda: validate_sequence_pooling_config(
+            "weighted", temperature=0.7, regularizer=keras.regularizers.L2(1e-3)
+        )
+    ),
+    "validator.sequence_no_weighted_strategy_to_read_it": lambda: validate_sequence_pooling_config(
+        "sequence",
+        strategy="attention",
+        weighted_probability_type=SQUARE_ROOT,
+        temperature=0.7,
+        kernel_regularizer=keras.regularizers.L2(1e-3),
+    ),
+}
+
+
+@pytest.mark.parametrize("entry", sorted(PROBABILITY_ACCEPTED))
+def test_the_refusals_leave_the_valid_neighbours_alone(entry):
+    PROBABILITY_ACCEPTED[entry]()
+
+
+@pytest.mark.parametrize(
+    "pooling_type, kwargs, match",
+    [
+        ("weighted", {"probability_type": "sparsemax"}, "probability_type must be one of"),
+        ("weighted", {"coordinate_radius": 0.0}, "coordinate_radius must be a positive"),
+        ("sequence", {"weighted_probability_type": "sparsemax"},
+         "weighted_probability_type must be one of"),
+        ("weighted", {"coordinate_radius": 3.0},
+         "^WeightedPooling: coordinate_radius=3.0 is not read under probability_type='softmax'"),
+        ("weighted", {"probability_type": SQUARE_ROOT, "temperature": 0.7},
+         "^WeightedPooling: temperature=0.7 is not supported with "
+         "probability_type='square_root_simplex'"),
+        ("weighted", {"probability_type": SQUARE_ROOT, "regularizer": keras.regularizers.L2(1e-3)},
+         "^WeightedPooling: regularizer is not supported with "
+         "probability_type='square_root_simplex'"),
+        ("sequence",
+         {"strategy": "weighted", "weighted_probability_type": SQUARE_ROOT, "temperature": 0.7},
+         "^SequencePooling: temperature=0.7 is not supported with "
+         "weighted_probability_type='square_root_simplex'"),
+        ("sequence",
+         {"strategy": "weighted", "weighted_probability_type": SQUARE_ROOT,
+          "kernel_regularizer": keras.regularizers.L2(1e-3)},
+         "^SequencePooling: kernel_regularizer is not supported with "
+         "weighted_probability_type='square_root_simplex'"),
+    ],
+    ids=[
+        "weighted_type", "weighted_radius", "sequence_type",
+        "weighted_radius_under_softmax", "weighted_temperature", "weighted_regularizer",
+        "sequence_temperature", "sequence_kernel_regularizer",
+    ],
+)
+def test_the_factory_validator_refuses_them_without_building(pooling_type, kwargs, match):
+    with pytest.raises(ValueError, match=match):
+        validate_sequence_pooling_config(pooling_type, **kwargs)

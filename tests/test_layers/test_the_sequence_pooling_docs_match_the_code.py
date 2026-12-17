@@ -29,6 +29,7 @@ import pytest
 from dl_techniques.layers.heads.nlp.factory import create_nlp_head
 from dl_techniques.layers.heads.nlp.task_types import NLPTaskConfig, NLPTaskType
 from dl_techniques.layers.sequence_pooling import SequencePooling
+from dl_techniques.constraints.sphere_constraint import SphereConstraint
 
 ROOT = pathlib.Path(__file__).resolve().parents[2] / "src" / "dl_techniques" / "layers"
 GUIDE = ROOT / "sequence_pooling" / "GUIDE.md"
@@ -159,6 +160,28 @@ def _check_top_k():
     assert SequencePooling(strategy="top_k_mean", top_k=4).top_k == 4
 
 
+def _check_weighted_probability_type():
+    _, _, weighted = _components()
+    assert weighted.probability_type == "softmax"
+    assert weighted.position_weights.constraint is None
+
+    _, _, weighted = _components(weighted_probability_type="square_root_simplex")
+    assert weighted.probability_type == "square_root_simplex"
+    assert isinstance(weighted.position_weights.constraint, SphereConstraint)
+
+    refused = {
+        "temperature": 2.5,
+        "kernel_regularizer": keras.regularizers.L2(1.0),
+    }
+    for argument, value in refused.items():
+        with pytest.raises(ValueError, match=f"^SequencePooling: {argument}"):
+            _components(weighted_probability_type="square_root_simplex", **{argument: value})
+    # "with `weighted` among the strategies": without it, both are accepted.
+    SequencePooling(
+        strategy="attention", weighted_probability_type="square_root_simplex", **refused
+    )
+
+
 CHECKS = {
     "temperature": _check_temperature,
     "attention_dropout_rate": _check_attention_dropout_rate,
@@ -170,6 +193,7 @@ CHECKS = {
     "kernel_initializer": _check_kernel_initializer,
     "kernel_regularizer": _check_kernel_regularizer,
     "weighted_max_seq_len": _check_weighted_max_seq_len,
+    "weighted_probability_type": _check_weighted_probability_type,
     "top_k": _check_top_k,
 }
 

@@ -1128,7 +1128,9 @@ ATTENTION_REGISTRY: Dict[str, Dict[str, Any]] = {
             'query_modulation_activation_type': 'sigmoid',
             'query_modulation_activation_args': None,
             'gate_activation_type': 'sigmoid',
-            'gate_activation_args': None
+            'gate_activation_args': None,
+            'coupling_probability_type': 'softmax',
+            'coupling_coordinate_radius': 2.0
         },
         'use_case': (
             'Long-range causal sequence modeling where a linear-in-sequence-length, '

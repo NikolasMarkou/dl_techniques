@@ -32,9 +32,13 @@ from typing import Any, Dict, List, Literal, Optional
 # local imports
 # ---------------------------------------------------------------------
 
+from dl_techniques.layers.activations.probability_output import (
+    FREE_WEIGHT_PROBABILITY_TYPES,
+    _check_free_weight_radius,
+)
 from dl_techniques.utils.logger import logger
 from dl_techniques.utils.validation import positive_float, positive_int
-from .weighted_pooling import WeightedPooling
+from .weighted_pooling import WeightedPooling, check_square_root_settings
 from .sequence_pooling import SequencePooling, check_strategy_config
 from .attention_pooling import AttentionPooling
 from .mode_pooling import ModePooling
@@ -122,9 +126,10 @@ SEQUENCE_POOLING_REGISTRY: Dict[str, Dict[str, Any]] = {
         'description': (
             'Learnable, content-agnostic per-position weighted pooling. A scalar '
             'learnable weight is assigned to each position up to max_seq_len; the '
-            'weights for the current sequence length are softmax-normalised and '
-            'used to compute a weighted sum, capturing positional importance '
-            'patterns rather than input-dependent relevance.'
+            'weights for the current sequence length are normalised (softmax, or '
+            'a square-root simplex via probability_type) and used to compute a '
+            'weighted sum, capturing positional importance patterns rather than '
+            'input-dependent relevance.'
         ),
         'required_params': [],
         'optional_params': {
@@ -133,6 +138,8 @@ SEQUENCE_POOLING_REGISTRY: Dict[str, Dict[str, Any]] = {
             'temperature': 1.0,
             'initializer': 'ones',
             'regularizer': None,
+            'probability_type': 'softmax',
+            'coordinate_radius': 2.0,
         },
         'use_case': (
             'A middle ground between simple mean pooling and full attention '
@@ -166,6 +173,7 @@ SEQUENCE_POOLING_REGISTRY: Dict[str, Dict[str, Any]] = {
             'bias_initializer': 'zeros',
             'kernel_regularizer': None,
             'bias_regularizer': None,
+            'weighted_probability_type': 'softmax',
         },
         'use_case': (
             'The default choice when bridging a sequence encoder (Transformer, '
@@ -296,10 +304,16 @@ def validate_sequence_pooling_config(
     for param in positive_int_params:
         if param in kwargs:
             positive_int(kwargs[param], param, f"sequence pooling '{pooling_type}'")
-    for param in ('temperature', 'bandwidth_scale'):
+    for param in ('temperature', 'bandwidth_scale', 'coordinate_radius'):
         if param in kwargs:
             positive_float(
                 kwargs[param], param, f"sequence pooling '{pooling_type}'"
+            )
+    for param in ('probability_type', 'weighted_probability_type'):
+        if param in kwargs and kwargs[param] not in FREE_WEIGHT_PROBABILITY_TYPES:
+            raise ValueError(
+                f"sequence pooling '{pooling_type}': {param} must be one of "
+                f"{list(FREE_WEIGHT_PROBABILITY_TYPES)}, got {kwargs[param]!r}"
             )
 
     # Validate probability/rate parameters (0.0 to 1.0)
@@ -311,14 +325,35 @@ def validate_sequence_pooling_config(
                 f"got {kwargs[param]}"
             )
 
-    if pooling_type == 'sequence':
-        check_strategy_config(
-            kwargs.get('strategy', info['optional_params']['strategy']),
-            kwargs.get(
-                'aggregation_method',
-                info['optional_params']['aggregation_method'],
-            ),
+    # The rules that read two or more parameters, on the values the constructor
+    # will get: the registry defaults under the caller's keywords.
+    params = {**info['optional_params'], **kwargs}
+    owner = info['class'].__name__
+    if pooling_type == 'weighted':
+        _check_free_weight_radius(
+            owner, params['probability_type'], params['coordinate_radius']
         )
+        if params['probability_type'] == 'square_root_simplex':
+            check_square_root_settings(
+                owner,
+                type_argument='probability_type',
+                temperature=params['temperature'],
+                regularizer=params['regularizer'] or None,
+                regularizer_argument='regularizer',
+            )
+    elif pooling_type == 'sequence':
+        strategies = check_strategy_config(
+            params['strategy'], params['aggregation_method']
+        )
+        if ('weighted' in strategies
+                and params['weighted_probability_type'] == 'square_root_simplex'):
+            check_square_root_settings(
+                owner,
+                type_argument='weighted_probability_type',
+                temperature=params['temperature'],
+                regularizer=params['kernel_regularizer'] or None,
+                regularizer_argument='kernel_regularizer',
+            )
 
     logger.debug(
         f"Validation successful for '{pooling_type}' with parameters: {kwargs}"

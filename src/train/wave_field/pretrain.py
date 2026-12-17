@@ -2,8 +2,8 @@
 
 Pre-trains a WaveFieldLLM decoder on a text dataset using next-token
 prediction (causal LM). Mirrors :mod:`train.gpt2.pretrain` so the only
-training-side difference between GPT-2 and WaveFieldLLM is the model class
-and an optional ``--field-size`` hyperparameter.
+training-side differences between GPT-2 and WaveFieldLLM are the model class
+and the optional ``--field-size`` and ``--coupling-probability-type`` flags.
 
 Usage::
 
@@ -58,6 +58,9 @@ from dl_techniques.models.language.wave_field.model import (
 )
 from dl_techniques.layers.attention.wave_field_attention import (
     WaveFieldAttention,
+)
+from dl_techniques.layers.activations.probability_output import (
+    FREE_WEIGHT_PROBABILITY_TYPES,
 )
 from dl_techniques.initializers.identity_plus_noise import (
     IdentityPlusNoise,
@@ -120,7 +123,8 @@ class TrainingConfig(ClmPretrainConfig):
     # Paths
     save_dir: str = "results/wave_field_llm_pretrain"
 
-    # Model (WaveField-specific)
+    # Model (WaveField-specific). `field_size` stays the last field.
+    coupling_probability_type: str = "softmax"
     field_size: Optional[int] = None  # None -> 2 * max_seq_length per variant
 
 
@@ -191,6 +195,7 @@ def create_wave_field_llm_model(config: TrainingConfig) -> CausalLanguageModel:
         dropout_rate=config.dropout_rate,
         attention_dropout_rate=config.attention_dropout_rate,
         tie_word_embeddings=config.tie_word_embeddings,
+        coupling_probability_type=config.coupling_probability_type,
     )
     if config.num_layers is not None:
         variant_kwargs["depth"] = config.num_layers
@@ -440,6 +445,15 @@ def _build_parser() -> argparse.ArgumentParser:
         default=True,
         help="Tie LM head to token embeddings",
     )
+    p.add_argument(
+        "--coupling-probability-type", type=str, default="softmax",
+        choices=list(FREE_WEIGHT_PROBABILITY_TYPES),
+        help="How each block reads its head-coupling weight as probabilities: "
+             "a softmax of logits, or square-root coordinates held on a sphere. "
+             "With square_root_simplex, AdamW weight decay shrinks the "
+             "coordinates uniformly and the sphere projection undoes it, so "
+             "decay does not act on the coupling probabilities.",
+    )
 
     # Training
     p.add_argument("--epochs", type=int, default=3)
@@ -509,6 +523,7 @@ def _config_from_args(args: argparse.Namespace) -> TrainingConfig:
         num_heads=args.num_heads,
         field_size=args.field_size,
         tie_word_embeddings=args.tie_word_embeddings,
+        coupling_probability_type=args.coupling_probability_type,
         num_epochs=args.epochs,
         batch_size=args.batch_size,
         max_seq_length=args.max_seq_length,

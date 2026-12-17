@@ -144,11 +144,16 @@ class WaveFieldDecoderBlock(keras.layers.Layer):
     :param layer_norm_eps: LayerNorm epsilon.
     :param initializer_range: Stddev for TruncatedNormal weight init, shared
         by the attention and FFN kernels.
+    :param coupling_probability_type: How the attention sub-layer reads its
+        head-coupling weight as probabilities: ``"softmax"`` (default) or
+        ``"square_root_simplex"``. Forwarded to :class:`WaveFieldAttention`,
+        which refuses any other value.
     :param kwargs: Forwarded to ``keras.layers.Layer``.
 
     :raises ValueError: If ``embed_dim`` or ``num_heads`` is not positive, if
-        ``embed_dim`` is not divisible by ``num_heads``, or if ``max_seq_len``
-        or ``field_size`` is not positive.
+        ``embed_dim`` is not divisible by ``num_heads``, if ``max_seq_len``
+        or ``field_size`` is not positive, or if ``coupling_probability_type``
+        is refused by the attention sub-layer.
     """
 
     def __init__(
@@ -162,6 +167,7 @@ class WaveFieldDecoderBlock(keras.layers.Layer):
         attention_dropout_rate: float = 0.0,
         layer_norm_eps: float = 1e-5,
         initializer_range: float = 0.02,
+        coupling_probability_type: str = "softmax",
         **kwargs: Any,
     ) -> None:
         super().__init__(**kwargs)
@@ -195,6 +201,7 @@ class WaveFieldDecoderBlock(keras.layers.Layer):
         self.attention_dropout_rate = attention_dropout_rate
         self.layer_norm_eps = layer_norm_eps
         self.initializer_range = initializer_range
+        self.coupling_probability_type = coupling_probability_type
 
         kernel_init = keras.initializers.TruncatedNormal(
             stddev=initializer_range,
@@ -210,6 +217,7 @@ class WaveFieldDecoderBlock(keras.layers.Layer):
             max_seq_len=max_seq_len,
             dropout_rate=attention_dropout_rate,
             kernel_initializer=kernel_init,
+            coupling_probability_type=coupling_probability_type,
             name="attention",
         )
 
@@ -315,6 +323,7 @@ class WaveFieldDecoderBlock(keras.layers.Layer):
             "attention_dropout_rate": self.attention_dropout_rate,
             "layer_norm_eps": self.layer_norm_eps,
             "initializer_range": self.initializer_range,
+            "coupling_probability_type": self.coupling_probability_type,
         })
         return config
 
@@ -459,6 +468,13 @@ class WaveFieldLLM(RecordedBuildShapeMixin, keras.Model):
         constructor (e.g. ``{"pooling_type": "mean"}``, which replaces the
         ``'last'`` default). Only valid with ``include_top=True``.
         Default None.
+    :param coupling_probability_type: How every block's attention reads its
+        head-coupling weight as probabilities: ``"softmax"`` (default, the
+        weight holds logits) or ``"square_root_simplex"`` (the weight holds
+        coordinates on a sphere). Both start at the same probabilities. Weight
+        decay does not act on the coupling probabilities under
+        ``"square_root_simplex"``: it shrinks the coordinates uniformly and
+        the sphere projection undoes it. See :class:`WaveFieldAttention`.
     :param kwargs: Forwarded to ``keras.Model``.
 
     :ivar lm_head: The untied LM projection, or None when the embeddings are
@@ -470,8 +486,9 @@ class WaveFieldLLM(RecordedBuildShapeMixin, keras.Model):
         ``num_heads`` or ``max_seq_len`` is not positive, if ``embed_dim`` is
         not divisible by ``num_heads``, if ``field_size`` is not above 1, if
         either dropout rate falls outside ``[0, 1]``, if ``include_top=True``
-        comes without a ``task_config``, or if a ``task_config`` or
-        ``head_config_overrides`` comes with ``include_top=False``.
+        comes without a ``task_config``, if a ``task_config`` or
+        ``head_config_overrides`` comes with ``include_top=False``, or if
+        ``coupling_probability_type`` is refused by the attention sub-layers.
     """
 
     MODEL_VARIANTS: Dict[str, Dict[str, Any]] = {
@@ -547,6 +564,7 @@ class WaveFieldLLM(RecordedBuildShapeMixin, keras.Model):
         include_top: bool = False,
         task_config: Optional[Union[NLPTaskConfig, Dict[str, Any]]] = None,
         head_config_overrides: Optional[Dict[str, Any]] = None,
+        coupling_probability_type: str = "softmax",
         **kwargs: Any,
     ) -> None:
         super().__init__(**kwargs)
@@ -573,6 +591,7 @@ class WaveFieldLLM(RecordedBuildShapeMixin, keras.Model):
         self.attention_dropout_rate = attention_dropout_rate
         self.initializer_range = initializer_range
         self.layer_norm_eps = layer_norm_eps
+        self.coupling_probability_type = coupling_probability_type
         self.tie_word_embeddings = tie_word_embeddings
         self.pad_token_id = pad_token_id
         self.include_top = include_top
@@ -718,6 +737,7 @@ class WaveFieldLLM(RecordedBuildShapeMixin, keras.Model):
                 attention_dropout_rate=self.attention_dropout_rate,
                 layer_norm_eps=self.layer_norm_eps,
                 initializer_range=self.initializer_range,
+                coupling_probability_type=self.coupling_probability_type,
                 name=f"block_{i}",
             )
             for i in range(self.depth)
@@ -892,6 +912,7 @@ class WaveFieldLLM(RecordedBuildShapeMixin, keras.Model):
                 dict(self.head_config_overrides)
                 if self.head_config_overrides is not None else None
             ),
+            "coupling_probability_type": self.coupling_probability_type,
         })
         return config
 

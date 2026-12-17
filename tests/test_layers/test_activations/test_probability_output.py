@@ -15,14 +15,26 @@ import pytest
 import numpy as np
 import keras
 
+from dl_techniques.layers.activations.common import (
+    ActivationArgumentError,
+    ActivationArgumentTypeError,
+    dtype_name,
+)
 from dl_techniques.layers.activations.factory import ACTIVATION_REGISTRY
 from dl_techniques.layers.activations.harmax import HarMax
 from dl_techniques.layers.activations.probability_output import (
+    FREE_WEIGHT_PROBABILITY_TYPES,
     PROBABILITY_ALIASES,
     PROBABILITY_STRATEGIES,
     ProbabilityOutput,
     ProbabilityType,
+    add_free_weight,
+    free_weight_normalizer,
 )
+# After the activations imports: importing it first would turn the defect that
+# `test_common.py::TestNoImportCycle` targets into a collection error.
+from dl_techniques.constraints.sphere_constraint import SphereConstraint
+from tests.layer_naming import PublicAutoName
 from dl_techniques.layers.activations.routing_probabilities import (
     RoutingProbabilitiesLayer,
 )
@@ -1119,3 +1131,376 @@ class TestTheSymbolicDtypeIsTheDtypeCallReturns:
     def test_the_routing_strategies_declare_float32_under_mixed_float16(self, canonical) -> None:
         symbolic = self._layer(canonical, "mixed_float16")(keras.Input((16,)))
         assert symbolic.dtype == "float32"
+
+
+# ---------------------------------------------------------------------
+# A layer's free mixing weight: `free_weight_normalizer` in `__init__`,
+# `add_free_weight` in `build` -- plan-2026-12-17T024929-19412a61, step 1.
+# ---------------------------------------------------------------------
+
+
+class _MixingOwner(PublicAutoName, keras.layers.Layer):
+    """The smallest owner of a free mixing weight.
+
+    ``call`` returns what the normalizer returns, NOT cast to the compute dtype, so a
+    test sees the dtype the normalizer computed in. It also records the dtype in
+    which the owner read the weight.
+    """
+
+    def __init__(
+            self,
+            shape=(3,),
+            probability_type="softmax",
+            coordinate_radius=2.0,
+            initializer="ones",
+            regularizer=None,
+            **kwargs,
+    ):
+        super().__init__(**kwargs)
+        self.weight_shape = tuple(shape)
+        self.initializer = initializer
+        self.regularizer = regularizer
+        self.probability_type, self.coordinate_radius, self.normalizer = (
+            free_weight_normalizer(
+                self, probability_type, coordinate_radius, name="normalizer"
+            )
+        )
+        self.read_dtype = None
+
+    def build(self, input_shape):
+        self.mixing = add_free_weight(
+            self,
+            name="mixing",
+            shape=self.weight_shape,
+            initializer=self.initializer,
+            probability_type=self.probability_type,
+            coordinate_radius=self.coordinate_radius,
+            regularizer=self.regularizer,
+        )
+        self.normalizer.build(self.mixing.shape)
+        super().build(input_shape)
+
+    def call(self, inputs):
+        self.read_dtype = dtype_name(keras.ops.convert_to_tensor(self.mixing).dtype)
+        return self.normalizer(self.mixing)
+
+    def get_config(self):
+        config = super().get_config()
+        config.update({
+            "shape": list(self.weight_shape),
+            "probability_type": self.probability_type,
+            "coordinate_radius": self.coordinate_radius,
+        })
+        return config
+
+
+#: The owner ignores its input; a call only needs some float tensor.
+_ANY_INPUT = np.zeros((1, 1), dtype="float32")
+
+_TYPE_MESSAGE = "probability_type must be 'softmax' or 'square_root_simplex'"
+
+
+class TestFreeWeightNormalizerArguments:
+    """What ``free_weight_normalizer`` accepts, and what it refuses by name."""
+
+    def test_the_accepted_types_are_the_two_measured_maps(self) -> None:
+        assert FREE_WEIGHT_PROBABILITY_TYPES == ("softmax", "square_root_simplex")
+
+    @pytest.mark.parametrize("probability_type", ["softmax", "square_root_simplex"])
+    def test_an_accepted_type_gets_a_normalizer_of_that_type(self, probability_type) -> None:
+        kind, radius, normalizer = free_weight_normalizer(
+            keras.layers.Layer(), probability_type, 2, name="mixing_normalizer"
+        )
+        assert kind == probability_type
+        assert radius == 2.0 and type(radius) is float
+        assert type(normalizer) is ProbabilityOutput
+        assert normalizer.probability_type == probability_type
+        assert normalizer.name == "mixing_normalizer"
+        assert normalizer.type_config == {}
+
+    @pytest.mark.parametrize("probability_type", [
+        "sparsemax", "sigsoftmax", "harmax", "routing", "hierarchical_routing",
+        "ssmax", "square_root", "Softmax", "SQUARE_ROOT_SIMPLEX", "",
+    ])
+    def test_any_other_string_is_refused_by_name(self, probability_type) -> None:
+        """``ProbabilityOutput`` itself builds from most of these (other strategies,
+        aliases, other letter cases), so the refusal has to be the helper's own."""
+        with pytest.raises(ActivationArgumentError) as raised:
+            _MixingOwner(probability_type=probability_type)
+        assert str(raised.value) == (
+            f"_MixingOwner: {_TYPE_MESSAGE}, got {probability_type!r}."
+        )
+        assert not isinstance(raised.value, TypeError)
+
+    @pytest.mark.parametrize("probability_type", [None, 7, ("softmax",)])
+    def test_a_type_that_is_not_a_string_is_a_type_error(self, probability_type) -> None:
+        with pytest.raises(ActivationArgumentTypeError, match=f"_MixingOwner: {_TYPE_MESSAGE}"):
+            _MixingOwner(probability_type=probability_type)
+
+    @pytest.mark.parametrize(
+        "radius", [0.0, -2.0, float("nan"), float("inf"), float("-inf")]
+    )
+    def test_a_radius_that_is_not_finite_and_positive_is_refused(self, radius) -> None:
+        with pytest.raises(
+                ActivationArgumentError,
+                match=r"^_MixingOwner: coordinate_radius must be (finite|positive), got",
+        ):
+            _MixingOwner(probability_type="square_root_simplex", coordinate_radius=radius)
+
+    @pytest.mark.parametrize("radius", [True, "2.0", None])
+    def test_a_radius_that_is_not_a_number_is_a_type_error(self, radius) -> None:
+        with pytest.raises(
+                ActivationArgumentTypeError,
+                match=r"^_MixingOwner: coordinate_radius must be a real number",
+        ):
+            _MixingOwner(probability_type="square_root_simplex", coordinate_radius=radius)
+
+    @pytest.mark.parametrize("radius", [1.0, 3.0, 2.000001])
+    def test_softmax_refuses_a_radius_it_would_never_read(self, radius) -> None:
+        with pytest.raises(
+                ActivationArgumentError,
+                match=r"^_MixingOwner: coordinate_radius=.* is not read under "
+                      r"probability_type='softmax'",
+        ):
+            _MixingOwner(probability_type="softmax", coordinate_radius=radius)
+
+    @pytest.mark.parametrize(
+        "radius, expected", [(3, 3.0), (0.5, 0.5), (np.float32(4.0), 4.0)]
+    )
+    def test_square_root_takes_any_finite_positive_radius(self, radius, expected) -> None:
+        owner = _MixingOwner(probability_type="square_root_simplex", coordinate_radius=radius)
+        assert owner.coordinate_radius == expected
+        assert type(owner.coordinate_radius) is float
+
+    def test_the_messages_use_the_owners_names_for_the_arguments(self) -> None:
+        owner = keras.layers.Layer()
+        names = {
+            "name": "coupling_normalizer",
+            "type_argument": "coupling_probability_type",
+            "radius_argument": "coupling_coordinate_radius",
+        }
+        with pytest.raises(ActivationArgumentError, match="^Layer: coupling_probability_type must be"):
+            free_weight_normalizer(owner, "sparsemax", 2.0, **names)
+        with pytest.raises(ActivationArgumentError, match="^Layer: coupling_coordinate_radius must be positive"):
+            free_weight_normalizer(owner, "square_root_simplex", -1.0, **names)
+        with pytest.raises(
+                ActivationArgumentError,
+                match=r"^Layer: coupling_coordinate_radius=3.0 is not read under "
+                      r"coupling_probability_type='softmax'\. Pass "
+                      r"coupling_probability_type='square_root_simplex' or leave "
+                      r"coupling_coordinate_radius at 2.0\.$",
+        ):
+            free_weight_normalizer(owner, "softmax", 3.0, **names)
+
+
+class TestAddFreeWeight:
+    """The weight ``add_free_weight`` creates under each type."""
+
+    def test_softmax_is_a_plain_trainable_weight_holding_the_logits(self) -> None:
+        logits = np.array([0.3, -1.2, 2.5], dtype="float32")
+        owner = _MixingOwner(initializer=keras.initializers.Constant(logits))
+        owner.build((None, 1))
+
+        weight = owner.mixing
+        assert [id(v) for v in owner.trainable_weights] == [id(weight)]
+        assert weight.name == "mixing"
+        assert weight.constraint is None
+        np.testing.assert_array_equal(weight.numpy(), logits)
+
+    def test_square_root_is_held_on_the_sphere_of_the_given_radius(self) -> None:
+        owner = _MixingOwner(
+            shape=(4, 3), probability_type="square_root_simplex", coordinate_radius=3.0
+        )
+        owner.build((None, 1))
+
+        weight = owner.mixing
+        assert [id(v) for v in owner.trainable_weights] == [id(weight)]
+        assert weight.name == "mixing"
+        assert type(weight.constraint) is SphereConstraint
+        assert weight.constraint.radius == 3.0 and weight.constraint.axis == -1
+        np.testing.assert_allclose(
+            np.linalg.norm(weight.numpy(), axis=-1), 3.0, atol=1e-6, rtol=0
+        )
+
+    @pytest.mark.parametrize(
+        "probability_type, read_dtype",
+        [("softmax", "float16"), ("square_root_simplex", "float32")],
+    )
+    def test_only_the_coordinates_are_created_without_autocast(
+            self, probability_type, read_dtype
+    ) -> None:
+        """A mixed_float16 owner reads logits as float16 and coordinates as float32."""
+        owner = _MixingOwner(probability_type=probability_type, dtype="mixed_float16")
+        owner(_ANY_INPUT)
+        assert dtype_name(owner.mixing.dtype) == "float32"
+        assert owner.read_dtype == read_dtype
+
+    @pytest.mark.parametrize("radius", [2.0, 0.5])
+    @pytest.mark.parametrize("make_initializer", [
+        pytest.param(
+            lambda: keras.initializers.Constant(
+                np.array([[0.3, -1.2, 2.5, 0.0], [1.5, 1.5, -3.0, 0.7]], dtype="float32")
+            ),
+            id="constant",
+        ),
+        pytest.param(
+            lambda: keras.initializers.RandomNormal(stddev=1.5, seed=5), id="seeded-normal"
+        ),
+        pytest.param(lambda: "ones", id="name"),
+    ])
+    def test_both_types_start_at_the_softmax_of_the_logits_initializer(
+            self, make_initializer, radius
+    ) -> None:
+        shape = (2, 4)
+        logits_owner = _MixingOwner(shape=shape, initializer=make_initializer())
+        coordinates_owner = _MixingOwner(
+            shape=shape,
+            probability_type="square_root_simplex",
+            coordinate_radius=radius,
+            initializer=make_initializer(),
+        )
+        from_logits = keras.ops.convert_to_numpy(logits_owner(_ANY_INPUT))
+        from_coordinates = keras.ops.convert_to_numpy(coordinates_owner(_ANY_INPUT))
+
+        z = logits_owner.mixing.numpy().astype("float64")
+        expected = np.exp(z) / np.exp(z).sum(axis=-1, keepdims=True)
+        np.testing.assert_allclose(from_logits, expected, atol=1e-6, rtol=0)
+        np.testing.assert_allclose(from_coordinates, expected, atol=1e-6, rtol=0)
+
+        u = coordinates_owner.mixing.numpy().astype("float64")
+        np.testing.assert_allclose(u, radius * np.sqrt(expected), atol=1e-6, rtol=0)
+
+    def test_a_row_is_back_on_the_sphere_after_an_optimizer_step(self) -> None:
+        import tensorflow as tf
+
+        owner = _MixingOwner(
+            shape=(4, 3),
+            probability_type="square_root_simplex",
+            coordinate_radius=3.0,
+            initializer=keras.initializers.RandomNormal(seed=7),
+        )
+        owner(_ANY_INPUT)
+        before = owner.mixing.numpy().copy()
+        with tf.GradientTape() as tape:
+            loss = keras.ops.sum(owner(_ANY_INPUT)[:, 0])
+        gradients = tape.gradient(loss, [owner.mixing.value])
+        keras.optimizers.SGD(learning_rate=5.0).apply(gradients, [owner.mixing])
+
+        after = owner.mixing.numpy()
+        assert np.abs(after - before).max() > 0.05, "the step did not move the weight"
+        np.testing.assert_allclose(np.linalg.norm(after, axis=-1), 3.0, atol=1e-5, rtol=0)
+
+    @pytest.mark.parametrize(
+        "probability_type, penalty",
+        # L2(0.5) of three logits of 1, and of three coordinates on the sphere of radius 2.
+        [("softmax", 1.5), ("square_root_simplex", 2.0)],
+    )
+    def test_the_regularizer_is_attached_as_given(self, probability_type, penalty) -> None:
+        owner = _MixingOwner(
+            probability_type=probability_type, regularizer=keras.regularizers.L2(0.5)
+        )
+        owner.build((None, 1))
+        assert len(owner.losses) == 1
+        np.testing.assert_allclose(float(owner.losses[0]), penalty, atol=1e-5, rtol=0)
+
+    @pytest.mark.parametrize(
+        "probability_type, error",
+        [
+            ("sparsemax", ActivationArgumentError),
+            ("Square_Root_Simplex", ActivationArgumentError),
+            (None, ActivationArgumentTypeError),
+        ],
+    )
+    def test_an_unknown_type_is_refused_and_creates_no_weight(
+            self, probability_type, error
+    ) -> None:
+        owner = keras.layers.Layer()
+        with pytest.raises(error, match=f"Layer: {_TYPE_MESSAGE}"):
+            add_free_weight(
+                owner,
+                name="mixing",
+                shape=(3,),
+                initializer="ones",
+                probability_type=probability_type,
+                coordinate_radius=2.0,
+            )
+        assert owner.weights == []
+
+
+class TestFreeWeightDtype:
+    """Where the map runs under each dtype policy (D-003)."""
+
+    @pytest.mark.parametrize(
+        "policy", ["float32", "mixed_float16", "mixed_bfloat16", "float64"]
+    )
+    def test_the_softmax_normalizer_has_the_owners_policy(self, policy) -> None:
+        owner = _MixingOwner(probability_type="softmax", dtype=policy)
+        assert owner.normalizer.dtype_policy.name == policy
+        assert owner.normalizer.strategy_layer.compute_dtype == owner.compute_dtype
+
+    @pytest.mark.parametrize("policy, expected", [
+        ("float32", "float32"),
+        ("mixed_float16", "float32"),
+        ("mixed_bfloat16", "float32"),
+        ("float64", "float64"),
+    ])
+    def test_the_square_root_normalizer_has_the_owners_variable_dtype(
+            self, policy, expected
+    ) -> None:
+        owner = _MixingOwner(probability_type="square_root_simplex", dtype=policy)
+        assert owner.normalizer.compute_dtype == expected
+        assert owner.normalizer.strategy_layer.compute_dtype == expected
+
+    def test_mixed_float16_coordinates_are_not_cast_to_float16_before_the_map(self) -> None:
+        coordinates = np.array([1.0001, 1.0])
+        assert coordinates.astype("float16").tolist() == [1.0, 1.0], (
+            "premise: a float16 cast erases the difference, so it would read as [0.5, 0.5]"
+        )
+        reference = coordinates ** 2 / np.sum(coordinates ** 2)
+
+        owner = _MixingOwner(
+            shape=(2,), probability_type="square_root_simplex", dtype="mixed_float16"
+        )
+        owner(_ANY_INPUT)
+        owner.mixing.assign(coordinates.astype("float32"))
+        p = keras.ops.convert_to_numpy(owner(_ANY_INPUT))
+
+        np.testing.assert_allclose(p.astype("float64"), reference, atol=1e-6, rtol=0)
+        assert p.dtype == np.float32
+        assert owner.compute_dtype == "float16"
+        assert owner.read_dtype == "float32"
+
+    @pytest.mark.parametrize("policy", ["float32", "mixed_float16"])
+    def test_the_softmax_is_bit_equal_to_ops_softmax_on_the_autocast_weight(
+            self, policy
+    ) -> None:
+        owner = _MixingOwner(shape=(8, 64), dtype=policy)
+        owner(_ANY_INPUT)
+        owner.mixing.assign(
+            np.random.default_rng(9).normal(scale=3.0, size=(8, 64)).astype("float32")
+        )
+        p = keras.ops.convert_to_numpy(owner(_ANY_INPUT))
+        expected = keras.ops.convert_to_numpy(keras.ops.softmax(
+            keras.ops.cast(owner.mixing.value, owner.compute_dtype), axis=-1
+        ))
+        assert p.dtype == expected.dtype
+        np.testing.assert_array_equal(p, expected)
+
+    def test_a_reloaded_mixed_float16_owner_still_maps_in_float32(self, tmp_path) -> None:
+        inputs = keras.Input((1,))
+        owner = _MixingOwner(
+            shape=(2,), probability_type="square_root_simplex", dtype="mixed_float16"
+        )
+        model = keras.Model(inputs, owner(inputs))
+        owner.mixing.assign(np.array([1.0001, 1.0], dtype="float32"))
+        before = keras.ops.convert_to_numpy(owner(_ANY_INPUT))
+
+        path = os.path.join(str(tmp_path), "owner.keras")
+        model.save(path)
+        loaded = keras.saving.load_model(path, custom_objects={"_MixingOwner": _MixingOwner})
+        reloaded = next(x for x in loaded.layers if isinstance(x, _MixingOwner))
+
+        after = keras.ops.convert_to_numpy(reloaded(_ANY_INPUT))
+        assert after.dtype == np.float32
+        np.testing.assert_array_equal(after, before)
+        assert type(reloaded.mixing.constraint) is SphereConstraint

@@ -67,7 +67,8 @@ tokens (B, N, D)
 field  (B, G, H)   G = field_size, H = num_heads
    | convolve: per-head damped wave kernel, applied by FFT, LEFT-ALIGNED (t >= 0)
    |           k_h(t) = exp(-alpha_h * t) * cos(omega_h * t + phi_h)
-   | mix: a learned coupling matrix mixes heads at each grid position
+   | mix: a learned coupling matrix, its rows read as probabilities (§7:
+   |      coupling_probability_type), mixes heads at each grid position
    v
 field' (B, G, H)
    | gather: each token reads back from its own grid position
@@ -258,9 +259,20 @@ the stride and therefore the causality behaviour** (§3). Other constructor argu
 | `include_top` | `False` | Own one task head instead of the LM head (Example 3). |
 | `task_config` | `None` | `NLPTaskConfig` or dict; required with `include_top=True`, refused without it. |
 | `head_config_overrides` | `None` | Head constructor kwargs, e.g. `{"pooling_type": "mean"}`; only with `include_top=True`. |
+| `coupling_probability_type` | `"softmax"` | How every block reads its `(num_heads, num_heads)` head-coupling weight as probabilities: `"softmax"` over logits, or `"square_root_simplex"` over coordinates held on a sphere (`u**2 / sum(u**2)` per row). Both start at the same matrix; any other value is refused. |
 
 Re-derive the table with
 `for name, cfg in WaveFieldLLM.MODEL_VARIANTS.items(): print(name, cfg)` rather than trusting it.
+
+Two things to know about `"square_root_simplex"`:
+
+- **Weight decay does not act on the coupling probabilities.** AdamW weight decay shrinks a row
+  of coordinates uniformly and the sphere projection undoes it. With softmax the same decay pulls
+  the logits to zero, that is, the coupling toward uniform mixing.
+- **A checkpoint does not carry over between the two values.** The weight has the same name and
+  shape under both, holds logits under one and coordinates under the other, and nothing checks
+  it: `pretrained=<path>` of a softmax checkpoint into a square-root model loads without an error
+  and reads the logits as coordinates. Load into a model of the same type.
 
 ---
 
@@ -423,8 +435,9 @@ causality matters, measure it in the precision you will train in.
 ## 11. Training and Best Practices
 
 One runnable pipeline ships with the repo: `src/train/wave_field/pretrain.py`. It mirrors
-`train/gpt2/pretrain.py` (same `ClmPretrainConfig`, data sources and callbacks) plus a
-`--field-size` flag. `--help` is the source of truth for its flags, not this file.
+`train/gpt2/pretrain.py` (same `ClmPretrainConfig`, data sources and callbacks) plus the
+`--field-size` and `--coupling-probability-type` flags. `--help` is the source of truth for its
+flags, not this file.
 
 ```bash
 MPLBACKEND=Agg .venv/bin/python -m train.wave_field.pretrain \
@@ -437,6 +450,10 @@ MPLBACKEND=Agg .venv/bin/python -m train.wave_field.pretrain \
   `field_size` follows the variant unless you set `--field-size`. Re-run the §3 probe.
 - **The tokenizer defines `vocab_size`.** The class default matches Tiktoken `gpt2` plus 4 special
   tokens; the trainer passes its own value through.
+- **`--coupling-probability-type square_root_simplex`** trains the head coupling as square-root
+  coordinates (§7). The trainer's AdamW decays every variable; on these coordinates the decay
+  shrinks a row uniformly and the sphere projection undoes it, so it does not act on the coupling
+  probabilities. With `--resume` the checkpoint's own model is used and the flag is not read.
 - **Runs write to repo-root `results/`**, with `config.json` and `training_history.json`.
 - **Do not generate autoregressively** without first measuring the leak for your configuration.
 

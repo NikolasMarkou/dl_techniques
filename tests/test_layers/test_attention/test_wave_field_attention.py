@@ -4,13 +4,22 @@ Covers initialization, build, output shapes, forward pass, attention_mask,
 query modulation, serialization, gradient flow, and edge cases.
 """
 
+import inspect
 import pytest
 import numpy as np
 import tensorflow as tf
 import keras
+import re
 import tempfile
 import os
 
+from dl_techniques.constraints.sphere_constraint import SphereConstraint
+from dl_techniques.layers.activations.common import (
+    ActivationArgumentError,
+    ActivationArgumentTypeError,
+)
+from dl_techniques.layers.attention.common import validate_logit_probability_type
+from dl_techniques.layers.attention.factory import create_attention_layer
 from dl_techniques.layers.attention.wave_field_attention import WaveFieldAttention
 
 
@@ -818,6 +827,289 @@ class TestWaveFieldAttention:
 
         assert not tf.reduce_any(tf.math.is_nan(out_short))
         assert not tf.reduce_any(tf.math.is_nan(out_long))
+
+
+# How WaveFieldAttention turns its head-coupling weight into probabilities
+# (plan-2026-12-17T024929-19412a61, step 3).
+
+_SQUARE_ROOT = "square_root_simplex"
+# Signed, not symmetric and far from uniform: a softmax read, a column-wise read and
+# a read that keeps the sign each give another matrix.
+_COORDINATES = np.array([
+    [-1.5, 0.25, 0.5, -0.75],
+    [0.1, 1.2, -0.3, 0.6],
+    [0.9, -0.2, 0.05, 1.7],
+    [-0.4, 0.8, 1.1, -0.15],
+], dtype=np.float32)
+
+
+def _softmax_rows(logits: np.ndarray) -> np.ndarray:
+    """Softmax of each row, in float64."""
+    z = np.asarray(logits, dtype=np.float64)
+    e = np.exp(z - z.max(axis=-1, keepdims=True))
+    return e / e.sum(axis=-1, keepdims=True)
+
+
+def _square_root_rows(coordinates: np.ndarray) -> np.ndarray:
+    """``u**2 / sum(u**2)`` of each row, in float64."""
+    squares = np.asarray(coordinates, dtype=np.float64) ** 2
+    return squares / squares.sum(axis=-1, keepdims=True)
+
+
+def _coupling_matrix(layer: WaveFieldAttention) -> np.ndarray:
+    """The matrix a built ``layer`` mixes its heads with.
+
+    The probe field is 1 at (head k, cell k) and 0 elsewhere, so the mixed field
+    at (head h, cell k) is ``coupling[h, k]``.
+    """
+    heads = layer.num_heads
+    probe = np.eye(heads, dtype=np.float32).reshape(1, heads, heads, 1)
+    mixed = layer._apply_field_coupling(keras.ops.convert_to_tensor(probe))
+    return keras.ops.convert_to_numpy(mixed).reshape(heads, heads)
+
+
+class TestWaveFieldCouplingProbabilityType:
+    """``coupling_probability_type`` and ``coupling_coordinate_radius``."""
+
+    @staticmethod
+    def _built(**kwargs) -> WaveFieldAttention:
+        layer = WaveFieldAttention(
+            dim=32, num_heads=4, field_size=16, max_seq_len=8, **kwargs
+        )
+        layer.build((None, 8, 32))
+        return layer
+
+    def test_the_default_is_softmax_over_unconstrained_logits(self):
+        layer = self._built()
+        assert layer.coupling_probability_type == "softmax"
+        assert layer.coupling_coordinate_radius == 2.0
+        assert layer.field_coupling.constraint is None
+        layer.field_coupling.assign(_COORDINATES)
+        np.testing.assert_allclose(
+            _coupling_matrix(layer), _softmax_rows(_COORDINATES), atol=1e-6, rtol=0,
+        )
+
+    def test_the_weight_is_read_as_square_root_coordinates(self):
+        layer = self._built(coupling_probability_type=_SQUARE_ROOT)
+        layer.field_coupling.assign(_COORDINATES)
+        np.testing.assert_allclose(
+            _coupling_matrix(layer), _square_root_rows(_COORDINATES), atol=1e-6, rtol=0,
+        )
+
+    def test_the_coupling_weight_is_not_under_the_score_rule(self):
+        """``square_root_simplex`` is refused for scores and accepted here (D-005)."""
+        with pytest.raises(ValueError, match="not supported"):
+            validate_logit_probability_type(_SQUARE_ROOT, "WaveFieldAttention")
+
+        parameters = inspect.signature(WaveFieldAttention.__init__).parameters
+        assert "coupling_probability_type" in parameters
+        assert "probability_type" not in parameters
+        layer = self._built(coupling_probability_type=_SQUARE_ROOT)
+        assert layer.coupling_normalizer.probability_type == _SQUARE_ROOT
+
+    @pytest.mark.parametrize("kwargs, error, message", [
+        pytest.param(
+            {"coupling_probability_type": "sparsemax"}, ActivationArgumentError,
+            "WaveFieldAttention: coupling_probability_type must be 'softmax' or "
+            "'square_root_simplex', got 'sparsemax'.",
+            id="sparsemax",
+        ),
+        pytest.param(
+            {"coupling_probability_type": "routing"}, ActivationArgumentError,
+            "WaveFieldAttention: coupling_probability_type must be 'softmax' or "
+            "'square_root_simplex', got 'routing'.",
+            id="routing",
+        ),
+        pytest.param(
+            {"coupling_probability_type": "Square_Root_Simplex"}, ActivationArgumentError,
+            "WaveFieldAttention: coupling_probability_type must be 'softmax' or "
+            "'square_root_simplex', got 'Square_Root_Simplex'.",
+            id="other-letter-case",
+        ),
+        pytest.param(
+            {"coupling_probability_type": None}, ActivationArgumentTypeError,
+            "WaveFieldAttention: coupling_probability_type must be 'softmax' or "
+            "'square_root_simplex', got None.",
+            id="not-a-string",
+        ),
+        pytest.param(
+            {"coupling_probability_type": _SQUARE_ROOT, "coupling_coordinate_radius": 0.0},
+            ActivationArgumentError,
+            "WaveFieldAttention: coupling_coordinate_radius must be positive, got 0.0",
+            id="zero-radius",
+        ),
+        pytest.param(
+            {"coupling_probability_type": _SQUARE_ROOT, "coupling_coordinate_radius": -2.0},
+            ActivationArgumentError,
+            "WaveFieldAttention: coupling_coordinate_radius must be positive, got -2.0",
+            id="negative-radius",
+        ),
+        pytest.param(
+            {"coupling_probability_type": _SQUARE_ROOT,
+             "coupling_coordinate_radius": float("inf")},
+            ActivationArgumentError,
+            "WaveFieldAttention: coupling_coordinate_radius must be finite, got inf",
+            id="infinite-radius",
+        ),
+        pytest.param(
+            {"coupling_probability_type": _SQUARE_ROOT,
+             "coupling_coordinate_radius": float("nan")},
+            ActivationArgumentError,
+            "WaveFieldAttention: coupling_coordinate_radius must be finite, got nan",
+            id="nan-radius",
+        ),
+        pytest.param(
+            {"coupling_probability_type": _SQUARE_ROOT, "coupling_coordinate_radius": True},
+            ActivationArgumentTypeError,
+            "WaveFieldAttention: coupling_coordinate_radius must be a real number",
+            id="bool-radius",
+        ),
+        pytest.param(
+            {"coupling_coordinate_radius": 3.0}, ActivationArgumentError,
+            "WaveFieldAttention: coupling_coordinate_radius=3.0 is not read under "
+            "coupling_probability_type='softmax'.",
+            id="radius-under-softmax",
+        ),
+    ])
+    def test_a_bad_coupling_argument_is_refused_by_name(self, kwargs, error, message):
+        with pytest.raises(error, match=re.escape(message)):
+            WaveFieldAttention(dim=32, num_heads=4, **kwargs)
+
+    @pytest.mark.parametrize("radius", [2.0, 0.5])
+    def test_both_types_start_at_the_same_probabilities(self, radius):
+        # Wide noise, so the matrix is far from the noiseless one and the draw matters.
+        shared = {"coupling_seed": 7, "coupling_noise_stddev": 0.5}
+        logits = self._built(**shared).field_coupling.numpy()
+        expected = _softmax_rows(logits)
+        assert np.abs(expected - _square_root_rows(logits)).max() > 0.1, (
+            "premise: the same numbers read as coordinates give another matrix"
+        )
+
+        layer = self._built(
+            coupling_probability_type=_SQUARE_ROOT, coupling_coordinate_radius=radius, **shared
+        )
+        np.testing.assert_allclose(_coupling_matrix(layer), expected, atol=1e-6, rtol=0)
+        np.testing.assert_allclose(
+            np.linalg.norm(layer.field_coupling.numpy(), axis=-1), radius, atol=1e-6, rtol=0,
+        )
+
+    @pytest.mark.parametrize("make_optimizer", [
+        pytest.param(lambda: keras.optimizers.SGD(learning_rate=5.0), id="sgd"),
+        pytest.param(
+            lambda: keras.optimizers.AdamW(learning_rate=0.3, weight_decay=0.5), id="adamw"
+        ),
+    ])
+    def test_every_row_is_back_on_the_sphere_after_an_optimizer_step(self, make_optimizer):
+        keras.utils.set_random_seed(11)
+        layer = self._built(
+            coupling_probability_type=_SQUARE_ROOT, coupling_coordinate_radius=3.0,
+            coupling_seed=7,
+        )
+        x = np.random.default_rng(5).normal(size=(2, 8, 32)).astype("float32")
+        before = layer.field_coupling.numpy().copy()
+        np.testing.assert_allclose(np.linalg.norm(before, axis=-1), 3.0, atol=1e-6, rtol=0)
+
+        with tf.GradientTape() as tape:
+            loss = tf.reduce_sum(tf.square(layer(x)))
+        gradients = tape.gradient(loss, [layer.field_coupling.value])
+        make_optimizer().apply(gradients, [layer.field_coupling])
+
+        after = layer.field_coupling.numpy()
+        assert np.abs(after - before).max() > 0.01, "the step did not move the weight"
+        np.testing.assert_allclose(np.linalg.norm(after, axis=-1), 3.0, atol=1e-5, rtol=0)
+
+    def test_weight_decay_does_not_act_on_the_coupling_probabilities(self):
+        def decay_once(layer: WaveFieldAttention) -> float:
+            """One AdamW step with a zero gradient, so only the decay acts."""
+            before = _coupling_matrix(layer)
+            keras.optimizers.AdamW(learning_rate=0.5, weight_decay=1.0).apply(
+                [tf.zeros((4, 4))], [layer.field_coupling]
+            )
+            return np.abs(_coupling_matrix(layer) - before).max()
+
+        moved = decay_once(self._built(coupling_seed=7))
+        assert moved > 0.02, "premise: this decay moves the coupling of softmax logits"
+
+        layer = self._built(coupling_probability_type=_SQUARE_ROOT, coupling_seed=7)
+        coordinates = layer.field_coupling.numpy().copy()
+        assert decay_once(layer) < 1e-6
+        # The decay halves the coordinates; the sphere projection puts them back.
+        np.testing.assert_allclose(
+            layer.field_coupling.numpy(), coordinates, atol=1e-6, rtol=0,
+        )
+
+    def test_mixed_float16_maps_the_coordinates_in_float32(self, mixed_float16_policy):
+        directions = np.array([[1.0, 2.0], [2.0, 1.0]], dtype=np.float32)
+        tiny = directions * np.float32(1e-9)
+        assert (tiny.astype(np.float16) == 0).all(), (
+            "premise: a float16 cast erases these coordinates, and zeros read as uniform"
+        )
+        x = np.random.default_rng(3).normal(size=(2, 6, 8)).astype("float32")
+
+        keras.utils.set_random_seed(3)
+        layer = WaveFieldAttention(
+            dim=8, num_heads=2, field_size=16, max_seq_len=6,
+            coupling_probability_type=_SQUARE_ROOT,
+        )
+        layer(x)
+        assert layer.dtype_policy.name == "mixed_float16"
+        assert layer.qkv_proj.dtype_policy.name == "mixed_float16"
+        assert layer.field_coupling.dtype == "float32"
+
+        def forward(coordinates: np.ndarray) -> np.ndarray:
+            layer.field_coupling.assign(coordinates)
+            output = keras.ops.convert_to_numpy(layer(x))
+            assert output.dtype == np.float16
+            assert np.isfinite(output).all()
+            return output.astype(np.float64)
+
+        expected = forward(directions)
+        uniform = forward(np.ones((2, 2), dtype=np.float32))
+        effect = np.abs(expected - uniform).max()
+        assert effect > 0.05, "premise: the output depends on the coupling matrix"
+        # The same directions at a scale float16 cannot hold: the map is scale invariant.
+        np.testing.assert_allclose(forward(tiny), expected, atol=effect / 50, rtol=0)
+
+    def test_a_save_and_load_keeps_the_type_the_radius_and_the_output(self, tmp_path):
+        inputs = keras.Input(shape=(8, 32))
+        layer = WaveFieldAttention(
+            dim=32, num_heads=4, field_size=16, max_seq_len=8,
+            coupling_probability_type=_SQUARE_ROOT, coupling_coordinate_radius=3.0,
+            name="wave",
+        )
+        model = keras.Model(inputs, layer(inputs))
+        layer.field_coupling.assign(_COORDINATES)
+        x = np.random.default_rng(9).normal(size=(2, 8, 32)).astype("float32")
+        before = keras.ops.convert_to_numpy(model(x))
+
+        path = str(tmp_path / "wave_field_square_root.keras")
+        model.save(path)
+        loaded = keras.models.load_model(path)
+        reloaded = loaded.get_layer("wave")
+
+        assert reloaded.coupling_probability_type == _SQUARE_ROOT
+        assert reloaded.coupling_coordinate_radius == 3.0
+        assert type(reloaded.field_coupling.constraint) is SphereConstraint
+        assert reloaded.field_coupling.constraint.radius == 3.0
+        np.testing.assert_allclose(
+            _coupling_matrix(reloaded), _square_root_rows(_COORDINATES), atol=1e-6, rtol=0,
+        )
+        np.testing.assert_allclose(
+            keras.ops.convert_to_numpy(loaded(x)), before, atol=1e-6, rtol=0,
+        )
+
+    def test_the_factory_reaches_the_square_root_weight(self):
+        layer = create_attention_layer(
+            "wave_field", dim=32, num_heads=4, field_size=16, max_seq_len=8,
+            coupling_probability_type=_SQUARE_ROOT, coupling_coordinate_radius=3.0,
+        )
+        layer.build((None, 8, 32))
+        assert type(layer.field_coupling.constraint) is SphereConstraint
+        assert layer.field_coupling.constraint.radius == 3.0
+        layer.field_coupling.assign(_COORDINATES)
+        np.testing.assert_allclose(
+            _coupling_matrix(layer), _square_root_rows(_COORDINATES), atol=1e-6, rtol=0,
+        )
 
 
 if __name__ == "__main__":

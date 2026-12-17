@@ -12,6 +12,12 @@ and a 3x3 conv followed by depth-to-space contains nearest-upsample followed by 
 native size. Inputs are channels-last. Level ``i + 1`` must have spatial size
 ``ceil(H_i / 2)``, which is what stride-2 layers with ``padding="same"`` produce.
 
+The merge is ``(w_a * a + w_b * b) / (w_a + w_b + epsilon)``, with ``w_a`` and ``w_b``
+the softplus of two learned scalars: EfficientDet's fast normalized fusion with
+softplus in place of its ReLU, so a scalar that goes below zero keeps a gradient. With
+both scalars far negative ``w_a + w_b`` falls to the size of ``epsilon`` and the merged
+map shrinks toward zero.
+
 The projections and refine blocks are ``ConvBlock`` instances, so the normalization
 comes from the norms factory and its epsilon is the factory default (``1e-6``), not
 the Keras batch-norm default (``1e-3``). The depth-to-space step is
@@ -152,7 +158,10 @@ class HierarchicalScaleFusion(keras.layers.Layer):
     :param upsample: ``"subpixel"`` (learned) or ``"bilinear"`` (fixed).
     :type upsample: str
     :param weighted_fusion: Merge with ``(w_a * a + w_b * b) / (w_a + w_b + eps)``,
-        ``w = relu(learned scalar)``, one pair per fuse step.
+        ``w = softplus(learned scalar)``, one pair per fuse step, both scalars starting
+        at 1. With both scalars far negative ``w_a + w_b`` falls to the size of ``eps``
+        and the output shrinks toward zero (about half size at -10 with the default
+        ``epsilon``).
     :type weighted_fusion: bool
     :param normalization_type: Key of the norms factory used after every conv.
     :type normalization_type: str
@@ -313,7 +322,11 @@ class HierarchicalScaleFusion(keras.layers.Layer):
     def _merge(self, i: int, lateral: Any, upsampled: Any) -> Any:
         if not self.weighted_fusion:
             return lateral + upsampled
-        w = keras.ops.relu(self.fusion_logits[i])
+        # DECISION plan-2026-12-17T024929-19412a61/D-008
+        # Do NOT put relu back here. Its gradient is zero below zero, so a logit that goes
+        # negative cannot come back, and two negative logits give a merged map of exactly 0
+        # with no gradient to leave that state. See decisions.md D-008.
+        w = keras.ops.softplus(self.fusion_logits[i])
         return (w[0] * lateral + w[1] * upsampled) / (w[0] + w[1] + self.epsilon)
 
     def call(self, inputs: Sequence[Any], training: Optional[bool] = None) -> Any:

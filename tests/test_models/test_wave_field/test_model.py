@@ -14,6 +14,7 @@ import numpy as np
 import keras
 import tensorflow as tf
 
+from dl_techniques.constraints.sphere_constraint import SphereConstraint
 from dl_techniques.models.language.wave_field.model import (
     WaveFieldLLM,
     WaveFieldDecoderBlock,
@@ -1191,3 +1192,86 @@ class TestWaveFieldIncludeTop:
         with pytest.raises(NotImplementedError):
             create_wave_field_llm("tiny", pretrained=True, include_top=True,
                                   task_config=_CLF)
+
+
+# ---------------------------------------------------------------------
+# coupling_probability_type: the pass-through to every block's attention
+# (plan-2026-12-17T024929-19412a61)
+# ---------------------------------------------------------------------
+
+_SQUARE_ROOT = "square_root_simplex"
+_COUPLING_KW: Dict[str, Any] = {
+    "vocab_size": 64, "embed_dim": 32, "depth": 3, "num_heads": 2,
+    "max_seq_len": 16,
+}
+
+
+def _assert_every_block_reads(model: WaveFieldLLM, probability_type: str) -> None:
+    assert len(model.blocks) == _COUPLING_KW["depth"]
+    for block in model.blocks:
+        attention = block.attention
+        assert attention.coupling_probability_type == probability_type, block.name
+        assert attention.coupling_normalizer.probability_type == probability_type, block.name
+        constraint = attention.field_coupling.constraint
+        if probability_type == _SQUARE_ROOT:
+            assert type(constraint) is SphereConstraint, block.name
+        else:
+            assert constraint is None, block.name
+
+
+class TestWaveFieldCouplingProbabilityType:
+    """``coupling_probability_type`` on the block and on the model."""
+
+    def test_the_default_is_softmax_in_every_block(self):
+        model = WaveFieldLLM(**_COUPLING_KW)
+        assert model.coupling_probability_type == "softmax"
+        _assert_every_block_reads(model, "softmax")
+
+    def test_from_variant_reaches_every_block(self):
+        model = WaveFieldLLM.from_variant(
+            "tiny", coupling_probability_type=_SQUARE_ROOT, **_COUPLING_KW
+        )
+        _assert_every_block_reads(model, _SQUARE_ROOT)
+
+    def test_a_block_rebuilt_from_its_config_keeps_the_type(self):
+        block = WaveFieldDecoderBlock(
+            embed_dim=32, num_heads=2, max_seq_len=16, field_size=32,
+            coupling_probability_type=_SQUARE_ROOT,
+        )
+        rebuilt = WaveFieldDecoderBlock.from_config(block.get_config())
+        rebuilt.build((None, 16, 32))
+        assert rebuilt.attention.coupling_probability_type == _SQUARE_ROOT
+        assert type(rebuilt.attention.field_coupling.constraint) is SphereConstraint
+
+    def test_a_save_and_load_keeps_the_type_in_every_block(self, tmp_path):
+        model = WaveFieldLLM(**_COUPLING_KW, coupling_probability_type=_SQUARE_ROOT)
+        # Signed coordinates, different in every block: a softmax read is another matrix.
+        for index, block in enumerate(model.blocks):
+            block.attention.field_coupling.assign(
+                np.array([[0.2, -1.5], [1.0, 0.5 + index]], dtype=np.float32)
+            )
+        ids = _random_ids((2, 8), _COUPLING_KW["vocab_size"])
+        before = _np(model(ids, training=False)["logits"])
+
+        path = str(tmp_path / "wave_field_square_root.keras")
+        model.save(path)
+        loaded = keras.models.load_model(path)
+
+        assert loaded.coupling_probability_type == _SQUARE_ROOT
+        _assert_every_block_reads(loaded, _SQUARE_ROOT)
+        for index, block in enumerate(loaded.blocks):
+            np.testing.assert_array_equal(
+                _np(block.attention.field_coupling),
+                np.array([[0.2, -1.5], [1.0, 0.5 + index]], dtype=np.float32),
+            )
+        np.testing.assert_allclose(
+            _np(loaded(ids, training=False)["logits"]), before, atol=1e-6, rtol=0
+        )
+
+    def test_a_type_outside_the_two_is_refused_at_construction(self):
+        with pytest.raises(
+            ValueError,
+            match="coupling_probability_type must be 'softmax' or "
+                  "'square_root_simplex', got 'sparsemax'",
+        ):
+            WaveFieldLLM(**_COUPLING_KW, coupling_probability_type="sparsemax")

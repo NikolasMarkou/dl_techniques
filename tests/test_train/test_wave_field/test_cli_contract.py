@@ -10,17 +10,20 @@ are required to expose the same flag surface (`src/train/AGENTS.md`, Pattern 3)
 and now share one config base (D-010). One table means a flag that drifts onto
 only one of them turns that trainer's completeness test RED.
 
-``--field-size`` is wave_field's only additional flag. It is also the field
-D-011 moved to LAST in the dataclass by inheritance, so a positional
-construction would put the wrong value in it -- pinned here by value.
+``--field-size`` and ``--coupling-probability-type`` are wave_field's only
+additional flags. ``field_size`` is also the field D-011 moved to LAST in the
+dataclass by inheritance, so a positional construction would put the wrong
+value in it -- pinned here by value.
 """
 
 from __future__ import annotations
 
+import dataclasses
 from typing import Tuple
 
 import pytest
 
+from dl_techniques.constraints.sphere_constraint import SphereConstraint
 from train.wave_field import pretrain as wf
 
 from .._cli_contract import (
@@ -36,6 +39,12 @@ from .._cli_contract import (
 
 WAVE_FIELD_ROWS: Tuple[Row, ...] = CLM_PRETRAIN_ROWS + (
     Row(("--field-size",), ("--field-size", "64"), "field_size", 64),
+    Row(
+        ("--coupling-probability-type",),
+        ("--coupling-probability-type", "square_root_simplex"),
+        "coupling_probability_type",
+        "square_root_simplex",
+    ),
 )
 
 WAVE_FIELD_PRETRAIN = Contract(
@@ -71,3 +80,28 @@ def test_every_declared_flag_has_a_contract_row(monkeypatch, contract) -> None:
         f"{contract.name}: flags with no contract row {sorted(declared - covered)}; "
         f"rows for flags the parser does not declare {sorted(covered - declared)}"
     )
+
+
+@pytest.mark.parametrize(
+    "argv,expected",
+    [
+        ((), "softmax"),
+        (("--coupling-probability-type", "square_root_simplex"), "square_root_simplex"),
+    ],
+    ids=["default", "square_root_simplex"],
+)
+def test_the_coupling_flag_reaches_every_block_of_the_built_model(argv, expected) -> None:
+    """A row proves the flag fills the config field. This builds the model, untrained."""
+    args = wf._build_parser().parse_args([
+        "--variant", "tiny", "--num-layers", "2", "--num-heads", "2",
+        "--max-seq-length", "32", "--field-size", "64", *argv,
+    ])
+    config = dataclasses.replace(wf._config_from_args(args), vocab_size=128)
+    model = wf.create_wave_field_llm_model(config)
+
+    blocks = model.backbone.blocks
+    assert len(blocks) == 2
+    for block in blocks:
+        constraint = block.attention.field_coupling.constraint
+        assert block.attention.coupling_probability_type == expected, block.name
+        assert (type(constraint) is SphereConstraint) is (expected != "softmax"), block.name

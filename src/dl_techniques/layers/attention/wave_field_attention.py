@@ -10,8 +10,9 @@ per-head damped-wave kernel via FFT, and lets each token gather back
 whatever arrived at its position. Two tokens interact only to the extent
 that a wave launched at one reaches the other before damping out; cost is
 ``O(N*D + G*log(G)*H*D_h)``, linear in sequence length. A learned
-``(H, H)`` coupling matrix, softmaxed, mixes heads at each field position;
-there is no softmax over tokens anywhere.
+``(H, H)`` coupling matrix, read as probabilities (a row softmax by
+default, a square-root simplex on request), mixes heads at each field
+position; there is no softmax over tokens anywhere.
 
 The convolution is causal on the field grid (a left-aligned kernel), but
 that does not imply token-level causality: bilinear scatter and gather
@@ -47,6 +48,10 @@ from typing import Optional, Any, Dict, Tuple, Union
 from dl_techniques.utils.logger import logger
 from dl_techniques.initializers import clone_initializer
 from dl_techniques.layers.activations import resolve_activation_layer
+from dl_techniques.layers.activations.probability_output import (
+    add_free_weight,
+    free_weight_normalizer,
+)
 from dl_techniques.initializers.identity_plus_noise import IdentityPlusNoise
 
 from .common import validate_head_divisibility
@@ -122,9 +127,10 @@ class WaveFieldAttention(keras.layers.Layer):
         └───────────────┬──────────────────────────────────────────────┘
                         ▼
         ┌──────────────────────────────────────────────────────────────┐
-        │  cross-head coupling: einsum with softmax(field_coupling)    │
-        │    a softmax over a learned (H, H) matrix, never over token  │
-        │    scores                                                    │
+        │  cross-head coupling: einsum with p, the rows of the learned │
+        │  (H, H) field_coupling read as probabilities:                │
+        │    softmax(w) by default, u² / Σu² for square_root_simplex.  │
+        │    Never over token scores.                                  │
         └───────────────┬──────────────────────────────────────────────┘
                         ▼
         ┌──────────────────────────────────────────────────────────────┐
@@ -177,7 +183,8 @@ class WaveFieldAttention(keras.layers.Layer):
     :param gate_bias_init: Initial gate bias (positive = starts open).
     :type gate_bias_init: float
     :param coupling_noise_stddev: Std-dev of Gaussian noise added to the
-        identity-initialized head coupling matrix.
+        identity matrix that initializes the head-coupling logits, under
+        both values of ``coupling_probability_type``.
     :type coupling_noise_stddev: float
     :param coupling_seed: Seed for the ``IdentityPlusNoise`` initializer of
         ``field_coupling``. ``None`` (the default) draws from the global Keras
@@ -216,11 +223,31 @@ class WaveFieldAttention(keras.layers.Layer):
     :type kernel_regularizer: Optional[keras.regularizers.Regularizer]
     :param bias_regularizer: Regularizer for projection biases.
     :type bias_regularizer: Optional[keras.regularizers.Regularizer]
+    :param coupling_probability_type: How each row of ``field_coupling``
+        becomes the probabilities that mix the heads. ``"softmax"`` (the
+        default): the weight holds logits. ``"square_root_simplex"``: the
+        weight holds coordinates ``u``, read as ``u**2 / sum(u**2)``, and
+        every row is held on a sphere of radius
+        ``coupling_coordinate_radius``. Both start at the same matrix. Any
+        other value is refused. This is not the ``probability_type`` of the
+        sibling layers, which normalizes attention scores and refuses
+        ``"square_root_simplex"``; this layer has no scores. An optimizer's
+        weight decay shrinks a row of coordinates uniformly and the sphere
+        projection undoes it, so decay does not act on the probabilities
+        under ``"square_root_simplex"``.
+    :type coupling_probability_type: str
+    :param coupling_coordinate_radius: Radius of the sphere that holds the
+        coordinates of ``"square_root_simplex"``. Finite and positive, and 2.0
+        under ``"softmax"``, which does not read it.
+    :type coupling_coordinate_radius: float
     :param kwargs: Additional keyword arguments for the ``Layer`` base class.
 
     :raises ValueError: If ``dim``, ``num_heads`` or ``max_seq_len`` is not
         positive, if ``dim`` is not divisible by ``num_heads``, if ``field_size``
-        is not greater than 1, or if ``dropout_rate`` is outside ``[0, 1]``.
+        is not greater than 1, if ``dropout_rate`` is outside ``[0, 1]``, if
+        ``coupling_probability_type`` is neither ``"softmax"`` nor
+        ``"square_root_simplex"``, or if ``coupling_coordinate_radius`` is not
+        finite and positive or is not 2.0 under ``"softmax"``.
     :raises ValueError: From ``build()``, if the input is not rank 3 or its last
         dimension does not match ``dim``.
 
@@ -270,8 +297,12 @@ class WaveFieldAttention(keras.layers.Layer):
     :vartype wave_damping: keras.Variable
     :ivar wave_phase: Per-head kernel phase parameter.
     :vartype wave_phase: keras.Variable
-    :ivar field_coupling: The learned ``(H, H)`` head-mixing matrix.
+    :ivar field_coupling: The learned ``(H, H)`` weight behind the head-mixing
+        matrix: logits, or square-root coordinates.
     :vartype field_coupling: keras.Variable
+    :ivar coupling_normalizer: Turns each row of ``field_coupling`` into
+        probabilities.
+    :vartype coupling_normalizer: ProbabilityOutput
     :ivar scale: ``sqrt(head_dim)`` — the reciprocal of every sibling
         layer's convention in this package; ``call`` divides by it at
         ``q / self.scale``, where a sibling would multiply.
@@ -297,6 +328,8 @@ class WaveFieldAttention(keras.layers.Layer):
         query_modulation_activation_args: Optional[Dict[str, Any]] = None,
         gate_activation_type: str = "sigmoid",
         gate_activation_args: Optional[Dict[str, Any]] = None,
+        coupling_probability_type: str = "softmax",
+        coupling_coordinate_radius: float = 2.0,
         **kwargs: Any,
     ) -> None:
         """
@@ -345,6 +378,25 @@ class WaveFieldAttention(keras.layers.Layer):
         self.gate_activation_args = gate_activation_args
         self.scale = math.sqrt(self.head_dim)
         self._field_stride = float((field_size - 1) / max(max_seq_len - 1, 1))
+
+        # DECISION plan-2026-12-17T024929-19412a61/D-005
+        # The coupling weight has its own argument, checked by the free-weight helper. Do NOT
+        # rename it to `probability_type` and do NOT send it through
+        # `common.validate_logit_probability_type`: in this package those are the score
+        # normalizer and its rule, and that rule refuses `square_root_simplex`. `field_coupling`
+        # is a free weight, not a score, so it takes the square root. See decisions.md D-005.
+        (
+            self.coupling_probability_type,
+            self.coupling_coordinate_radius,
+            self.coupling_normalizer,
+        ) = free_weight_normalizer(
+            self,
+            coupling_probability_type,
+            coupling_coordinate_radius,
+            name="coupling_normalizer",
+            type_argument="coupling_probability_type",
+            radius_argument="coupling_coordinate_radius",
+        )
 
         dense_kw: Dict[str, Any] = {
             "use_bias": self.use_bias,
@@ -405,8 +457,12 @@ class WaveFieldAttention(keras.layers.Layer):
 
         The three wave-kernel parameter vectors are initialized as linear ramps
         across heads, which is what gives the layer a bank of range scales rather
-        than ``H`` copies of one kernel. ``field_coupling`` starts at the identity
-        plus noise, so heads begin decoupled and can learn to mix.
+        than ``H`` copies of one kernel. The logits of ``field_coupling`` start at
+        the identity plus noise. That is not the identity coupling: the heads
+        start mixed, and before the noise each head keeps ``e / (e + H - 1)`` of
+        itself (0.475 at ``H=4``, 0.280 at ``H=8``, 0.102 at ``H=25``). Under
+        ``"square_root_simplex"`` the weight holds coordinates that start at the
+        same probabilities.
 
         :param input_shape: Shape of the input tensor, ``(batch, seq_len, dim)``.
         :type input_shape: Tuple[Optional[int], ...]
@@ -462,16 +518,20 @@ class WaveFieldAttention(keras.layers.Layer):
             trainable=True,
         )
 
-        # --- field coupling: identity + noise (Keras-seeded for reproducibility) ---
-        self.field_coupling = self.add_weight(
+        # --- field coupling: identity + noise logits (Keras-seeded for reproducibility),
+        # or the square-root coordinates that start at their softmax ---
+        self.field_coupling = add_free_weight(
+            self,
             name="field_coupling",
             shape=(H, H),
             initializer=IdentityPlusNoise(
                 stddev=self.coupling_noise_stddev,
                 seed=self.coupling_seed,
             ),
-            trainable=True,
+            probability_type=self.coupling_probability_type,
+            coordinate_radius=self.coupling_coordinate_radius,
         )
+        self.coupling_normalizer.build(self.field_coupling.shape)
 
         super().build(input_shape)
 
@@ -618,22 +678,26 @@ class WaveFieldAttention(keras.layers.Layer):
         return keras.ops.cast(convolved, in_dtype)
 
     def _apply_field_coupling(self, field: keras.KerasTensor) -> keras.KerasTensor:
-        """Apply row-softmax coupling across heads at each spatial position.
+        """Mix the heads at each spatial position with row probabilities.
 
-        This is the layer's only softmax, and it is over a learned ``(H, H)``
-        matrix — never over token scores. Mixing happens at the same field
-        position, so it cannot move information along the grid and does not
-        disturb field-grid causality.
+        ``coupling_normalizer`` reads each row of ``field_coupling`` as a
+        distribution over heads: a softmax of logits, or ``u**2 / sum(u**2)``
+        of square-root coordinates. It is the layer's only normalization to
+        probabilities, and it is over a learned ``(H, H)`` matrix, never over
+        token scores. Mixing happens at the same field position, so it cannot
+        move information along the grid and does not disturb field-grid
+        causality.
 
         :param field: Field tensor of shape ``(B, H, G, D_h)``.
         :type field: keras.KerasTensor
         :return: Coupled field of shape ``(B, H, G, D_h)``.
         :rtype: keras.KerasTensor
         """
-        coupling = keras.ops.softmax(self.field_coupling, axis=-1)
+        coupling = self.coupling_normalizer(self.field_coupling)
         # Direct 4D einsum — avoids the flatten + 3D einsum + reshape cycle.
-        # Cast coupling to field.dtype so this works under mixed-precision
-        # (variables are stored as fp32 even under fp16 policy).
+        # Cast coupling to field.dtype so this works under mixed-precision:
+        # the square-root normalizer returns the variable dtype (float32 under
+        # an fp16 policy), and the field is in the compute dtype.
         coupling = keras.ops.cast(coupling, field.dtype)
         return keras.ops.einsum("hk,bkgd->bhgd", coupling, field)
 
@@ -806,6 +870,8 @@ class WaveFieldAttention(keras.layers.Layer):
             "query_modulation_activation_args": self.query_modulation_activation_args,
             "gate_activation_type": self.gate_activation_type,
             "gate_activation_args": self.gate_activation_args,
+            "coupling_probability_type": self.coupling_probability_type,
+            "coupling_coordinate_radius": self.coupling_coordinate_radius,
         })
         return config
 

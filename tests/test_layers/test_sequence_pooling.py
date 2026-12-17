@@ -15,8 +15,10 @@ from typing import Dict, Any, List, Optional
 from dl_techniques.layers.sequence_pooling import (
     AttentionPooling,
     WeightedPooling,
-    SequencePooling
+    SequencePooling,
+    create_sequence_pooling_layer,
 )
+from dl_techniques.constraints.sphere_constraint import SphereConstraint
 
 
 class TestAttentionPooling:
@@ -295,6 +297,261 @@ class TestWeightedPooling:
                 rtol=1e-6, atol=1e-6,
                 err_msg="Loaded model output should match original"
             )
+
+
+# How WeightedPooling turns its position weights into probabilities
+# (plan-2026-12-17T024929-19412a61, step 2).
+
+_SQUARE_ROOT = 'square_root_simplex'
+# Signed, and far from uniform: the square-root map ignores the sign and softmax
+# does not, so no softmax reading of these numbers gives the expected weights.
+_COORDINATES = np.array([-1.5, 0.25, 0.5, -0.75, 1.0, 0.1], dtype=np.float32)
+
+
+def _square_root_reference(
+        coordinates: np.ndarray, keep: Optional[np.ndarray] = None
+) -> np.ndarray:
+    """``u**2 / sum(u**2)`` in float64, over the kept entries of each row."""
+    squares = np.asarray(coordinates, dtype=np.float64) ** 2
+    if keep is not None:
+        squares = np.where(keep, squares, 0.0)
+    return squares / squares.sum(axis=-1, keepdims=True)
+
+
+def _one_hot_tokens(batch: int, seq_len: int) -> np.ndarray:
+    """Tokens whose pooled output IS the vector of position weights."""
+    eye = np.eye(seq_len, dtype=np.float32)
+    return np.broadcast_to(eye, (batch, seq_len, seq_len)).copy()
+
+
+class TestWeightedPoolingProbabilityType:
+    """``probability_type`` of ``WeightedPooling`` and its pass-through."""
+
+    @staticmethod
+    def _square_root_layer() -> WeightedPooling:
+        layer = WeightedPooling(max_seq_len=6, probability_type=_SQUARE_ROOT)
+        layer.build((None, 6, 6))
+        layer.position_weights.assign(_COORDINATES)
+        return layer
+
+    def test_the_default_is_softmax_over_unconstrained_logits(self) -> None:
+        layer = WeightedPooling(max_seq_len=6)
+        layer.build((None, 6, 6))
+        layer.position_weights.assign(_COORDINATES)
+
+        assert layer.probability_type == 'softmax'
+        assert layer.coordinate_radius == 2.0
+        assert layer.position_weights.constraint is None
+        z = _COORDINATES.astype(np.float64)
+        np.testing.assert_allclose(
+            keras.ops.convert_to_numpy(layer(_one_hot_tokens(1, 6))),
+            (np.exp(z) / np.exp(z).sum())[None], atol=1e-6, rtol=0,
+        )
+
+    def test_the_weights_are_read_as_square_root_coordinates(self) -> None:
+        output = self._square_root_layer()(_one_hot_tokens(2, 6))
+        np.testing.assert_allclose(
+            keras.ops.convert_to_numpy(output),
+            np.tile(_square_root_reference(_COORDINATES), (2, 1)), atol=1e-6, rtol=0,
+        )
+
+    def test_a_shorter_input_normalizes_the_slice(self) -> None:
+        output = self._square_root_layer()(_one_hot_tokens(2, 4))
+        np.testing.assert_allclose(
+            keras.ops.convert_to_numpy(output),
+            np.tile(_square_root_reference(_COORDINATES[:4]), (2, 1)),
+            atol=1e-6, rtol=0,
+        )
+
+    def test_an_unknown_length_normalizes_the_slice(self) -> None:
+        import tensorflow as tf
+
+        layer = self._square_root_layer()
+
+        @tf.function(input_signature=[
+            tf.TensorSpec([None, None, None], tf.float32),
+            tf.TensorSpec([None, None], tf.bool),
+        ])
+        def pool(tokens, keep):
+            return layer(tokens, mask=keep)
+
+        for seq_len in (4, 6):
+            keep = np.ones((1, seq_len), dtype=bool)
+            keep[0, 2] = False
+            np.testing.assert_allclose(
+                pool(_one_hot_tokens(1, seq_len), keep).numpy(),
+                _square_root_reference(_COORDINATES[None, :seq_len], keep),
+                atol=1e-6, rtol=0,
+            )
+        assert pool.experimental_get_tracing_count() == 1
+
+    @pytest.mark.parametrize('mask_dtype', ['bool', 'float32'])
+    def test_a_masked_position_gets_exactly_zero(self, mask_dtype: str) -> None:
+        # Row 1 masks position 0, the largest coordinate of the vector.
+        keep = np.array([
+            [True, False, True, True, False, True],
+            [False, True, True, False, True, True],
+            [True, True, True, True, True, True],
+        ])
+        output = keras.ops.convert_to_numpy(
+            self._square_root_layer()(_one_hot_tokens(3, 6), mask=keep.astype(mask_dtype))
+        )
+        assert (output[~keep] == 0.0).all(), output
+        np.testing.assert_allclose(
+            output,
+            _square_root_reference(np.tile(_COORDINATES, (3, 1)), keep),
+            atol=1e-6, rtol=0,
+        )
+
+    def test_softmax_masks_by_selection_and_not_through_logit_mask(self) -> None:
+        """A fully masked row is the plain mean, however far apart the logits are.
+
+        ``keras.layers.Softmax`` masks by ADDING -1e9, and a float32 logit of 200
+        survives that addition: through ``logit_mask`` this row would pool to its
+        first token.
+        """
+        layer = WeightedPooling(max_seq_len=4)
+        layer.build((None, 4, 4))
+        layer.position_weights.assign(np.array([200.0, 0.0, 0.0, 0.0], dtype=np.float32))
+        output = layer(_one_hot_tokens(1, 4), mask=np.zeros((1, 4), dtype=bool))
+        np.testing.assert_allclose(
+            keras.ops.convert_to_numpy(output), np.full((1, 4), 0.25), atol=1e-7, rtol=0
+        )
+
+    def test_both_types_start_at_the_same_probabilities(self) -> None:
+        logits = np.array([0.3, -1.2, 2.5, 0.0, 1.1, -0.4], dtype=np.float32)
+        z = logits.astype(np.float64)
+        expected = (np.exp(z) / np.exp(z).sum())[None]
+        for probability_type in ('softmax', _SQUARE_ROOT):
+            layer = WeightedPooling(
+                max_seq_len=6,
+                initializer=keras.initializers.Constant(logits),
+                probability_type=probability_type,
+            )
+            np.testing.assert_allclose(
+                keras.ops.convert_to_numpy(layer(_one_hot_tokens(1, 6))), expected,
+                atol=1e-6, rtol=0, err_msg=probability_type,
+            )
+
+    def test_the_coordinates_are_back_on_the_sphere_after_an_optimizer_step(self) -> None:
+        import tensorflow as tf
+
+        layer = WeightedPooling(
+            max_seq_len=6, probability_type=_SQUARE_ROOT, coordinate_radius=3.0
+        )
+        tokens = _one_hot_tokens(1, 6)
+        layer(tokens)
+        before = layer.position_weights.numpy().copy()
+        np.testing.assert_allclose(np.linalg.norm(before), 3.0, atol=1e-5, rtol=0)
+
+        with tf.GradientTape() as tape:
+            loss = layer(tokens)[0, 0]
+        gradients = tape.gradient(loss, [layer.position_weights.value])
+        keras.optimizers.SGD(learning_rate=5.0).apply(gradients, [layer.position_weights])
+
+        after = layer.position_weights.numpy()
+        assert np.abs(after - before).max() > 0.05, 'the step did not move the weight'
+        np.testing.assert_allclose(np.linalg.norm(after), 3.0, atol=1e-5, rtol=0)
+
+    def test_a_save_and_load_keeps_the_type_the_radius_and_the_output(self, tmp_path) -> None:
+        inputs = keras.Input(shape=(6, 6))
+        layer = WeightedPooling(
+            max_seq_len=6, probability_type=_SQUARE_ROOT, coordinate_radius=3.0, name='pool'
+        )
+        model = keras.Model(inputs, layer(inputs))
+        layer.position_weights.assign(_COORDINATES)
+
+        path = str(tmp_path / 'weighted_pooling.keras')
+        model.save(path)
+        loaded = keras.models.load_model(path)
+        reloaded = loaded.get_layer('pool')
+
+        assert reloaded.probability_type == _SQUARE_ROOT
+        assert reloaded.coordinate_radius == 3.0
+        assert type(reloaded.position_weights.constraint) is SphereConstraint
+        assert reloaded.position_weights.constraint.radius == 3.0
+        np.testing.assert_allclose(
+            keras.ops.convert_to_numpy(loaded(_one_hot_tokens(2, 6))),
+            np.tile(_square_root_reference(_COORDINATES), (2, 1)), atol=1e-6, rtol=0,
+        )
+
+    def test_mixed_float16_maps_the_coordinates_in_float32(self) -> None:
+        coordinates = np.array([1e-9, 2e-9], dtype=np.float32)
+        assert (coordinates.astype(np.float16) == 0).all(), (
+            'premise: a float16 cast erases both coordinates, and two zeros read as uniform'
+        )
+        layer = WeightedPooling(
+            max_seq_len=2, probability_type=_SQUARE_ROOT, dtype='mixed_float16'
+        )
+        layer.build((None, 2, 2))
+        layer.position_weights.assign(coordinates)
+
+        output = keras.ops.convert_to_numpy(layer(_one_hot_tokens(1, 2)))
+        assert layer.position_weights.dtype == 'float32'
+        assert output.dtype == np.float16
+        assert np.isfinite(output).all()
+        np.testing.assert_allclose(
+            output.astype(np.float64), [[0.2, 0.8]], atol=1e-3, rtol=0
+        )
+
+        masked = keras.ops.convert_to_numpy(
+            layer(_one_hot_tokens(2, 2), mask=np.array([[False, True], [False, False]]))
+        )
+        assert masked.dtype == np.float16
+        np.testing.assert_array_equal(masked, np.array([[0.0, 1.0], [0.5, 0.5]], np.float16))
+
+    def test_the_factory_reaches_the_square_root_weight(self) -> None:
+        layer = create_sequence_pooling_layer(
+            'weighted', max_seq_len=6, probability_type=_SQUARE_ROOT, coordinate_radius=3.0
+        )
+        layer.build((None, 6, 6))
+        assert type(layer.position_weights.constraint) is SphereConstraint
+        assert layer.position_weights.constraint.radius == 3.0
+        layer.position_weights.assign(_COORDINATES)
+        np.testing.assert_allclose(
+            keras.ops.convert_to_numpy(layer(_one_hot_tokens(1, 6))),
+            _square_root_reference(_COORDINATES)[None], atol=1e-6, rtol=0,
+        )
+
+    @pytest.mark.parametrize('build', [
+        pytest.param(lambda **kw: SequencePooling(**kw), id='class'),
+        pytest.param(
+            lambda **kw: create_sequence_pooling_layer('sequence', **kw), id='factory'
+        ),
+    ])
+    def test_sequence_pooling_reaches_the_square_root_weight(self, build) -> None:
+        layer = build(
+            strategy='weighted', weighted_max_seq_len=6, weighted_probability_type=_SQUARE_ROOT
+        )
+        tokens = _one_hot_tokens(1, 6)
+        layer(tokens)
+        weighted = layer.learnable_components['weighted']
+        assert type(weighted.position_weights.constraint) is SphereConstraint
+        weighted.position_weights.assign(_COORDINATES)
+        np.testing.assert_allclose(
+            keras.ops.convert_to_numpy(layer(tokens)),
+            _square_root_reference(_COORDINATES)[None], atol=1e-6, rtol=0,
+        )
+
+    def test_a_reloaded_sequence_pooling_keeps_its_type(self, tmp_path) -> None:
+        inputs = keras.Input(shape=(6, 6))
+        layer = SequencePooling(
+            strategy='weighted', weighted_max_seq_len=6,
+            weighted_probability_type=_SQUARE_ROOT, name='pool',
+        )
+        assert layer.get_config()['weighted_probability_type'] == _SQUARE_ROOT
+        model = keras.Model(inputs, layer(inputs))
+        layer.learnable_components['weighted'].position_weights.assign(_COORDINATES)
+
+        path = str(tmp_path / 'sequence_pooling.keras')
+        model.save(path)
+        reloaded = keras.models.load_model(path).get_layer('pool')
+
+        assert reloaded.weighted_probability_type == _SQUARE_ROOT
+        np.testing.assert_allclose(
+            keras.ops.convert_to_numpy(reloaded(_one_hot_tokens(2, 6))),
+            np.tile(_square_root_reference(_COORDINATES), (2, 1)), atol=1e-6, rtol=0,
+        )
 
 
 class TestSequencePooling:

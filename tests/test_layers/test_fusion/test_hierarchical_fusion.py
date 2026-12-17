@@ -366,6 +366,106 @@ class TestKnobs:
 
 
 # ---------------------------------------------------------------------
+# the merge weights
+# ---------------------------------------------------------------------
+
+
+def _merge_layer():
+    """A built two-level layer. Its only fuse step is step 0."""
+    layer = _make(num_levels=2)
+    layer.build([(None, 4, 4, 3), (None, 2, 2, 5)])
+    return layer
+
+
+def _branch(value, dtype="float32"):
+    return keras.ops.convert_to_tensor(np.full((1, 1, 1, 1), value, dtype))
+
+
+def _merge_with_gradient(logits, lateral, upsampled):
+    """Merge two constant branches; return the output and its gradient to both logits."""
+    layer = _merge_layer()
+    layer.fusion_logits.assign([logits])
+    with tf.GradientTape() as tape:
+        out = keras.ops.sum(layer._merge(0, _branch(lateral), _branch(upsampled)))
+    grad = tape.gradient(out, layer.fusion_logits.value)
+    return float(_np(out)), tf.convert_to_tensor(grad).numpy()[0], layer.epsilon
+
+
+def _merge_reference(logits, lateral, upsampled, epsilon):
+    """The softplus merge of two scalars and its gradient to both logits, in float64."""
+    logits = np.asarray(logits, "float64")
+    w = np.log1p(np.exp(logits))
+    denominator = w.sum() + epsilon
+    out = (w[0] * lateral + w[1] * upsampled) / denominator
+    sigmoid = 1.0 / (1.0 + np.exp(-logits))
+    return out, sigmoid * (np.array([lateral, upsampled]) - out) / denominator
+
+
+class TestMergeWeights:
+    def test_the_two_start_weights_are_equal(self):
+        layer = _make()
+        layer(_inputs(), training=False)
+        one, zero = _branch(1.0), _branch(0.0)
+        for i in range(len(PYRAMID) - 1):
+            lateral_share = _np(layer._merge(i, one, zero))
+            upsampled_share = _np(layer._merge(i, zero, one))
+            np.testing.assert_allclose(lateral_share, upsampled_share, atol=0.0, rtol=0)
+            # Equal is not enough: two dead weights are equal too. Epsilon takes < 1e-4.
+            np.testing.assert_allclose(lateral_share, 0.5, atol=1e-4, rtol=0)
+
+    @pytest.mark.parametrize(
+        "logits", [(-0.01, 1.0), (1.0, -0.01)], ids=["lateral", "upsampled"]
+    )
+    def test_a_logit_below_zero_has_a_nonzero_gradient(self, logits):
+        """With relu this gradient was exactly 0, so the logit could not come back."""
+        out, grad, epsilon = _merge_with_gradient(logits, 2.0, -1.0)
+
+        negative = int(np.argmin(logits))
+        assert grad[negative] != 0.0, f"no gradient for the logit at -0.01: {grad}"
+        expected_out, expected_grad = _merge_reference(logits, 2.0, -1.0, epsilon)
+        np.testing.assert_allclose(out, expected_out, atol=1e-6, rtol=0)
+        np.testing.assert_allclose(grad, expected_grad, atol=1e-6, rtol=0)
+
+    def test_two_logits_below_zero_give_a_nonzero_output_and_gradient(self):
+        """With relu both weights were 0: output 0, and no gradient to leave that state."""
+        logits = (-0.01, -0.01)
+        out, grad, epsilon = _merge_with_gradient(logits, 2.0, -1.0)
+
+        assert out != 0.0, "the merged map is identically zero"
+        assert np.all(grad != 0.0), f"no gradient back to the logits: {grad}"
+        expected_out, expected_grad = _merge_reference(logits, 2.0, -1.0, epsilon)
+        np.testing.assert_allclose(out, expected_out, atol=1e-6, rtol=0)
+        np.testing.assert_allclose(grad, expected_grad, atol=1e-6, rtol=0)
+
+    @pytest.mark.parametrize("logit", [-20.0, -0.01, 1.0, 20.0])
+    def test_mixed_float16_merge_and_its_gradient_are_finite(
+            self, mixed_float16_policy, logit
+    ):
+        """Unit-scale branches. Large ones overflow the float16 gradient at tiny weights."""
+        layer = _merge_layer()
+        layer.fusion_logits.assign([[logit, logit]])
+        assert layer.fusion_logits.dtype == "float32"
+
+        def merge_only(self, inputs, training=None):
+            return self._merge(0, inputs[0], inputs[1])
+
+        # Through `Layer.__call__`: that is what makes the float32 weight read as float16.
+        branches = [_branch(1.0, "float16"), _branch(0.0, "float16")]
+        with mock.patch.object(HierarchicalScaleFusion, "call", merge_only):
+            with tf.GradientTape() as tape:
+                out = layer(branches)
+                loss = keras.ops.sum(keras.ops.cast(out, "float32"))
+        grad = tf.convert_to_tensor(tape.gradient(loss, layer.fusion_logits.value)).numpy()
+
+        assert out.dtype == "float16"
+        assert np.isfinite(_np(out).astype("float32")).all(), _np(out)
+        assert np.isfinite(grad).all(), grad
+        # At -20 the true derivative of softplus, 2.1e-9, is below the smallest float16.
+        if logit != -20.0:
+            assert np.all(grad != 0.0), f"no gradient at logit {logit}: {grad}"
+
+
+# ---------------------------------------------------------------------
 # composition and orientation
 # ---------------------------------------------------------------------
 
