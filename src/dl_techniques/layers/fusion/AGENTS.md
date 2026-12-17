@@ -44,6 +44,7 @@ flowchart TD
 - Strategy output shapes: `'cross_attention'` returns a tuple of N tensors `(B, Ti, dim)`; `'attention_pooling'` returns `(B, dim)`; the other six return `(B, T, dim)`. `compute_output_shape` encodes the same three-way fork.
 - `HierarchicalScaleFusion` creates every sub-layer in `__init__` (it takes `num_levels` for that reason) and builds only the ones `call()` runs. Both upsample paths are created; `build()` builds the sub-pixel pair for `upsample="subpixel"` and the `UpSampling2D` for `"bilinear"`.
 - The weighted merge is `(w_a * a + w_b * b) / (w_a + w_b + epsilon)` with `w = softplus(fusion_logits[i])`, one pair per fuse step. `fusion_logits` has shape `(num_levels - 1, 2)` and starts at ones, so the two branches start equal. It is `softplus` and not `relu` so that a logit below zero keeps a gradient (decision anchor D-008 in `_merge`). With both logits far negative, `w_a + w_b` falls to the size of `epsilon` and the merged map shrinks toward zero (about half size at -10 with the default `epsilon`).
+- Under a float16 or bfloat16 compute dtype, `_merge` runs the softplus and the weighted sum in float32 and casts the result back (widen only, through `widened_dtype`, so float64 stays float64). In float16 the gradient to a weight overflows once both weights are small and the gradient to `fusion_logits` is NaN. Decision anchor `plan-2026-12-17T064646-e42d5256/D-001` in `_merge`.
 - The refine step is `y = y + ConvBlock(y)`: conv, norm, activation, then an external residual. The lateral blocks are conv plus norm with a linear (weightless) activation.
 - Odd sizes: level `i + 1` must be `ceil(H_i / 2)`. The x2 upsample of an odd level overshoots by one row or column, and `_upsample` crops it back to the finer level's size.
 
@@ -127,7 +128,7 @@ Each also binds the `Custom>ClassName` alias via `register_dl_technique`.
 Internal:
 
 - `MultiModalFusion`: `layers.ffn.create_ffn_layer`, `layers.attention.create_attention_layer`, `layers.norms.create_normalization_layer`, `initializers.clone.clone_initializer`, `utils.keras_registration.register_dl_technique`, `utils.activation_serialization`.
-- `HierarchicalScaleFusion`: `layers.conv_blocks.conv_block.ConvBlock`, `layers.pooling.pixel_unshuffle.PixelShuffle2D`, `initializers.clone.initializer_spec`, `utils.keras_registration.register_dl_technique`. `ConvBlock` in turn uses the norms and activations factories.
+- `HierarchicalScaleFusion`: `layers.conv_blocks.conv_block.ConvBlock`, `layers.pooling.pixel_unshuffle.PixelShuffle2D`, `layers.activations.common.widened_dtype`, `initializers.clone.initializer_spec`, `utils.keras_registration.register_dl_technique`. `ConvBlock` in turn uses the norms and activations factories.
 
 External: `keras` (`keras.ops`, `keras.layers.Conv2D`, `keras.layers.UpSampling2D`, `keras.layers.Dense`).
 

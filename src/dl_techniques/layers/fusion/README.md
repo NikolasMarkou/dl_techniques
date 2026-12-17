@@ -88,6 +88,7 @@ Options on the pyramid layer: `upsample="bilinear"` swaps the learned sub-pixel 
 - `HierarchicalScaleFusion` takes `num_levels` up front so every sub-layer can be created in the constructor. Passing a different number of maps raises `ValueError`, at build and at call.
 - Odd sizes work: an upsampled odd level overshoots by one row or column and is cropped back.
 - Normalization in `HierarchicalScaleFusion` comes from the norms factory, so the epsilon is `1e-6`, not the Keras batch-norm default of `1e-3`.
+- Under `mixed_float16` and `mixed_bfloat16` the weighted merge is computed in float32 and cast back. Computed in float16, the gradient to the learned scalars is NaN once both weights are small.
 - Both layers serialize through `get_config`. Saved models register under the module path, for example `dl_techniques.layers.fusion.hierarchical_fusion>HierarchicalScaleFusion`. Renaming a class or moving it to another module breaks `.keras` archives saved earlier.
 - `MultiModalFusion.from_config` modifies the dict you pass, so give it a copy.
 - Consumers today: `MultiModalFusion` is used by the VLM heads in `src/dl_techniques/layers/heads/vision_language/`. `HierarchicalScaleFusion` has no consumer yet.

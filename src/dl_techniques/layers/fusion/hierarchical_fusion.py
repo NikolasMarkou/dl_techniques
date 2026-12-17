@@ -37,6 +37,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 # ---------------------------------------------------------------------
 
 from dl_techniques.initializers.clone import initializer_spec
+from dl_techniques.layers.activations.common import widened_dtype
 from dl_techniques.layers.conv_blocks.conv_block import ConvBlock
 from dl_techniques.layers.pooling.pixel_unshuffle import PixelShuffle2D
 from dl_techniques.utils.keras_registration import register_dl_technique
@@ -322,12 +323,23 @@ class HierarchicalScaleFusion(keras.layers.Layer):
     def _merge(self, i: int, lateral: Any, upsampled: Any) -> Any:
         if not self.weighted_fusion:
             return lateral + upsampled
+        # DECISION plan-2026-12-17T064646-e42d5256/D-001
+        # Do NOT run softplus or the weighted sum in float16. The gradient to a weight is
+        # about branch / (w_a + w_b + epsilon), which passes 65504 once both weights are
+        # small, and inf times the underflowed softplus derivative is NaN. Widen only: a
+        # hard-coded float32 would narrow a float64 policy. See decisions.md D-001.
+        output_dtype = lateral.dtype
+        work_dtype = widened_dtype(output_dtype)
+        logits = keras.ops.cast(self.fusion_logits[i], work_dtype)
+        lateral = keras.ops.cast(lateral, work_dtype)
+        upsampled = keras.ops.cast(upsampled, work_dtype)
         # DECISION plan-2026-12-17T024929-19412a61/D-008
         # Do NOT put relu back here. Its gradient is zero below zero, so a logit that goes
         # negative cannot come back, and two negative logits give a merged map of exactly 0
         # with no gradient to leave that state. See decisions.md D-008.
-        w = keras.ops.softplus(self.fusion_logits[i])
-        return (w[0] * lateral + w[1] * upsampled) / (w[0] + w[1] + self.epsilon)
+        w = keras.ops.softplus(logits)
+        merged = (w[0] * lateral + w[1] * upsampled) / (w[0] + w[1] + self.epsilon)
+        return keras.ops.cast(merged, output_dtype)
 
     def call(self, inputs: Sequence[Any], training: Optional[bool] = None) -> Any:
         """Fuse the pyramid top-down.

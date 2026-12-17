@@ -401,6 +401,29 @@ def _merge_reference(logits, lateral, upsampled, epsilon):
     return out, sigmoid * (np.array([lateral, upsampled]) - out) / denominator
 
 
+def _merge_in_a_layer_call(logits, lateral, upsampled):
+    """Merge two arrays inside ``Layer.__call__``; return output, logit gradient and layer.
+
+    ``__call__`` is where Keras autocasts ``fusion_logits`` to the compute dtype, so a direct
+    ``_merge`` call does not run the float16 path. Set the global policy before calling, and
+    pass arrays that already have its compute dtype.
+    """
+    layer = _merge_layer()
+    layer.fusion_logits.assign([logits])
+
+    def merge_only(self, inputs, training=None):
+        return self._merge(0, inputs[0], inputs[1])
+
+    branches = [keras.ops.convert_to_tensor(x) for x in (lateral, upsampled)]
+    assert [b.dtype.name for b in branches] == [layer.compute_dtype] * 2
+    with mock.patch.object(HierarchicalScaleFusion, "call", merge_only):
+        with tf.GradientTape() as tape:
+            out = layer(branches)
+            loss = keras.ops.sum(keras.ops.cast(out, "float64"))
+    grad = tape.gradient(loss, layer.fusion_logits.value)
+    return out, tf.convert_to_tensor(grad).numpy()[0], layer
+
+
 class TestMergeWeights:
     def test_the_two_start_weights_are_equal(self):
         layer = _make()
@@ -441,7 +464,7 @@ class TestMergeWeights:
     def test_mixed_float16_merge_and_its_gradient_are_finite(
             self, mixed_float16_policy, logit
     ):
-        """Unit-scale branches. Large ones overflow the float16 gradient at tiny weights."""
+        """Unit-scale branches over the whole logit range. Large branches are tested below."""
         layer = _merge_layer()
         layer.fusion_logits.assign([[logit, logit]])
         assert layer.fusion_logits.dtype == "float32"
@@ -460,9 +483,65 @@ class TestMergeWeights:
         assert out.dtype == "float16"
         assert np.isfinite(_np(out).astype("float32")).all(), _np(out)
         assert np.isfinite(grad).all(), grad
-        # At -20 the true derivative of softplus, 2.1e-9, is below the smallest float16.
+        # At -20 the true gradient to the second logit, -4.2e-10, is below the smallest float16.
         if logit != -20.0:
             assert np.all(grad != 0.0), f"no gradient at logit {logit}: {grad}"
+
+    @pytest.mark.parametrize(
+        "logit, size", [(-10.0, 100.0), (-20.0, 7.0), (-20.0, 100.0)],
+        ids=["logit-10-branch100", "logit-20-branch7", "logit-20-branch100"],
+    )
+    def test_mixed_float16_merge_of_large_branches_has_the_true_gradient(
+            self, mixed_float16_policy, logit, size
+    ):
+        """A float16 merge gave NaN here: ``size / (w_a + w_b + eps)`` passes 65504.
+
+        Every expected value is a normal float16, so the bound is a few float16 roundings.
+        """
+        logits, lateral, upsampled = (logit, logit), size, size / 2
+        out, grad, layer = _merge_in_a_layer_call(
+            logits,
+            np.full((1, 1, 1, 1), lateral, "float16"),
+            np.full((1, 1, 1, 1), upsampled, "float16"),
+        )
+
+        assert out.dtype == "float16"
+        assert np.isfinite(grad).all(), grad
+        expected_out, expected_grad = _merge_reference(logits, lateral, upsampled, layer.epsilon)
+        np.testing.assert_allclose(_np(out).item(), expected_out, atol=0.0, rtol=2e-3)
+        np.testing.assert_allclose(grad, expected_grad, atol=0.0, rtol=2e-3)
+
+    def test_float32_merge_and_its_gradient_are_bit_identical_to_the_uncast_expression(self):
+        """The float16 widening must not move float32 by a single bit."""
+        rng = np.random.default_rng(3)
+        lateral, upsampled = (
+            rng.standard_normal((2, 5, 7, 4)).astype("float32") for _ in range(2)
+        )
+        out, grad, layer = _merge_in_a_layer_call((0.3, -1.7), lateral, upsampled)
+
+        with tf.GradientTape() as tape:
+            w = keras.ops.softplus(layer.fusion_logits[0])
+            expected = (w[0] * lateral + w[1] * upsampled) / (w[0] + w[1] + layer.epsilon)
+            loss = keras.ops.sum(keras.ops.cast(expected, "float64"))
+        expected_grad = tape.gradient(loss, layer.fusion_logits.value)
+
+        assert out.dtype == "float32"
+        np.testing.assert_array_equal(_np(out), _np(expected))
+        np.testing.assert_array_equal(grad, tf.convert_to_tensor(expected_grad).numpy()[0])
+
+    def test_float64_merge_and_its_gradient_are_not_narrowed(self, float64_policy):
+        """The widening is widen-only. A merge run in float32 is off by about 1e-8 here."""
+        logits, lateral, upsampled = (0.3, -0.7), 0.1, 0.7
+        out, grad, layer = _merge_in_a_layer_call(
+            logits,
+            np.full((1, 1, 1, 1), lateral, "float64"),
+            np.full((1, 1, 1, 1), upsampled, "float64"),
+        )
+
+        assert out.dtype == "float64"
+        expected_out, expected_grad = _merge_reference(logits, lateral, upsampled, layer.epsilon)
+        np.testing.assert_allclose(_np(out).item(), expected_out, atol=0.0, rtol=1e-12)
+        np.testing.assert_allclose(grad, expected_grad, atol=0.0, rtol=1e-12)
 
 
 # ---------------------------------------------------------------------
