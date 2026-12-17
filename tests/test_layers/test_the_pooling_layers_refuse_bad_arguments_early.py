@@ -8,9 +8,12 @@ top_k=0)`` returned all NaN; ``exclude_positions=[-1]`` was a silent no-op
 ``[1.5]`` were stored as given; a negative ``dropout_rate`` silently disabled
 dropout. Negative indexing is refused, not widened (D-123).
 
-The last section does the same for the probability type of the weighted pooler
+The section on the probability type does the same for the weighted pooler
 (plan-2026-12-17T024929-19412a61, step 2), including the name a refusal uses:
 ``SequencePooling`` refuses under its own argument names.
+
+The last section holds the factory validator to the constructors on dropout
+rates (plan-2026-12-17T064646-e42d5256, step 3).
 """
 
 import keras
@@ -18,11 +21,14 @@ import numpy as np
 import pytest
 
 from dl_techniques.layers.sequence_pooling import (
+    SEQUENCE_POOLING_REGISTRY,
     AttentionPooling,
     SequencePooling,
     WeightedPooling,
+    create_sequence_pooling_layer,
     validate_sequence_pooling_config,
 )
+from dl_techniques.layers.sequence_pooling.sequence_pooling import STRATEGY_NAMES
 
 BAD_COUNTS = [0, -1, 2.0, True, None, "4", 2 ** 31]
 
@@ -277,3 +283,89 @@ def test_the_refusals_leave_the_valid_neighbours_alone(entry):
 def test_the_factory_validator_refuses_them_without_building(pooling_type, kwargs, match):
     with pytest.raises(ValueError, match=match):
         validate_sequence_pooling_config(pooling_type, **kwargs)
+
+
+# ---------------------------------------------------------------------
+# The dropout bound of the factory validator
+#
+# The constructor is the reference, in both directions. Measured at 91750264d:
+# the validator took [0, 1] for both rate arguments, so it passed a rate of 1.0
+# that the poolers refuse, and it refused a rate of 1.5 on a mean pooler, which
+# builds no dropout and accepts any rate.
+# ---------------------------------------------------------------------
+
+# name: (pooling type, arguments, whether the constructor accepts them)
+RATE_OF_ONE = {
+    "weighted": ("weighted", {"dropout_rate": 1.0}, False),
+    "attention": ("attention", {"dropout_rate": 1.0}, False),
+    "sequence.mean": ("sequence", {"strategy": "mean", "attention_dropout_rate": 1.0}, True),
+    "sequence.attention": (
+        "sequence", {"strategy": "attention", "attention_dropout_rate": 1.0}, False
+    ),
+    "sequence.multi_head_attention": (
+        "sequence", {"strategy": "multi_head_attention", "attention_dropout_rate": 1.0}, False
+    ),
+    "sequence.weighted": (
+        "sequence", {"strategy": "weighted", "attention_dropout_rate": 1.0}, False
+    ),
+    "sequence.mean_and_max": (
+        "sequence", {"strategy": ["mean", "max"], "attention_dropout_rate": 1.0}, True
+    ),
+}
+
+RATES = [-0.1, 0.0, 0.5, 1.0, 1.5, float("nan")]
+
+
+def _accepts(build):
+    try:
+        build()
+    except ValueError:
+        return False
+    return True
+
+
+@pytest.mark.parametrize("case", sorted(RATE_OF_ONE))
+def test_the_validator_and_the_constructor_agree_on_a_dropout_rate_of_one(case):
+    pooling_type, kwargs, accepted = RATE_OF_ONE[case]
+    cls = SEQUENCE_POOLING_REGISTRY[pooling_type]["class"]
+    assert _accepts(lambda: cls(**kwargs)) is accepted
+    assert _accepts(lambda: validate_sequence_pooling_config(pooling_type, **kwargs)) is accepted
+
+
+@pytest.mark.parametrize("case", sorted(RATE_OF_ONE))
+def test_the_factory_refuses_a_dropout_rate_of_one_before_it_builds(case):
+    pooling_type, kwargs, accepted = RATE_OF_ONE[case]
+    if accepted:
+        layer = create_sequence_pooling_layer(pooling_type, **kwargs)
+        assert type(layer) is SEQUENCE_POOLING_REGISTRY[pooling_type]["class"]
+        assert layer.attention_dropout_rate == 1.0
+        return
+    name = "dropout_rate" if "dropout_rate" in kwargs else "attention_dropout_rate"
+    # Anchored at the start: a refusal from the constructor begins "Failed to create".
+    match = rf"^sequence pooling '{pooling_type}': {name} must be in \[0, 1\), got 1.0$"
+    with pytest.raises(ValueError, match=match):
+        create_sequence_pooling_layer(pooling_type, **kwargs)
+
+
+@pytest.mark.parametrize("pooling_type", ["attention", "weighted"])
+def test_the_validator_bounds_dropout_rate_where_the_constructor_does(pooling_type):
+    cls = SEQUENCE_POOLING_REGISTRY[pooling_type]["class"]
+    for rate in RATES:
+        validated = _accepts(
+            lambda: validate_sequence_pooling_config(pooling_type, dropout_rate=rate)
+        )
+        assert validated is _accepts(lambda: cls(dropout_rate=rate)), rate
+
+
+# None leaves `strategy` out, so the registry default and the constructor default
+# decide. Every strategy name is here: a new one that builds a dropout fails this
+# until the validator bounds its rate.
+@pytest.mark.parametrize(
+    "strategy", [None, *STRATEGY_NAMES, ["mean", "weighted"], ["max", "attention"]], ids=repr
+)
+def test_the_validator_bounds_attention_dropout_rate_where_the_constructor_does(strategy):
+    chosen = {} if strategy is None else {"strategy": strategy}
+    for rate in RATES:
+        kwargs = {**chosen, "attention_dropout_rate": rate}
+        validated = _accepts(lambda: validate_sequence_pooling_config("sequence", **kwargs))
+        assert validated is _accepts(lambda: SequencePooling(**kwargs)), kwargs

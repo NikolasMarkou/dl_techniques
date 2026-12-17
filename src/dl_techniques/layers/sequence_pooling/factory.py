@@ -245,7 +245,9 @@ def validate_sequence_pooling_config(
     Validate sequence-pooling configuration parameters.
 
     Performs type-existence checking, required-parameter completeness, and light
-    value-range validation on any numeric parameters that are present.
+    value-range validation on any numeric parameters that are present. A dropout
+    rate must be in ``[0, 1)``, as in the constructors: ``dropout_rate`` always,
+    ``attention_dropout_rate`` only when a selected strategy builds a dropout.
 
     Args:
         pooling_type: The pooling-layer type to validate against.
@@ -316,19 +318,12 @@ def validate_sequence_pooling_config(
                 f"{list(FREE_WEIGHT_PROBABILITY_TYPES)}, got {kwargs[param]!r}"
             )
 
-    # Validate probability/rate parameters (0.0 to 1.0)
-    rate_params = ['dropout_rate', 'attention_dropout_rate']
-    for param in rate_params:
-        if param in kwargs and not (0.0 <= kwargs[param] <= 1.0):
-            raise ValueError(
-                f"Parameter '{param}' must be between 0.0 and 1.0, "
-                f"got {kwargs[param]}"
-            )
-
     # The rules that read two or more parameters, on the values the constructor
     # will get: the registry defaults under the caller's keywords.
     params = {**info['optional_params'], **kwargs}
     owner = info['class'].__name__
+    # The rate that a dropout sub-layer will be built from, if there is one.
+    rate_param = 'dropout_rate' if 'dropout_rate' in params else None
     if pooling_type == 'weighted':
         _check_free_weight_radius(
             owner, params['probability_type'], params['coordinate_radius']
@@ -345,6 +340,13 @@ def validate_sequence_pooling_config(
         strategies = check_strategy_config(
             params['strategy'], params['aggregation_method']
         )
+        # DECISION plan-2026-12-17T064646-e42d5256/D-001
+        # Do NOT bound attention_dropout_rate for every strategy selection.
+        # SequencePooling hands it only to the poolers of these three strategies
+        # and accepts any value without them, so an unconditional bound refuses
+        # a mean pooler that builds. See decisions.md D-001.
+        if {'attention', 'multi_head_attention', 'weighted'}.intersection(strategies):
+            rate_param = 'attention_dropout_rate'
         if ('weighted' in strategies
                 and params['weighted_probability_type'] == 'square_root_simplex'):
             check_square_root_settings(
@@ -354,6 +356,12 @@ def validate_sequence_pooling_config(
                 regularizer=params['kernel_regularizer'] or None,
                 regularizer_argument='kernel_regularizer',
             )
+
+    if rate_param is not None and not 0.0 <= params[rate_param] < 1.0:
+        raise ValueError(
+            f"sequence pooling '{pooling_type}': {rate_param} must be in [0, 1), "
+            f"got {params[rate_param]!r}"
+        )
 
     logger.debug(
         f"Validation successful for '{pooling_type}' with parameters: {kwargs}"
