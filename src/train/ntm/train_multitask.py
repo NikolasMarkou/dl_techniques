@@ -42,7 +42,6 @@ from .ntm_figures import (
     fuse_task_input,
     mask_region,
     plot_addressing_heatmap,
-    plot_memory_usage,
     plot_per_task_metrics,
     plot_task_predictions,
     render_multitask_figures,
